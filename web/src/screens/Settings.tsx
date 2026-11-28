@@ -129,7 +129,7 @@ export function Settings({
 	const bootStart = useQ<{startsAtBoot: boolean | null; diskLock?: {encrypted: boolean; unlocksItself: boolean} | null}>('system.bootStart', undefined, {enabled: owner})
 	const diskWaits = !!bootStart.data?.diskLock?.encrypted && !bootStart.data.diskLock.unlocksItself
 	const sessions = useQ<ActiveSession[]>('user.listSessions')
-	const check = useQ<{available: boolean; version: string; name: string; releaseNotes?: string}>('system.checkUpdate', undefined, {enabled: owner})
+	const check = useQ<{available: boolean; version: string; name: string; channel?: 'stable' | 'prerelease'; releaseNotes?: string}>('system.checkUpdate', undefined, {enabled: owner})
 	const [updating, setUpdating] = useState(false)
 	const [updateError, setUpdateError] = useState<string | null>(null)
 	const [notes, setNotes] = useState(false)
@@ -394,7 +394,7 @@ export function Settings({
 						<Row
 							icon="check"
 							color="var(--green)"
-							label={check.isFetching ? 'Checking…' : check.error ? 'Couldn’t check for updates' : 'Up to date'}
+							label={check.isFetching ? 'Checking…' : check.error ? 'Couldn’t check for updates' : check.data?.channel === 'prerelease' ? 'Up to date · Pre-release' : 'Up to date'}
 							trailing={
 								<button className="btn get" onClick={() => check.refetch()} disabled={check.isFetching}>
 									Check
