@@ -281,3 +281,52 @@ test('power with hostId targets that host when the same name exists twice', asyn
 		[hostB],
 	)
 })
+
+test('power without hostId refuses when the same name exists on two computers', async () => {
+	const hostA = 'aaaaaaaaaaaa'
+	const hostB = 'bbbbbbbbbbbb'
+	const row = {name: 'web', type: 'container', status: 'Running', config: {}, devices: {}, state: {network: {}}}
+	const mod = createContainers({
+		run: async (args) => {
+			if (args[0] === 'list') return '[]'
+			return ''
+		},
+		connector: {
+			list: async () => [
+				{id: hostA, name: 'A', online: true, allowed: {containers: true}, on: {containers: true}},
+				{id: hostB, name: 'B', online: true, allowed: {containers: true}, on: {containers: true}},
+			],
+			call: async (_id, name) => {
+				if (name === 'lxc-list') return JSON.stringify([row])
+				throw new Error('unexpected ' + name)
+			},
+		},
+	})
+	await assert.rejects(
+		() => mod.procedures['containers.start'].run({name: 'web'}),
+		(err) => err.code === 'CONFLICT' && /more than one container named web/i.test(err.message),
+	)
+})
+
+test('snapshot on a remote container is refused', async () => {
+	const hostId = 'abcdabcdabcd'
+	const mod = createContainers({
+		run: async (args) => {
+			if (args[0] === 'list') return '[]'
+			throw new Error('local incus ' + args.join(' '))
+		},
+		connector: {
+			list: async () => [{id: hostId, name: 'Kitchen', online: true, allowed: {containers: true}, on: {containers: true}}],
+			call: async (_id, name) => {
+				if (name === 'lxc-list') {
+					return JSON.stringify([{name: 'edge', type: 'container', status: 'Running', config: {}, devices: {}, state: {network: {}}}])
+				}
+				throw new Error('unexpected ' + name)
+			},
+		},
+	})
+	await assert.rejects(
+		() => mod.procedures['containers.snapshot'].run({name: 'edge', snapshot: 's1'}),
+		(err) => err.code === 'PRECONDITION_FAILED' && /another computer/i.test(err.message),
+	)
+})

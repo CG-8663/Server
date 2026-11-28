@@ -377,13 +377,18 @@ test('remote NixOS setNixosConfig writes on the host', async () => {
 	})
 	await machines.ready
 	const updated = `{ config, pkgs, ... }:\n{\n  system.stateVersion = "25.05";\n}\n`
-	const got = await machines.procedures['machines.setNixosConfig'].run({id: 'abcd1234', config: updated})
+	const auth = {auth: {role: 'owner'}}
+	const got = await machines.procedures['machines.setNixosConfig'].run({id: 'abcd1234', config: updated}, auth)
 	const write = calls.find((c) => c.name === 'vm-write-nixos-config')
 	assert.ok(write)
 	assert.equal(write.args.guestId, 'abcd1234')
 	assert.match(write.args.configuration, /25\.05/)
 	assert.equal(got.present, true)
 	assert.match(got.config, /25\.05/)
+	await assert.rejects(
+		() => machines.procedures['machines.setNixosConfig'].run({id: 'abcd1234', config: updated}, {auth: {role: 'member'}}),
+		(e) => e.code === 'FORBIDDEN',
+	)
 	await rm(root, {recursive: true, force: true})
 })
 

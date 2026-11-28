@@ -26,3 +26,10 @@ export async function writeNixCache(dataDir, {enabled, substituter}) {
 	await writeAtomic(cacheFile(dataDir), JSON.stringify(state))
 	return state
 }
+
+/** Fragment text for guest shares (`nix-cache.conf`). Empty clears the fragment. */
+export function nixCacheConfText({enabled, substituter} = {}) {
+	const sub = String(substituter ?? '').trim()
+	if (!enabled || !sub) return ''
+	return `extra-substituters = ${sub}\n`
+}

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Per-user Incus helper for swarm computers. Runs as the connector user: no sudo, no shell."""
+import hashlib
 import json
 import os
 import re
@@ -22,13 +23,16 @@ ARITY = {
     "ensure-nixos-image": (0, 0),
 }
 NIXOS_GUEST_MOUNT = "/modc/nixos-config"
+NIXOS_CONFIG_MAX = 512 * 1024
 MODC_NIXOS_ALIAS = "modc/nixos"
 MODC_NIXOS_INCUS_URL = (
     "https://github.com/MyOwnDataCenter/app-store/releases/download/nixos-v24.11.0/"
     "modc-nixos-24.11-amd64.incus.tar.xz"
 )
+MODC_NIXOS_INCUS_SHA256 = "14bfa0cf8e93d4519afd25cef81ba8632fe55fb05e7f46ff3f40509b48d98b4a"
 NAME = re.compile(r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
 SETUP = "machines-add-lxc"
+CHECKSUM_MESSAGE = "The image didn’t match its checksum"
 
 
 class HelperError(Exception):
@@ -108,27 +112,55 @@ def valid_name(name):
         raise HelperError("That container name isn’t valid")
 
 
+def configs_home():
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(base, "omarchy-connector", "nixos-configs")
+
+
+def inside(path, root):
+    path = os.path.realpath(path)
+    root = os.path.realpath(root)
+    return path == root or path.startswith(root + os.sep)
+
+
+def require_inside(path, root):
+    real = os.path.realpath(path)
+    if not inside(real, root):
+        raise HelperError("That path isn’t allowed")
+    return real
+
+
 def config_root(name):
     valid_name(name)
-    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    return os.path.join(base, "omarchy-connector", "nixos-configs", name)
+    home = configs_home()
+    os.makedirs(home, mode=0o700, exist_ok=True)
+    root = os.path.join(home, name)
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    return require_inside(root, home)
 
 
 def write_nixos_config(run=None, body=None):
     run = run or default_run
     if not isinstance(body, dict):
         raise HelperError("Unknown action")
+    if set(body) - {"name", "configuration", "cacheConf"}:
+        raise HelperError("Unexpected field")
     name = body.get("name")
     valid_name(name)
     root = config_root(name)
-    os.makedirs(root, mode=0o700, exist_ok=True)
     configuration = body.get("configuration")
     if configuration is not None:
         if not isinstance(configuration, str):
             raise HelperError("Unknown action")
+        if "\0" in configuration:
+            raise HelperError("The configuration can’t contain null bytes")
+        if len(configuration) > NIXOS_CONFIG_MAX:
+            raise HelperError("That configuration is too large (512 KB max)")
         if configuration and not configuration.endswith("\n"):
             configuration += "\n"
-        with open(os.path.join(root, "configuration.nix"), "w", encoding="utf-8") as fh:
+        cfg_path = require_inside(os.path.join(root, "configuration.nix"), root)
+        fd = os.open(cfg_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(configuration)
     cache_conf = body.get("cacheConf")
     cache_path = os.path.join(root, "nix-cache.conf")
@@ -136,8 +168,11 @@ def write_nixos_config(run=None, body=None):
         if not isinstance(cache_conf, str):
             raise HelperError("Unknown action")
         if cache_conf.strip():
-            with open(cache_path, "w", encoding="utf-8") as fh:
-                fh.write(cache_conf if cache_conf.endswith("\n") else cache_conf + "\n")
+            text = cache_conf if cache_conf.endswith("\n") else cache_conf + "\n"
+            require_inside(cache_path, root)
+            fd = os.open(cache_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(text)
         elif os.path.isfile(cache_path):
             os.remove(cache_path)
     return json.dumps({"ok": True, "path": root})
@@ -145,10 +180,11 @@ def write_nixos_config(run=None, body=None):
 
 def read_nixos_config(name=None):
     valid_name(name)
-    root = config_root(name)
-    cfg_path = os.path.join(root, "configuration.nix")
+    home = configs_home()
+    cfg_path = os.path.join(home, name, "configuration.nix")
     if not os.path.isfile(cfg_path):
         return json.dumps({"config": "", "present": False})
+    require_inside(cfg_path, home)
     with open(cfg_path, encoding="utf-8") as fh:
         return json.dumps({"config": fh.read(), "present": True})
 
@@ -163,12 +199,25 @@ def alias_present(run, alias):
     return isinstance(rows, list) and len(rows) > 0
 
 
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def ensure_nixos_image(run=None, body=None):
     """Download the MODC Incus bundle if needed and alias it as modc/nixos."""
     run = run or default_run
-    url = MODC_NIXOS_INCUS_URL
-    if isinstance(body, dict) and isinstance(body.get("url"), str) and body["url"].startswith("https://"):
-        url = body["url"]
+    if isinstance(body, dict) and set(body) - {"url", "sha256"}:
+        raise HelperError("Unexpected field")
+    # Body may echo the pin for older servers; never accept another address.
+    if isinstance(body, dict) and body.get("url") not in (None, "", MODC_NIXOS_INCUS_URL):
+        raise HelperError("That image address isn’t allowed")
     if alias_present(run, MODC_NIXOS_ALIAS):
         return json.dumps({"ok": True, "alias": MODC_NIXOS_ALIAS, "imported": False})
     import tempfile
@@ -177,17 +226,26 @@ def ensure_nixos_image(run=None, body=None):
     try:
         bundle = os.path.join(work, "bundle.incus.tar.xz")
         # stdlib download; Incus import needs the extracted squashfs + metadata.
-        with urllib.request.urlopen(url, timeout=600) as resp, open(bundle, "wb") as fh:
+        with urllib.request.urlopen(MODC_NIXOS_INCUS_URL, timeout=600) as resp, open(bundle, "wb") as fh:
             while True:
                 chunk = resp.read(1024 * 1024)
                 if not chunk:
                     break
                 fh.write(chunk)
+        if file_sha256(bundle) != MODC_NIXOS_INCUS_SHA256:
+            raise HelperError(CHECKSUM_MESSAGE)
         run("tar", ["-xJf", bundle, "-C", work], timeout=120)
+        work_real = os.path.realpath(work)
         squash = None
         meta = None
         for name in os.listdir(work):
+            if name in (".", "..") or "/" in name or "\\" in name or name.startswith(".."):
+                raise HelperError("The MODC NixOS image bundle isn’t valid")
             path = os.path.join(work, name)
+            if not inside(path, work_real):
+                raise HelperError("The MODC NixOS image bundle isn’t valid")
+            if os.path.islink(path):
+                raise HelperError("The MODC NixOS image bundle isn’t valid")
             if name.endswith(".squashfs"):
                 squash = path
             elif name.endswith(".tar.xz") and "metadata" in name:

@@ -31,7 +31,7 @@ import {RpcError} from './rpc.mjs'
 import {hostdevXml, parseUsbLive} from './usb.mjs'
 import {stoppedMessage} from './exec-error.mjs'
 import {checkLink, fileNameFor, listDownloads, startDownload} from './download.mjs'
-import {readNixCache} from './nix-cache.mjs'
+import {nixCacheConfText, readNixCache} from './nix-cache.mjs'
 import {configDir, ensureConfigDir, readConfiguration, validateNixosConfig, writeCacheFragment, writeConfiguration} from './nixos-config.mjs'
 
 export const CATALOG_URL = 'https://raw.githubusercontent.com/MyOwnDataCenter/app-store/main/machines/catalog.json'
@@ -59,11 +59,6 @@ const xml = (s) => String(s).replace(/[<>&'"]/g, (c) => ({'<': '&lt;', '>': '&gt
 const NIXOS_CONFIG_SHARE_TARGET = 'modc-nixos-config'
 /** Sentinel for vm-helper: resolve to that host’s nixos-configs/<guestId>. */
 const NIXOS_CONFIG_FS_SOURCE = 'nixos-config'
-function nixCacheConfText({enabled, substituter}) {
-	const sub = String(substituter ?? '').trim()
-	if (!enabled || !sub) return ''
-	return `extra-substituters = ${sub}\n`
-}
 export function nixosConfigFilesystemXml(sourceDir) {
 	return `<filesystem type='mount' accessmode='passthrough'>
   <driver type='virtio-9p' wrpolicy='immediate'/>
@@ -1993,11 +1988,12 @@ function domainXml(m, kvm, uuid = '') {
 		}
 	}
 
-	async function nixosConfig(input = {}) {
+	async function nixosConfig(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
 		if (!m.nixos) throw new RpcError('BAD_REQUEST', 'That machine isn’t a NixOS guest.')
 		if (hostOf(m) !== 'server') {
+			await requireRemote(m, ctx)
 			const out = await remoteCall(hostOf(m), 'vm-read-nixos-config', {guestId: m.id})
 			if (out && typeof out === 'object' && !Array.isArray(out)) return out
 			try {
@@ -2008,20 +2004,21 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		return readConfiguration(dataDir, m.id)
 	}
-	async function setNixosConfig(input = {}) {
+	async function setNixosConfig(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
 		if (!m.nixos) throw new RpcError('BAD_REQUEST', 'That machine isn’t a NixOS guest.')
 		const checked = validateNixosConfig(input.config ?? '')
 		if (!checked.ok) throw new RpcError('BAD_REQUEST', checked.error)
 		if (hostOf(m) !== 'server') {
+			await requireRemote(m, ctx)
 			const cache = await readNixCache(dataDir)
 			await remoteCall(hostOf(m), 'vm-write-nixos-config', {
 				guestId: m.id,
 				configuration: checked.config,
 				cacheConf: nixCacheConfText(cache),
 			})
-			return nixosConfig({id: m.id})
+			return nixosConfig({id: m.id}, ctx)
 		}
 		try {
 			await writeConfiguration(dataDir, m.id, checked.config)
@@ -2034,7 +2031,7 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function applyNixosConfig(input = {}, ctx) {
 		if (input.config !== undefined && input.config !== null) {
-			await setNixosConfig({id: input.id, config: input.config})
+			await setNixosConfig({id: input.id, config: input.config}, ctx)
 		}
 		return lifecycle((d) => ['reboot', d], 'restarting')(input, ctx)
 	}

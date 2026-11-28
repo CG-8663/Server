@@ -12,13 +12,14 @@
 // owner's own templates (a container saved as an image). Small app recipes are the App Store's job.
 
 import {spawn} from 'node:child_process'
-import {createWriteStream} from 'node:fs'
+import {createHash} from 'node:crypto'
+import {createReadStream, createWriteStream} from 'node:fs'
 import {mkdir, mkdtemp, readdir, rm, stat, writeFile as writeFs} from 'node:fs/promises'
 import {pipeline} from 'node:stream/promises'
 import os from 'node:os'
 import {basename, join} from 'node:path'
 
-import {readNixCache} from './nix-cache.mjs'
+import {nixCacheConfText, readNixCache} from './nix-cache.mjs'
 import {checkLink, fileNameFor, listDownloads, startDownload} from './download.mjs'
 import {connectorKind} from './guest-install.mjs'
 import {installLxcConnector} from './lxc-install.mjs'
@@ -27,6 +28,7 @@ import {
 	ensureConfigDir,
 	isNixosOs,
 	MODC_NIXOS_ALIAS,
+	MODC_NIXOS_INCUS_SHA256,
 	MODC_NIXOS_INCUS_URL,
 	NIXOS_GUEST_MOUNT,
 	readConfiguration,
@@ -134,12 +136,6 @@ export function libraryFrom(images, arch = ARCH, {all = false} = {}) {
 const gib = (bytes) => Math.round((bytes / 1024 ** 3) * 10) / 10
 const bool = (v) => v === true || v === 'true'
 
-function nixCacheConfText({enabled, substituter}) {
-	const sub = String(substituter ?? '').trim()
-	if (!enabled || !sub) return ''
-	return `extra-substituters = ${sub}\n`
-}
-
 /** One container from `incus list --format json`, in the shape the web app shows. */
 export function containerFrom(c) {
 	const cfg = c?.config ?? {}
@@ -198,8 +194,21 @@ async function downloadFile(url, dest, fetchImpl = fetch) {
 	await pipeline(res.body, createWriteStream(dest))
 }
 
+async function fileSha256(path) {
+	const hash = createHash('sha256')
+	await pipeline(createReadStream(path), hash)
+	return hash.digest('hex')
+}
+
 /** Ensure the apply-on-boot MODC Incus image is present as modc/nixos. */
-export async function ensureModcNixosImage({run = defaultRun, fetchImpl = fetch, url = MODC_NIXOS_INCUS_URL} = {}) {
+export async function ensureModcNixosImage({
+	run = defaultRun,
+	fetchImpl = fetch,
+	url = MODC_NIXOS_INCUS_URL,
+	sha256 = MODC_NIXOS_INCUS_SHA256,
+} = {}) {
+	if (url !== MODC_NIXOS_INCUS_URL) throw new RpcError('BAD_REQUEST', 'That image address isn’t allowed')
+	if (String(sha256).toLowerCase() !== MODC_NIXOS_INCUS_SHA256) throw new RpcError('BAD_REQUEST', 'That image checksum isn’t allowed')
 	try {
 		const listed = JSON.parse(String(await run(['image', 'list', MODC_NIXOS_ALIAS, '--format', 'json'], {timeout: 30_000})))
 		if (Array.isArray(listed) && listed.length) return {ok: true, alias: MODC_NIXOS_ALIAS, imported: false}
@@ -210,14 +219,19 @@ export async function ensureModcNixosImage({run = defaultRun, fetchImpl = fetch,
 	try {
 		const bundle = join(work, 'bundle.incus.tar.xz')
 		await downloadFile(url, bundle, fetchImpl)
+		if ((await fileSha256(bundle)) !== MODC_NIXOS_INCUS_SHA256) throw new Error('The image didn’t match its checksum')
 		await execIncus('tar', ['-xJf', bundle, '-C', work], {timeout: 120_000})
 		const names = await readdir(work)
+		if (names.some((n) => n.includes('..') || n.includes('/') || n.includes('\\'))) {
+			throw new Error('The MODC NixOS image bundle isn’t valid')
+		}
 		const squash = names.find((n) => n.endsWith('.squashfs'))
 		const meta = names.find((n) => n.endsWith('.tar.xz') && n.includes('metadata')) || names.find((n) => n.endsWith('.tar.xz') && n !== 'bundle.incus.tar.xz')
 		if (!squash || !meta) throw new Error('The MODC NixOS image bundle didn’t contain a squashfs and metadata')
 		await run(['image', 'import', join(work, squash), join(work, meta), '--alias', MODC_NIXOS_ALIAS], {timeout: 10 * 60_000})
 		return {ok: true, alias: MODC_NIXOS_ALIAS, imported: true}
 	} catch (error) {
+		if (error instanceof RpcError) throw error
 		throw new RpcError('PRECONDITION_FAILED', `The MODC NixOS container image isn’t ready: ${error?.message ?? error}`)
 	} finally {
 		await rm(work, {recursive: true, force: true})
@@ -416,11 +430,20 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (!row) throw new RpcError('NOT_FOUND', 'No such container on that computer')
 			return hostId
 		}
-		if ((await raw()).some((c) => c.name === n)) return 'server'
-		if (!connector?.call) return 'server'
-		const row = (await list()).find((c) => c.name === n)
-		if (!row) throw new RpcError('NOT_FOUND', 'No such container')
-		return row.hostId || 'server'
+		const rows = (await list()).filter((c) => c.name === n)
+		if (rows.length === 0) throw new RpcError('NOT_FOUND', 'No such container')
+		if (rows.length > 1) {
+			throw new RpcError('CONFLICT', `There’s more than one container named ${n}. Say which computer.`)
+		}
+		return rows[0].hostId || 'server'
+	}
+
+	async function requireServerContainer(n, preferredHostId) {
+		const hostId = await containerHost(n, preferredHostId)
+		if (hostId !== 'server') {
+			throw new RpcError('PRECONDITION_FAILED', `${n} is on another computer. That action isn’t available there yet.`)
+		}
+		return hostId
 	}
 
 	async function remoteAgent(hostId) {
@@ -514,11 +537,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return bool(cfg['user.modc.nixos']) || isNixosOs(cfg['image.os'])
 	}
 	async function requireNixosContainer(n, preferredHostId) {
-		const rows = await list()
-		const row =
-			preferredHostId !== undefined && preferredHostId !== null && String(preferredHostId).trim() !== ''
-				? rows.find((c) => c.name === n && (c.hostId || 'server') === normalizeHostId(preferredHostId))
-				: rows.find((c) => c.name === n)
+		const hostId = await containerHost(n, preferredHostId)
+		const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)
 		if (!row) throw new RpcError('NOT_FOUND', 'No such container')
 		if (!row.nixos) throw new RpcError('BAD_REQUEST', 'That container isn’t a NixOS guest.')
 		return row
@@ -561,14 +581,20 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (image.startsWith('template:')) throw new RpcError('BAD_REQUEST', 'Templates on another computer aren’t supported yet. Use a library image.')
 			const agents = await listedAgents()
 			await remoteAgent(hostId)
-			if ((await list()).some((c) => c.name === n && (c.hostId === hostId || c.hostId === 'server'))) throw new RpcError('CONFLICT', `There’s already a container named ${n}`)
+			if ((await list()).some((c) => c.name === n)) throw new RpcError('CONFLICT', `There’s already a container named ${n}`)
 			const remote = await remoteHostStatus({connector, agents, hostId})
 			if (!remote.available) {
 				const who = remote.hostName || 'That computer'
 				throw new RpcError('PRECONDITION_FAILED', `${who} needs Incus set up first. ${remote.reason} Run ${remote.setupCommand ?? setupCommand()} on ${who}.`)
 			}
 			if (nixos) {
-				await remoteContainerCall(connector, hostId, 'lxc-ensure-nixos-image', {url: MODC_NIXOS_INCUS_URL}, 30 * 60_000)
+				await remoteContainerCall(
+					connector,
+					hostId,
+					'lxc-ensure-nixos-image',
+					{url: MODC_NIXOS_INCUS_URL, sha256: MODC_NIXOS_INCUS_SHA256},
+					30 * 60_000,
+				)
 				const writeBody = {name: n}
 				if (input.nixosConfig) {
 					const checked = validateNixosConfig(input.nixosConfig)
@@ -603,7 +629,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				await writeCacheFragment(root, n, cache)
 			}
 		}
-		if ((await raw()).some((c) => c.name === n)) throw new RpcError('CONFLICT', `There’s already a container named ${n}`)
+		if ((await list()).some((c) => c.name === n)) throw new RpcError('CONFLICT', `There’s already a container named ${n}`)
 		const shareRoot = nixos ? nixosShare() : null
 		// Downloading a system the first time takes a while: the list shows it as being created.
 		background(
@@ -690,6 +716,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	const snapshot = (verb) => async (input = {}) => {
 		const n = name(input.name)
+		await requireServerContainer(n, input.hostId)
 		const s = String(input.snapshot ?? '')
 		if (!SNAPSHOT.test(s)) throw new RpcError('BAD_REQUEST', 'Use letters, numbers, dots, dashes and underscores for the snapshot name')
 		await incus(['snapshot', verb, n, s], {timeout: 300_000})
@@ -699,6 +726,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	const portNumber = (v, what) => intIn(v, 1, 65535, `${what} must be 1 to 65535`)
 	async function addPort(input = {}) {
 		const n = name(input.name)
+		await requireServerContainer(n, input.hostId)
 		const protocol = input.protocol === 'udp' ? 'udp' : 'tcp'
 		const hostPort = portNumber(input.hostPort, 'The server’s port')
 		const containerPort = portNumber(input.containerPort, 'The container’s port')
@@ -711,6 +739,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function removePort(input = {}) {
 		const n = name(input.name)
+		await requireServerContainer(n, input.hostId)
 		const protocol = input.protocol === 'udp' ? 'udp' : 'tcp'
 		const hostPort = portNumber(input.hostPort, 'The server’s port')
 		await incus(['config', 'device', 'remove', n, `port-${protocol}-${hostPort}`])
@@ -720,7 +749,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	/** CPUs, CPU share and priority, memory and swap (applied live), and growing the disk. */
 	async function setResources(input = {}) {
 		const n = name(input.name)
-		const c = (await list()).find((x) => x.name === n)
+		await requireServerContainer(n, input.hostId)
+		const c = (await list()).find((x) => x.name === n && (x.hostId || 'server') === 'server')
 		if (!c) throw new RpcError('NOT_FOUND', 'No such container')
 		const set = limits(input)
 		if (input.cpuAllowance === null) await incus(['config', 'unset', n, 'limits.cpu.allowance'])
@@ -744,6 +774,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	/** Start with the server (and in what order), protection, notes and tags. */
 	async function setOptions(input = {}) {
 		const n = name(input.name)
+		await requireServerContainer(n, input.hostId)
 		const set = []
 		const unset = []
 		if (input.autostart !== undefined) set.push(`boot.autostart=${input.autostart ? 'true' : 'false'}`)
@@ -769,8 +800,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	async function clone(input = {}) {
 		const from = name(input.name)
+		await requireServerContainer(from, input.hostId)
 		const to = name(input.as)
-		if ((await raw()).some((c) => c.name === to) || (pending.has(to) && !pending.get(to).error)) throw new RpcError('CONFLICT', `There’s already a container named ${to}`)
+		if ((await list()).some((c) => c.name === to) || (pending.has(to) && !pending.get(to).error)) throw new RpcError('CONFLICT', `There’s already a container named ${to}`)
 		// A copy gets its own MAC and address; its snapshots stay with the original.
 		background(pending, to, 'cloning', () => incus(['copy', from, to, '--instance-only'], {timeout: 30 * 60_000}), {from})
 		return {name: to}
@@ -778,6 +810,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	async function saveTemplate(input = {}) {
 		const n = name(input.name)
+		await requireServerContainer(n, input.hostId)
 		const t = name(input.template)
 		if ((await templates()).some((x) => x.name === t)) throw new RpcError('CONFLICT', `There’s already a template named ${t}`)
 		notBusy(n)
@@ -822,6 +855,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function backup(input = {}) {
 		const n = name(input.name)
+		await requireServerContainer(n, input.hostId)
 		const dir = needBackups()
 		notBusy(n)
 		await mkdir(dir, {recursive: true, mode: 0o700})
@@ -906,6 +940,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function listDir(input = {}) {
 		const n = name(input.name)
+		await requireServerContainer(n, input.hostId)
 		const path = insidePath(input.path ?? '/root')
 		// The path is passed as an argument to the script, never pasted into it.
 		const script = 'cd "$1" || exit 3; for f in * .[!.]* ..?*; do [ -e "$f" ] || [ -L "$f" ] || continue; if [ -d "$f" ]; then t=d; elif [ -L "$f" ]; then t=l; else t=f; fi; s=$(wc -c < "$f" 2>/dev/null || echo 0); printf "%s\\t%s\\t%s\\n" "$t" "$s" "$f"; done'
@@ -943,6 +978,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function copyToServer(input = {}) {
 		if (!files?.resolve) throw new RpcError('PRECONDITION_FAILED', 'Server file storage isn’t available')
 		const n = name(input.name)
+		await requireServerContainer(n, input.hostId)
 		const file = await readFile(n, input.path)
 		const dir = String(input.serverDir || '/Home/Downloads').replace(/\/+$/, '')
 		const {real: realDir} = await files.resolve(dir, {mustExist: true})
@@ -1082,6 +1118,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	/** Set (or change) root's password, for signing in at the console or over SSH. */
 	async function setRootPassword(input = {}) {
 		const n = name(input.name)
+		await requireServerContainer(n, input.hostId)
 		const {password} = secrets({rootPassword: input.password})
 		if (!password) throw new RpcError('BAD_REQUEST', 'Type a password of 8 to 128 characters')
 		await firstSetup(n, {password, key: null}).catch((e) => Promise.reject(new RpcError('INTERNAL_SERVER_ERROR', e.message)))
@@ -1092,7 +1129,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function installConnector(input = {}) {
 		if (!connector?.pair || !connector?.list) throw new RpcError('PRECONDITION_FAILED', 'The local swarm isn’t ready yet.')
 		const n = name(input.name)
-		const c = (await list()).find((x) => x.name === n)
+		await requireServerContainer(n, input.hostId)
+		const c = (await list()).find((x) => x.name === n && (x.hostId || 'server') === 'server')
 		if (!c) throw new RpcError('NOT_FOUND', 'No such container')
 		if (c.status !== 'running') throw new RpcError('PRECONDITION_FAILED', 'Start the container first.')
 		const os = connectorKind(c.os)

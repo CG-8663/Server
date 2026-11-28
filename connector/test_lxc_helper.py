@@ -43,6 +43,21 @@ class LxcHelperNixos(unittest.TestCase):
                 out = json.loads(lxc_helper.read_nixos_config("app"))
                 self.assertEqual(out, {"config": "", "present": False})
 
+    def test_write_config_rejects_null_and_oversized(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                with self.assertRaises(lxc_helper.HelperError) as null:
+                    lxc_helper.write_nixos_config(body={"name": "web", "configuration": "x\0y"})
+                self.assertIn("null", str(null.exception).lower())
+                with self.assertRaises(lxc_helper.HelperError) as big:
+                    lxc_helper.write_nixos_config(body={"name": "web", "configuration": "x" * (512 * 1024 + 1)})
+                self.assertIn("too large", str(big.exception))
+
+    def test_ensure_nixos_image_refuses_other_urls(self):
+        with self.assertRaises(lxc_helper.HelperError) as err:
+            lxc_helper.ensure_nixos_image(body={"url": "https://evil.example/bundle.tar.xz"})
+        self.assertIn("isn’t allowed", str(err.exception))
+
     def test_launch_nixos_share_adds_disk(self):
         calls = []
 
