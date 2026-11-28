@@ -28,6 +28,8 @@ import {createSso} from './connect-sso.mjs'
 import http from 'node:http'
 import {RpcError} from './rpc.mjs'
 
+const RECHECK_AFTER_CHANGE_MS = 12_000
+
 export const CONNECT_API = 'https://myowndatacenter.com/api/public/cloud'
 export const CONNECT_SITE = 'https://myowndatacenter.com/data-centers'
 const SITE_ORIGIN = 'https://myowndatacenter.com'
@@ -151,7 +153,10 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 	remote.onSettings(async (parsed, changed) => {
 		const on = parsed.state === 'enabled' && parsed.enabled === true && parsed.selectedConnector === true
 		if (!on) return sso.revokeAll()
-		await sso.report(changed)
+		const r = await sso.report(changed)
+		// The web server's gate reads new settings every 10 s, so a self-test right after a change can
+		// still see the old ones: try again once it has caught up instead of waiting for the next poll.
+		if (changed && r?.error === 'local_checks_failed') setTimeout(() => sso.report(true).catch(() => {}), RECHECK_AFTER_CHANGE_MS).unref?.()
 	})
 	async function markRevoked() {
 		const d = state.device

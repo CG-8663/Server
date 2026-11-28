@@ -93,7 +93,7 @@ const ws = (port, path, headers) =>
 	new Promise((resolve) => {
 		const c = new WebSocket(`ws://127.0.0.1:${port}${path}`, {headers: {host: HOST, origin: `https://${HOST}`, ...headers}})
 		c.once('open', () => resolve({status: 101, c}))
-		c.once('unexpected-response', (_q, r) => resolve({status: r.statusCode}))
+		c.once('unexpected-response', (_q, r) => resolve({status: r.statusCode, gate: r.headers['x-modc-gate'] ?? null}))
 		c.once('error', () => resolve({status: 0}))
 	})
 
@@ -118,7 +118,9 @@ test('signed out: only the sign-in entry points and the sign-in page’s files; 
 		// No remote password sign-in, signed in or not.
 		const pw = await s.req(s.port, {method: 'POST', path: '/api/auth/login', headers: {'x-omarchy-server': '1', origin: `https://${HOST}`}, body: JSON.stringify({username: 'Chris', password: 'correct horse'})})
 		assert.ok([401, 403].includes(pw.status))
-		assert.equal((await ws(s.port, '/api/terminal?cols=80&rows=24', {})).status, 401)
+		const refused = await ws(s.port, '/api/terminal?cols=80&rows=24', {})
+		assert.equal(refused.status, 401)
+		assert.equal(refused.gate, 'sso_only', 'the website only trusts refusals marked by this gate')
 	} finally {
 		await s.close()
 	}

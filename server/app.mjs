@@ -2716,16 +2716,18 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			// Upgrades skip Express: drop untrusted forwarding headers here too.
 			stripForwarding(req)
 			// App relays (by host) are reached only after the remote gate below.
-			const refuse = (status) => {
+			const refuse = (status, extra = '') => {
 				if (socket.destroyed) return
-				socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`)
+				socket.write(`HTTP/1.1 ${status}\r\n${extra}Connection: close\r\n\r\n`)
 				socket.destroy()
 			}
 			// Remote WebSockets pass the same gate as remote pages, before anything else.
 			if (viaTunnel(req)) {
 				const g = await passGate(req).catch(() => ({ok: false, status: 503}))
 				if (!g.ok) return refuse(g.status === 421 ? '421 Misdirected Request' : g.status === 403 ? '403 Forbidden' : '503 Service Unavailable')
-				if (g.mode === 'modc_sso' && !req.ssoSession) return refuse('401 Unauthorized')
+				// Marked like every other SSO-only refusal, so the website's outside check knows this server's
+				// own gate said no (an unmarked 401 could be anything, and is treated as exposed).
+				if (g.mode === 'modc_sso' && !req.ssoSession) return refuse('401 Unauthorized', 'Cache-Control: no-store\r\nx-modc-gate: sso_only\r\n')
 			}
 			if (app.relayUpgrade(req, socket, head)) return
 			// Until the upgrade completes nothing else watches the browser's socket: if the tab goes away
