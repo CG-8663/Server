@@ -148,6 +148,89 @@ describe('swarm self-update and in-place re-authorization', () => {
 		assert.equal(authed.status, 200)
 	})
 
+	test('a connector is behind when an allowed helper is missing, and an up-to-date one can still refresh', async () => {
+		const vmBytes = Buffer.from('#!/usr/bin/env python3\nprint("vm")\n')
+		const lxcBytes = Buffer.from('#!/usr/bin/env python3\nprint("lxc")\n')
+		const vmSha = createHash('sha256').update(vmBytes).digest('hex')
+		const lxcSha = createHash('sha256').update(lxcBytes).digest('hex')
+		await writeFile(join(connectorDir, 'vm-helper.py'), vmBytes)
+		await writeFile(join(connectorDir, 'lxc-helper.py'), lxcBytes)
+
+		const p = await c.procedures['swarm.pair'].run({terminal: true, manage: true, vms: true, containers: true})
+		const enrolled = await c.enroll({
+			token: p.token,
+			info: {hostname: 'box2', os: 'Arch', agentSha},
+			abilities: {terminal: true, manage: true, vms: true, containers: true},
+		})
+		assert.equal(enrolled.status, 200)
+		const {id, key} = enrolled.body
+		const ws = new WebSocket(`ws://127.0.0.1:${port}/connector/ws`, {headers: {authorization: `Bearer ${id}:${key}`}})
+		const calls = []
+		await new Promise((resolve, reject) => {
+			ws.once('open', resolve)
+			ws.once('error', reject)
+		})
+		ws.on('message', (raw) => {
+			const msg = JSON.parse(String(raw))
+			if (msg.op === 'call') {
+				calls.push(msg)
+				ws.send(JSON.stringify({op: 'result', id: msg.id, ok: true, data: {sha256: msg.args.sha256, restarting: true}}))
+			}
+		})
+		ws.send(JSON.stringify({op: 'hello', info: {hostname: 'box2', os: 'Arch', agentSha}, abilities: {terminal: true, manage: true, vms: true, containers: true}}))
+		await new Promise((r) => setTimeout(r, 80))
+
+		const listed = (await c.procedures['swarm.list'].run()).find((a) => a.id === id)
+		assert.equal(listed.updateAvailable, true)
+		assert.equal(listed.connectorUpdate.current, false)
+		const vm = listed.connectorUpdate.files.find((f) => f.name === 'vm-helper.py')
+		const lxc = listed.connectorUpdate.files.find((f) => f.name === 'lxc-helper.py')
+		assert.equal(vm.installed, '')
+		assert.equal(vm.available, vmSha)
+		assert.equal(vm.current, false)
+		assert.equal(lxc.installed, '')
+		assert.equal(lxc.available, lxcSha)
+		assert.match(listed.connectorUpdate.summary, /missing/i)
+		assert.equal(listed.connectorUpdate.files.some((f) => f.name === 'helper.py'), false)
+
+		await c.procedures['swarm.updateConnector'].run({id})
+		assert.equal(calls.length, 1)
+		assert.equal(calls[0].name, 'update-self')
+		assert.equal(calls[0].args.sha256, agentSha)
+		assert.deepEqual(calls[0].args.files.map((f) => f.name).sort(), ['agent.py', 'lxc-helper.py', 'vm-helper.py'])
+		assert.equal(calls[0].args.files.find((f) => f.name === 'vm-helper.py').sha256, vmSha)
+
+		ws.send(JSON.stringify({op: 'hello', info: {hostname: 'box2', os: 'Arch', agentSha, vmHelperSha: vmSha, lxcHelperSha: lxcSha}, abilities: {terminal: true, manage: true, vms: true, containers: true}}))
+		await new Promise((r) => setTimeout(r, 80))
+		const current = (await c.procedures['swarm.list'].run()).find((a) => a.id === id)
+		assert.equal(current.connectorUpdate.current, true)
+		assert.equal(current.updateAvailable, false)
+		assert.match(current.connectorUpdate.summary, /Up to date/)
+
+		await c.procedures['swarm.updateConnector'].run({id})
+		assert.equal(calls.length, 2)
+		ws.close()
+	})
+
+	test('pairing and a permission change install this server’s connector, not GitHub main', async () => {
+		const {connectorInstallCommand} = await import('../web/src/swarm/installCommand.ts')
+		const paired = await c.procedures['swarm.pair'].run({terminal: true, containers: true})
+		const enrolled = await c.enroll({
+			token: paired.token,
+			info: {hostname: 'perms', os: 'Arch', agentSha: 'ab'.repeat(32)},
+			abilities: {terminal: true, containers: true},
+		})
+		assert.equal(enrolled.status, 200)
+		const again = await c.procedures['swarm.reauthorize'].run({id: enrolled.body.id, terminal: true, containers: true, vms: true})
+		for (const p of [paired, again]) {
+			assert.equal(/^https:\/\//i.test(String(p.source ?? '')), false, `source was ${p.source}`)
+			const cmd = connectorInstallCommand({source: p.source, server: 'https://10.1.2.3:7780', ca: p.ca, token: p.token, allow: 'terminal,containers'})
+			assert.match(cmd.command, /https:\/\/10\.1\.2\.3:7780\/api\/connector\/install\.sh/)
+			assert.doesNotMatch(cmd.command, /github\.com|\/main\/connector/)
+			assert.match(cmd.command, /--allow terminal,containers/)
+		}
+	})
+
 	test('new swarm RPCs are owner-only on omarchyd', async () => {
 		const dRoot = await mkdtemp(join(os.tmpdir(), 'swarm-auth-'))
 		const dData = join(dRoot, 'data')

@@ -764,6 +764,8 @@ def info(abilities=None, environment=None):
         "version": VERSION,
         "agentSha": _file_sha256(__file__),
         "helperSha": _file_sha256(HELPER),
+        "vmHelperSha": _file_sha256(VM_HELPER),
+        "lxcHelperSha": _file_sha256(LXC_HELPER),
         "macs": lan_macs(),
         "nics": [n["mac"] for n in collect_nics()],
         "posture": host_posture(),
@@ -3040,7 +3042,7 @@ def _exit_for_restart():
     os._exit(0)
 
 
-def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch=None):
+def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch=None, fetch_named=None, abilities=None, data_dir=None, helper_path=None, sudo_install=None):
     expected = str((args or {}).get("sha256", "")).strip().lower()
     if not re.match(r"^[0-9a-f]{64}$", expected):
         raise RuntimeError("Bad connector checksum")
@@ -3089,11 +3091,22 @@ def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch
         except OSError:
             pass
         raise RuntimeError(f"Couldn’t replace connector script: {e}")
+    helpers = {"updated": [], "skipped": []}
+    if abilities:
+        helpers = sync_connector_files(
+            cfg,
+            abilities,
+            fetch_named=fetch_named,
+            data_dir=data_dir,
+            helper_path=helper_path,
+            sudo_install=sudo_install,
+            expected=(args or {}).get("files"),
+        )
     restart_fn = on_restart or _exit_for_restart
     t = threading.Timer(0.3, restart_fn)
     t.daemon = True
     t.start()
-    return {"sha256": actual, "restarting": True}
+    return {"sha256": actual, "restarting": True, "helpers": helpers}
 
 
 # What a Windows computer or a Mac can do so far: its terminal, its files and power. The rest
@@ -3145,6 +3158,124 @@ ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "th
 HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
 VM_HELPER = os.path.join(DATA_DIR, "vm-helper.py")
 LXC_HELPER = os.path.join(DATA_DIR, "lxc-helper.py")
+# User-owned helpers sit next to the connector. The storage helper is root-owned, and the
+# installer only grants passwordless sudo for that one path.
+_CONNECTOR_FILES = (
+    ("vm-helper.py", "vms", "user"),
+    ("lxc-helper.py", "containers", "user"),
+    ("helper.py", "storage", "root"),
+)
+
+
+def _download_connector_file(cfg, name, cafile=None):
+    if name not in {item[0] for item in _CONNECTOR_FILES}:
+        raise RuntimeError("Unknown connector file")
+    server = str((cfg or {}).get("server", "")).rstrip("/")
+    u = urllib.parse.urlsplit(server)
+    if u.scheme != "https" or not u.hostname:
+        raise RuntimeError("Invalid server address")
+    ctx = _ssl_context(cafile)
+    req = urllib.request.Request(
+        server + "/connector/" + name,
+        headers={"Authorization": f"Bearer {cfg['id']}:{cfg['key']}", "User-Agent": f"omarchy-connector/{VERSION}"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=60) as r:
+            body = r.read(2 * 1024 * 1024 + 1)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Couldn’t download {name} (HTTP {e.code})")
+    except (urllib.error.URLError, OSError) as e:
+        raise RuntimeError(f"Couldn’t download {name}: {e}")
+    if not body or len(body) > 2 * 1024 * 1024:
+        raise RuntimeError(f"The {name} download was empty or too large")
+    return body
+
+
+def _default_sudo_install(src, dest):
+    try:
+        r = subprocess.run(["sudo", "-n", "install", "-D", "-m", "755", src, dest], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
+def _write_private(dest, body):
+    parent = os.path.dirname(dest)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    tmp = os.path.join(parent, f".{os.path.basename(dest)}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, dest)
+        os.chmod(dest, 0o700)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def sync_connector_files(cfg, abilities, fetch_named=None, data_dir=None, helper_path=None, sudo_install=None, expected=None):
+    """Replace helpers this computer is allowed to run when the server's copy differs."""
+    abilities = abilities or {}
+    root = data_dir if data_dir is not None else DATA_DIR
+    paths = {
+        "vm-helper.py": os.path.join(root, "vm-helper.py"),
+        "lxc-helper.py": os.path.join(root, "lxc-helper.py"),
+        "helper.py": helper_path or HELPER,
+    }
+    wanted = {}
+    for item in expected or []:
+        if isinstance(item, dict) and item.get("name") in paths:
+            sha = str(item.get("sha256", "")).strip().lower()
+            if re.match(r"^[0-9a-f]{64}$", sha):
+                wanted[item["name"]] = sha
+    install_root = sudo_install or _default_sudo_install
+    updated, skipped = [], []
+    for name, ability, kind in _CONNECTOR_FILES:
+        if not abilities.get(ability):
+            continue
+        dest = paths[name]
+        try:
+            body = fetch_named(name) if fetch_named is not None else _download_connector_file(cfg, name)
+            if not isinstance(body, (bytes, bytearray)):
+                body = bytes(body)
+            if not body or len(body) > 2 * 1024 * 1024:
+                raise RuntimeError("empty or too large")
+            actual = hashlib.sha256(body).hexdigest()
+            if name in wanted and actual != wanted[name]:
+                raise RuntimeError("checksum")
+            ast.parse(body.decode("utf-8"))
+            if _file_sha256(dest) == actual:
+                continue
+            if kind == "root":
+                os.makedirs(root, mode=0o700, exist_ok=True)
+                tmp = os.path.join(root, f".{name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(body)
+                        f.flush()
+                        os.fsync(f.fileno())
+                    if not install_root(tmp, dest):
+                        raise RuntimeError("sudo")
+                finally:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+            else:
+                _write_private(dest, body)
+        except Exception:  # noqa: BLE001 - one helper must not block the others or the reconnect
+            skipped.append(name)
+            continue
+        updated.append(name)
+    return {"updated": updated, "skipped": skipped}
 
 
 def helper(verb, *args):
@@ -4443,6 +4574,12 @@ class Connection:
 
     def run(self):
         self._desk_seen = None
+        # A connector from before this refresh only replaces agent.py. Once that copy starts,
+        # it finishes the helpers here, before it answers the server.
+        try:
+            sync_connector_files(self.cfg, self.allowed)
+        except Exception as e:  # noqa: BLE001 - a helper must not stop the connector from connecting
+            log("connector files:", e)
         url = self.cfg["server"].replace("https://", "wss://", 1).rstrip("/") + "/connector/ws"
         self.ws = WS(url, {"Authorization": f"Bearer {self.cfg['id']}:{self.cfg['key']}", "User-Agent": f"omarchy-connector/{VERSION}"}, CA_FILE)
         self.connected_at = time.monotonic()
@@ -4623,7 +4760,7 @@ class Connection:
                 if not self.allowed.get("manage"):
                     raise RuntimeError("This computer doesn’t allow managing")
                 if name == "update-self":
-                    data = update_self(msg.get("args") or {}, self.cfg)
+                    data = update_self(msg.get("args") or {}, self.cfg, abilities=self.allowed)
                 else:
                     fn = ACTIONS.get(name)
                     if not fn:

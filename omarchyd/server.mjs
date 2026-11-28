@@ -26,7 +26,7 @@ import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createClips} from './clips.mjs'
 import {createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
-import {closeReason, createConnector} from './connector.mjs'
+import {closeReason, connectorScriptName, createConnector} from './connector.mjs'
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
 import {createTerminalSessions, createTmux} from './terminal.mjs'
@@ -1149,12 +1149,14 @@ WantedBy=graphical-session.target
 				return await backups.handleUpload(req, res, agentId, url.pathname.slice('/connector/backup/'.length))
 			}
 			// A connector updating itself from this server (authenticated with its own key).
-			if (url.pathname === '/connector/agent.py' && req.method === 'GET') {
+			const scriptName = connectorScriptName(url.pathname)
+			if (scriptName && req.method === 'GET') {
 				const agent = await connector.authenticateAgent(req)
 				if (!agent) return sendJson(res, 401, {error: 'unauthorized'})
-				const {bytes, sha256} = await connector.readAgentScript()
-				res.writeHead(200, {'content-type': 'text/x-python; charset=utf-8', 'content-length': bytes.length, 'x-connector-sha256': sha256, 'cache-control': 'no-store'})
-				return res.end(bytes)
+				const file = await connector.readConnectorFile(scriptName)
+				if (!file) return sendJson(res, 404, {error: 'not found'})
+				res.writeHead(200, {'content-type': 'text/x-python; charset=utf-8', 'content-length': file.bytes.length, 'x-connector-sha256': file.sha256, 'cache-control': 'no-store'})
+				return res.end(file.bytes)
 			}
 			// A connector trading its one-time pairing code for its own id and key.
 			if (url.pathname === '/connector/enroll' && req.method === 'POST') {

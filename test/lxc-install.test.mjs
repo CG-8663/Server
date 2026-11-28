@@ -48,6 +48,16 @@ test('lxc install pairs with containerOf and runs exec', async () => {
 	assert.ok(calls.some((c) => c[0] === 'incus'))
 })
 
+test('Update connector is offered for an online connector, including one that is current', async () => {
+	const {readFile} = await import('node:fs/promises')
+	const ui = await readFile(new URL('../web/src/swarm/Swarm.tsx', import.meta.url), 'utf8')
+	const at = ui.indexOf('label="Update connector"')
+	assert.ok(at > 0)
+	const before = ui.slice(Math.max(0, at - 500), at)
+	assert.equal(before.includes('updateAvailable'), false)
+	assert.match(ui, /connectorUpdate\?\.summary/)
+})
+
 test('the container page offers Install connector for the owner', async () => {
 	const {readFile} = await import('node:fs/promises')
 	const ui = await readFile(new URL('../web/src/containers/Containers.tsx', import.meta.url), 'utf8')
@@ -55,6 +65,7 @@ test('the container page offers Install connector for the owner', async () => {
 	assert.match(ui, /Install connector/)
 	assert.match(ui, /containerAgent/)
 	assert.match(ui, /linuxConnectorOs/)
+	assert.match(ui, /<ConnectorControls/)
 })
 
 test('containers.installConnector requires a running container and a username', async () => {

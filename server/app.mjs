@@ -17,6 +17,7 @@ import {join} from 'node:path'
 import express from 'express'
 import WebSocket, {WebSocketServer} from 'ws'
 
+import {connectorScriptName} from '../omarchyd/connector.mjs'
 import {dualProtocolServer, wantsUpgrade} from '../omarchyd/tls.mjs'
 import {linkProxy} from '../omarchyd/proxy-link.mjs'
 import {viewerBackpressure} from '../omarchyd/backpressure.mjs'
@@ -692,14 +693,16 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			res.status(502).json({error: 'The server isn’t answering right now'})
 		}
 	})
-	// A connector fetching the bundled agent.py for self-update (omarchyd checks its key).
-	app.get('/connector/agent.py', async (req, res) => {
+	// A connector fetching its own scripts for self-update (omarchyd checks its key).
+	app.get('/connector/:name', async (req, res, next) => {
+		const scriptName = connectorScriptName(`/connector/${req.params.name}`)
+		if (!scriptName) return next()
 		const backend = getClient()
 		if (!backend) return res.status(503).end()
 		try {
 			const headers = {}
 			if (req.headers.authorization) headers.authorization = req.headers.authorization
-			const r = await fetchImpl(`${backend.baseUrl}/connector/agent.py`, {method: 'GET', headers, signal: AbortSignal.timeout(30_000)})
+			const r = await fetchImpl(`${backend.baseUrl}/connector/${scriptName}`, {method: 'GET', headers, signal: AbortSignal.timeout(30_000)})
 			const buf = Buffer.from(await r.arrayBuffer())
 			res.status(r.status)
 			for (const h of ['content-type', 'x-connector-sha256', 'cache-control']) {

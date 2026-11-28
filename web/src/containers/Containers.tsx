@@ -16,7 +16,7 @@ import {MachineTabs} from '../fleet/MachineTabs'
 import {openStore} from '../fleet/openStore'
 import {PinButton} from '../fleet/PinButton'
 import {containerAgent, isContainerAgent, isGuestAgent, linuxConnectorOs} from '../swarm/guestLink'
-import {agentMay, useSwarm} from '../swarm/Swarm'
+import {agentMay, ConnectorControls, useSwarm} from '../swarm/Swarm'
 import {NixosConfigPanel} from '../nixos/NixosConfigPanel'
 import {isNixosOs, NIXOS_EXAMPLE_LXC} from '../nixos/example'
 import {Group, PortalRoot, Row, Sheet, SheetHeader, Spark, StatusPill, Switch, haptic, useConfirm, useToast} from '../ui'
@@ -871,7 +871,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 	const [askUser, setAskUser] = useState(false)
 	const [installUser, setInstallUser] = useState('')
 	const [installing, setInstalling] = useState(false)
-	const [agentTerm, setAgentTerm] = useState(false)
+	const [agentTerm, setAgentTerm] = useState<string | null>(null)
 	const pill = containerPill(c)
 	const busy = action.isPending || pill.kind === 'busy' || installing || c.job === 'installing connector'
 	const hostInput = c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {}
@@ -1010,10 +1010,13 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 						<MachineActions
 							terminal={!!agent.online && agentMay(agent, 'terminal')}
 							desktop={false}
-							onTerminal={() => setAgentTerm(true)}
+							onTerminal={() => setAgentTerm('')}
 							onDesktop={() => {}}
 							pin={<PinButton pin={{kind: 'machine', id: c.name, computer: SERVER_FLEET_ID}} name={c.name} />}
 						/>
+					)}
+					{agent && (
+						<ConnectorControls a={agent} power={false} onTerminal={(input) => setAgentTerm(input ?? '')} />
 					)}
 
 					{c.status === 'running' ? (
@@ -1023,9 +1026,9 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 							<span className="quiet">Start {c.name} to open Terminal.</span>
 						</div>
 					)}
-					{agentTerm && agent && (
+					{agentTerm !== null && agent && (
 						<Suspense fallback={null}>
-							<TerminalScreen agent={{id: agent.id, name: c.name}} overSheet onClose={() => setAgentTerm(false)} />
+							<TerminalScreen agent={{id: agent.id, name: c.name}} overSheet input={agentTerm || undefined} onClose={() => setAgentTerm(null)} />
 						</Suspense>
 					)}
 					{askUser && (

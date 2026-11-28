@@ -156,6 +156,27 @@ export function cleanMetrics(m = {}) {
 	}
 }
 const cleanSha = (v) => (/^[0-9a-f]{64}$/i.test(String(v ?? '')) ? String(v).toLowerCase() : '')
+const CONNECTOR_SCRIPT_NAMES = new Set(['agent.py', 'helper.py', 'vm-helper.py', 'lxc-helper.py'])
+const FILE_LABEL = {'agent.py': 'Connector', 'vm-helper.py': 'Virtual machine helper', 'lxc-helper.py': 'Container helper', 'helper.py': 'Storage helper'}
+const shortSha = (sha) => (sha ? String(sha).slice(0, 7) : 'not installed')
+
+export function connectorScriptName(pathname) {
+	const m = /^\/connector\/([a-z0-9.-]+\.py)$/.exec(String(pathname ?? ''))
+	return m && CONNECTOR_SCRIPT_NAMES.has(m[1]) ? m[1] : ''
+}
+
+export function describeConnectorUpdate(files) {
+	const behind = (Array.isArray(files) ? files : []).filter((f) => f && f.current === false)
+	if (!behind.length) return 'Up to date. Downloads the connector again and reconnects.'
+	const bits = behind.map((f) => {
+		if (f.name === 'helper.py') return 'Storage helper needs Change permissions'
+		const label = f.label || FILE_LABEL[f.name] || f.name
+		if (!f.installed) return `${label} is missing → ${shortSha(f.available)}`
+		return `${label} ${shortSha(f.installed)} → ${shortSha(f.available)}`
+	})
+	const copies = behind.some((f) => f.name !== 'helper.py')
+	return `${bits.join('. ')}. ${copies ? 'Downloads the current copies and reconnects.' : 'Downloads the connector again and reconnects.'}`
+}
 const MAC_RE = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i
 
 export function buildWolPacket(mac) {
@@ -239,6 +260,8 @@ function cleanInfo(i = {}) {
 		version: clip(i.version, 16),
 		agentSha: cleanSha(i.agentSha),
 		helperSha: cleanSha(i.helperSha),
+		vmHelperSha: cleanSha(i.vmHelperSha),
+		lxcHelperSha: cleanSha(i.lxcHelperSha),
 		macs: Array.isArray(i.macs) ? i.macs.filter((m) => MAC_RE.test(String(m ?? ''))).map((m) => String(m).toLowerCase()).slice(0, 8) : [],
 		posture: cleanPosture(i.posture),
 		pkg: clip(i.pkg, 16),
@@ -264,13 +287,13 @@ function serverAddresses() {
 	return out
 }
 
-export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, source = async () => 'https://raw.githubusercontent.com/MyOwnDataCenter/server', webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null}) {
+export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null}) {
 	const file = join(dataDir, 'swarm.json')
 	let state = {agents: []}
 	// Set when swarm.json exists but cannot be used. Nothing may write it until the owner repairs it.
 	let damaged = false
 	const bundledCache = new Map()
-	let bundledShas = {agentSha: '', helperSha: ''}
+	let bundledShas = {agentSha: '', helperSha: '', vmSha: '', lxcSha: ''}
 	async function readBundledFile(name) {
 		const path = join(connectorDir, name)
 		try {
@@ -286,9 +309,37 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		}
 	}
 	async function refreshBundledShas() {
-		const [agent, helper] = await Promise.all([readBundledFile('agent.py'), readBundledFile('helper.py')])
-		bundledShas = {agentSha: agent?.sha256 ?? '', helperSha: helper?.sha256 ?? ''}
+		const [agent, helper, vm, lxc] = await Promise.all(['agent.py', 'helper.py', 'vm-helper.py', 'lxc-helper.py'].map((name) => readBundledFile(name)))
+		bundledShas = {agentSha: agent?.sha256 ?? '', helperSha: helper?.sha256 ?? '', vmSha: vm?.sha256 ?? '', lxcSha: lxc?.sha256 ?? ''}
 		return bundledShas
+	}
+	async function readConnectorFile(name) {
+		if (!CONNECTOR_SCRIPT_NAMES.has(name)) return null
+		return readBundledFile(name)
+	}
+	function fileStatus(name, installed, available) {
+		const inst = installed || ''
+		const avail = available || ''
+		return {name, label: FILE_LABEL[name] || name, installed: inst, available: avail, current: Boolean(avail) && inst === avail}
+	}
+	function connectorUpdateFor(a) {
+		if (!a.info) return {current: true, summary: describeConnectorUpdate([]), files: []}
+		const files = [fileStatus('agent.py', a.info.agentSha, bundledShas.agentSha)]
+		if (a.allowed?.vms && bundledShas.vmSha) files.push(fileStatus('vm-helper.py', a.info.vmHelperSha, bundledShas.vmSha))
+		if (a.allowed?.containers && bundledShas.lxcSha) files.push(fileStatus('lxc-helper.py', a.info.lxcHelperSha, bundledShas.lxcSha))
+		if (a.allowed?.storage && bundledShas.helperSha) files.push(fileStatus('helper.py', a.info.helperSha, bundledShas.helperSha))
+		const current = files.every((f) => f.current)
+		return {current, summary: describeConnectorUpdate(files), files}
+	}
+	async function updatePayload(a) {
+		await refreshBundledShas()
+		const agent = await readBundledFile('agent.py')
+		if (!agent) throw new RpcError('PRECONDITION_FAILED', 'The bundled connector script wasn’t found on this server')
+		const files = [{name: 'agent.py', sha256: agent.sha256}]
+		if (a.allowed?.vms && bundledShas.vmSha) files.push({name: 'vm-helper.py', sha256: bundledShas.vmSha})
+		if (a.allowed?.containers && bundledShas.lxcSha) files.push({name: 'lxc-helper.py', sha256: bundledShas.lxcSha})
+		if (a.allowed?.storage && bundledShas.helperSha) files.push({name: 'helper.py', sha256: bundledShas.helperSha})
+		return {sha256: agent.sha256, files}
 	}
 	async function readAgentScript() {
 		const entry = await readBundledFile('agent.py')
@@ -297,6 +348,11 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		return {bytes: entry.bytes, sha256: entry.sha256}
 	}
 	const agentOk = (a) => !!a && typeof a === 'object' && !Array.isArray(a) && typeof a.id === 'string' && !!a.allowed && typeof a.allowed === 'object' && !Array.isArray(a.allowed) && !!a.on && typeof a.on === 'object' && !Array.isArray(a.on)
+	// Install and Change permissions must use the connector files on this server. The GitHub raw
+	// URL always means main, which can be older than this server: that copy drops abilities it does
+	// not know (such as containers) and then this server reports the computer as out of date.
+	// An empty source tells the install command to download /api/connector from this server.
+	const connectorFileSource = ''
 	// A missing file is no computers yet. A parse error used to reject this promise with nobody
 	// waiting, which ended the process. The file stays so its key hashes can be repaired.
 	const loaded = (async () => {
@@ -382,9 +438,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 
 	const view = (a) => {
 		const l = live.get(a.id)
-		const agentSha = a.info?.agentSha || ''
-		const helperSha = a.info?.helperSha || ''
 		const t = now()
+		const connectorUpdate = connectorUpdateFor(a)
 		const m = l?.metrics ?? a.metrics ?? null
 		const lastSeen = l ? (l.lastActivity ?? t) : (a.lastSeen ?? null)
 		const activityAgeMs = l ? Math.max(0, t - (l.lastActivity ?? t)) : null
@@ -408,8 +463,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			macs,
 			libvirt: a.info?.libvirt === true,
 			metrics: m,
-			updateAvailable: Boolean(a.info && bundledShas.agentSha && agentSha !== bundledShas.agentSha),
-			helperUpdateAvailable: Boolean(a.info && a.allowed?.storage && bundledShas.helperSha && helperSha && helperSha !== bundledShas.helperSha),
+			updateAvailable: Boolean(a.info) && !connectorUpdate.current,
+			helperUpdateAvailable: Boolean(connectorUpdate.files.some((f) => f.name === 'helper.py' && !f.current)),
+			connectorUpdate,
 		}
 	}
 
@@ -450,7 +506,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			...(linked ? {guestOf: linked} : {}),
 			...(linkedContainer ? {containerOf: linkedContainer} : {}),
 		})
-		return {token, ca: await caFingerprint(), expiresAt: now() + ttl, abilities, source: await source(), port: webPort, addresses: serverAddresses()}
+		return {token, ca: await caFingerprint(), expiresAt: now() + ttl, abilities, source: connectorFileSource, port: webPort, addresses: serverAddresses()}
 	}
 	// Re-authorize an existing computer in place so its name, id, metrics and backups stay intact.
 	async function reauthorize(input = {}) {
@@ -461,7 +517,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const token = randomBytes(24).toString('base64url')
 		for (const [k, p] of pairings) if (p.expires < now()) pairings.delete(k)
 		pairings.set(sha(token), {abilities, expires: now() + PAIR_TTL, agentId: a.id})
-		return {token, ca: await caFingerprint(), expiresAt: now() + PAIR_TTL, abilities, source: await source(), port: webPort, addresses: serverAddresses(), agentId: a.id, name: a.name}
+		return {token, ca: await caFingerprint(), expiresAt: now() + PAIR_TTL, abilities, source: connectorFileSource, port: webPort, addresses: serverAddresses(), agentId: a.id, name: a.name}
 	}
 	async function updateConnector(input = {}) {
 		await loaded
@@ -469,9 +525,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
 		if (!may(a, 'manage')) throw new RpcError('FORBIDDEN', `Managing ${a.name} isn’t switched on`)
 		if (!live.has(a.id)) throw new RpcError('PRECONDITION_FAILED', `${a.name} is offline right now`)
-		const {sha256} = await readAgentScript()
-		await call(a.id, 'update-self', {sha256}, 60_000)
-		return {ok: true, sha256}
+		const payload = await updatePayload(a)
+		await call(a.id, 'update-self', payload, 60_000)
+		return {ok: true, sha256: payload.sha256}
 	}
 	async function updateAllConnectors() {
 		await loaded
@@ -1672,6 +1728,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			return authAgent(req)
 		},
 		readAgentScript,
+		readConnectorFile,
 		readRemoteFile,
 		writeRemoteFile,
 		summary: async () => {

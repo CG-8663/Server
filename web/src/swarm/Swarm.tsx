@@ -58,6 +58,12 @@ export type Agent = {
 	containerOf?: string
 	updateAvailable?: boolean
 	helperUpdateAvailable?: boolean
+	/** Installed checksum versus the copy this server would install, for each file this computer may run. */
+	connectorUpdate?: {
+		current: boolean
+		summary: string
+		files: {name: string; label: string; installed: string; available: string; current: boolean}[]
+	}
 	info: {
 		hostname?: string
 		os?: string
@@ -354,12 +360,12 @@ export function ConnectorControls({a, onTerminal, power = true}: {a: Agent; onTe
 		<>
 			{agentMay(a, 'manage') && (
 				<SheetGroup title="Manage">
-					{a.updateAvailable && (
+					{a.online && (
 						<Row
 							icon="update"
 							color="var(--accent)"
 							label="Update connector"
-							sub={a.helperUpdateAvailable ? 'Updates the connector and reconnects. Run Change permissions later to update the storage helper too.' : 'Updates the connector on this computer and reconnects automatically'}
+							sub={a.connectorUpdate?.summary || 'Downloads the connector again and reconnects.'}
 							onClick={manage && !act.isPending ? () => act.mutate({path: 'swarm.updateConnector', input: {id: a.id}, done: `Updating connector on ${a.name}…`}) : undefined}
 							disabled={!a.online || act.isPending}
 						/>
