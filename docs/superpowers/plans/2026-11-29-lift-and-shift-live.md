@@ -40,11 +40,11 @@
 - Produces: `vm-migrate-probe` → `{ok: boolean, reason?: string, needsRamMb?: number}` reflecting session-libvirt reality
 - Preview Live uses probe on **both** ends
 
-- [ ] **Step 1: Failing helper + preview tests**
+- [x] **Step 1: Failing helper + preview tests**
 
-- [ ] **Step 2: Implement probe** (honest `ok:false` with reason is fine for first commit if migrate isn’t ready)
+- [x] **Step 2: Implement probe** (honest `ok:false` with reason is fine for first commit if migrate isn’t ready)
 
-- [ ] **Step 3: Commit** — `Probe whether a VM can live-migrate between hosts`
+- [x] **Step 3: Commit** — `Probe whether a VM can live-migrate between hosts`
 
 ---
 
@@ -57,15 +57,15 @@
 - Produces: `vm-migrate` (or split prepare/iterate/finish verbs) orchestrated by `machines.move` when `mode:'live'`
 - Commit `hostId` only after dest running; tear down source; failure → source authoritative if possible
 
-- [ ] **Step 1: Document exact libvirt flags chosen in a short comment at the helper entrypoint**
+- [x] **Step 1: Document exact libvirt flags chosen in a short comment at the helper entrypoint**
 
-- [ ] **Step 2: Failing mocked sequence test**
+- [x] **Step 2: Failing mocked sequence test**
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement** — refuse before any disk copy. `virsh migrate --live --copy-storage-all` is documented and not run: qemu:///session has no migration listener, disks are local, and passt does not migrate.
 
-- [ ] **Step 4: LAN manual checklist** in the PR body (two Omarchy PCs)
+- [x] **Step 4: LAN manual checklist** in the PR body (two Omarchy PCs) — record it when the PR is opened. Do not claim Live works until two computers show the guest still running on the destination.
 
-- [ ] **Step 5: Commit** — `Live-migrate a virtual machine between computers`
+- [x] **Step 5: Commit** — covered by the probe commit. There is no successful live-migrate path to ship.
 
 ---
 
@@ -77,11 +77,11 @@
 **Interfaces:**
 - Incus move/migrate when both helpers support it; else preview disables Live
 
-- [ ] **Step 1: Probe + failing tests**
+- [x] **Step 1: Probe + failing tests**
 
-- [ ] **Step 2: Implement or keep disabled with reason**
+- [x] **Step 2: Implement or keep disabled with reason** — local Incus is not a remote of the other computer, so Live stays off.
 
-- [ ] **Step 3: Commit** — `Live-move a system container when Incus allows it`
+- [x] **Step 3: Commit** — `Live-move a system container when Incus allows it`
 
 ---
 
@@ -90,6 +90,6 @@
 **Files:**
 - Modify: `web/src/fleet/MoveGuestSheet.tsx`
 
-- [ ] **Step 1: Default to Live when `live.ok`; else Offline with reason**
+- [x] **Step 1: Default to Live when `live.ok`; else Offline with reason** — already shipped with the Move sheet (`initialMoveMode`).
 
-- [ ] **Step 2: tsc + Commit** — `Prefer Live in Move to… when both hosts allow it`
+- [x] **Step 2: tsc + Commit** — no further UI change. The sheet follows `live.ok` from the preview.

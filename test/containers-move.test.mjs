@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
 import {createContainers} from '../omarchyd/containers.mjs'
+import {INCUS_LIVE_REASON} from '../omarchyd/guest-move.mjs'
 
 const A = 'aaaaaaaaaaaa'
 const B = 'bbbbbbbbbbbb'
@@ -19,6 +20,7 @@ function mod(agents, remote = {}) {
 			call: async (id, verb) => {
 				if (verb === 'lxc-list') return JSON.stringify(remote[id] ?? [])
 				if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
+				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: false, reason: INCUS_LIVE_REASON})
 				return ''
 			},
 		},
@@ -60,6 +62,47 @@ test('movePreview blocks a stale connector on the destination', async () => {
 	assert.match(preview.live.reason, /connector/i)
 })
 
+test('movePreview explains why a container cannot move while it is running', async () => {
+	const calls = []
+	const containers = createContainers({
+		run: async (args) => (args[0] === 'list' ? '[]' : args[0] === 'info' ? JSON.stringify({environment: {server_version: '6.8'}}) : ''),
+		connector: {
+			list: async () => [ready(A), ready(B)],
+			call: async (id, verb) => {
+				calls.push({id, verb})
+				if (verb === 'lxc-list') return JSON.stringify(id === A ? [WEB] : [])
+				if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
+				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: false, reason: INCUS_LIVE_REASON})
+				throw new Error(`unexpected ${verb}`)
+			},
+		},
+	})
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'live'})
+	assert.equal(preview.live.ok, false)
+	assert.equal(preview.offline.ok, true)
+	assert.equal(preview.live.reason, INCUS_LIVE_REASON)
+	assert.deepEqual(calls.filter((c) => c.verb === 'lxc-migrate-probe').map((c) => c.id).sort(), [A, B])
+})
+
+test('a live container move stops before exporting', async () => {
+	const calls = []
+	const containers = createContainers({
+		run: async (args) => (args[0] === 'list' ? '[]' : ''),
+		connector: {
+			list: async () => [ready(A), ready(B)],
+			call: async (id, verb) => {
+				calls.push({id, verb})
+				if (verb === 'lxc-list') return JSON.stringify(id === A ? [WEB] : [])
+				if (verb === 'lxc-status') return JSON.stringify({available: true})
+				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: false, reason: INCUS_LIVE_REASON})
+				throw new Error(`unexpected ${verb}`)
+			},
+		},
+	})
+	await assert.rejects(() => containers.procedures['containers.move'].run({name: 'web', hostId: A, toHostId: B, mode: 'live'}), /running/)
+	assert.equal(calls.some((c) => c.verb === 'lxc-backup'), false)
+})
+
 test('offline move keeps the container name and removes it from the source', async () => {
 	const calls = []
 	const blob = Buffer.from('export-bytes')
@@ -71,6 +114,7 @@ test('offline move keeps the container name and removes it from the source', asy
 				calls.push({id, verb, args})
 				if (verb === 'lxc-list') return JSON.stringify(id === A ? [WEB] : [])
 				if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
+				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: false, reason: INCUS_LIVE_REASON})
 				if (verb === 'lxc-backup') return JSON.stringify({file: args.file})
 				if (verb === 'lxc-backup-stat') return JSON.stringify({size: blob.length})
 				if (verb === 'lxc-backup-chunk') {
@@ -101,6 +145,7 @@ test('a failed container import leaves the source in place', async () => {
 				calls.push({id, verb})
 				if (verb === 'lxc-list') return JSON.stringify(id === A ? [WEB] : [])
 				if (verb === 'lxc-status') return JSON.stringify({available: true})
+				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: false, reason: INCUS_LIVE_REASON})
 				if (verb === 'lxc-backup') return JSON.stringify({file: args.file})
 				if (verb === 'lxc-backup-stat') return JSON.stringify({size: 4})
 				if (verb === 'lxc-backup-chunk') return JSON.stringify({data: Buffer.from('expo').toString('base64'), bytes: 4})

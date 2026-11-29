@@ -37,7 +37,7 @@ import {
 	writeConfiguration,
 } from './nixos-config.mjs'
 import {RpcError} from './rpc.mjs'
-import {buildMovePreview, connectorEndsCurrent} from './guest-move.mjs'
+import {buildMovePreview, combineLiveCapabilities, connectorEndsCurrent, incusLiveCapability} from './guest-move.mjs'
 import {
 	agentMayContainers,
 	normalizeHostId,
@@ -1444,6 +1444,16 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		return {destOnline: !!agent.online, grantOk, runtimeOk, freeBytes: null}
 	}
+	async function liveProbeContainer(hostId) {
+		if (hostId === 'server') return incusLiveCapability()
+		try {
+			const body = remoteJson(await remoteDo(hostId, 'lxc-migrate-probe', {}, 30_000))
+			if (body?.ok === true) return {ok: true, needsRamMb: body.needsRamMb}
+			return {ok: false, reason: typeof body?.reason === 'string' ? body.reason : incusLiveCapability().reason}
+		} catch {
+			return incusLiveCapability()
+		}
+	}
 	async function movePreview(input = {}) {
 		const n = name(input.name)
 		const source = await containerHost(n, input.hostId)
@@ -1452,6 +1462,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === source)
 		const destInfo = await destinationContainer(dest)
 		const ends = connectorEndsCurrent(await listedAgents(), [source, dest])
+		let liveCapable = null
+		if (destInfo.destOnline && destInfo.grantOk && destInfo.runtimeOk && ends.ok) {
+			liveCapable = combineLiveCapabilities(await Promise.all([liveProbeContainer(source), liveProbeContainer(dest)]))
+		}
 		return buildMovePreview({
 			destOnline: destInfo.destOnline,
 			grantOk: destInfo.grantOk,
@@ -1460,6 +1474,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			connectorReason: ends.reason,
 			requiredBytes: containerBytes(row),
 			freeBytes: destInfo.freeBytes,
+			liveCapable,
 		})
 	}
 
@@ -1520,10 +1535,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function move(input = {}) {
 		const mode = String(input.mode ?? '')
-		if (mode === 'live') throw new RpcError('PRECONDITION_FAILED', 'Live move isn’t available yet.')
-		if (mode !== 'offline') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
+		if (mode !== 'offline' && mode !== 'live') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
 		const n = name(input.name)
 		const preview = await movePreview(input)
+		// Local Incus is not a remote of the other computer. Do not export or delete.
+		if (mode === 'live') throw new RpcError('PRECONDITION_FAILED', preview.live.reason || 'Live move isn’t available yet.')
 		if (!preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this container')
 		const source = await containerHost(n, input.hostId)
 		const dest = normalizeHostId(input.toHostId)

@@ -82,7 +82,7 @@ export function MoveGuestSheet(props: Props) {
 				{warnings.map((warning) => (
 					<p key={warning} className="muted">{warning}</p>
 				))}
-				{preview.error && <p className="error">{(preview.error as Error).message}</p>}
+				{preview.error && <p className="error" role="alert">{(preview.error as Error).message}</p>}
 				<button type="button" className="btn primary block" disabled={!ready} onClick={() => move.mutate()}>
 					{move.isPending ? 'Moving…' : 'Move to…'}
 				</button>

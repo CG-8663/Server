@@ -36,6 +36,7 @@ VERBS = frozenset((
     "backup-stat",
     "backup-chunk",
     "backup-put",
+    "migrate-probe",
     "restore-backup",
     "delete-backup",
     "copy",
@@ -69,6 +70,7 @@ ARITY = {
     "backup-stat": (0, 0),
     "backup-chunk": (0, 0),
     "backup-put": (0, 0),
+    "migrate-probe": (0, 0),
     "restore-backup": (0, 0),
     "delete-backup": (0, 0),
     "copy": (0, 0),
@@ -951,6 +953,15 @@ def backup_put(run=None, body=None):
     return json.dumps({"ok": True})
 
 
+def migrate_probe():
+    # incus move between two computers needs them configured as remotes, or a
+    # cluster. This helper only talks to the local Incus. Live stays off.
+    return json.dumps({
+        "ok": False,
+        "reason": "Live move isn’t available. These containers aren’t set up to move to another computer while they’re running.",
+    })
+
+
 def delete_backup(run=None, body=None):
     body = require_fields(body, {"file"})
     src = backup_file_path(body.get("file"))
@@ -1101,6 +1112,8 @@ def main():
             sys.stdout.write(backup_chunk(body=body))
         elif verb == "backup-put":
             sys.stdout.write(backup_put(body=body))
+        elif verb == "migrate-probe":
+            sys.stdout.write(migrate_probe())
         elif verb == "restore-backup":
             sys.stdout.write(restore_backup(body=body))
         elif verb == "delete-backup":
