@@ -202,6 +202,7 @@ export const ALLOWED = {
 	'swarm.services.control': 'mutation',
 	'swarm.files.list': 'query',
 	'swarm.files.read': 'query',
+	'swarm.files.write': 'mutation',
 	'swarm.files.mkdir': 'mutation',
 	'swarm.files.rename': 'mutation',
 	'swarm.files.trash': 'mutation',

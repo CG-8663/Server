@@ -97,9 +97,7 @@ const KIND_INFO: Record<ViewKind, { icon: IconName; color: string; label: string
 const MAX_PARSE = 150e6;
 async function fetchBytes(f: FileEntry, signal: AbortSignal) {
   if ((f.size ?? 0) > MAX_PARSE) throw new Error(`Too large to open here (${bytes(f.size)}). Download it instead.`);
-  const r = await fetch(viewUrl(f.path), { credentials: "same-origin", signal });
-  if (!r.ok) throw new Error(r.status === 404 ? "The file isn’t there any more" : `Couldn’t open the file (${r.status})`);
-  return r.arrayBuffer();
+  return loadFileBytes(f, signal);
 }
 function useBytes(f: FileEntry) {
   const [state, set] = useState<{ buf?: ArrayBuffer; error?: string }>({});
@@ -137,8 +135,21 @@ function useParsed<T>(f: FileEntry, parse: (buf: ArrayBuffer) => Promise<T>, cle
   return { value: state.value, error: error ?? state.error, loading: !error && !state.error && state.value === undefined };
 }
 
-// Overwrite the file in place with new contents (the same upload My Own Data Center's own editor uses).
+function encodeBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  return btoa(binary);
+}
+
+// Overwrite the file in place. A joined computer uses the same save the server does; the bytes go through the swarm.
 async function saveFile(f: FileEntry, body: Blob) {
+  const computer = parseComputerPlace(f.path);
+  if (computer) {
+    const raw = new Uint8Array(await body.arrayBuffer());
+    await mutate("swarm.files.write", { id: computer.id, path: `/Home/${computer.rel}`, data: encodeBase64(raw) });
+    return;
+  }
   const r = await fetch(`/api/files/upload?path=${enc(f.path)}&collision=replace`, {
     method: "POST",
     credentials: "same-origin",
@@ -295,7 +306,7 @@ export function FileViewer(p: ViewerProps) {
             <Icon name={p.isFavorite?.(f) ? "star-filled" : "star"} size={20} />
           </button>
         )}
-        {!f.path.startsWith("::") && (
+        {(!f.path.startsWith("::") || f.path.startsWith("::computer/")) && (
           <button className="icon-btn" onClick={() => p.onDownload(f)} aria-label="Download" title="Download">
             <Icon name="download" size={20} />
           </button>
@@ -335,7 +346,7 @@ export function FileViewer(p: ViewerProps) {
               Move
             </button>
           )}
-          {p.onShare && !f.path.startsWith("::") && (f.operations as readonly string[]).includes("download") && (
+          {p.onShare && ((!f.path.startsWith("::") && (f.operations as readonly string[]).includes("download")) || f.path.startsWith("::computer/")) && (
             <button type="button" className="btn small" onClick={() => p.onShare?.(f)}>
               <Icon name="share" size={16} />
               Share
@@ -386,9 +397,6 @@ type BodyProps = {
   onClipRegion?: (blob: Blob) => void;
 };
 function Body(b: BodyProps) {
-  if (b.f.path.startsWith("::computer/") && !["image", "text", "markdown"].includes(b.kind)) {
-    return <InfoCard {...b} reason="This kind of file opens on that computer. Here you can copy it." />;
-  }
   switch (b.kind) {
     case "image": return <ImageView {...b} />;
     case "video": return <VideoView {...b} />;
@@ -461,7 +469,7 @@ function InfoCard({ f, kind, onDownload, onChanged, reason }: BodyProps & { reas
             {busy ? "Extracting…" : "Extract here"}
           </button>
         )}
-        {!f.path.startsWith("::") && (
+        {(!f.path.startsWith("::") || f.path.startsWith("::computer/")) && (
           <button className={`btn${canExtract ? "" : " primary"}`} onClick={onDownload}>
             <Icon name="download" size={19} />
             Download
@@ -627,7 +635,7 @@ function ImageView(b: BodyProps) {
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
   }, [src, failed]);
-  if (failed) return <Failed {...b} error={computer ? "This picture can’t be shown here." : "This picture can’t be shown in the browser. Download it to open it on your device."} />;
+  if (failed) return <Failed {...b} error="This picture can’t be shown in the browser. Download it to open it on your device." />;
   if (!src) return <Loading />;
   return (
     <div
@@ -724,18 +732,48 @@ function ImageView(b: BodyProps) {
   );
 }
 
+// A joined computer has no /api/files/view URL. The same player gets a local copy of the bytes.
+function useViewUrl(f: FileEntry) {
+  const computer = !!parseComputerPlace(f.path);
+  const [src, setSrc] = useState<string | null>(computer ? null : viewUrl(f.path));
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!computer) return;
+    let url = "";
+    let live = true;
+    loadFileBytes(f)
+      .then((buf) => {
+        if (!live) return;
+        url = URL.createObjectURL(new Blob([buf]));
+        setSrc(url);
+      })
+      .catch((e) => live && setError((e as Error).message));
+    return () => {
+      live = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [f.path, f.modified, computer]);
+  return { src, error };
+}
+
 // ---- video and music ------------------------------------------------------------------------------
 function VideoView(b: BodyProps) {
   const [failed, setFailed] = useState(false);
+  const { src, error } = useViewUrl(b.f);
   useEffect(() => b.setTools({ node: null, ownsArrows: false }), []);
+  if (error) return <Failed {...b} error={error} />;
   if (failed)
     return <Failed {...b} error="This video’s format or codec can’t play in this browser. Download it, or play it in an app like Jellyfin or Plex." />;
-  return <video className="fv-video" src={viewUrl(b.f.path)} controls autoPlay playsInline preload="metadata" onError={() => setFailed(true)} />;
+  if (!src) return <Loading />;
+  return <video className="fv-video" src={src} controls autoPlay playsInline preload="metadata" onError={() => setFailed(true)} />;
 }
 function AudioView(b: BodyProps) {
   const [failed, setFailed] = useState(false);
+  const { src, error } = useViewUrl(b.f);
   useEffect(() => b.setTools({ node: null }), []);
+  if (error) return <Failed {...b} error={error} />;
   if (failed) return <Failed {...b} error="This audio format can’t play in this browser. Download it to play it on your device." />;
+  if (!src) return <Loading />;
   return (
     <div className="fv-card glass fv-audio">
       <span className="fv-card-icon" style={{ background: "linear-gradient(135deg, #fb923c, #f472b6)" }}>
@@ -743,7 +781,7 @@ function AudioView(b: BodyProps) {
       </span>
       <b>{b.f.name.replace(/\.[^.]+$/, "")}</b>
       <span className="muted">{ext(b.f.name).toUpperCase()} · {bytes(b.f.size)}</span>
-      <audio src={viewUrl(b.f.path)} controls autoPlay preload="metadata" onError={() => setFailed(true)} />
+      <audio src={src} controls autoPlay preload="metadata" onError={() => setFailed(true)} />
     </div>
   );
 }
@@ -905,7 +943,7 @@ function TextView(b: BodyProps) {
   const [html, setHtml] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const plain = text?.replace(/\r\n/g, "\n");
-  const editable = !f.path.startsWith("::") && f.operations.includes("rename") && (f.size ?? 0) <= MAX_TEXT_EDIT && textEditable !== false;
+  const editable = f.operations.includes("rename") && (f.size ?? 0) <= MAX_TEXT_EDIT && textEditable !== false;
   const dirty = mode === "edit" && draft !== plain;
   useEffect(() => {
     if (isMd && text != null && mode === "view") renderMarkdown(text).then(setHtml, () => setHtml(null));
@@ -1124,7 +1162,7 @@ function CsvView(b: BodyProps) {
     });
   }, [text]);
   const dirty = editing && rows !== orig;
-  const editable = !b.f.path.startsWith("::") && b.f.operations.includes("rename") && (b.f.size ?? 0) <= MAX_TEXT_EDIT && textEditable !== false;
+  const editable = b.f.operations.includes("rename") && (b.f.size ?? 0) <= MAX_TEXT_EDIT && textEditable !== false;
   const save = async () => {
     if (!rows) return;
     setSaving(true);

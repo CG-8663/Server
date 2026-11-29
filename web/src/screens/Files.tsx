@@ -881,6 +881,28 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
   };
   const download = (paths: string[]) => {
     haptic(6);
+    const computer = paths.length === 1 ? parseComputerPlace(paths[0]) : null;
+    if (computer) {
+      void (async () => {
+        try {
+          const res = await query<{ data?: string; name?: string }>("swarm.files.read", { id: computer.id, path: computer.rel });
+          if (!res.data) throw new Error("That file has nothing to download");
+          const raw = Uint8Array.from(atob(res.data), (c) => c.charCodeAt(0));
+          const url = URL.createObjectURL(new Blob([raw]));
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = res.name || baseName(paths[0]);
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          toast("Downloading");
+        } catch (e) {
+          toast((e as Error).message, true);
+        }
+      })();
+      return;
+    }
     const a = document.createElement("a");
     a.href = downloadUrl(paths);
     a.download = "";
@@ -1803,12 +1825,20 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
           onShare={(file) => {
             void (async () => {
               try {
-                if (!file.path.startsWith("::") && navigator.canShare && (file.size ?? 0) < 200e6) {
-                  const blob = await fetch(downloadUrl([file.path]), { credentials: "same-origin" }).then((r) => {
+                const computer = parseComputerPlace(file.path);
+                let blob: Blob | null = null;
+                if (computer) {
+                  const res = await query<{ data?: string }>("swarm.files.read", { id: computer.id, path: computer.rel });
+                  if (!res.data) throw new Error("That file has nothing to share");
+                  blob = new Blob([Uint8Array.from(atob(res.data), (c) => c.charCodeAt(0))], { type: file.type || "application/octet-stream" });
+                } else if (typeof navigator.canShare === "function" && (file.size ?? 0) < 200e6) {
+                  blob = await fetch(downloadUrl([file.path]), { credentials: "same-origin" }).then((r) => {
                     if (!r.ok) throw new Error("Couldn’t load the file");
                     return r.blob();
                   });
-                  const shared = new File([blob], file.name, { type: file.type === "directory" ? "application/zip" : file.type });
+                }
+                if (blob && typeof navigator.canShare === "function") {
+                  const shared = new File([blob], file.name, { type: file.type === "directory" ? "application/zip" : file.type || blob.type });
                   if (navigator.canShare({ files: [shared] })) {
                     await navigator.share({ files: [shared], title: file.name });
                     return;

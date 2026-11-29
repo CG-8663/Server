@@ -1860,6 +1860,16 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					return call(a.id, 'files-read', {path}, 60_000)
 				},
 			},
+			'swarm.files.write': {
+				kind: 'mutation',
+				run: async (input) => {
+					const a = await requireAbility(input, 'files', 'File access')
+					let path = String(input?.path ?? '')
+					if (path && !path.startsWith('/')) path = `/Home/${path}`
+					const buf = Buffer.from(String(input?.data ?? ''), 'base64')
+					return writeRemoteFile(a.id, path, buf)
+				},
+			},
 			'swarm.files.list': {
 				kind: 'query',
 				run: async (input) => {

@@ -102,6 +102,10 @@ describe('swarm remote services and files', () => {
 		assert.equal(copiedOut.path, '/Home/from-server.txt')
 		assert.equal(remoteStore.get('/Home/from-server.txt').toString('utf8'), 'hello from server')
 
+		const written = await c.procedures['swarm.files.write'].run({id, path: '/Home/edited.txt', data: Buffer.from('edited').toString('base64')})
+		assert.equal(written.size, 6)
+		assert.equal(remoteStore.get('/Home/edited.txt').toString('utf8'), 'edited')
+
 		// Turning services/files off blocks calls immediately.
 		await c.procedures['swarm.setAbilities'].run({id, services: false, files: false})
 		await assert.rejects(c.procedures['swarm.services.list'].run({id}), /isn’t switched on/)
