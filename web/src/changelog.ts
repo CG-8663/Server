@@ -4,13 +4,28 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
-		version: '0.9.111',
-		date: '2026-11-28',
+		version: '0.9.113',
+		date: '2026-11-29',
 		title: 'Cloud Connect: a home router can’t stall remote access',
 		fixed: [
 			'With Cloud Connect on, the connector could stay paused for up to 30 minutes after setting an address up again. Why: your router (or Pi-hole, or internet provider) kept saying the address didn’t exist, so this server couldn’t check that its address is protected. It now asks Cloudflare’s DNS directly when that happens.',
-			'Behind your MODC sign-in, the connector also runs when this server can’t reach its own address at all, as long as its own sign-in gate passes its local test. An address that answers without a sign-in still stops it. Behind Cloudflare’s sign-in the outside check is still required.',
 			'Settings → MODC Connect says why the connector is paused (for example ENOTFOUND: this computer’s DNS has no answer for the address) instead of guessing “no internet?”.',
+		],
+	},
+	{
+		version: '0.9.112',
+		date: '2026-11-28',
+		title: 'Select terminal text on your phone',
+		added: [
+			'In a terminal on a phone, press and hold, then tap Select text. The terminal’s text, history included, opens as ordinary text: drag the handles, then Copy, as on any web page. Copy all copies everything. Why: a phone couldn’t select terminal text at all, because a drag scrolls the terminal.',
+		],
+	},
+	{
+		version: '0.9.111',
+		date: '2026-11-28',
+		title: 'The Terminals icon follows your theme',
+		fixed: [
+			'The Terminals icon now changes with every theme, the same way Terminal does. Why: it had fixed green and cyan colors, so it stood apart from Terminal and the rest of the icons.',
 		],
 	},
 	{
