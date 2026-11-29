@@ -3716,6 +3716,9 @@ VM_ACTIONS = {
     "vm-backup-read": "backup-read",
     "vm-backup-delete": "backup-delete",
     "vm-backup-import": "backup-import",
+    "vm-backup-files": "backup-files",
+    "vm-backup-chunk": "backup-chunk",
+    "vm-backup-put": "backup-put",
     "vm-guest-copy": "guest-copy",
     "vm-monitor": "monitor",
     "vm-usb-list": "usb-list",
@@ -3761,6 +3764,9 @@ _VM_POSITIONALS = {
     "backup-read": ("backupId",),
     "backup-delete": ("backupId",),
     "backup-import": ("guestId",),
+    "backup-files": ("backupId",),
+    "backup-chunk": ("backupId",),
+    "backup-put": ("backupId",),
     "guest-copy": (),
     "monitor": ("guestId",),
     "usb-list": (),
@@ -3768,7 +3774,7 @@ _VM_POSITIONALS = {
     "detach-device": ("guestId",),
     "dumpxml": ("guestId",),
 }
-_VM_JSON = frozenset(("seed", "define", "ga-exec", "write-nixos-config", "snap-create", "snap-apply", "snap-delete", "backup", "backup-import", "guest-copy", "monitor", "attach-device", "detach-device"))
+_VM_JSON = frozenset(("seed", "define", "ga-exec", "write-nixos-config", "snap-create", "snap-apply", "snap-delete", "backup", "backup-import", "backup-chunk", "backup-put", "guest-copy", "monitor", "attach-device", "detach-device"))
 _PROGRESS = re.compile(r"^PROGRESS (\d+)$")
 
 

@@ -23,6 +23,7 @@ VERBS = frozenset([
     "managedsave", "managedsave-remove",
     "snap-create", "snap-apply", "snap-delete", "snap-list",
     "backup", "backup-list", "backup-read", "backup-delete", "backup-import",
+    "backup-files", "backup-chunk", "backup-put",
     "guest-copy", "monitor", "usb-list", "attach-device", "detach-device", "dumpxml",
 ])
 ARITY = {
@@ -63,6 +64,9 @@ ARITY = {
     "backup-read": (1, 1),
     "backup-delete": (1, 1),
     "backup-import": (1, 1),
+    "backup-files": (1, 1),
+    "backup-chunk": (1, 1),
+    "backup-put": (1, 1),
     "guest-copy": (0, 0),
     "monitor": (1, 1),
     "usb-list": (0, 0),
@@ -1742,6 +1746,101 @@ def do_backup_delete(args, data_dir):
     return "ok"
 
 
+BACKUP_PART = re.compile(r"^(?:[a-z][a-z0-9]{0,15}\.qcow2|machine\.json|seed\.iso)$")
+CHUNK_MAX = 256 * 1024
+
+
+def backup_part(folder, name):
+    if not isinstance(name, str) or BACKUP_PART.fullmatch(name) is None:
+        raise HelperError("That file isn’t part of a backup")
+    path = os.path.join(folder, name)
+    refuse_symlink(path)
+    return require_inside(path, folder)
+
+
+def do_backup_files(args, data_dir):
+    root, path, _backup_id = backup_folder(data_dir, args[0])
+    refuse_symlink(path)
+    if not os.path.isdir(path):
+        raise HelperError("That backup doesn’t exist")
+    real = require_inside(path, root)
+    files = []
+    for name in sorted(os.listdir(real)):
+        if BACKUP_PART.fullmatch(name) is None:
+            continue
+        fp = os.path.join(real, name)
+        if os.path.islink(fp) or not os.path.isfile(fp):
+            continue
+        files.append({"name": name, "size": os.path.getsize(fp)})
+    return json.dumps({"files": files})
+
+
+def do_backup_chunk(args, stdin, data_dir):
+    if isinstance(stdin, str) and len(stdin) > 1_000_000:
+        raise HelperError("That backup is too large")
+    body = read_object(stdin)
+    if set(body) - {"name", "offset", "length"}:
+        raise HelperError("Unexpected field")
+    offset = body.get("offset")
+    length = body.get("length")
+    if type(offset) is not int or offset < 0 or type(length) is not int or length < 1 or length > CHUNK_MAX:
+        raise HelperError("Invalid backup")
+    root, folder, _backup_id = backup_folder(data_dir, args[0])
+    refuse_symlink(folder)
+    if not os.path.isdir(folder):
+        raise HelperError("That backup doesn’t exist")
+    folder = require_inside(folder, root)
+    path = backup_part(folder, body.get("name"))
+    if not os.path.isfile(path):
+        raise HelperError("That file isn’t part of a backup")
+    size = os.path.getsize(path)
+    with open(path, "rb") as fh:
+        fh.seek(offset)
+        raw = fh.read(length)
+    return json.dumps({
+        "data": base64.b64encode(raw).decode("ascii"),
+        "bytes": len(raw),
+        "eof": offset + len(raw) >= size,
+    })
+
+
+def do_backup_put(args, stdin, data_dir):
+    if isinstance(stdin, str) and len(stdin) > 1_000_000:
+        raise HelperError("That backup is too large")
+    body = read_object(stdin)
+    if set(body) - {"name", "offset", "data"}:
+        raise HelperError("Unexpected field")
+    offset = body.get("offset")
+    if type(offset) is not int or offset < 0:
+        raise HelperError("Invalid backup")
+    raw_b64 = body.get("data")
+    if not isinstance(raw_b64, str):
+        raise HelperError("Invalid backup")
+    try:
+        raw = base64.b64decode(raw_b64, validate=True) if raw_b64 else b""
+    except (ValueError, TypeError):
+        raise HelperError("Invalid backup")
+    if len(raw) > CHUNK_MAX:
+        raise HelperError("That backup is too large")
+    root = ensure_dir(backups_root(data_dir))
+    _root, folder, backup_id = backup_folder(data_dir, args[0])
+    if os.path.lexists(folder) and not os.path.isdir(folder):
+        raise HelperError("That backup isn’t valid")
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    folder = require_inside(folder, root)
+    if os.path.basename(folder) != backup_id:
+        raise HelperError("That path isn’t allowed")
+    path = backup_part(folder, body.get("name"))
+    flags = os.O_WRONLY | os.O_CREAT
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.lseek(fd, offset, os.SEEK_SET)
+        os.write(fd, raw)
+    finally:
+        os.close(fd)
+    return "ok"
+
+
 def do_backup_import(args, stdin, run, data_dir):
     dest_id = parse_guest_id(args[0])
     if isinstance(stdin, str) and len(stdin) > 1_000_000:
@@ -2041,6 +2140,12 @@ def handle(verb, args, stdin=None, run=None, fetch=None, data_dir=None, kvm_path
         return do_backup_delete(args, data_dir)
     if verb == "backup-import":
         return do_backup_import(args, stdin, run, data_dir)
+    if verb == "backup-files":
+        return do_backup_files(args, data_dir)
+    if verb == "backup-chunk":
+        return do_backup_chunk(args, stdin, data_dir)
+    if verb == "backup-put":
+        return do_backup_put(args, stdin, data_dir)
     if verb == "guest-copy":
         return do_guest_copy(stdin, run, data_dir)
     if verb == "monitor":
