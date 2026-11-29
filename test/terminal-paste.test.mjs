@@ -68,4 +68,6 @@ test('select text on a phone: wrapped lines joined back, empty rows at the end d
 	const rule = css.slice(css.indexOf('.term-select-text {'), css.indexOf('}', css.indexOf('.term-select-text {')))
 	assert.match(rule, /-webkit-user-select: text/, 'selectable on iPhone too')
 	assert.match(rule, /-webkit-touch-callout: default/, 'with the phone’s own Copy bubble')
+	assert.match(css.slice(css.indexOf('.term-select-bar .btn {'), css.indexOf('}', css.indexOf('.term-select-bar .btn {'))), /min-height:\s*44px/)
+	assert.match(css.slice(css.indexOf('.term-press-paste {'), css.indexOf('}', css.indexOf('.term-press-paste {'))), /min-height:\s*44px/)
 })

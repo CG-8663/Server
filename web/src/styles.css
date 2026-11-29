@@ -12406,6 +12406,7 @@ input.temp-unit-box.fallback:checked {
 }
 .term-press-paste {
 	min-width: 80px;
+	min-height: 44px;
 	padding: 10px 16px;
 	border: 1px solid rgba(255, 255, 255, 0.12);
 	border-radius: 12px;
@@ -12549,6 +12550,9 @@ input.temp-unit-box.fallback:checked {
 .term-select-bar span {
 	flex: 1;
 	min-width: 0;
+}
+.term-select-bar .btn {
+	min-height: 44px;
 }
 .term-select-text {
 	flex: 1;
