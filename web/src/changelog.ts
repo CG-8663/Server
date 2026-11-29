@@ -4,6 +4,14 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.109',
+		date: '2026-11-28',
+		title: 'Windows computers can join again',
+		fixed: [
+			'Adding a Windows computer failed at “Enrolling” with an error about os.uname. Why: a check for whether Linux needs a restart ran on Windows too, where that call does not exist. On Windows it now reports no restart needed.',
+		],
+	},
+	{
 		version: '0.9.108',
 		date: '2026-11-28',
 		title: 'The Home icon opens Home, and a system container is a machine',
