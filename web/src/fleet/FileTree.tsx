@@ -2,12 +2,13 @@
 // a folder on this server, a connected computer's home folder, or a virtual machine's (through
 // its connector). Each level is listed only when it's opened.
 import {useQuery} from '@tanstack/react-query'
-import {useEffect, useState} from 'react'
+import {useEffect, useLayoutEffect, useRef, useState} from 'react'
+import {createPortal} from 'react-dom'
 
 import {query, type FileEntry, type Listing} from '../api'
 import {PasteMenu} from '../clips/PasteMenu'
 import {Icon, type IconName} from '../icons'
-import {bytes, haptic} from '../ui'
+import {bytes, haptic, usePortalRoot} from '../ui'
 
 export type TreeSource = {kind: 'server'} | {kind: 'computer'; id: string}
 
@@ -47,6 +48,8 @@ export type TreeActions = {
 	onCopy?: (source: TreeSource, node: TreeNodeRef) => void
 	onCut?: (source: TreeSource, node: TreeNodeRef) => void
 	onDelete?: (source: TreeSource, node: TreeNodeRef) => void
+	/** Make a folder inside this one. */
+	onNewFolder?: (source: TreeSource, node: TreeNodeRef) => void
 	onMore?: (source: TreeSource, node: TreeNodeRef) => void
 	/** Paste into a folder. Clipboard is offered only when the newest clip is a file or folder. */
 	paste?: {
@@ -120,7 +123,7 @@ export function TreeChildren({source, path, depth, actions}: {source: TreeSource
 		<ul className="ftree" role="group">
 			{nodes.map((n) =>
 				n.dir ? (
-					<TreeFolder key={n.path} source={source} path={n.path} name={n.name} depth={depth} actions={actions} />
+					<TreeFolder key={n.path} source={source} path={n.path} name={n.name} depth={depth} entry={n.entry} actions={actions} />
 				) : (
 					<TreeFile key={n.path} source={source} path={n.path} name={n.name} size={n.size} depth={depth} entry={n.entry} actions={actions} />
 				),
@@ -164,10 +167,13 @@ export function TreeFile({source, path, name, size, depth, entry, actions}: {sou
 	)
 }
 
-/** One folder: the triangle opens it in place; Open goes into it. */
-export function TreeFolder({source, path, name, depth, actions, icon = 'folder', sub, open: startOpen = false}: {source: TreeSource; path: string; name: string; depth: number; actions: TreeActions; icon?: IconName; sub?: string; open?: boolean}) {
+/** One folder: the triangle opens it in place; Open goes into it. New folder and Delete hide on a narrow row and stay in More. */
+export function TreeFolder({source, path, name, depth, entry, actions, icon = 'folder', sub, open: startOpen = false}: {source: TreeSource; path: string; name: string; depth: number; entry?: FileEntry; actions: TreeActions; icon?: IconName; sub?: string; open?: boolean}) {
 	const [open, setOpen] = useState(startOpen)
 	const glyph = open && icon === 'folder' ? 'folder-open' : icon
+	const node = {path, name, entry}
+	const canMake = !!actions.onNewFolder && (source.kind === 'computer' || !entry || entry.operations.includes('writable'))
+	const canTrash = !!actions.onDelete && (source.kind === 'computer' || !!entry?.operations.includes('trash'))
 	return (
 		<li>
 			<div className={`ftree-row ftree-folder${open ? ' open' : ''}`} style={{'--depth': depth} as React.CSSProperties}>
@@ -178,7 +184,9 @@ export function TreeFolder({source, path, name, depth, actions, icon = 'folder',
 					{sub && <span className="ftree-size">{sub}</span>}
 				</button>
 				<span className="ftree-acts">
-					{actions.onCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, {path, name})} />}
+					{actions.onCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, node)} />}
+					{canMake && <Act label={`New folder in ${name}`} title="New folder" icon="folder-plus" later onClick={() => actions.onNewFolder?.(source, node)} />}
+					{canTrash && <Act label={`Delete ${name}`} title="Delete" icon="trash" later onClick={() => actions.onDelete?.(source, node)} />}
 					{actions.paste && (
 						<PasteMenu
 							name={name}
@@ -187,11 +195,135 @@ export function TreeFolder({source, path, name, depth, actions, icon = 'folder',
 							onClipBook={() => actions.paste?.onClipBook(source, path)}
 						/>
 					)}
+					{entry && actions.onMore ? (
+						<Act label={`More for ${name}`} title="More" icon="dots" onClick={() => actions.onMore?.(source, node)} />
+					) : (
+						(canMake || canTrash) && (
+							<FolderOverflow
+								name={name}
+								onNewFolder={canMake ? () => actions.onNewFolder?.(source, node) : undefined}
+								onDelete={canTrash ? () => actions.onDelete?.(source, node) : undefined}
+							/>
+						)
+					)}
 					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFolder(source, path)} />
 				</span>
 			</div>
 			{open && <TreeChildren source={source} path={path} depth={depth + 1} actions={actions} />}
 		</li>
+	)
+}
+
+/** The actions a narrow folder row hides, reached from More. */
+function FolderOverflow({name, onNewFolder, onDelete}: {name: string; onNewFolder?: () => void; onDelete?: () => void}) {
+	const [open, setOpen] = useState(false)
+	const btn = useRef<HTMLButtonElement>(null)
+	return (
+		<>
+			<button
+				ref={btn}
+				type="button"
+				className="ftree-go"
+				aria-label={`More for ${name}`}
+				aria-haspopup="menu"
+				aria-expanded={open}
+				title="More"
+				onPointerDown={(e) => e.stopPropagation()}
+				onClick={(e) => {
+					e.stopPropagation()
+					haptic(5)
+					setOpen((v) => !v)
+				}}
+			>
+				<Icon name="dots" size={16} />
+			</button>
+			{open && (
+				<OverflowFly
+					button={btn}
+					name={name}
+					onClose={() => setOpen(false)}
+					onNewFolder={
+						onNewFolder
+							? () => {
+									setOpen(false)
+									onNewFolder()
+								}
+							: undefined
+					}
+					onDelete={
+						onDelete
+							? () => {
+									setOpen(false)
+									onDelete()
+								}
+							: undefined
+					}
+				/>
+			)}
+		</>
+	)
+}
+
+function OverflowFly({
+	button,
+	name,
+	onClose,
+	onNewFolder,
+	onDelete,
+}: {
+	button: {current: HTMLButtonElement | null}
+	name: string
+	onClose: () => void
+	onNewFolder?: () => void
+	onDelete?: () => void
+}) {
+	const root = usePortalRoot()
+	const ref = useRef<HTMLDivElement>(null)
+	const closeRef = useRef(onClose)
+	const [pos, setPos] = useState<{top: number; left: number} | null>(null)
+	closeRef.current = onClose
+	useLayoutEffect(() => {
+		const el = ref.current
+		const anchor = button.current?.getBoundingClientRect()
+		if (!el || !anchor) return
+		const width = el.offsetWidth
+		const height = el.offsetHeight
+		let left = anchor.right - width
+		left = Math.max(8, Math.min(left, window.innerWidth - width - 8))
+		let top = anchor.bottom + 6
+		if (top + height > window.innerHeight - 8) top = Math.max(8, anchor.top - height - 6)
+		setPos({top, left})
+	}, [button])
+	useEffect(() => {
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key === 'Escape') closeRef.current()
+		}
+		const onPointer = (event: PointerEvent) => {
+			const target = event.target
+			if (target instanceof Element && (ref.current?.contains(target) || button.current?.contains(target))) return
+			closeRef.current()
+		}
+		document.addEventListener('keydown', onKey)
+		document.addEventListener('pointerdown', onPointer)
+		return () => {
+			document.removeEventListener('keydown', onKey)
+			document.removeEventListener('pointerdown', onPointer)
+		}
+	}, [button])
+	return createPortal(
+		<div ref={ref} className="paste-fly" role="menu" aria-label={`More for ${name}`} style={{top: pos?.top ?? 0, left: pos?.left ?? 0, visibility: pos ? 'visible' : 'hidden'}}>
+			{onNewFolder && (
+				<button type="button" role="menuitem" onClick={onNewFolder}>
+					New folder
+				</button>
+			)}
+			{onDelete && (
+				<button type="button" role="menuitem" onClick={onDelete}>
+					Move to Trash
+				</button>
+			)}
+		</div>,
+		root,
 	)
 }
 

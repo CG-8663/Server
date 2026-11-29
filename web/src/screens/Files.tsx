@@ -24,7 +24,6 @@ import {
 import { useBootstrap, useDisk, useMachines, useUser } from "../data";
 import { isOwner } from "../isOwner";
 import { ComputerFolder } from "../fleet/ComputerFolder";
-import { FittingCrumbs } from "../fleet/FittingCrumbs";
 import { computerPlacePath, filePlaces, filesParent, parseComputerPlace, parseGuestPlace, SERVER_FILES, withinScope, type FilesScope } from "../fleet/filePlaces";
 import { ClipPasteSheet } from "../clips/ClipPasteSheet";
 import { PasteMenu } from "../clips/PasteMenu";
@@ -534,11 +533,27 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const [prompt, setPrompt] = useState<{
     kind: "folder" | "rename";
     entry?: FileEntry;
+    parent?: string;
   } | null>(null);
   // The folder whose network sharing is open (share it, or see and change how it's shared).
   const [shareFor, setShareFor] = useState<{ path: string; name: string } | null>(null);
   // Quick transfer (desktop layout): a QR code for a phone, and the right-click menu on empty space.
-  const deskMode = !!useDesktop();
+  const desk = useDesktop();
+  const deskMode = !!desk;
+  const slideSeq = useRef(0);
+  const [slides, setSlides] = useState<{id: string; path: string; name: string}[]>([]);
+  const openFolder = (folderPath: string, name?: string) => {
+    const next = withinScope(scope, folderPath);
+    if (!next) return;
+    const label = name || titleOf(next);
+    haptic(5);
+    if (desk) {
+      desk.open("files", {path: next, name: label}, {newWindow: true});
+      return;
+    }
+    const id = `slide-${++slideSeq.current}`;
+    setSlides((cur) => [...cur, {id, path: next, name: label}]);
+  };
   const [transfer, setTransfer] = useState<TransferTarget | null>(null);
   const [blankMenu, setBlankMenu] = useState<{ x: number; y: number } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -667,45 +682,12 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     [shares.data],
   );
 
-  const go = (p: string | null, how: "push" | "replace" = "push") => {
+  const go = (p: string | null) => {
     const next = withinScope(scope, p);
     haptic(5);
     setQ("");
     scrollPhoneToTop();
-    setNav((n) => {
-      if (how === "replace") {
-        const entries = n.entries.slice(0, n.index);
-        entries.push(next);
-        return {entries, index: entries.length - 1};
-      }
-      const base = n.entries.slice(0, n.index + 1);
-      if (base[base.length - 1] === next) return n;
-      return {entries: [...base, next], index: base.length};
-    });
-  };
-  const up = () => {
-    if (!path) return;
-    const parent = withinScope(scope, filesParent(path));
-    if (parent === path) return;
-    // No history yet, so Back walks up. Replacing keeps the next Back moving upward.
-    go(parent, "replace");
-  };
-  const back = () => {
-    if (nav.index > 0) {
-      haptic(5);
-      setQ("");
-      scrollPhoneToTop();
-      setNav((n) => ({...n, index: n.index > 0 ? n.index - 1 : 0}));
-      return;
-    }
-    up();
-  };
-  const forward = () => {
-    if (nav.index >= nav.entries.length - 1) return;
-    haptic(5);
-    setQ("");
-    scrollPhoneToTop();
-    setNav((n) => ({...n, index: Math.min(n.entries.length - 1, n.index + 1)}));
+    setNav({entries: [next], index: 0});
   };
   const inTrash = !!path && (path === "/Trash" || path.startsWith("/Trash/"));
   const selecting = selected.size > 0;
@@ -742,7 +724,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   };
   const activate = (f: FileEntry) => {
     if (selecting) return toggle(f);
-    if (isDir(f)) return go(f.path);
+    if (isDir(f)) return openFolder(f.path, f.name);
     haptic(6);
     if (inTrash || f.path.startsWith("/Trash/")) return setOpen(f);
     setPreview(f);
@@ -953,45 +935,6 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
             : path === "::favorites"
               ? "Favorites"
               : titleOf(path);
-  const crumbs: {name: string; path: string | null}[] = [];
-  const pushComputer = (id: string, label: string, rel: string) => {
-    const root = computerPlacePath(id);
-    if (root) crumbs.push({name: label, path: root});
-    const parts = rel.split("/").filter(Boolean);
-    for (let i = 0; i < parts.length; i++) {
-      const next = computerPlacePath(id, parts.slice(0, i + 1).join("/"));
-      if (next) crumbs.push({name: parts[i], path: next});
-    }
-  };
-  const pushServer = (from: string | null) => {
-    crumbs.push({name: serverName, path: SERVER_FILES});
-    if (!from || from === SERVER_FILES || parseComputerPlace(from)) return;
-    if (from === "::recents" || from === "::favorites") {
-      crumbs.push({name: heading, path: from});
-      return;
-    }
-    if (from.startsWith("::")) return;
-    const parts = from.split("/").filter(Boolean);
-    for (let i = 0; i < parts.length; i++) {
-      const p = `/${parts.slice(0, i + 1).join("/")}`;
-      crumbs.push({name: titleOf(p), path: p});
-    }
-  };
-  if (scope?.kind === "computer") {
-    if (path == null) crumbs.push({name: scope.name, path: null});
-    else pushComputer(scope.id, scope.name, computerHere?.id === scope.id ? computerHere.rel : "");
-  } else if (scope?.kind === "server") {
-    if (path == null) crumbs.push({name: serverName, path: null});
-    else pushServer(path);
-  } else {
-    crumbs.push({name: "Files", path: null});
-    if (path && guestHere) crumbs.push({name: guestName, path});
-    else if (path && computerHere) pushComputer(computerHere.id, computerName, computerHere.rel);
-    else if (path) pushServer(path);
-  }
-  const parentPath = path ? withinScope(scope, filesParent(path)) : null;
-  const canBack = nav.index > 0 || (!!path && parentPath !== path);
-  const canForward = nav.index < nav.entries.length - 1;
   const onServer = !!path && !computerHere && !guestHere;
   const machineRoot = path === null && !searching;
   const latestClip = latestFileClip(clipBook.data?.clips ?? []);
@@ -1036,9 +979,9 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const treePlace = (source: TreeSource, rel: string) => (source.kind === "server" ? rel : computerPlacePath(source.id, rel));
   const treeActions: TreeActions = {
     onOpenFolder: (source, p) => {
-      if (source.kind === "server") return go(p);
+      if (source.kind === "server") return openFolder(p);
       const next = computerPlacePath(source.id, p);
-      if (next) go(next);
+      if (next) openFolder(next, p.split("/").filter(Boolean).pop());
     },
     onOpenFile: (source, node) => {
       if (source.kind === "server") return node.entry ? openShown(node.entry) : undefined;
@@ -1063,6 +1006,11 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       if (!place) return;
       setPicker({mode: "move", paths: [place]});
       rememberClip([place], true);
+    },
+    onNewFolder: (source, node) => {
+      const place = treePlace(source, node.path);
+      if (!place) return;
+      setPrompt({kind: "folder", parent: place});
     },
     onDelete: (source, node) => {
       if (source.kind === "server") {
@@ -1112,7 +1060,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     icon: "server",
     ready: true,
     startOpen: scope?.kind === "server",
-    onOpen: () => go(SERVER_FILES),
+    onOpen: () => openFolder(SERVER_FILES, serverName),
     places: servedPlaces,
   };
   const machineRoots: FileRoot[] = treeMachines.map((m) => ({
@@ -1124,7 +1072,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     onOpen: () => {
       if (!m.agentId) return;
       const next = computerPlacePath(m.agentId);
-      if (next) go(next);
+      if (next) openFolder(next, m.name);
     },
     tree: m.agentId ? {source: {kind: "computer", id: m.agentId}, path: ""} : undefined,
   }));
@@ -1141,7 +1089,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
             startOpen: true,
             onOpen: () => {
               const next = computerPlacePath(scope.id);
-              if (next) go(next);
+              if (next) openFolder(next, scope.name);
             },
             tree: {source: {kind: "computer", id: scope.id}, path: ""},
           },
@@ -1159,12 +1107,13 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     return serverName;
   };
   const openLocation = (filePath: string) => {
-    if (parseComputerPlace(filePath) || parseGuestPlace(filePath)) return go(filesParent(filePath));
-    go(folderOf(filePath));
+    const parent = parseComputerPlace(filePath) || parseGuestPlace(filePath) ? filesParent(filePath) : folderOf(filePath);
+    if (parent) openFolder(parent);
+    else go(null);
   };
   const openShown = (f: FileEntry) => {
     if (f.path.startsWith("::")) return;
-    if (isDir(f)) return go(f.path);
+    if (isDir(f)) return openFolder(f.path, f.name);
     if (f.path.startsWith("/Trash/")) return setOpen(f);
     setPreview(f);
   };
@@ -1196,19 +1145,12 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
         p.path === PHOTOS
           ? mutate("files.createDirectory", {path: PHOTOS})
               .catch(() => {})
-              .finally(() => go(PHOTOS))
-          : go(p.path),
+              .finally(() => openFolder(PHOTOS, p.label))
+          : openFolder(p.path, p.label),
     }));
   const bar = (
     <div className="nu-bar">
       <h1 className="sr-only">{heading}</h1>
-      <button type="button" className="nu-nav" aria-label="Back" onClick={back} disabled={!canBack}>
-        <Icon name="back" size={16} />
-      </button>
-      <button type="button" className="nu-nav" aria-label="Forward" onClick={forward} disabled={!canForward}>
-        <Icon name="chevron" size={16} />
-      </button>
-      <FittingCrumbs crumbs={crumbs} onOpen={(next) => go(next)} />
       {owner && path && path.startsWith("/Home/") && (
         <button
           className="nu-nav"
@@ -1259,7 +1201,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     setSelected((s) => new Set(s).add(f.path));
   };
   const showParent = searching;
-  // In the list view a folder opens in place, as a tree; its arrow (or the sidebar) goes into it.
+  // In the list view the triangle opens a folder in place. Open puts that folder on its own page or in a new window.
   const treeRows = !grid && !selecting && !searching && !inTrash && !!path && !path.startsWith("::");
   const renderRow = (f: FileEntry) =>
     treeRows && isDir(f) ? (
@@ -1287,6 +1229,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
             rememberClip([file.path], true);
           }}
           onDelete={(file) => void trashItems([file.path])}
+          onNewFolder={(file) => setPrompt({kind: "folder", parent: file.path})}
           clipboard={!!latestClip}
           onPasteClipboard={(file) => latestClip && void pasteClip(latestClip.id, {kind: "server", folder: file.path})}
           onPasteBook={(file) => {
@@ -1319,6 +1262,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
         rememberClip([file.path], true);
       }}
       onDelete={(file) => void trashItems([file.path])}
+      onNewFolder={(file) => setPrompt({kind: "folder", parent: file.path})}
       clipboard={!!latestClip}
       onPasteClipboard={(file) => latestClip && void pasteClip(latestClip.id, {kind: "server", folder: file.path})}
       onPasteBook={(file) => {
@@ -1575,7 +1519,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
                 />
               </span>
               {(disk.data.drives ?? []).map((d) => (
-                <button key={d.folder} type="button" className="storage-drive" onClick={() => go(d.folder)}>
+                <button key={d.folder} type="button" className="storage-drive" onClick={() => openFolder(d.folder, d.name)}>
                   <Icon name="disk" size={16} />
                   <span className="name">{d.name}</span>
                   <span className="muted">
@@ -1659,7 +1603,8 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           }}
           onOpen={(rel) => {
             const next = computerPlacePath(computerHere.id, rel)
-            if (next) go(next)
+            const name = rel.split("/").filter(Boolean).pop()
+            if (next) openFolder(next, name)
           }}
           onMove={(rel) => {
             const next = computerPlacePath(computerHere.id, rel);
@@ -1867,11 +1812,15 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           canShare={owner}
           onClose={() => setOpen(null)}
           onSelect={() => (setOpen(null), rowApi.current.long(open))}
-          onOpenFolder={() => (setOpen(null), go(open.path))}
+          onOpenFolder={() => (setOpen(null), openFolder(open.path, open.name))}
           onDownload={() => download([open.path])}
           onRename={() => setPrompt({ kind: "rename", entry: open })}
           onMove={() => setPicker({ mode: "move", paths: [open.path] })}
           onCopy={() => rememberClip([open.path])}
+          onNewFolder={() => {
+            setPrompt({kind: "folder", parent: open.path});
+            setOpen(null);
+          }}
           clipboard={!!latestClip}
           onPaste={() => latestClip && void pasteClip(latestClip.id, {kind: "server", folder: open.path})}
           onPasteBook={() => {
@@ -1900,12 +1849,22 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           requireChange={prompt.kind === "rename"}
           onClose={() => setPrompt(null)}
           onSubmit={async (name) => {
-            if (prompt.kind === "folder")
-              await act(
-                "files.createDirectory",
-                { path: `${path}/${name}` },
-                "Folder created",
-              );
+            if (prompt.kind === "folder") {
+              const parent = prompt.parent ?? path;
+              const computer = parent ? parseComputerPlace(parent) : null;
+              if (computer)
+                await act(
+                  "swarm.files.mkdir",
+                  {id: computer.id, path: computer.rel ? `${computer.rel}/${name}` : name},
+                  "Folder created",
+                );
+              else if (parent && !parent.startsWith("::"))
+                await act(
+                  "files.createDirectory",
+                  { path: `${parent}/${name}` },
+                  "Folder created",
+                );
+            }
             else {
               const from = prompt.entry!.path;
               await act(
@@ -1989,7 +1948,34 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           onClose={() => setShareFor(null)}
         />
       )}
+      {slides.map((slide, i) => (
+        <FolderSlide
+          key={slide.id}
+          path={slide.path}
+          name={slide.name}
+          windowId={slide.id}
+          onClose={() => setSlides((cur) => cur.slice(0, i))}
+        />
+      ))}
     </div>
+  );
+}
+
+function FolderSlide({path, name, windowId, onClose}: {path: string; name: string; windowId: string; onClose: () => void}) {
+  const root = usePortalRoot();
+  return createPortal(
+    <div className="folder-slide" role="dialog" aria-label={name}>
+      <div className="folder-slide-col">
+        <div className="page-head" style={{margin: "6px 0 10px"}}>
+          <button type="button" className="round-btn" aria-label="Back" onClick={onClose}>
+            <Icon name="back" size={20} />
+          </button>
+          <h1 className="title">{name}</h1>
+        </div>
+        <Files initialPath={path} windowId={windowId} />
+      </div>
+    </div>,
+    root,
   );
 }
 
@@ -2058,6 +2044,7 @@ const FileRow = memo(function FileRow({
   onCopy,
   onCut,
   onDelete,
+  onNewFolder,
   clipboard,
   onPasteClipboard,
   onPasteBook,
@@ -2067,6 +2054,7 @@ const FileRow = memo(function FileRow({
   onCopy?: (f: FileEntry) => void;
   onCut?: (f: FileEntry) => void;
   onDelete?: (f: FileEntry) => void;
+  onNewFolder?: (f: FileEntry) => void;
   clipboard?: boolean;
   onPasteClipboard?: (f: FileEntry) => void;
   onPasteBook?: (f: FileEntry) => void;
@@ -2190,6 +2178,21 @@ const FileRow = memo(function FileRow({
               <Icon name="copy" size={16} />
             </button>
           )}
+          {isDir(f) && canAct("writable") && onNewFolder && (
+            <button
+              type="button"
+              className="ftree-go later"
+              aria-label={`New folder in ${f.name}`}
+              title="New folder"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onNewFolder(f);
+              }}
+            >
+              <Icon name="folder-plus" size={16} />
+            </button>
+          )}
           {!isDir(f) && canAct("move") && onCut && (
             <button
               type="button"
@@ -2205,7 +2208,7 @@ const FileRow = memo(function FileRow({
               <Icon name="cut" size={16} />
             </button>
           )}
-          {!isDir(f) && canAct("trash") && onDelete && (
+          {canAct("trash") && onDelete && (
             <button
               type="button"
               className="ftree-go later"
@@ -2289,6 +2292,7 @@ function ItemSheet(p: {
   onRename: () => void;
   onMove: () => void;
   onCopy: () => void;
+  onNewFolder?: () => void;
   clipboard?: boolean;
   onPaste?: () => void;
   onPasteBook?: () => void;
@@ -2362,6 +2366,13 @@ function ItemSheet(p: {
           icon: "download",
           onClick: p.onDownload,
           show: isDir(f),
+        },
+        {
+          id: "new-folder",
+          label: "New folder",
+          icon: "folder-plus",
+          onClick: () => p.onNewFolder?.(),
+          show: isDir(f) && can("writable") && !!p.onNewFolder,
         },
         {
           id: "share-out",

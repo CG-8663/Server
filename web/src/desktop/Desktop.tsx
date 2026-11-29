@@ -2876,6 +2876,7 @@ function winTitle(w: Win, appList: UserApp[], machineList: Machine[]) {
 	if (w.kind === 'rail') return w.payload?.rail?.title || 'Linux App'
 	if (w.kind === 'terminal' && w.payload?.agent) return `Terminal — ${w.payload.agent.name}`
 	if (w.kind === 'terminal' && w.payload?.term) return `Terminal — ${w.payload.term.name ?? w.payload.term.id}`
+	if (w.kind === 'files' && w.payload?.name) return w.payload.name
 	if (w.kind === 'store') {
 		const name = w.payload?.store?.name?.trim()
 		return name ? `App Store for ${name}` : SYS.store.title

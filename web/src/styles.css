@@ -3741,6 +3741,26 @@ html.screen-locked .auth {
 	background: var(--glass);
 	border: 1px solid var(--line);
 }
+.folder-slide {
+	position: fixed;
+	inset: 0;
+	z-index: 30;
+	overflow: auto;
+	background: var(--bg);
+	padding: calc(var(--safe-t) + 12px) 16px calc(var(--safe-b) + 16px);
+	animation: folder-slide-in 0.34s var(--spring);
+}
+.folder-slide-col {
+	width: 100%;
+	max-width: 640px;
+	margin: 0 auto;
+}
+@keyframes folder-slide-in {
+	from { transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+	.folder-slide { animation: none; }
+}
 .nu-nav {
 	width: 32px;
 	height: 32px;
@@ -3923,6 +3943,7 @@ html.screen-locked .auth {
 .nu-modes {
 	display: flex;
 	flex: none;
+	margin-left: auto;
 	padding: 2px;
 	border-radius: 10px;
 	background: var(--glass);
