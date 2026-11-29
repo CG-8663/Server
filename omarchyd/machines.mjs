@@ -3502,20 +3502,29 @@ function domainXml(m, kvm, uuid = '') {
 		if (mode !== 'offline' && mode !== 'live') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
 		const dest = String(input.hostId ?? '').trim()
 		const preview = await movePreview({id: m.id, hostId: dest, mode}, ctx)
-		// Probe already refused qemu:///session. Do not copy disks or flip hostId.
-		if (mode === 'live') throw new RpcError('PRECONDITION_FAILED', preview.live.reason || 'Live move isn’t available yet.')
-		if (!preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this machine')
+		if (mode === 'live' && !preview.live.ok) throw new RpcError('PRECONDITION_FAILED', preview.live.reason || 'That computer can’t take this machine while it is running')
+		if (mode === 'offline' && !preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this machine')
 		writable(m)
-		await requireStopped(m, 'move it')
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
+		if (mode === 'offline') await requireStopped(m, 'move it')
 		const source = hostOf(m)
+		const wasRunning = mode === 'live' && (await liveState(m)) !== 'stopped'
 		const backupId = `move-${m.id}`
 		const savedHost = m.hostId
 		const savedLayout = JSON.parse(JSON.stringify(m.layout))
 		const savedBoot = [...(m.boot ?? [])]
+		const guestPower = async (host, verb) => {
+			if (host === 'server') await virsh(verb, domain(m.id))
+			else await remoteCall(host, `vm-${verb}`, {guestId: m.id})
+		}
 		busy.set(m.id, {state: 'moving', progress: 0})
 		let relayed = false
+		let suspended = false
 		try {
+			if (wasRunning) {
+				await guestPower(source, 'suspend')
+				suspended = true
+			}
 			await createMoveBackup(m, backupId)
 			await relayBackup(source, dest, backupId)
 			relayed = true
@@ -3528,6 +3537,7 @@ function domainXml(m, kvm, uuid = '') {
 					if (parsed?.config) await remoteCall(dest, 'vm-write-nixos-config', {guestId: m.id, configuration: parsed.config, ...(parsed.cacheConf ? {cacheConf: parsed.cacheConf} : {})})
 				}
 				await define(m)
+				if (wasRunning) await guestPower(dest, 'start')
 				await save()
 			} catch (error) {
 				m.hostId = savedHost
@@ -3541,8 +3551,10 @@ function domainXml(m, kvm, uuid = '') {
 			} else {
 				await remoteCall(source, 'vm-undefine', {guestId: m.id}).catch(() => {})
 			}
+			suspended = false
 			return {id: m.id, hostId: dest}
 		} catch (error) {
+			if (suspended) await guestPower(source, 'resume').catch(() => {})
 			if (relayed) {
 				if (dest === 'server') {
 					await undefineDomain(m).catch(() => {})

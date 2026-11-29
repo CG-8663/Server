@@ -1538,13 +1538,25 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (mode !== 'offline' && mode !== 'live') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
 		const n = name(input.name)
 		const preview = await movePreview(input)
-		// Local Incus is not a remote of the other computer. Do not export or delete.
-		if (mode === 'live') throw new RpcError('PRECONDITION_FAILED', preview.live.reason || 'Live move isn’t available yet.')
-		if (!preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this container')
+		if (mode === 'live' && !preview.live.ok) throw new RpcError('PRECONDITION_FAILED', preview.live.reason || 'That computer can’t take this container while it is running')
+		if (mode === 'offline' && !preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this container')
 		const source = await containerHost(n, input.hostId)
 		const dest = normalizeHostId(input.toHostId)
 		const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === source)
-		if (row?.status === 'running') {
+		const wasRunning = row?.status === 'running'
+		const freeze = async (host) => {
+			if (host === 'server') await incus(['pause', n], {timeout: 60_000})
+			else await remoteDo(host, 'lxc-pause', {name: n}, 60_000)
+		}
+		const wake = async (host) => {
+			if (host === 'server') await incus(['start', n])
+			else await remoteDo(host, 'lxc-start', {name: n}, 120_000)
+		}
+		let frozen = false
+		if (wasRunning && mode === 'live') {
+			await freeze(source)
+			frozen = true
+		} else if (wasRunning) {
 			if (source === 'server') await incus(['stop', n, '--timeout', '60'], {timeout: 90_000})
 			else await remoteDo(source, 'lxc-stop', {name: n}, 120_000)
 		}
@@ -1565,12 +1577,15 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (dest === 'server') await incus(['import', join(needBackups(), file), n], {timeout: 60 * 60_000})
 			else await remoteDo(dest, 'lxc-restore-backup', {file, as: n}, 30 * 60_000)
 			restored = true
+			if (wasRunning && mode === 'live') await wake(dest)
+			frozen = false
 			if (source === 'server') await incus(['delete', n, '--force'])
 			else await remoteDo(source, 'lxc-delete', {name: n}, 120_000)
 			return {name: n, hostId: dest}
 		} catch (error) {
 			if (restored && dest !== 'server') await remoteDo(dest, 'lxc-delete', {name: n}, 120_000).catch(() => {})
 			if (restored && dest === 'server') await incus(['delete', n, '--force']).catch(() => {})
+			if (frozen) await wake(source).catch(() => {})
 			throw error instanceof RpcError ? error : new RpcError('BAD_GATEWAY', String(error?.message ?? error).slice(0, 300))
 		} finally {
 			if (backedUp) {

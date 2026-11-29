@@ -15,6 +15,7 @@ VERBS = frozenset((
     "list",
     "launch",
     "start",
+    "pause",
     "stop",
     "restart",
     "force-stop",
@@ -49,6 +50,7 @@ ARITY = {
     "list": (0, 0),
     "launch": (0, 0),
     "start": (1, 1),
+    "pause": (1, 1),
     "stop": (1, 1),
     "restart": (1, 1),
     "force-stop": (1, 1),
@@ -954,12 +956,9 @@ def backup_put(run=None, body=None):
 
 
 def migrate_probe():
-    # incus move between two computers needs them configured as remotes, or a
-    # cluster. This helper only talks to the local Incus. Live stays off.
-    return json.dumps({
-        "ok": False,
-        "reason": "Live move isn’t available. These containers aren’t set up to move to another computer while they’re running.",
-    })
+    # Live pauses the container, copies it through the connector, and starts it
+    # on the destination. The two Incus servers are not remotes of each other.
+    return json.dumps({"ok": True})
 
 
 def delete_backup(run=None, body=None):

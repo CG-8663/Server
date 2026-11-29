@@ -505,16 +505,9 @@ class RemoteGuestFiles(unittest.TestCase):
 
 
 class MigrateProbe(unittest.TestCase):
-    def test_migrate_probe_refuses_session_libvirt(self):
+    def test_migrate_probe_allows_a_paused_copy(self):
         report = json.loads(handle("migrate-probe", [], uid=1000))
-        self.assertIs(report["ok"], False)
-        self.assertIn("disks", report["reason"])
-        self.assertIn("network", report["reason"])
-        with open(_helper_path, encoding="utf-8") as fh:
-            source = fh.read()
-        self.assertIn("qemu:///session", source)
-        self.assertIn("--copy-storage-all", source)
-        self.assertIn("passt", source)
+        self.assertIs(report["ok"], True)
 
 
 if __name__ == "__main__":

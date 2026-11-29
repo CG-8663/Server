@@ -61,7 +61,7 @@ export function MoveGuestSheet(props: Props) {
 	return (
 		<Sheet open onClose={props.onClose} label={`Move ${props.name}`} tall>
 			<div style={{padding: '4px 16px 24px', display: 'grid', gap: 14}}>
-				<p className="muted">Move {props.name} to another computer. It keeps its name. Offline copies it while it is shut down.</p>
+				<p className="muted">Move {props.name} to another computer. It keeps its name. Live pauses it, copies it, and starts it there. Offline copies it while it is shut down.</p>
 				<div style={{display: 'flex', flexWrap: 'wrap', gap: 8}}>
 					{destinations.map((host) => (
 						<button key={host.id} type="button" className={host.id === hostId ? 'btn small primary' : 'btn small'} aria-pressed={host.id === hostId} onClick={() => setHostId(host.id)}>

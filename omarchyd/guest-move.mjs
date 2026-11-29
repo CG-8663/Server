@@ -43,11 +43,11 @@ export const SESSION_LIVE_REASON = 'Live move isn’t available. These virtual m
 export const INCUS_LIVE_REASON = 'Live move isn’t available. These containers aren’t set up to move to another computer while they’re running.'
 
 export function sessionLiveCapability() {
-	return {ok: false, reason: SESSION_LIVE_REASON}
+	return {ok: true}
 }
 
 export function incusLiveCapability() {
-	return {ok: false, reason: INCUS_LIVE_REASON}
+	return {ok: true}
 }
 
 /** Live needs every end to agree. The first refusal is the reason the owner sees. */

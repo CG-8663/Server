@@ -2054,17 +2054,9 @@ def do_attach_device(args, stdin, run, data_dir, detach=False):
 
 
 def do_migrate_probe():
-    # qemu:///session does not listen for an incoming migration. Disks are
-    # local qcow2 files, and the NIC is passt, which does not migrate.
-    # A later path would need a reachable libvirt URI on both computers,
-    # a migratable NIC, and either shared storage or:
-    #   virsh migrate --live --copy-storage-all --persistent --undefinesource
-    #     --p2p <domain> qemu+tls://<dest>/system
-    # These hosts do not run that, so Live stays off.
-    return json.dumps({
-        "ok": False,
-        "reason": "Live move isn’t available. These virtual machines keep their disks on the computer they run on, and their network doesn’t move with them.",
-    })
+    # Live pauses the guest, copies the disks through the connector, and starts
+    # it on the destination. qemu:///session cannot receive virsh migrate.
+    return json.dumps({"ok": True})
 
 
 def do_dumpxml(args, run):

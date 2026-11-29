@@ -4,7 +4,6 @@ import os from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 
-import {SESSION_LIVE_REASON} from '../omarchyd/guest-move.mjs'
 import {createMachines} from '../omarchyd/machines.mjs'
 
 const HOST = 'abc123abc123'
@@ -78,7 +77,7 @@ function agent(id, extra = {}) {
 	return {id, name: id, online: true, allowed: {vms: true}, on: {vms: true}, ...extra}
 }
 
-async function moveHarness(machine, {failImport = false} = {}) {
+async function moveHarness(machine, {failImport = false, running = false} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'move-vm-run-'))
 	const data = join(root, 'data')
 	await mkdir(join(data, 'machines'), {recursive: true})
@@ -93,9 +92,10 @@ async function moveHarness(machine, {failImport = false} = {}) {
 			list: async () => [agent(A), agent(B)],
 			call: async (id, name, args) => {
 				calls.push({id, name, args})
-				if (name === 'vm-migrate-probe') return {ok: false, reason: SESSION_LIVE_REASON}
+				if (name === 'vm-migrate-probe') return {ok: true}
 				if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', freeGb: 40}
-				if (name === 'vm-state') return {'omarchy-abcd1234': 'shut off'}
+				if (name === 'vm-state') return {'omarchy-abcd1234': running ? 'running' : 'shut off'}
+				if (name === 'vm-suspend' || name === 'vm-resume' || name === 'vm-start') return 'ok'
 				if (name === 'vm-backup' || name === 'vm-undefine' || name === 'vm-backup-delete' || name === 'vm-define') return 'ok'
 				if (name === 'vm-backup-files') return {files: Object.entries(blobs).map(([file, buf]) => ({name: file, size: buf.length}))}
 				if (name === 'vm-backup-chunk') {
@@ -153,13 +153,13 @@ test('a failed import leaves the machine on the source computer', async () => {
 	}
 })
 
-test('movePreview asks both computers and reports why Live cannot run', async () => {
+test('movePreview allows Live when both computers can pause and copy', async () => {
 	const {root, machines, calls} = await moveHarness(stopped)
 	try {
 		const preview = await machines.procedures['machines.movePreview'].run({id: 'abcd1234', hostId: B, mode: 'live'})
-		assert.equal(preview.live.ok, false)
+		assert.equal(preview.live.ok, true)
 		assert.equal(preview.offline.ok, true)
-		assert.equal(preview.live.reason, SESSION_LIVE_REASON)
+		assert.equal(preview.live.reason, undefined)
 		assert.deepEqual(
 			calls.filter((c) => c.name === 'vm-migrate-probe').map((c) => c.id).sort(),
 			[A, B],
@@ -169,11 +169,29 @@ test('movePreview asks both computers and reports why Live cannot run', async ()
 	}
 })
 
-test('a live move stops before copying disks', async () => {
-	const {root, machines, calls} = await moveHarness(stopped)
+test('a live move pauses a running machine and starts it on the destination', async () => {
+	const {root, machines, calls} = await moveHarness({...stopped, state: 'running'}, {running: true})
 	try {
-		await assert.rejects(() => machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'live'}), /disks/)
-		assert.equal(calls.some((c) => c.name === 'vm-backup'), false)
+		const result = await machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'live'})
+		assert.deepEqual(result, {id: 'abcd1234', hostId: B})
+		const suspend = calls.findIndex((c) => c.name === 'vm-suspend' && c.id === A)
+		const backup = calls.findIndex((c) => c.name === 'vm-backup' && c.id === A)
+		const start = calls.findIndex((c) => c.name === 'vm-start' && c.id === B)
+		assert.equal(suspend >= 0 && backup > suspend && start > backup, true)
+		assert.equal(calls.some((c) => c.name === 'vm-resume'), false)
+		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
+		assert.equal(saved.machines.find((m) => m.id === 'abcd1234').hostId, B)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a failed live move resumes the machine on the source computer', async () => {
+	const {root, machines, calls} = await moveHarness({...stopped, state: 'running'}, {running: true, failImport: true})
+	try {
+		await assert.rejects(() => machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'live'}), /import failed/)
+		assert.equal(calls.some((c) => c.name === 'vm-resume' && c.id === A), true)
+		assert.equal(calls.some((c) => c.name === 'vm-start'), false)
 		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
 		assert.equal(saved.machines.find((m) => m.id === 'abcd1234').hostId, A)
 	} finally {

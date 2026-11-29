@@ -404,13 +404,9 @@ class LxcBackupTransfer(unittest.TestCase):
 
 
 class LxcMigrateProbe(unittest.TestCase):
-    def test_migrate_probe_refuses_a_local_incus(self):
+    def test_migrate_probe_allows_a_paused_copy(self):
         report = json.loads(lxc_helper.migrate_probe())
-        self.assertIs(report["ok"], False)
-        self.assertIn("running", report["reason"])
-        with open(lxc_helper.__file__, encoding="utf-8") as fh:
-            source = fh.read()
-        self.assertIn("incus move", source)
+        self.assertIs(report["ok"], True)
 
 
 if __name__ == "__main__":
