@@ -242,8 +242,21 @@ test('v2 self-test while v1 (Access) is active: the probe is judged by SSO-only 
 			return x
 		})()
 		gated(await s.req(s.port, {path: '/api/prefs', headers: {...P, cookie: sid, 'cf-access-jwt-assertion': s.team.token()}}), 401)
-		// Remote access off: the probe reports it, it doesn't pretend.
+		// Remote access off (a fresh setup reports readiness before the website turns it on): the probe is
+		// still judged by the SSO-only rules, and still answers synthetically, while every real request is off.
 		await s.setConfig(() => ({...V1(), enabled: false}))
+		assert.equal((await s.req(s.port, {path: '/'})).status, 503, 'a real request: off')
+		assert.equal((await s.req(s.port, {path: '/api/prefs'})).status, 503)
+		assert.equal((await s.req(s.port, {path: '/', headers: P})).status, 204)
+		assert.equal((await s.req(s.port, {path: '/', headers: P})).text, '')
+		gated(await s.req(s.port, {path: '/api/prefs', headers: P}), 401)
+		gated(await s.req(s.port, {method: 'POST', path: '/api/auth/login', headers: {...P, 'x-omarchy-server': '1'}, body: JSON.stringify({username: 'Chris', password: 'correct horse'})}), 401)
+		assert.equal((await s.req(s.port, {path: '/api/prefs', headers: {...P, host: 'evil.example'}})).status, 421)
+		assert.equal((await s.req(s.local, {path: '/api/prefs', headers: {...P, 'cf-connecting-ip': '192.0.2.1'}})).status, 421)
+		// Off and blocked by the owner, or off with no address: the probe gets "off" too.
+		await s.setConfig(() => ({...V1(), enabled: false, blocked: true}))
+		assert.equal((await s.req(s.port, {path: '/', headers: P})).status, 503)
+		await s.setConfig(() => ({...V1(), enabled: false, hostname: null}))
 		assert.equal((await s.req(s.port, {path: '/', headers: P})).status, 503)
 	} finally {
 		await s.close()

@@ -359,3 +359,71 @@ test('readiness: nothing is reported when the v2 self-test or the active protect
 		}
 	}
 })
+
+// A fresh setup (nodezero, 2026-11-29): remote access still off and deny-all, the website waiting for a
+// fresh v2 self-test before it switches to MODC sign-in. While off it leaves out the device and connector
+// fields, so the report has to go out on the address and sign-in settings alone.
+const OFF = (over = {}, sso = {}) => ({
+	state: 'disabled',
+	configVersion: 6,
+	hostname: HOST,
+	contractVersion: 1,
+	protectionMode: 'disabled',
+	origin: 'http://127.0.0.1:7781',
+	sso: {stage: 'behind_access', contract_version: 1, callback_path: '/modc/auth/callback', authorization_endpoint: 'https://myowndatacenter.com/connect/authorize', validation_interval: 30, readiness: {device_id: DEVICE, contract_version: 2, sso_only_gate: true, config_version: 5, status: 'expired'}, ...sso},
+	...over,
+})
+
+test('readiness while remote access is still off: reported for this server, so the website can switch to MODC sign-in', async () => {
+	const x = await sso({settings: OFF()})
+	try {
+		const r = await x.s.report(true)
+		assert.equal(r.accepted, true)
+		const sent = x.w.calls.filter((c) => c.path === '/sso/readiness')
+		assert.equal(sent.length, 1)
+		assert.equal(sent[0].auth, `Bearer ${CRED}`)
+		assert.equal(sent[0].body.config_version, 6)
+		assert.equal(sent[0].body.contract_version, 2)
+		assert.equal(sent[0].body.checks.sso_only_gate, true)
+		// Not again until it's due (about every 9 minutes, inside the website's 10-minute expiry).
+		await x.s.report(false)
+		assert.equal(x.w.calls.filter((c) => c.path === '/sso/readiness').length, 1)
+		x.advance(9 * 60_000 + 1)
+		await x.s.report(false)
+		assert.equal(x.w.calls.filter((c) => c.path === '/sso/readiness').length, 2)
+		// Signing in still needs remote access on: reporting opens nothing.
+		assert.deepEqual(await x.s.start({hostname: HOST}), {error: 'not_available'})
+	} finally {
+		await x.cleanup()
+	}
+})
+
+test('readiness while off: never for settings about another server, odd sign-in settings, or a failed self-test', async () => {
+	const other = '99999999-2222-4333-8444-555555555555'
+	const cases = [
+		[OFF({deviceId: other}), 'another device'],
+		[OFF({dataCenterId: other}), 'another data center'],
+		[OFF({}, {readiness: {device_id: other}}), 'last report from another device'],
+		[OFF({}, {callback_path: '/elsewhere'}), 'another callback'],
+		[OFF({}, {authorization_endpoint: 'https://evil.example/connect/authorize'}), 'another sign-in site'],
+		[OFF({hostname: null}), 'no address'],
+		[OFF({state: 'deleting'}), 'not a plain off'],
+		[OFF({}, {contract_version: 9}), 'unknown contract'],
+	]
+	for (const [settings, why] of cases) {
+		const x = await sso({settings})
+		try {
+			await x.s.report(true)
+			assert.equal(x.w.calls.filter((c) => c.path === '/sso/readiness').length, 0, why)
+		} finally {
+			await x.cleanup()
+		}
+	}
+	const y = await sso({settings: OFF(), probe: {isolated: true, ssoOnlyGate: false}})
+	try {
+		assert.equal((await y.s.report(true)).error, 'local_checks_failed')
+		assert.equal(y.w.calls.filter((c) => c.path === '/sso/readiness').length, 0)
+	} finally {
+		await y.cleanup()
+	}
+})

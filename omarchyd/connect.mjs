@@ -157,10 +157,11 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		probeLocal: (hostname, protection) => localBoundaryHolds(hostname, protection),
 		...ssoOptions,
 	})
-	// Remote access on: report readiness (when the self-test passes). Off or changed: SSO sessions end.
+	// Readiness (when the self-test passes): with remote access on, and while it's still off during a fresh
+	// setup (the website waits for it before switching to MODC sign-in). Off or changed: SSO sessions end.
 	remote.onSettings(async (parsed, changed) => {
 		const on = parsed.state === 'enabled' && parsed.enabled === true && parsed.selectedConnector === true
-		if (!on) return sso.revokeAll()
+		if (!on) await sso.revokeAll()
 		const r = await sso.report(changed)
 		// The web server's gate reads new settings every 10 s, so a self-test right after a change can
 		// still see the old ones: try again once it has caught up instead of waiting for the next poll.

@@ -91,6 +91,25 @@ export function createSso({dir, apiBase, credential, device, remote, accounts, p
 		return {hostname: s.hostname.toLowerCase(), configVersion: s.configVersion, contractVersion: s.contractVersion, deviceId: d.deviceId, dataCenterId: d.dataCenterId, authorize: sso.authorization_endpoint, protection: ssoOnly ? 'modc_sso' : 'cloudflare_access', stage: ssoOnly ? 'sso_only' : 'behind_access'}
 	}
 
+	// What the readiness report needs. Remote access on: config() above. Remote access still off (deny-all):
+	// a fresh setup, where the website waits for this server's v2 self-test before it switches to MODC
+	// sign-in. While off the website leaves out the device and connector fields, so the address and the
+	// sign-in settings have to be sound, and anything naming another device rules it out. The report is a
+	// self-test result only: it opens nothing, and turning remote access on stays with the website.
+	function reportConfig() {
+		const c = config()
+		if (c) return c
+		const s = remote.settings()
+		const d = device()
+		if (!s || !d || !credential()) return null
+		if (s.state !== 'disabled' || !s.hostname) return null
+		const sso = s.sso
+		if (!plainObject(sso) || ![1, 2].includes(sso.contract_version) || sso.callback_path !== '/modc/auth/callback' || sso.authorization_endpoint !== `${SSO_SITE}/connect/authorize`) return null
+		if ((s.deviceId != null && s.deviceId !== d.deviceId) || (s.dataCenterId != null && s.dataCenterId !== d.dataCenterId)) return null
+		if (plainObject(sso.readiness) && sso.readiness.device_id != null && sso.readiness.device_id !== d.deviceId) return null
+		return {hostname: s.hostname.toLowerCase(), configVersion: s.configVersion, contractVersion: s.contractVersion, deviceId: d.deviceId, dataCenterId: d.dataCenterId, protection: 'cloudflare_access', stage: 'behind_access', off: true}
+	}
+
 	// Step 1: a new browser transaction. Returns the website address and the transaction ID for the
 	// browser's cookie; the verifier and state stay here.
 	async function start({hostname}) {
@@ -219,7 +238,7 @@ export function createSso({dir, apiBase, credential, device, remote, accounts, p
 
 	// The self-test report, after every local check passes. Never activation: that stays refused.
 	async function report(force = false) {
-		const c = config()
+		const c = reportConfig()
 		if (!c) return readiness
 		if (!force && readiness.accepted && readiness.configVersion === c.configVersion && readiness.contractVersion === SUPPORTED_CONTRACT && readiness.at && now() - readiness.at < READY_EVERY_MS) return readiness
 		if (reporting) return reporting

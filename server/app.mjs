@@ -702,7 +702,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (req.headers['x-modc-probe'] !== 'sso_only' || !remoteReq(req)) return next()
 		res.set('Cache-Control', 'no-store').set('x-modc-probe', 'sso_only')
 		if (req.socket?.__modcRemote) req.headers['x-forwarded-proto'] = 'https'
-		const g = await gate.check(req, {as: 'modc_sso'}).catch(() => ({ok: false, status: 503, code: 'REMOTE_OFF'}))
+		const g = await gate.check(req, {as: 'modc_sso', probe: true}).catch(() => ({ok: false, status: 503, code: 'REMOTE_OFF'}))
 		if (!g.ok) return res.status(g.status).json({error: {code: g.code}})
 		const r = ssoRefusal(req, false)
 		return r ? sendSsoRefusal(res, r) : res.status(204).end()

@@ -64,11 +64,14 @@ export function createRemoteGate({fetchConfig, verifier = createAccessVerifier()
 	// -> {ok: true, claims} | {ok: false, status, code, message}
 	// as: 'modc_sso' evaluates the SSO-only (v2) rules against the live settings without switching modes;
 	// used only by the self-test probe, which answers synthetically and never serves content.
-	async function check(req, {as} = {}) {
+	// probe: the self-test may also run while remote access is still off (a fresh setup reports readiness
+	// before the website turns it on). It only ever gets a synthetic answer; an owner's block still stops it.
+	async function check(req, {as, probe = false} = {}) {
 		if (!loaded) loaded = refresh()
 		await loaded
 		const s = state()
-		if (s !== 'OPEN') return {ok: false, status: 503, code: s, message: GATE_MESSAGES[s]}
+		const offProbe = probe && as === 'modc_sso' && s === 'REMOTE_OFF' && config?.blocked !== true && !!config?.hostname
+		if (s !== 'OPEN' && !offProbe) return {ok: false, status: 503, code: s, message: GATE_MESSAGES[s]}
 		const host = String(req.headers.host ?? '')
 			.toLowerCase()
 			.replace(/:\d+$/, '')
