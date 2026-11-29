@@ -219,8 +219,6 @@ export function createTunnel({
 	pinned = PINNED,
 	// Retry for a lookup this computer's DNS couldn't answer (publicDnsFetch in production), or null.
 	publicFetch = null,
-	// This server's own sign-in gate, tested locally on the address (no DNS): () => Promise<boolean>, or null.
-	localGate = null,
 }) {
 	const base = String(apiBase).replace(/\/+$/, '').replace(/\/api\/public\/cloud$/, '')
 	if (!/^https:\/\//.test(base)) throw new Error('MODC Connect needs an https address')
@@ -520,16 +518,10 @@ export function createTunnel({
 		const contractOk = snap.protectionMode == null || (snap.protectionMode === 'cloudflare_access' && snap.contractVersion === 1) || ssoOnly
 		if (snap.ingress === 'protected_route' && snap.remoteAccess === true && snap.remoteState === 'enabled' && snap.hostname && contractOk) {
 			const p = await probeSafe(snap.hostname)
-			if (p.ok) return {ok: true, mode: 'protected_route', hostname: snap.hostname, at: now(), seen: p.seen}
-			// Behind this server's own sign-in gate, not reaching the address from here is a missing double
-			// check, not a risk: the gate guards every request, and passes its local test right now. The
-			// website checked the address from outside before opening it. Under Cloudflare Access (v1) the
-			// outside check is the only proof, so it still holds the connector back; an answer that reached
-			// the address unprotected always does.
-			if (p.code === 'unverified' && ssoOnly && localGate && (await localGate(snap.hostname).catch(() => false))) {
-				return {ok: true, mode: 'protected_route', hostname: snap.hostname, at: now(), seen: ['local_gate'], outsideUnverified: p.detail}
-			}
-			return p
+			// Not reaching the address from here (v1 or v2) keeps the connector paused: the outside check is
+			// the only proof of where the tunnel's traffic goes. This server's own gate can be tested locally,
+			// but that can't show the website routed the address to it rather than to something unprotected.
+			return p.ok ? {ok: true, mode: 'protected_route', hostname: snap.hostname, at: now(), seen: p.seen} : p
 		}
 		return {ok: false, code: 'unsafe', detail: `ingress “${snap.ingress ?? 'none'}”, remote access ${snap.remoteAccess === true ? 'on' : 'off'}`}
 	}
@@ -629,7 +621,6 @@ export function createTunnel({
 		if (snap.hostname) state.hostname = snap.hostname
 		if (snap.healthy && state.enabled) state.lastHealthyAt = now()
 		const policy = await ingressPolicy(snap)
-		if (policy.outsideUnverified && live.policy?.outsideUnverified !== policy.outsideUnverified) log(`[connect] couldn’t check the address from here (${policy.outsideUnverified}); this server’s own sign-in gate passes its local test, so the connector runs`)
 		live.policy = policy
 		if (!policy.ok && policy.code === 'unverified') {
 			// Can't confirm the protection right now (no internet?): run nothing remote-reachable until we can.

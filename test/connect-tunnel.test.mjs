@@ -118,8 +118,8 @@ async function setup({mach = machine(), pinned, connectOpts = {}, tunnelOverride
 		prealpha: true,
 		now: () => clock,
 		log: (m) => logs.push(m),
-		// No real DNS or local ports in tests: the public-DNS retry and the local gate test are stand-ins.
-		tunnelOptions: {unitDir: join(root, 'units'), sh: mach.sh, systemPaths: [bin], random: () => 0.5, publicFetch: () => Promise.reject(Object.assign(new Error('no network in tests'), {code: 'ENETUNREACH'})), localGate: async () => false, ...(pinned ? {pinned, arch: 'amd64'} : {}), ...tunnelOverrides},
+		// No real DNS in tests: the public-DNS retry is a stand-in.
+		tunnelOptions: {unitDir: join(root, 'units'), sh: mach.sh, systemPaths: [bin], random: () => 0.5, publicFetch: () => Promise.reject(Object.assign(new Error('no network in tests'), {code: 'ENETUNREACH'})), ...(pinned ? {pinned, arch: 'amd64'} : {}), ...tunnelOverrides},
 		...connectOpts,
 	}
 	const connect = createConnect(opts)
@@ -792,36 +792,20 @@ test('through public DNS the address answers without a sign-in: stopped as unpro
 		await t.cleanup()
 	}
 })
-test('behind this server’s own gate (v2), an address it can’t reach from here runs once the gate passes its local test', async () => {
-	let gateOk = true
-	const t = await setup({tunnelOverrides: {localGate: async (h) => (assert.equal(h, 'nodezero.myowndatacenter.com'), gateOk)}})
-	try {
-		protectedRoute(t, dnsFail)
-		v2Status(t)
-		const s = (await t.call('connect.tunnel.enable')).tunnel
-		assert.equal(s.block, null)
-		assert.equal(s.problem, null)
-		assert.equal(t.mach.units[UNIT].active, 'active')
-		assert.ok(t.logs.some((l) => /own sign-in gate passes its local test/.test(l)))
-		// The local gate test fails: no proof either way, so the connector pauses.
-		gateOk = false
-		t.advance(5 * 60_000)
-		await t.tunnel.tick()
-		assert.equal((await t.connect.status()).tunnel.problem, 'protection_unverified')
-		assert.equal(t.mach.units[UNIT].active, 'inactive')
-	} finally {
-		await t.cleanup()
-	}
-})
-test('behind Cloudflare Access (v1), not reaching the address still pauses the connector, whatever the local gate says', async () => {
-	const t = await setup({tunnelOverrides: {localGate: async () => true}})
-	try {
-		protectedRoute(t, dnsFail)
-		await t.call('connect.tunnel.enable')
-		assert.equal((await t.connect.status()).tunnel.problem, 'protection_unverified')
-		assert.notEqual(t.mach.units[UNIT]?.active, 'active')
-	} finally {
-		await t.cleanup()
+test('an address that can’t be checked from here pauses the connector, behind the MODC sign-in (v2) as behind Cloudflare Access (v1)', async () => {
+	for (const v2 of [true, false]) {
+		const t = await setup()
+		try {
+			protectedRoute(t, dnsFail)
+			if (v2) v2Status(t)
+			await t.call('connect.tunnel.enable')
+			const s = (await t.connect.status()).tunnel
+			assert.equal(s.problem, 'protection_unverified', v2 ? 'v2' : 'v1')
+			assert.match(s.problemDetail, /also through public DNS/)
+			assert.notEqual(t.mach.units[UNIT]?.active, 'active', 'the outside check is the only proof of where the tunnel goes')
+		} finally {
+			await t.cleanup()
+		}
 	}
 })
 test('an error that isn’t DNS (connection refused: a local entry pointing elsewhere) isn’t retried through public DNS', async () => {

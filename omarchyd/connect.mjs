@@ -128,10 +128,6 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		autoStart,
 		log,
 		publicFetch: (url) => publicDnsFetch(url),
-		localGate: async (hostname) => {
-			const r = await localBoundaryHolds(hostname, 'modc_sso')
-			return r.isolated && r.ssoOnlyGate
-		},
 		...tunnelOptions,
 	})
 	// Remote access (API v1): the website's settings for the gate, and the emergency switch.
