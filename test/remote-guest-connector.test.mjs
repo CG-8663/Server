@@ -33,11 +33,11 @@ function machine(extra = {}) {
 	}
 }
 
-async function openRemote({state = 'running', online = true, vms = true, present = true, osId, pingError = false} = {}) {
+async function openRemote({state = 'running', online = true, vms = true, present = true, osId, pingError = false, extra = {}, enrolled = false, connectorAgentWaitMs} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'remote-guest-'))
 	const data = join(root, 'data')
 	await mkdir(join(data, 'machines'), {recursive: true})
-	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({machines: [machine(osId ? {osId} : {})]}))
+	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({machines: [machine({...(osId ? {osId} : {}), ...extra})]}))
 	const calls = []
 	const pairCalls = []
 	let execs = 0
@@ -50,6 +50,7 @@ async function openRemote({state = 'running', online = true, vms = true, present
 		statsIntervalMs: 60_000,
 		watchIdleMs: 1,
 		connectorEnrollTimeoutMs: 400,
+		...(connectorAgentWaitMs ? {connectorAgentWaitMs} : {}),
 		connector: {
 			pair: async (input) => {
 				pairCalls.push(input)
@@ -57,7 +58,7 @@ async function openRemote({state = 'running', online = true, vms = true, present
 			},
 			list: async () => {
 				if (!present) return []
-				const joined = execs > 0 ? [{guestOf: ID}] : []
+				const joined = enrolled || execs > 0 ? [{guestOf: ID}] : []
 				return [{id: HOST, name: 'PC', online, allowed: {vms}, on: {vms}}, ...joined]
 			},
 			progress: () => null,
@@ -121,6 +122,69 @@ test('installConnector on a remote guest uses vm-ga and a guest-reachable server
 		assert.equal(JSON.stringify(done).includes(SECRET), false)
 		const saved = await readFile(join(data, 'machines', 'machines.json'), 'utf8')
 		assert.equal(saved.includes(SECRET), false)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a NixOS guest is bootstrapped on /bin/sh before the connector enrolls', async () => {
+	const {root, machines, calls} = await openRemote({osId: 'modc-nixos-24.11-amd64', extra: {nixos: true, cloudInit: {username: 'test', hostname: 'nixos-server'}}})
+	try {
+		const out = await machines.procedures['machines.installConnector'].run({id: ID, username: 'test', sudoPassword: SECRET})
+		assert.equal(out.status, 'started')
+		const execs = calls.filter((c) => c.name === 'vm-ga-exec')
+		assert.equal(execs[0].args.path, '/bin/sh')
+		const script = execs[0].args.args.join('\n')
+		assert.match(script, /useradd/)
+		assert.match(script, /nix-env -iA nixos\.python3/)
+		assert.match(script, /cidata/)
+		assert.match(script, /chpasswd -e/)
+		assert.match(script, /99-modc-path\.conf/)
+		assert.equal(script.includes(SECRET), false)
+		assert.equal(execs.every((c) => c.args.path === '/bin/sh'), true)
+		const enroll = execs.map((c) => c.args.args.join('\n')).find((text) => text.includes('--user-enroll-only'))
+		assert.match(enroll, /\/run\/current-system\/sw\/bin/)
+		assert.equal(JSON.stringify(calls).includes(SECRET), false)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('starting a NixOS guest continues the connector install', async () => {
+	const {root, machines, calls} = await openRemote({
+		osId: 'modc-nixos-24.11-amd64',
+		extra: {nixos: true, cloudInit: {username: 'test', hostname: 'nixos-server'}},
+		connectorAgentWaitMs: 2_000,
+	})
+	try {
+		assert.equal(await machines.procedures['machines.start'].run({id: ID}), true)
+		const exec = await until(() => calls.find((c) => c.name === 'vm-ga-exec' && c.args.path === '/bin/sh'))
+		assert.match(exec.args.args.join('\n'), /useradd/)
+		assert.match(exec.args.args.join('\n'), /nix-env -iA nixos\.python3/)
+		assert.equal(JSON.stringify(calls).includes(SECRET), false)
+		const done = await until(async () => {
+			const task = (await machines.procedures['machines.tasks'].run()).find((row) => row.type === 'connector' && row.status !== 'running')
+			return task ?? null
+		}, 4_000)
+		assert.equal(done.status, 'ok')
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('starting a NixOS guest that already has a connector does not open another connector task', async () => {
+	const {root, machines, calls} = await openRemote({
+		osId: 'modc-nixos-24.11-amd64',
+		extra: {nixos: true},
+		enrolled: true,
+		connectorAgentWaitMs: 2_000,
+	})
+	try {
+		assert.equal(await machines.procedures['machines.start'].run({id: ID}), true)
+		await new Promise((r) => setTimeout(r, 80))
+		const tasks = await machines.procedures['machines.tasks'].run()
+		assert.equal(tasks.some((row) => row.type === 'connector'), false)
+		assert.equal(calls.some((c) => c.name === 'vm-ga-exec'), false)
 	} finally {
 		await rm(root, {recursive: true, force: true})
 	}

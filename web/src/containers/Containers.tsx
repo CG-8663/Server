@@ -9,13 +9,15 @@ import {useUser} from '../data'
 import {isOwner} from '../isOwner'
 import {Icon} from '../icons'
 import {openTerminalWith} from '../terminalEvent'
+import {containerSetupUrl} from './setupTask'
+import {ConnectorTask} from '../swarm/ConnectorTask'
 import {AddFile, type Download} from '../AddFile'
 import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'
 import {MachineActions} from '../fleet/machineActions'
 import {MachineTabs} from '../fleet/MachineTabs'
 import {PinButton} from '../fleet/PinButton'
 import {containerAgent, isContainerAgent, isGuestAgent, linuxConnectorOs} from '../swarm/guestLink'
-import {agentMay, useSwarm} from '../swarm/Swarm'
+import {agentMay, ConnectorControls, useSwarm} from '../swarm/Swarm'
 import {NixosConfigPanel} from '../nixos/NixosConfigPanel'
 import {isNixosOs, NIXOS_EXAMPLE_LXC} from '../nixos/example'
 import {Group, PortalRoot, Row, Sheet, SheetHeader, Spark, StatusPill, Switch, haptic, useConfirm, useToast} from '../ui'
@@ -24,7 +26,7 @@ const MachineFiles = lazy(() => import('../screens/Files').then((m) => ({default
 
 const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
 
-export type ContainerStatus = {available: true; version: string | null} | {available: false; reason: string; setupCommand: string}
+export type ContainerStatus = {available: true; version: string | null} | {available: false; reason: string; setupCommand: string; containersAllowed?: boolean}
 export type Container = {
 	name: string
 	status: string
@@ -185,6 +187,42 @@ export function ContainersPanel({serverName}: {serverName: string}) {
 	)
 }
 
+/** LXC containers on one joined computer: the same list, page, and creator as this server, locked to that computer. */
+export function HostContainers({hostId, hostName, canCreate}: {hostId: string; hostName: string; canCreate: boolean}) {
+	const list = useContainers(true)
+	const [open, setOpen] = useState<string | null>(null)
+	const [creating, setCreating] = useState(false)
+	const rows = (list.data ?? []).filter((c) => c.hostId === hostId)
+	if (list.isLoading && !list.data) return <div className="skeleton" style={{height: 80, borderRadius: 16}} />
+	if (list.isError) return <p className="quiet">{(list.error as Error).message}</p>
+	if (creating)
+		return (
+			<CreateContainer
+				lockedHost={{id: hostId, name: hostName}}
+				onDone={() => setCreating(false)}
+				existing={(list.data ?? []).map((c) => c.name)}
+				backLabel={hostName}
+				serverName={hostName}
+			/>
+		)
+	const current = open ? (rows.find((c) => c.name === open) ?? null) : null
+	return (
+		<>
+			{rows.length === 0 ? (
+				<p className="quiet">No containers on {hostName}.</p>
+			) : (
+				rows.map((c) => <ContainerRow key={c.name} c={c} onOpen={() => setOpen(c.name)} />)
+			)}
+			{current && <ContainerSheet c={current} all={list.data ?? rows} onClose={() => setOpen(null)} onOpen={setOpen} />}
+			{canCreate && (
+				<button type="button" className="btn small" style={{margin: '8px 12px 12px'}} onClick={() => (haptic(6), setCreating(true))}>
+					<Icon name="plus" size={15} /> New container
+				</button>
+			)}
+		</>
+	)
+}
+
 /** "Add → Container" on the Machines page: setup first if it's needed, then the library. */
 export function NewContainerSheet({onClose}: {onClose: () => void}) {
 	const status = useContainerStatus()
@@ -223,8 +261,36 @@ export function ContainerSheet({c, all, onClose, onOpen}: {c: Container; all: Co
 	)
 }
 
-function SetUp({status, onCheck, checking}: {status: Extract<ContainerStatus, {available: false}>; onCheck: () => void; checking: boolean}) {
+function RemoteContainerSetup({computer, status, onCheck, checking}: {computer: {id: string; name: string}; status: Extract<ContainerStatus, {available: false}>; onCheck: () => void; checking: boolean}) {
+	const granted = status.containersAllowed !== false
+	return (
+		<div className="glass" style={{padding: 16, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
+			<b>Set up LXC containers</b>
+			<span className="quiet">{status.reason}</span>
+			{granted ? (
+				<ConnectorTask
+					name={computer.name}
+					url={containerSetupUrl(computer.id)}
+					intro={`${computer.name} downloads the setup from this server and runs it. When it asks, type your password here. It goes only to that command, and it is not saved.`}
+					action="Set up"
+					runningLabel="Setting up"
+					icon="server"
+					stale={`Update the connector on ${computer.name}, then try Set up again.`}
+					onDone={onCheck}
+				/>
+			) : null}
+			<div style={{display: 'flex', gap: 8, flexWrap: 'wrap'}}>
+				<button type="button" className="btn small" disabled={checking} onClick={onCheck}>
+					{checking ? <span className="spinner" /> : <Icon name="restart" size={15} />} Check again
+				</button>
+			</div>
+		</div>
+	)
+}
+
+function SetUp({status, onCheck, checking, computer}: {status: Extract<ContainerStatus, {available: false}>; onCheck: () => void; checking: boolean; computer?: {id: string; name: string}}) {
 	const toast = useToast()
+	if (computer) return <RemoteContainerSetup computer={computer} status={status} onCheck={onCheck} checking={checking} />
 	return (
 		<div className="glass" style={{padding: 16, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
 			<b>Set up LXC containers</b>
@@ -302,14 +368,21 @@ function SwitchRow({label, sub, on, onChange, disabled}: {label: string; sub?: R
 
 type CreateHost = {id: string; name: string}
 
+function useHostContainerStatus(hostId: string | undefined, enabled: boolean) {
+	const remote = !!hostId && hostId !== SERVER_FLEET_ID
+	return useQuery({
+		queryKey: ['containers.hostStatus', hostId],
+		queryFn: () => query<ContainerStatus>('containers.hostStatus', remote ? {hostId} : undefined),
+		enabled: enabled && remote,
+		staleTime: 0,
+		// Same as this server's setup panel: keep asking until machines-add-lxc finishes on that computer.
+		refetchInterval: (q) => (q.state.data && !q.state.data.available ? 5000 : false),
+	})
+}
+
 function HostPick({host, online, onPick}: {host: CreateHost; online: boolean; onPick: () => void}) {
 	const remote = host.id !== SERVER_FLEET_ID
-	const status = useQuery({
-		queryKey: ['containers.hostStatus', host.id],
-		queryFn: () => query<ContainerStatus>('containers.hostStatus', remote ? {hostId: host.id} : undefined),
-		enabled: remote && online,
-		staleTime: 60_000,
-	})
+	const status = useHostContainerStatus(host.id, online)
 	const unavailable = remote && status.data && !status.data.available
 	const setupReason = status.data && !status.data.available ? status.data.reason : ''
 	const sub = !online ? 'Offline right now' : unavailable ? setupReason : remote ? 'Joined computer' : 'This server'
@@ -318,28 +391,23 @@ function HostPick({host, online, onPick}: {host: CreateHost; online: boolean; on
 			icon="machine"
 			label={host.name}
 			sub={sub}
-			onClick={() => online && !unavailable && (haptic(6), onPick())}
+			onClick={() => online && (haptic(6), onPick())}
 			trailing={!online || unavailable ? <span className="quiet">Unavailable</span> : undefined}
 		/>
 	)
 }
 
-function HostStatusRow({host, onBack}: {host: CreateHost; onBack: () => void}) {
+function HostStatusRow({host, onBack, backLabel = 'Back to hosts'}: {host: CreateHost; onBack: () => void; backLabel?: string}) {
 	const remote = host.id !== SERVER_FLEET_ID
-	const status = useQuery({
-		queryKey: ['containers.hostStatus', host.id],
-		queryFn: () => query<ContainerStatus>('containers.hostStatus', remote ? {hostId: host.id} : undefined),
-		enabled: remote,
-		staleTime: 60_000,
-	})
+	const status = useHostContainerStatus(host.id, true)
 	if (!remote) return null
 	if (status.isLoading) return <div className="skeleton" style={{height: 56, borderRadius: 12}} />
 	if (status.isError) return <p className="quiet">{(status.error as Error).message}</p>
 	if (status.data && !status.data.available)
 		return (
 			<>
-				<Row icon="back" label={`Back to hosts`} onClick={onBack} />
-				<SetUp status={status.data} onCheck={() => status.refetch()} checking={status.isFetching} />
+				<Row icon="back" label={backLabel} onClick={onBack} />
+				<SetUp status={status.data} onCheck={() => status.refetch()} checking={status.isFetching} computer={host} />
 			</>
 		)
 	return null
@@ -350,22 +418,30 @@ function CreateContainer({
 	existing,
 	backLabel = 'LXC containers',
 	serverName = 'This server',
+	lockedHost,
 }: {
 	onDone: () => void
 	existing: string[]
 	backLabel?: string
 	serverName?: string
+	/** Skip the host picker. Creation stays on this computer. */
+	lockedHost?: CreateHost
 }) {
 	const swarm = useSwarm()
 	const computers = (swarm.data ?? []).filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
 	const hosts = useMemo<CreateHost[]>(
-		() => [{id: SERVER_FLEET_ID, name: serverName}, ...computers.map((a) => ({id: a.id, name: a.name}))],
-		[computers, serverName],
+		() => (lockedHost ? [lockedHost] : [{id: SERVER_FLEET_ID, name: serverName}, ...computers.map((a) => ({id: a.id, name: a.name}))]),
+		[lockedHost, computers, serverName],
 	)
-	const [host, setHost] = useState<CreateHost | null>(hosts.length > 1 ? null : hosts[0])
+	const [host, setHost] = useState<CreateHost | null>(lockedHost ?? (hosts.length > 1 ? null : hosts[0]))
 	const [everything, setEverything] = useState(false)
 	const library = useQuery({queryKey: ['containers.images', everything], queryFn: () => query<Distro[]>('containers.images', {all: everything}), staleTime: 30 * 60_000, retry: false})
-	const mine = useQuery({queryKey: ['containers.templates'], queryFn: () => query<Template[]>('containers.templates'), retry: false})
+	const mine = useQuery({
+		queryKey: ['containers.templates', host?.id ?? SERVER_FLEET_ID],
+		queryFn: () => query<Template[]>('containers.templates', host && host.id !== SERVER_FLEET_ID ? {hostId: host.id} : undefined),
+		enabled: !!host,
+		retry: false,
+	})
 	const tplFiles = useQuery({
 		queryKey: ['containers.templateFiles'],
 		queryFn: () => query<{files: {path: string; name: string; size: number}[]; downloads: Download[]; imports: {template: string; file: string; error: string | null}[]}>('containers.templateFiles'),
@@ -404,12 +480,7 @@ function CreateContainer({
 	const nameProblem = nameProblemOf(name, existing)
 	const pick = (id: string, label: string, os: string, suggested: string) => (haptic(6), setImage({id, label, os}), setName(name || suggested))
 	const remote = host?.id !== SERVER_FLEET_ID
-	const hostReady = useQuery({
-		queryKey: ['containers.hostStatus', host?.id ?? SERVER_FLEET_ID],
-		queryFn: () => query<ContainerStatus>('containers.hostStatus', remote ? {hostId: host!.id} : undefined),
-		enabled: !!host && remote,
-		staleTime: 60_000,
-	})
+	const hostReady = useHostContainerStatus(host?.id, !!host)
 	const create = () =>
 		action.mutate(
 			{
@@ -421,12 +492,8 @@ function CreateContainer({
 					memoryMiB: Number(memory),
 					diskGiB: Number(disk),
 					autostart,
-					...(remote
-						? {}
-						: {
-								rootPassword: password || undefined,
-								sshKey: sshKey.trim() || undefined,
-							}),
+					rootPassword: password || undefined,
+					sshKey: sshKey.trim() || undefined,
 					...(host && host.id !== SERVER_FLEET_ID ? {hostId: host.id} : {}),
 					...(nixosImage && nixosConfig.trim() ? {nixosConfig} : {}),
 				},
@@ -455,15 +522,15 @@ function CreateContainer({
 	return (
 		<div className="ct-col" style={{display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
 			<div style={{display: 'flex', alignItems: 'center', gap: 8}}>
-				<button type="button" className="btn small" onClick={hosts.length > 1 ? () => setHost(null) : onDone}>
-					<Icon name={hosts.length > 1 ? 'back' : backLabel === 'Close' ? 'close' : 'back'} size={15} /> {hosts.length > 1 ? 'Hosts' : backLabel}
+				<button type="button" className="btn small" onClick={lockedHost || hosts.length <= 1 ? onDone : () => setHost(null)}>
+					<Icon name={!lockedHost && hosts.length > 1 ? 'back' : backLabel === 'Close' ? 'close' : 'back'} size={15} /> {!lockedHost && hosts.length > 1 ? 'Hosts' : backLabel}
 				</button>
-				<b>New LXC container{hosts.length > 1 ? ` on ${host.name}` : ''}</b>
+				<b>New LXC container{lockedHost || hosts.length > 1 ? ` on ${host.name}` : ''}</b>
 			</div>
-			{remoteBlocked ? <HostStatusRow host={host} onBack={() => setHost(null)} /> : null}
+			{remoteBlocked ? <HostStatusRow host={host} onBack={lockedHost ? onDone : () => setHost(null)} backLabel={lockedHost ? `Back to ${host.name}` : 'Back to hosts'} /> : null}
 			{!remoteBlocked && !image ? (
 				<>
-					{!remote && !!mine.data?.length && (
+					{!!mine.data?.length && (
 						<Group title="Your templates">
 							{mine.data.map((t) => (
 								<Row key={t.alias} icon="save" color={osColor(t.os)} label={t.name} sub={[osLabel(t), t.from && `from ${t.from}`, t.size ? bytes(t.size) : ''].filter(Boolean).join(' · ')} onClick={() => pick(`template:${t.alias}`, t.name, t.os, `${t.name}-1`)} />
@@ -533,16 +600,8 @@ function CreateContainer({
 						on={autostart}
 						onChange={setAutostart}
 					/>
-					{remote ? (
-						<p className="hint" style={{margin: '4px 2px 8px', color: 'var(--muted)', fontSize: 13}}>
-							Sign-in stays with the image. A root password and an SSH key are set when the container runs on this server.
-						</p>
-					) : (
-						<>
-							<TextField id="ct-pw" label="Root password (optional)" type="password" value={password} onChange={setPassword} hint="For signing in on this container or over SSH. It isn’t stored by My Own Data Center." />
-							<TextField id="ct-key" label="SSH public key (optional)" value={sshKey} onChange={setSshKey} placeholder="ssh-ed25519 AAAA… you@laptop" area hint="Added for root. Install an SSH server inside to use it." />
-						</>
-					)}
+					<TextField id="ct-pw" label="Root password (optional)" type="password" value={password} onChange={setPassword} hint={remote ? 'Applied on that computer and not stored.' : 'For signing in on this container or over SSH. It isn’t stored by My Own Data Center.'} />
+					<TextField id="ct-key" label="SSH public key (optional)" value={sshKey} onChange={setSshKey} placeholder="ssh-ed25519 AAAA… you@laptop" area hint={remote ? 'Applied on that computer and not stored. Install an SSH server inside to use it.' : 'Added for root. Install an SSH server inside to use it.'} />
 					{nixosImage ? (
 						<TextField
 							id="ct-nixos-config"
@@ -568,7 +627,8 @@ function CreateContainer({
 }
 
 /** The container's console inside its page, the way a VM's screen sits in its page. */
-function EmbeddedConsole({name, onFull}: {name: string; onFull: () => void}) {
+function EmbeddedConsole({name, hostId, onFull}: {name: string; hostId?: string; onFull: () => void}) {
+	const agentId = hostId && hostId !== SERVER_FLEET_ID ? hostId : undefined
 	const [el, setEl] = useState<HTMLDivElement | null>(null)
 	const [on, setOn] = useState(true)
 	return (
@@ -583,7 +643,7 @@ function EmbeddedConsole({name, onFull}: {name: string; onFull: () => void}) {
 					<PortalRoot.Provider value={el}>
 						<Suspense fallback={null}>
 							{/* Enter brings up the login prompt. */}
-							<TerminalScreen embedded container={{name, mode: 'console'}} input={'\r'} onClose={() => setOn(false)} />
+							<TerminalScreen embedded container={{name, mode: 'console', ...(agentId ? {agentId} : {})}} input={'\r'} onClose={() => setOn(false)} />
 						</Suspense>
 					</PortalRoot.Provider>
 				)}
@@ -698,14 +758,15 @@ function Boot({c, busy, run}: {c: Container; busy: boolean; run: (path: string, 
 }
 
 function Backups({c, busy, all}: {c: Container; busy: boolean; all: Container[]}) {
-	const list = useQuery({queryKey: ['containers.backups', c.name], queryFn: () => query<Backup[]>('containers.backups', {name: c.name}), refetchInterval: c.job === 'backing up' ? 3000 : false})
+	const hostId = c.hostId && c.hostId !== SERVER_FLEET_ID ? c.hostId : undefined
+	const list = useQuery({queryKey: ['containers.backups', c.hostId, c.name], queryFn: () => query<Backup[]>('containers.backups', {name: c.name, ...(hostId ? {hostId} : {})}), refetchInterval: c.job === 'backing up' ? 3000 : false})
 	const action = useContainerAction()
 	const confirm = useConfirm()
 	const [restoreAs, setRestoreAs] = useState<string | null>(null)
 	const [as, setAs] = useState('')
 	const taken = all.map((x) => x.name)
 	return (
-		<Group title="Backups" footer="A backup is a single file with the whole container (without its snapshots), kept in My Own Data Center’s data folder on this server.">
+		<Group title="Backups" footer={hostId ? 'A backup is a single file with the whole container (without its snapshots), kept on the computer that hosts this container.' : 'A backup is a single file with the whole container (without its snapshots), kept in My Own Data Center’s data folder on this server.'}>
 			{(list.data ?? []).map((b) => (
 				<div key={b.file}>
 					<Row
@@ -717,7 +778,7 @@ function Backups({c, busy, all}: {c: Container; busy: boolean; all: Container[]}
 								<button type="button" className="btn small" disabled={busy} onClick={() => (setRestoreAs(b.file), setAs(`${c.name}-restored`))}>
 									Restore
 								</button>
-								<button type="button" className="btn small" aria-label="Delete backup" disabled={busy} onClick={async () => (await confirm({title: 'Delete this backup?', body: 'This can’t be undone.', confirm: 'Delete', danger: true, icon: 'alert'})) && action.mutate({path: 'containers.deleteBackup', input: {file: b.file}, done: 'Backup deleted'})}>
+								<button type="button" className="btn small" aria-label="Delete backup" disabled={busy} onClick={async () => (await confirm({title: 'Delete this backup?', body: 'This can’t be undone.', confirm: 'Delete', danger: true, icon: 'alert'})) && action.mutate({path: 'containers.deleteBackup', input: {file: b.file, ...(hostId ? {hostId} : {})}, done: 'Backup deleted'})}>
 									<Icon name="trash" size={14} />
 								</button>
 							</span>
@@ -728,7 +789,7 @@ function Backups({c, busy, all}: {c: Container; busy: boolean; all: Container[]}
 							<div style={{flex: '1 1 120px', minWidth: 0}}>
 								<TextField id="bk-as" label="Restore as a new container named" value={as} onChange={(v) => setAs(v.toLowerCase())} hint={nameProblemOf(as, taken)} />
 							</div>
-							<button type="button" className="btn small" disabled={!!nameProblemOf(as, taken) || action.isPending} onClick={() => action.mutate({path: 'containers.restoreBackup', input: {file: b.file, as}, done: `Restoring as ${as}`}, {onSuccess: () => setRestoreAs(null)})}>
+							<button type="button" className="btn small" disabled={!!nameProblemOf(as, taken) || action.isPending} onClick={() => action.mutate({path: 'containers.restoreBackup', input: {file: b.file, as, ...(hostId ? {hostId} : {})}, done: `Restoring as ${as}`}, {onSuccess: () => setRestoreAs(null)})}>
 								Restore
 							</button>
 						</div>
@@ -736,7 +797,7 @@ function Backups({c, busy, all}: {c: Container; busy: boolean; all: Container[]}
 				</div>
 			))}
 			{!list.isLoading && !list.data?.length && <p className="quiet" style={{padding: '4px 12px'}}>No backups yet.</p>}
-			<Row icon="download" label={c.job === 'backing up' ? 'Backing up…' : 'Back up now'} disabled={busy} onClick={() => action.mutate({path: 'containers.backup', input: {name: c.name}, done: `Backing up ${c.name}`})} />
+			<Row icon="download" label={c.job === 'backing up' ? 'Backing up…' : 'Back up now'} disabled={busy} onClick={() => action.mutate({path: 'containers.backup', input: {name: c.name, ...(hostId ? {hostId} : {})}, done: `Backing up ${c.name}`})} />
 		</Group>
 	)
 }
@@ -748,7 +809,8 @@ function Files({c}: {c: Container}) {
 	const qc = useQueryClient()
 	const input = useRef<HTMLInputElement>(null)
 	const [uploading, setUploading] = useState(false)
-	const dir = useQuery({queryKey: ['containers.files', c.name, path], queryFn: () => query<{path: string; entries: Entry[]}>('containers.files', {name: c.name, path}), enabled: show && c.status === 'running', retry: false})
+	const fileHost = c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {}
+	const dir = useQuery({queryKey: ['containers.files', c.name, path, c.hostId], queryFn: () => query<{path: string; entries: Entry[]}>('containers.files', {name: c.name, path, ...fileHost}), enabled: show && c.status === 'running', retry: false})
 	const join = (name: string) => `${path === '/' ? '' : path}/${name}`
 	const up = () => setPath(path.split('/').slice(0, -1).join('/') || '/')
 	if (c.status !== 'running')
@@ -766,7 +828,7 @@ function Files({c}: {c: Container}) {
 	const upload = async (file: File) => {
 		setUploading(true)
 		try {
-			const r = await fetch(`/api/containers/files/upload?${new URLSearchParams({name: c.name, path: join(file.name)})}`, {method: 'POST', credentials: 'same-origin', headers: {'content-type': 'application/octet-stream'}, body: file})
+			const r = await fetch(`/api/containers/files/upload?${new URLSearchParams({name: c.name, path: join(file.name), ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {})})}`, {method: 'POST', credentials: 'same-origin', headers: {'content-type': 'application/octet-stream'}, body: file})
 			if (!r.ok) {
 				const err = await r.json().catch(() => null)
 				throw new Error(err?.error?.message || err?.error || `Upload failed (${r.status})`)
@@ -781,7 +843,7 @@ function Files({c}: {c: Container}) {
 	}
 	const toServer = async (name: string) => {
 		try {
-			const res = await mutate<{path: string}>('containers.copyToServer', {name: c.name, path: join(name)})
+			const res = await mutate<{path: string}>('containers.copyToServer', {name: c.name, path: join(name), ...fileHost})
 			toast(`Copied to ${res.path.replace(/^\/Home\//, '')}`)
 		} catch (e) {
 			toast(plain(e as Error), true)
@@ -803,7 +865,7 @@ function Files({c}: {c: Container}) {
 						sub={e.size !== null ? bytes(e.size) : e.type}
 						trailing={
 							<span style={{display: 'inline-flex', gap: 6}}>
-								<a className="btn small" aria-label={`Download ${e.name}`} href={`/api/containers/files/download?${new URLSearchParams({name: c.name, path: join(e.name)})}`} download={e.name}>
+								<a className="btn small" aria-label={`Download ${e.name}`} href={`/api/containers/files/download?${new URLSearchParams({name: c.name, path: join(e.name), ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {})})}`} download={e.name}>
 									<Icon name="download" size={14} />
 								</a>
 								<button type="button" className="btn small" aria-label={`Copy ${e.name} to the server’s Downloads`} onClick={() => toServer(e.name)}>
@@ -870,10 +932,12 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 	const [askUser, setAskUser] = useState(false)
 	const [installUser, setInstallUser] = useState('')
 	const [installing, setInstalling] = useState(false)
-	const [agentTerm, setAgentTerm] = useState(false)
+	const [agentTerm, setAgentTerm] = useState<string | null>(null)
 	const pill = containerPill(c)
 	const busy = action.isPending || pill.kind === 'busy' || installing || c.job === 'installing connector'
 	const hostInput = c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {}
+	const remoteHost = !!(c.hostId && c.hostId !== SERVER_FLEET_ID)
+	const hostLabel = remoteHost ? (swarm.data ?? []).find((a) => a.id === c.hostId)?.name || 'that computer' : 'this server'
 	const run = (path: string, done?: string, extra: Record<string, unknown> = {}) => action.mutate({path, input: {name: c.name, ...hostInput, ...extra}, done})
 	const taken = all.map((x) => x.name)
 	const canInstall = owner && c.status === 'running' && !agent && linux && swarm.isFetched
@@ -892,7 +956,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 		haptic(6)
 		setInstalling(true)
 		setAskUser(false)
-		void mutate<{status: string; message?: string}>('containers.installConnector', {name: c.name, username})
+		void mutate<{status: string; message?: string}>('containers.installConnector', {name: c.name, ...hostInput, username})
 			.then((out) => {
 				if (out.status === 'unsupported') {
 					toast(out.message ?? 'This operating system can’t run the connector.', true)
@@ -909,7 +973,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 	const terminal = term ? (
 		<Suspense fallback={null}>
 			{/* The console starts at the container's login prompt; Enter brings the prompt up. */}
-			<TerminalScreen container={{name: c.name, mode: 'console'}} overSheet input={'\r'} onClose={() => setTerm(null)} />
+			<TerminalScreen container={{name: c.name, mode: 'console', ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {agentId: c.hostId} : {})}} overSheet input={'\r'} onClose={() => setTerm(null)} />
 		</Suspense>
 	) : null
 
@@ -1009,22 +1073,25 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 						<MachineActions
 							terminal={!!agent.online && agentMay(agent, 'terminal')}
 							desktop={false}
-							onTerminal={() => setAgentTerm(true)}
+							onTerminal={() => setAgentTerm('')}
 							onDesktop={() => {}}
 							pin={<PinButton pin={{kind: 'machine', id: containerFleetId(c), computer: c.hostId && c.hostId !== SERVER_FLEET_ID ? c.hostId : SERVER_FLEET_ID}} name={c.name} />}
 						/>
 					)}
+					{agent && (
+						<ConnectorControls a={agent} power={false} onTerminal={(input) => setAgentTerm(input ?? '')} />
+					)}
 
 					{c.status === 'running' ? (
-						<EmbeddedConsole name={c.name} onFull={() => setTerm('console')} />
+						<EmbeddedConsole name={c.name} hostId={c.hostId} onFull={() => setTerm('console')} />
 					) : (
 						<div className="glass" style={{padding: 16, minWidth: 0}}>
 							<span className="quiet">Start {c.name} to open Terminal.</span>
 						</div>
 					)}
-					{agentTerm && agent && (
+					{agentTerm !== null && agent && (
 						<Suspense fallback={null}>
-							<TerminalScreen agent={{id: agent.id, name: c.name}} overSheet onClose={() => setAgentTerm(false)} />
+							<TerminalScreen agent={{id: agent.id, name: c.name}} overSheet input={agentTerm || undefined} onClose={() => setAgentTerm(null)} />
 						</Suspense>
 					)}
 					{askUser && (
@@ -1055,7 +1122,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 					<Resources key={`${c.cpus}-${c.memory}-${c.disk}-${c.cpuAllowance}-${c.cpuPriority}-${c.swap}`} c={c} busy={busy} run={run} />
 							</div>)},
 							{id: 'network', label: 'Network', body: (
-					<Group title="Open ports" footer="Opens a port on this server to your home network and passes it to the container. Only the ports listed here are reachable from outside the server.">
+					<Group title="Open ports" footer={remoteHost ? `Opens a port on ${hostLabel}, the computer that hosts this container, and passes it through. Only the ports listed here are reachable from outside that computer.` : 'Opens a port on this server to your home network and passes it to the container. Only the ports listed here are reachable from outside the server.'}>
 						{c.ports.map((p) => (
 							<Row
 								key={`${p.protocol}-${p.hostPort}`}
@@ -1083,7 +1150,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 								type="button"
 								className="btn small"
 								disabled={busy || !port.host || !port.inner}
-								onClick={() => action.mutate({path: 'containers.addPort', input: {name: c.name, protocol: port.protocol, hostPort: Number(port.host), containerPort: Number(port.inner)}, done: `Port ${port.host} is open`}, {onSuccess: () => setPort({host: '', inner: '', protocol: port.protocol})})}
+								onClick={() => action.mutate({path: 'containers.addPort', input: {name: c.name, ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {}), protocol: port.protocol, hostPort: Number(port.host), containerPort: Number(port.inner)}, done: `Port ${port.host} is open`}, {onSuccess: () => setPort({host: '', inner: '', protocol: port.protocol})})}
 							>
 								<Icon name="plus" size={14} /> Open
 							</button>
@@ -1121,7 +1188,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 							<div style={{flex: '1 1 120px', minWidth: 0}}>
 								<TextField id="ct-snap" label="New snapshot" value={snap} onChange={(v) => setSnap(v.replace(/[^A-Za-z0-9._-]/g, ''))} placeholder="before-update" />
 							</div>
-							<button type="button" className="btn small" disabled={busy || !snap} onClick={() => action.mutate({path: 'containers.snapshot', input: {name: c.name, snapshot: snap}, done: `Snapshot ${snap} taken`}, {onSuccess: () => setSnap('')})}>
+							<button type="button" className="btn small" disabled={busy || !snap} onClick={() => action.mutate({path: 'containers.snapshot', input: {name: c.name, snapshot: snap, ...hostInput}, done: `Snapshot ${snap} taken`}, {onSuccess: () => setSnap('')})}>
 								<Icon name="camera" size={14} /> Take
 							</button>
 						</div>
@@ -1176,7 +1243,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 							<div style={{flex: '1 1 160px', minWidth: 0}}>
 								<TextField id="ct-pw2" label="Root password" type="password" value={pw} onChange={setPw} placeholder="8 characters or more" />
 							</div>
-							<button type="button" className="btn small" disabled={busy || c.status !== 'running' || pw.length < 8} onClick={() => action.mutate({path: 'containers.setRootPassword', input: {name: c.name, password: pw}, done: 'Root password set'}, {onSuccess: () => setPw('')})}>
+							<button type="button" className="btn small" disabled={busy || c.status !== 'running' || pw.length < 8} onClick={() => action.mutate({path: 'containers.setRootPassword', input: {name: c.name, password: pw, ...hostInput}, done: 'Root password set'}, {onSuccess: () => setPw('')})}>
 								<Icon name="key" size={14} /> Set
 							</button>
 						</div>
@@ -1197,8 +1264,8 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 									onClick={() =>
 										action.mutate(
 											copy === 'clone'
-												? {path: 'containers.clone', input: {name: c.name, as: copyName}, done: `Cloning ${c.name} as ${copyName}`}
-												: {path: 'containers.saveTemplate', input: {name: c.name, template: copyName}, done: `Saving ${c.name} as the template ${copyName}`},
+												? {path: 'containers.clone', input: {name: c.name, as: copyName, ...hostInput}, done: `Cloning ${c.name} as ${copyName}`}
+												: {path: 'containers.saveTemplate', input: {name: c.name, template: copyName, ...hostInput}, done: `Saving ${c.name} as the template ${copyName}`},
 											{onSuccess: () => (copy === 'clone' && onOpen(copyName), setCopy(null))},
 										)
 									}

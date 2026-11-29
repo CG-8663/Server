@@ -141,7 +141,7 @@ export function VmView({m, physicalName, hostname, panel, setPanel, onGone, onBa
 						</div>
 					) : panel === 'usb' ? (
 						<div className="mx-panel">
-							<DevicesPanel guest={{kind: 'machine', id: m.id, name: m.name}} />
+							<DevicesPanel guest={{kind: 'machine', id: m.id, name: m.name, hostId: m.hostId}} />
 						</div>
 					) : panel === 'clips' ? (
 						<GuestClips machine={m} />

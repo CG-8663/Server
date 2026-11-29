@@ -62,5 +62,7 @@ export async function remoteHostStatus({connector, agents, hostId, requireOnline
 		}
 	}
 	const raw = await remoteContainerCall(connector, hostId, 'lxc-status', {}, 30_000)
+	// The joined computer downloads machines-add-lxc itself, over the connector, with this server’s
+	// certificate. The page’s Set up button runs that. Nothing here asks anyone to skip certificate checks.
 	return {...readLxcStatus(raw), containersAllowed: true, hostName}
 }

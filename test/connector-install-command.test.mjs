@@ -77,6 +77,29 @@ test('the server hands the guest the connector files without a sign-in', async (
 	}
 })
 
+test('machines-add-lxc is not offered as a public download', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'lxc-setup-'))
+	const staticDir = join(dir, 'dist')
+	await mkdir(join(dir, 'bin'), {recursive: true})
+	await mkdir(staticDir)
+	await writeFile(join(dir, 'bin', 'machines-add-lxc'), '#!/usr/bin/env bash\necho setup-lxc\n')
+	const store = await createStore(dir)
+	const app = createApp({store, staticDir, connectorDir: join(dir, 'connector'), relayHost: '127.0.0.1'})
+	const server = await new Promise((resolve) => {
+		const listening = createServer(app)
+		listening.listen(0, '127.0.0.1', () => resolve(listening))
+	})
+	try {
+		const base = `http://127.0.0.1:${server.address().port}`
+		const script = await fetch(`${base}/api/setup/machines-add-lxc`)
+		assert.equal(script.status, 404)
+		assert.doesNotMatch(await script.text(), /setup-lxc/)
+	} finally {
+		server.close()
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
 test('the installer fetches connector files from this server with its own certificate', async () => {
 	const script = await readFile(new URL('../connector/install.sh', import.meta.url), 'utf8')
 	assert.match(script, /\*\/api\/connector\)/)

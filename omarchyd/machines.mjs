@@ -23,13 +23,13 @@ import {pipeline} from 'node:stream/promises'
 import {fileURLToPath} from 'node:url'
 
 import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fetch-error.mjs'
-import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestOwnAddresses, guestReachableUrl} from './guest-install.mjs'
+import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec} from './guest-install.mjs'
 import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchyConfiguration, omarchyCredentials, windowsAnswerFile} from './machine-media.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
 import {RpcError} from './rpc.mjs'
 import {inspectDiskImage} from './machine-disk-image.mjs'
-import {hostdevXml, parseUsbLive} from './usb.mjs'
+import {hostdevXml, listHostUsb, parseUsbLive} from './usb.mjs'
 import {stoppedMessage} from './exec-error.mjs'
 import {checkLink, fileNameFor, listDownloads, startDownload} from './download.mjs'
 import {nixCacheConfText, readNixCache} from './nix-cache.mjs'
@@ -61,8 +61,9 @@ const NIXOS_CONFIG_SHARE_TARGET = 'modc-nixos-config'
 /** Sentinel for vm-helper: resolve to that host’s nixos-configs/<guestId>. */
 const NIXOS_CONFIG_FS_SOURCE = 'nixos-config'
 export function nixosConfigFilesystemXml(sourceDir) {
+	// libvirt’s filesystem driver type for a 9p share is path. The schema rejects virtio-9p.
 	return `<filesystem type='mount' accessmode='passthrough'>
-  <driver type='virtio-9p' wrpolicy='immediate'/>
+  <driver type='path' wrpolicy='immediate'/>
   <source dir='${xml(sourceDir)}'/>
   <target dir='${NIXOS_CONFIG_SHARE_TARGET}'/>
   <readonly/>
@@ -475,8 +476,24 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		} catch {}
 		return {}
 	}
+	const LONG_VM = new Set(['vm-fetch', 'vm-disk-create', 'vm-disk-add', 'vm-disk-resize', 'vm-backup', 'vm-guest-copy', 'vm-backup-import', 'vm-snap-create', 'vm-snap-apply', 'vm-snap-delete'])
+	const vmTimeout = (name) => (LONG_VM.has(name) ? 6 * 60 * 60_000 : name === 'vm-status' ? 30_000 : 120_000)
+	const GUEST_FILE = /^[A-Za-z0-9._-]{1,64}$/
+	const guestFile = (file) => {
+		const name = basename(String(file ?? ''))
+		return GUEST_FILE.test(name) && name !== '.' && name !== '..' ? name : ''
+	}
+	function readJson(raw, fallback = null) {
+		if (raw && typeof raw === 'object') return raw
+		try {
+			const parsed = JSON.parse(String(raw ?? ''))
+			return parsed && typeof parsed === 'object' ? parsed : fallback
+		} catch {
+			return fallback
+		}
+	}
 	async function remoteCall(hostId, name, args = {}) {
-		const timeout = name === 'vm-fetch' || name === 'vm-disk-create' ? 30 * 60_000 : name === 'vm-status' ? 30_000 : 120_000
+		const timeout = vmTimeout(name)
 		try {
 			return await connector.call(hostId, name, args, timeout)
 		} catch (error) {
@@ -781,7 +798,7 @@ function domainXml(m, kvm, uuid = '') {
 				memoryMb: m.memoryMb,
 				diskSizeGb: m.diskSizeGb,
 				...(m.options?.notes ? {notes: m.options.notes.slice(0, LIST_NOTES_MAX)} : {}),
-				state: host === 'server' && state === 'stopped' && m.hibernated ? 'hibernated' : state,
+				state: state === 'stopped' && m.hibernated ? 'hibernated' : state,
 				...(m.pending && state === 'running' ? {pending: true} : {}),
 				...(m.options?.protection ? {protected: true} : {}),
 				...(m.options?.onBoot ? {onBoot: true} : {}),
@@ -812,7 +829,8 @@ function domainXml(m, kvm, uuid = '') {
 			if (d.role) disk.role = d.role
 			if (d.cache) disk.cache = d.cache
 			if (typeof d.discard === 'boolean') disk.discard = d.discard
-			if (d.file) disk.file = String(d.file).startsWith('image:') ? d.file : basename(d.file)
+			if (d.device === 'cdrom' && !d.file) disk.file = ''
+			else if (d.file) disk.file = String(d.file).startsWith('image:') ? d.file : basename(String(d.file))
 			return disk
 		})
 		return {
@@ -843,6 +861,15 @@ function domainXml(m, kvm, uuid = '') {
 						filesystems: [{source: NIXOS_CONFIG_FS_SOURCE, target: NIXOS_CONFIG_SHARE_TARGET, readonly: true}],
 					}
 				: {}),
+			...(Array.isArray(m.usbDevices) && m.usbDevices.length
+				? {
+						usbDevices: m.usbDevices.map((d) => {
+							const row = {vendorId: String(d.vendorId ?? '').toLowerCase(), productId: String(d.productId ?? '').toLowerCase()}
+							if (d.serial) row.serial = String(d.serial)
+							return row
+						}),
+					}
+				: {}),
 		}
 	}
 	function layoutBasenames(kind, img) {
@@ -865,7 +892,7 @@ function domainXml(m, kvm, uuid = '') {
 		return nixos
 	}
 	async function hostCall(hostId, guestId, name, args) {
-		const timeout = name === 'vm-fetch' || name === 'vm-disk-create' ? 30 * 60_000 : name === 'vm-status' ? 30_000 : 120_000
+		const timeout = vmTimeout(name)
 		const apply = () => {
 			if (!guestId) return
 			const p = connector?.progress?.(hostId)
@@ -1211,6 +1238,7 @@ function domainXml(m, kvm, uuid = '') {
 		if (pending === 'restarting') return 'vm-reboot'
 		if (pending === 'pausing') return 'vm-suspend'
 		if (pending === 'resuming') return 'vm-resume'
+		if (pending === 'hibernating') return 'vm-managedsave'
 		if (pending === 'stopping') return verb(domain(id))[0] === 'destroy' ? 'vm-destroy' : 'vm-shutdown'
 		return null
 	}
@@ -1239,9 +1267,9 @@ function domainXml(m, kvm, uuid = '') {
 			await save()
 		}
 		const force = callName === 'vm-destroy'
-		const action = force ? 'stop' : {starting: 'start', stopping: 'shut down', restarting: 'restart', pausing: 'pause', resuming: 'resume'}[pending] ?? pending
+		const action = force ? 'stop' : {starting: 'start', stopping: 'shut down', restarting: 'restart', pausing: 'pause', resuming: 'resume', hibernating: 'hibernate'}[pending] ?? pending
 		const t = beginTask(m, force ? 'stop' : VERBS[pending] ?? pending)
-		busy.set(m.id, {state: pending})
+		busy.set(m.id, {state: pending === 'hibernating' ? 'stopping' : pending})
 		try {
 			if (pending === 'restarting' && m.pending) {
 				await remoteCall(hostOf(m), 'vm-shutdown', {guestId: m.id})
@@ -1272,6 +1300,7 @@ function domainXml(m, kvm, uuid = '') {
 				delete m.hibernated
 				m.liveForwards = (m.portForwards ?? []).map(forwardKey)
 			}
+			if (pending === 'hibernating') m.hibernated = true
 			if (force) delete m.liveForwards
 			endTask(m, t)
 		} catch (error) {
@@ -1284,12 +1313,12 @@ function domainXml(m, kvm, uuid = '') {
 			else busy.set(m.id, entry)
 			setTimeout(() => busy.get(m.id) === entry && busy.delete(m.id), pending === 'stopping' ? 0 : 1500)
 		}
+		if (pending === 'starting' || pending === 'restarting') maybeResumeGuestConnector(m)
 		return true
 	}
 	const lifecycle = (verb, pending) => async (input, ctx) => {
 		await ready
 		const m = find(input?.id)
-		if (pending === 'hibernating') assertLocal(m)
 		if (hostOf(m) !== 'server') return remotePower(m, pending, verb, ctx)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		let defined = false
@@ -1357,6 +1386,7 @@ function domainXml(m, kvm, uuid = '') {
 			else busy.set(m.id, entry)
 			setTimeout(() => busy.get(m.id) === entry && busy.delete(m.id), pending === 'stopping' ? 0 : 1500)
 		}
+		if (pending === 'starting' || pending === 'restarting') maybeResumeGuestConnector(m)
 		return true
 	}
 
@@ -1570,6 +1600,18 @@ function domainXml(m, kvm, uuid = '') {
 		if (!result?.exited) throw new RpcError('PRECONDITION_FAILED', `${m.name} didn’t finish the connector installer`)
 		return result
 	}
+	function guestAlreadyEnrolled(listed, id) {
+		return (Array.isArray(listed) ? listed : []).some((a) => a?.guestOf === id)
+	}
+	// NixOS images do not run cloud-init, so this wait is what creates the account and installs
+	// the connector. A restart drops the in-memory wait; starting the machine continues it.
+	function maybeResumeGuestConnector(m) {
+		if (!m || !isNixosGuest(m.osId, m.nixos)) return
+		const user = String(m.cloudInit?.username ?? '').trim()
+		if (!user || connectorKind(m.osId) === 'unsupported') return
+		if ((m.tasks ?? []).some((row) => row.type === 'connector' && row.status === 'running')) return
+		waitForGuestConnector(m.id, user)
+	}
 	function waitForGuestConnector(id, username) {
 		const m = machines.find((row) => row.id === id)
 		if (!m) return
@@ -1577,6 +1619,8 @@ function domainXml(m, kvm, uuid = '') {
 		const deadline = Date.now() + connectorAgentWaitMs
 		const gap = Math.min(2_000, Math.max(20, Math.floor(connectorAgentWaitMs / 8) || 20))
 		const runWait = async () => {
+			const listed = await connector?.list?.().catch(() => [])
+			if (guestAlreadyEnrolled(listed, id)) return
 			const t = beginTask(m, 'connector')
 			await save().catch(() => {})
 			let lastError = null
@@ -1590,8 +1634,8 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			try {
 				while (Date.now() < deadline) {
-					const listed = await connector?.list?.().catch(() => [])
-					if ((Array.isArray(listed) ? listed : []).some((a) => a?.guestOf === id)) {
+					const again = await connector?.list?.().catch(() => [])
+					if (guestAlreadyEnrolled(again, id)) {
 						enrolled = true
 						return
 					}
@@ -1609,7 +1653,8 @@ function domainXml(m, kvm, uuid = '') {
 					const user = String(username ?? m.cloudInit?.username ?? '').trim()
 					if (connectorKind(m.osId) === 'linux' && user) {
 						try {
-							const ready = await guestExecExit(agent, m, guestConnectorReadyCommand({username: user}))
+							const readyCmd = isNixosGuest(m.osId, m.nixos) ? nixosGuestBootstrap({username: user}) : guestConnectorReadyCommand({username: user})
+							const ready = await guestExecExit(agent, m, readyCmd)
 							if (ready.exitcode !== 0) {
 								if (!await pause()) return
 								continue
@@ -1669,9 +1714,14 @@ function domainXml(m, kvm, uuid = '') {
 		const username = String(input?.username ?? m.cloudInit?.username ?? '').trim()
 		if (os === 'linux' && !username) throw new RpcError('PRECONDITION_FAILED', 'Give the guest account to install as.')
 		const tick = Math.min(1_000, Math.max(25, Math.floor(connectorEnrollTimeoutMs / 4)))
+		const nixos = isNixosGuest(m.osId, m.nixos)
+		if (os === 'linux' && nixos) {
+			const boot = await guestExecExit(agent, m, nixosGuestBootstrap({username}))
+			if (boot.exitcode !== 0) throw new RpcError('PRECONDITION_FAILED', `${m.name} couldn’t prepare the NixOS account for the connector.`)
+		}
 		if (os === 'linux') {
 			for (const cmd of guestConnectorPrep({username, osId: m.osId})) {
-				const prepared = await guestExecExit(agent, m, cmd)
+				const prepared = await guestExecExit(agent, m, nixos ? nixosGuestExec(cmd) : cmd)
 				if (prepared.exitcode !== 0) throw new RpcError('PRECONDITION_FAILED', `${m.name} couldn’t prepare the connector installer.`)
 			}
 		}
@@ -1688,7 +1738,8 @@ function domainXml(m, kvm, uuid = '') {
 		const url = guestReachableUrl({addresses: pair.addresses, port: pair.port, exclude, gateway})
 		if (!url) throw new RpcError('PRECONDITION_FAILED', 'This server has no address the guest can reach.')
 		const caPem = /^https:\/\//i.test(String(pair.source ?? '')) ? undefined : await connector.caCertificate()
-		const result = await guestExecExit(agent, m, guestConnectorExec({os, osId: m.osId, username, source: pair.source, server: url, ca: pair.ca, token: pair.token, allow: connectorAllowList(os, abilities), caPem}))
+		const enroll = guestConnectorExec({os, osId: m.osId, username, source: pair.source, server: url, ca: pair.ca, token: pair.token, allow: connectorAllowList(os, abilities), caPem})
+		const result = await guestExecExit(agent, m, nixos ? nixosGuestExec(enroll) : enroll)
 		if (result.exitcode !== 0) throw new RpcError('PRECONDITION_FAILED', `${m.name} couldn’t install the connector.`)
 		const poll = async () => {
 			const joinUntil = Date.now() + connectorEnrollTimeoutMs
@@ -2011,7 +2062,7 @@ function domainXml(m, kvm, uuid = '') {
 			vmid: m.vmid,
 			name: m.name,
 			osId: m.osId,
-			state: !remote && live === 'stopped' && m.hibernated ? 'hibernated' : live,
+			state: live === 'stopped' && m.hibernated ? 'hibernated' : live,
 			pending: !!m.pending && live === 'running',
 			createdAt: m.createdAt,
 			errorMessage: m.state === 'error' ? m.errorMessage : undefined,
@@ -2231,10 +2282,18 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	// The q35 machine type has no IDE controller, so libvirt refuses to define a domain with an IDE drive.
 	const IDE_NEEDS_PC = 'IDE is only available on the i440fx (pc) machine type'
-	async function addDisk(input = {}) {
+	async function remoteFreeGb(m) {
+		const status = readVmStatus(await remoteCall(hostOf(m), 'vm-status', {}))
+		if (status.freeGb == null || status.freeGb === '') return null
+		const n = Number(status.freeGb)
+		return Number.isFinite(n) ? n : null
+	}
+	async function addDisk(input = {}, ctx) {
 		await ready
-		assertLocal(find(input.id))
-		const idArg = find(input.id).id
+		const first = find(input.id)
+		const remote = hostOf(first) !== 'server'
+		if (remote) await requireRemote(first, ctx)
+		const idArg = first.id
 		return lock(`drives:${idArg}`, async () => {
 			const m = find(idArg)
 			writable(m)
@@ -2246,22 +2305,28 @@ function domainXml(m, kvm, uuid = '') {
 			if (bus === 'ide' && m.layout.machineType !== 'pc') throw new RpcError('BAD_REQUEST', IDE_NEEDS_PC)
 			if (input.cache !== undefined && !CACHES.includes(input.cache)) throw new RpcError('BAD_REQUEST', 'Unknown cache mode')
 			if (m.layout.disks.length >= 16) throw new RpcError('BAD_REQUEST', 'A machine can have up to 16 drives here')
-			const fs = await statfs(base)
-			if ((fs.bavail * fs.bsize) / 1024 ** 3 < 1) throw new RpcError('PRECONDITION_FAILED', 'Not enough free space on the server')
+			if (hostOf(m) !== 'server') {
+				const free = await remoteFreeGb(m)
+				if (free != null && free < 1) throw new RpcError('PRECONDITION_FAILED', 'Not enough free space on the server')
+			} else {
+				const fs = await statfs(base)
+				if ((fs.bavail * fs.bsize) / 1024 ** 3 < 1) throw new RpcError('PRECONDITION_FAILED', 'Not enough free space on the server')
+			}
 			const id = nextId(m, 'disk')
-			const file = join(vmsDir, m.id, `${id}.qcow2`)
+			const file = hostOf(m) !== 'server' ? `${id}.qcow2` : join(vmsDir, m.id, `${id}.qcow2`)
 			return task(m, 'add-disk', `${id} ${sizeGb} GB`, async () => {
-				await run('qemu-img', ['create', '-f', 'qcow2', file, `${sizeGb}G`])
+				if (hostOf(m) !== 'server') await remoteCall(hostOf(m), 'vm-disk-add', {guestId: m.id, file, sizeGb})
+				else await run('qemu-img', ['create', '-f', 'qcow2', file, `${sizeGb}G`])
 				m.layout.disks.push({id, file, device: 'disk', bus, format: 'qcow2', sizeGb, ...(input.cache && input.cache !== 'default' ? {cache: input.cache} : {}), ...(input.discard === false ? {discard: false} : {})})
 				await markChanged(m)
 				return {diskId: id}
 			})
 		})
 	}
-	async function updateDisk(input = {}) {
+	async function updateDisk(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
-		assertLocal(m)
+		if (hostOf(m) !== 'server') await requireRemote(m, ctx)
 		writable(m)
 		refuseIfBusy(m)
 		const d = findDisk(m, input.diskId)
@@ -2276,20 +2341,30 @@ function domainXml(m, kvm, uuid = '') {
 			return true
 		})
 	}
-	async function resizeDisk(input = {}) {
+	async function resizeDisk(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
-		assertLocal(m)
+		const remote = hostOf(m) !== 'server'
+		if (remote) await requireRemote(m, ctx)
 		writable(m)
 		refuseIfBusy(m)
 		const d = findDisk(m, input.diskId)
 		if (d.device !== 'disk') throw new RpcError('BAD_REQUEST', 'Only disks can be resized')
 		const sizeGb = input.sizeGb
-		const current = (await diskInfo(d.file)).virtualGb ?? d.sizeGb ?? 0
+		let current = d.sizeGb ?? 0
+		if (remote) {
+			const inspect = readJson(await remoteCall(hostOf(m), 'vm-inspect', {guestId: m.id}), {})
+			const hit = (Array.isArray(inspect.disks) ? inspect.disks : []).find((x) => basename(String(x?.file ?? '')) === guestFile(d.file))
+			if (typeof hit?.virtualGb === 'number') current = hit.virtualGb
+		} else current = (await diskInfo(d.file)).virtualGb ?? d.sizeGb ?? 0
 		if (!Number.isInteger(sizeGb) || sizeGb > 4096) throw new RpcError('BAD_REQUEST', 'Disk size must be a whole number of GB, up to 4096')
 		if (sizeGb <= current) throw new RpcError('BAD_REQUEST', `Disks can only grow: enter more than ${current} GB`)
 		return task(m, 'resize-disk', `${d.id} to ${sizeGb} GB`, async () => {
-			if (await domainOpen(m)) await virsh('blockresize', domain(m.id), targets(m.layout).get(d.id), `${sizeGb}G`)
+			if (remote) {
+				const args = {guestId: m.id, file: guestFile(d.file), sizeGb}
+				if (await domainOpen(m)) args.target = targets(m.layout).get(d.id)
+				await remoteCall(hostOf(m), 'vm-disk-resize', args)
+			} else if (await domainOpen(m)) await virsh('blockresize', domain(m.id), targets(m.layout).get(d.id), `${sizeGb}G`)
 			else await run('qemu-img', ['resize', d.file, `${sizeGb}G`])
 			d.sizeGb = sizeGb
 			if (d.id === 'disk0') m.diskSizeGb = sizeGb
@@ -2297,10 +2372,11 @@ function domainXml(m, kvm, uuid = '') {
 			return true
 		})
 	}
-	async function removeDisk(input = {}) {
+	async function removeDisk(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
-		assertLocal(m)
+		const remote = hostOf(m) !== 'server'
+		if (remote) await requireRemote(m, ctx)
 		writable(m)
 		const d = findDisk(m, input.diskId)
 		await requireStopped(m, 'remove a drive')
@@ -2310,55 +2386,74 @@ function domainXml(m, kvm, uuid = '') {
 			m.boot = (m.boot ?? []).filter((x) => x !== d.id)
 			if (!m.boot.length) m.boot = [m.layout.disks.find((x) => x.device === 'disk').id]
 			// Only files that belong to this machine are deleted (never an ISO from your Home folder).
-			if (input.deleteFile && d.file?.startsWith(join(vmsDir, m.id) + '/')) await rm(d.file, {force: true})
+			if (input.deleteFile && remote) {
+				const name = guestFile(d.file)
+				if (name.endsWith('.qcow2') && !String(d.file).startsWith('image:') && !String(d.file).includes('/')) await remoteCall(hostOf(m), 'vm-disk-delete', {guestId: m.id, file: name})
+			} else if (input.deleteFile && d.file?.startsWith(join(vmsDir, m.id) + '/')) await rm(d.file, {force: true})
 			if (d.role === 'answer') delete m.answerIso
 			await markChanged(m)
 			return true
 		})
 	}
-	async function addCdrom(input = {}) {
+	async function addCdrom(input = {}, ctx) {
 		await ready
-		assertLocal(find(input.id))
-		const idArg = find(input.id).id
+		const first = find(input.id)
+		if (hostOf(first) !== 'server') await requireRemote(first, ctx)
+		const idArg = first.id
 		return lock(`drives:${idArg}`, async () => {
 			const m = find(idArg)
 			writable(m)
 			await requireStopped(m, 'add a CD/DVD drive')
 			const id = nextId(m, 'cd')
+			const remote = hostOf(m) !== 'server'
 			return task(m, 'add-cdrom', id, async () => {
-				m.layout.disks.push({id, file: '', device: 'cdrom', bus: input.bus === 'ide' && m.layout.machineType === 'pc' ? 'ide' : 'sata', format: 'raw'})
+				const file = remote ? `${id}.iso` : ''
+				if (remote) await remoteCall(hostOf(m), 'vm-blank-file', {guestId: m.id, file})
+				m.layout.disks.push({id, file, device: 'cdrom', bus: input.bus === 'ide' && m.layout.machineType === 'pc' ? 'ide' : 'sata', format: 'raw'})
 				await markChanged(m)
 				return {diskId: id}
 			})
 		})
 	}
 	// Put an ISO in a CD/DVD drive (one of yours from Home, or a downloaded installer), or eject it.
-	async function setMedia(input = {}) {
+	async function setMedia(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
-		assertLocal(m)
+		const remote = hostOf(m) !== 'server'
+		if (remote) await requireRemote(m, ctx)
 		writable(m)
 		refuseIfBusy(m)
 		const d = findDisk(m, input.diskId)
 		if (d.device !== 'cdrom') throw new RpcError('BAD_REQUEST', 'That isn’t a CD/DVD drive')
 		let file = ''
+		let remoteSource = 'eject'
 		if (input.iso) {
 			const iso = String(input.iso)
+			if (remote && (iso.startsWith('local:') || (iso.startsWith('/') && (await exists(iso))))) throw new RpcError('PRECONDITION_FAILED', 'That ISO is on this server. Create this machine here.')
 			if (iso.startsWith('local:')) {
 				if (!files) throw new RpcError('PRECONDITION_FAILED', 'Your files aren’t available')
 				const {real} = await files.resolve(iso.slice('local:'.length))
 				if (!/\.iso$/i.test(real)) throw new RpcError('BAD_REQUEST', 'Choose an .iso file')
 				file = real
+			} else if (remote) {
+				const img = (await images()).find((i) => i.id === iso && i.kind === 'iso')
+				if (!img) throw new RpcError('NOT_FOUND', 'That installer isn’t downloaded')
+				file = `image:${iso}`
+				remoteSource = file
 			} else {
 				const img = (await images()).find((i) => i.id === iso && i.kind === 'iso')
 				if (!img || !(await exists(imagePath(img)))) throw new RpcError('NOT_FOUND', 'That installer isn’t downloaded')
 				file = imagePath(img)
 			}
+		} else if (remote) {
+			file = guestFile(d.file).endsWith('.iso') ? guestFile(d.file) : `${d.id}.iso`
+			await remoteCall(hostOf(m), 'vm-blank-file', {guestId: m.id, file})
 		}
 		return task(m, file ? 'insert-media' : 'eject-media', `${d.id}${file ? ` ${basename(file)}` : ''}`, async () => {
 			if ((await liveState(m)) === 'running') {
 				const dev = targets(m.layout).get(d.id)
-				if (file) await virsh('change-media', domain(m.id), dev, file, '--update', '--live')
+				if (remote) await remoteCall(hostOf(m), 'vm-change-media', {guestId: m.id, target: dev, source: remoteSource})
+				else if (file) await virsh('change-media', domain(m.id), dev, file, '--update', '--live')
 				else if (d.file) await virsh('change-media', domain(m.id), dev, '--eject', '--live')
 			}
 			const prevFile = d.file
@@ -2400,7 +2495,7 @@ function domainXml(m, kvm, uuid = '') {
 		return task(m, 'cloud-init', null, async () => {
 			const hash = password ? await hashPassword(password) : null
 			if (hostOf(m) !== 'server') {
-				const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash})
+				const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, cloudInit: connectorCloudInit({familyId: img?.familyId, cloudInit: {adminGroup: img?.adminGroup}})})
 				await remoteCall(hostOf(m), 'vm-seed', {guestId: m.id, name: 'seed', label: 'cidata', files: {'user-data': userData, 'meta-data': cloudMetaData(hostname)}})
 				seedDisk.file = 'seed.iso'
 				m.cloudInit = {username, hostname, sshKeys}
@@ -2425,10 +2520,11 @@ function domainXml(m, kvm, uuid = '') {
 	// machine's settings at that moment. (UEFI variables aren't part of a snapshot.)
 	const SNAP = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$/
 	const qcowDisks = (m) => m.layout.disks.filter((d) => d.device === 'disk' && d.format === 'qcow2')
-	async function snapshot(input = {}) {
+	async function snapshot(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
-		assertLocal(m)
+		const remote = hostOf(m) !== 'server'
+		if (remote) await requireRemote(m, ctx)
 		writable(m)
 		const name = String(input.name ?? '').trim()
 		if (!SNAP.test(name)) throw new RpcError('BAD_REQUEST', 'Name the snapshot with letters, numbers, - _ and . (up to 40)')
@@ -2437,26 +2533,31 @@ function domainXml(m, kvm, uuid = '') {
 		await requireStopped(m, 'take a snapshot')
 		const description = String(input.description ?? '').slice(0, 500)
 		return task(m, 'snapshot', name, async () => {
-			const done = []
-			try {
-				for (const d of qcowDisks(m)) {
-					await run('qemu-img', ['snapshot', '-c', name, d.file], {timeout: 10 * 60_000})
-					done.push(d)
+			const files = qcowDisks(m).map((d) => (remote ? guestFile(d.file) : d.file))
+			if (remote) await remoteCall(hostOf(m), 'vm-snap-create', {guestId: m.id, name, files})
+			else {
+				const done = []
+				try {
+					for (const file of files) {
+						await run('qemu-img', ['snapshot', '-c', name, file], {timeout: 10 * 60_000})
+						done.push(file)
+					}
+				} catch (error) {
+					for (const file of done) await run('qemu-img', ['snapshot', '-d', name, file]).catch(() => {})
+					throw error
 				}
-			} catch (error) {
-				for (const d of done) await run('qemu-img', ['snapshot', '-d', name, d.file]).catch(() => {})
-				throw error
 			}
-			const config = {sockets: m.sockets, cores: m.cores, memoryMb: m.memoryMb, cpuType: m.cpuType, layout: {firmware: m.layout.firmware, machineType: m.layout.machineType, video: m.layout.video, nic: m.layout.nic}, disks: qcowDisks(m).map((d) => d.id), files: qcowDisks(m).map((d) => d.file)}
+			const config = {sockets: m.sockets, cores: m.cores, memoryMb: m.memoryMb, cpuType: m.cpuType, layout: {firmware: m.layout.firmware, machineType: m.layout.machineType, video: m.layout.video, nic: m.layout.nic}, disks: qcowDisks(m).map((d) => d.id), files}
 			m.snapshots = [...(m.snapshots ?? []), {name, description, createdAt: Date.now(), config}]
 			await save()
 			return true
 		})
 	}
-	async function revertSnapshot(input = {}) {
+	async function revertSnapshot(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
-		assertLocal(m)
+		const remote = hostOf(m) !== 'server'
+		if (remote) await requireRemote(m, ctx)
 		writable(m)
 		const snap = (m.snapshots ?? []).find((x) => x.name === input.name)
 		if (!snap) throw new RpcError('NOT_FOUND', 'That snapshot doesn’t exist')
@@ -2472,7 +2573,7 @@ function domainXml(m, kvm, uuid = '') {
 					})
 				: qcow.filter((d) => (snap.config.disks ?? []).includes(d.id))
 			for (const d of targets) {
-				const listed = await run('qemu-img', ['snapshot', '-l', d.file], {timeout: 10 * 60_000})
+				const listed = remote ? await remoteCall(hostOf(m), 'vm-snap-list', {guestId: m.id, file: guestFile(d.file)}) : await run('qemu-img', ['snapshot', '-l', d.file], {timeout: 10 * 60_000})
 				// qemu-img prints "Snapshot list:" even when there are none. A stub that does not simulate -l is not a list.
 				if (!/Snapshot list/i.test(listed ?? '')) continue
 				const tags = String(listed)
@@ -2481,9 +2582,11 @@ function domainXml(m, kvm, uuid = '') {
 					.filter(Boolean)
 				if (!tags.includes(snap.name)) throw new RpcError('PRECONDITION_FAILED', `${snap.name} isn’t in every drive, so nothing was rolled back`)
 			}
-			for (const d of targets) await run('qemu-img', ['snapshot', '-a', snap.name, d.file], {timeout: 10 * 60_000})
+			if (remote) await remoteCall(hostOf(m), 'vm-snap-apply', {guestId: m.id, name: snap.name, files: targets.map((d) => guestFile(d.file))})
+			else for (const d of targets) await run('qemu-img', ['snapshot', '-a', snap.name, d.file], {timeout: 10 * 60_000})
 			try {
-				await virsh('managedsave-remove', domain(m.id))
+				if (remote) await remoteCall(hostOf(m), 'vm-managedsave-remove', {guestId: m.id})
+				else await virsh('managedsave-remove', domain(m.id))
 			} catch (error) {
 				// No saved memory is the usual case. Anything else (the domain is gone, libvirt is down) still fails the rollback.
 				if (!/managed save/i.test(String(error?.message ?? error))) throw error
@@ -2492,9 +2595,12 @@ function domainXml(m, kvm, uuid = '') {
 			Object.assign(m, {sockets: c.sockets, cores: c.cores, memoryMb: c.memoryMb, memoryGb: Math.max(1, Math.round(c.memoryMb / 1024)), cpuType: c.cpuType})
 			Object.assign(m.layout, c.layout)
 			// The rollback also restores each image's virtual size, so re-read it instead of keeping a size from before.
+			const inspected = remote ? readJson(await remoteCall(hostOf(m), 'vm-inspect', {guestId: m.id}).catch(() => null), {}) : null
 			for (const t of targets) {
 				const d = m.layout.disks.find((x) => x.id === t.id)
-				const {virtualGb} = await diskInfo(t.file)
+				const virtualGb = remote
+					? (Array.isArray(inspected?.disks) ? inspected.disks : []).find((x) => basename(String(x?.file ?? '')) === guestFile(t.file))?.virtualGb
+					: (await diskInfo(t.file)).virtualGb
 				if (!d || virtualGb === undefined) continue
 				d.sizeGb = virtualGb
 				if (d.id === 'disk0') m.diskSizeGb = virtualGb
@@ -2504,17 +2610,24 @@ function domainXml(m, kvm, uuid = '') {
 			return true
 		})
 	}
-	async function deleteSnapshot(input = {}) {
+	async function deleteSnapshot(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
-		assertLocal(m)
+		const remote = hostOf(m) !== 'server'
+		if (remote) await requireRemote(m, ctx)
 		const snap = (m.snapshots ?? []).find((x) => x.name === input.name)
 		if (!snap) throw new RpcError('NOT_FOUND', 'That snapshot doesn’t exist')
 		await requireStopped(m, 'delete a snapshot')
 		return task(m, 'delete-snapshot', snap.name, async () => {
 			const qcow = qcowDisks(m)
 			const targets = Array.isArray(snap.config.files) && snap.config.files.length ? qcow.filter((d) => snap.config.files.includes(d.file)) : qcow.filter((d) => (snap.config.disks ?? []).includes(d.id))
-			for (const d of targets) {
+			if (remote) {
+				try {
+					await remoteCall(hostOf(m), 'vm-snap-delete', {guestId: m.id, name: snap.name, files: targets.map((d) => guestFile(d.file))})
+				} catch (error) {
+					if (!/snapshot\b.*\bnot found/i.test(String(error?.message ?? error))) throw error
+				}
+			} else for (const d of targets) {
 				try {
 					await run('qemu-img', ['snapshot', '-d', snap.name, d.file], {timeout: 10 * 60_000})
 				} catch (error) {
@@ -2531,6 +2644,142 @@ function domainXml(m, kvm, uuid = '') {
 	// Compressed copies of a machine's disks and settings in Home → Backups → Machines, so they show
 	// up in Files and can be copied elsewhere. A running machine is backed up live by QEMU (a
 	// consistent point-in-time copy); a stopped one is copied directly.
+	// A machine on another computer keeps its backup next to that computer's guest directory.
+	function backupRows(raw) {
+		const parsed = Array.isArray(raw) ? raw : readJson(raw, [])
+		return Array.isArray(parsed) ? parsed : []
+	}
+	async function remoteBackupAgents(ctx) {
+		if (!connector?.list) return []
+		let listed = []
+		try {
+			listed = await connector.list()
+		} catch {
+			return []
+		}
+		const agents = (Array.isArray(listed) ? listed : []).filter((a) => a?.online === true && a.allowed?.vms && a.on?.vms && /^[0-9a-f]{12}$/.test(String(a.id ?? '')))
+		if (!agents.length) return []
+		assertOwner(ctx)
+		return agents
+	}
+	async function backupOnHost(m, input, ctx) {
+		await requireRemote(m, ctx)
+		writable(m)
+		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
+		const notes = String(input.notes ?? '').slice(0, 500)
+		const disks = qcowDisks(m)
+		if (!disks.length) throw new RpcError('PRECONDITION_FAILED', 'That machine has no disks')
+		const running = await domainOpen(m)
+		const inspect = readJson(await remoteCall(hostOf(m), 'vm-inspect', {guestId: m.id}).catch(() => null), {})
+		const rows = Array.isArray(inspect?.disks) ? inspect.disks : []
+		const need = disks.reduce((sum, d) => {
+			const hit = rows.find((x) => basename(String(x?.file ?? '')) === guestFile(d.file))
+			return sum + (Number(hit?.usedGb) || 1)
+		}, 0)
+		const required = running ? need * 2 : need
+		const free = await remoteFreeGb(m)
+		if (free != null && free < required + 1) throw new RpcError('PRECONDITION_FAILED', `Not enough free space for the backup (about ${Math.ceil(required)} GB)`)
+		const listed = backupRows(await remoteCall(hostOf(m), 'vm-backup-list', {}))
+		const stampOf = (t) => new Date(t).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)
+		let id = `${m.vmid}-${hostnameFor(m.name, m.id)}-${stampOf(Date.now())}`
+		for (let n = 2; listed.some((row) => row.id === id); n++) id = `${m.vmid}-${hostnameFor(m.name, m.id)}-${stampOf(Date.now())}-${n}`
+		const names = targets(m.layout)
+		const payloadDisks = disks.map((d) => ({id: d.id, file: guestFile(d.file), target: names.get(d.id)}))
+		const machine = {...m, tasks: undefined, snapshots: undefined, answerIso: undefined, state: undefined, errorMessage: undefined, pending: undefined, hibernated: undefined, liveForwards: undefined}
+		const meta = {format: 1, sourceId: m.id, createdAt: Date.now(), notes, live: running, machine, disks: disks.map((d) => d.id)}
+		busy.set(m.id, {state: running ? 'running' : 'stopped', progress: 0})
+		task(m, 'backup', id, async () => {
+			try {
+				await remoteCall(hostOf(m), 'vm-backup', {guestId: m.id, backupId: id, live: running, disks: payloadDisks, meta})
+			} finally {
+				busy.delete(m.id)
+			}
+		}).catch(() => {})
+		return {backupId: id}
+	}
+	function remoteCopyLayout(source, {cloneFrom}) {
+		const disks = []
+		for (const d of source.layout?.disks ?? []) {
+			if (d.device === 'disk') disks.push({...d, file: d.id === 'disk0' ? 'disk.qcow2' : `${d.id}.qcow2`, format: 'qcow2'})
+			else if (d.role === 'answer') continue
+			else if (d.role === 'seed') {
+				if (cloneFrom && guestFile(d.file) === 'seed.iso') disks.push({...d, file: 'seed.iso'})
+			} else if (String(d.file ?? '').startsWith('image:')) disks.push({...d})
+			else if (d.device === 'cdrom') disks.push({...d, file: ''})
+		}
+		return disks
+	}
+	async function adoptOnHost(source, {name, hostId, keepIds, sourceTask, backupId, cloneFrom}) {
+		let id
+		do id = randomBytes(4).toString('hex')
+		while (machines.some((x) => x.id === id))
+		const m = normalize({
+			...JSON.parse(JSON.stringify(source)),
+			id,
+			vmid: undefined,
+			name,
+			mac: undefined,
+			hostId,
+			createdAt: Date.now(),
+			tasks: [],
+			snapshots: [],
+			state: 'installing',
+			portForwards: [],
+			usbDevices: [],
+			usbLive: undefined,
+			lastUsbError: undefined,
+			answerIso: undefined,
+			pending: undefined,
+			hibernated: undefined,
+			liveForwards: undefined,
+		})
+		m.layout.disks = remoteCopyLayout(source, {cloneFrom})
+		m.boot = (m.boot ?? []).filter((b) => b === 'net' || m.layout.disks.some((d) => d.id === b))
+		if (!m.boot.length) m.boot = [m.layout.disks.find((d) => d.device === 'disk')?.id ?? 'disk0']
+		machines.push(m)
+		busy.set(id, {state: 'installing', progress: 0})
+		try {
+			await save()
+		} catch (error) {
+			machines = machines.filter((x) => x !== m)
+			busy.delete(id)
+			throw error
+		}
+		const t = beginTask(m, keepIds ? 'restore' : 'clone', source.name)
+		const liveSource = cloneFrom ? machines.find((x) => x.id === cloneFrom.id) : null
+		const previous = liveSource ? busy.get(liveSource.id) : null
+		const sourceHold = liveSource && (!previous || previous.settling) ? {state: 'stopped'} : null
+		if (sourceHold) busy.set(liveSource.id, sourceHold)
+		;(async () => {
+			try {
+				if (backupId) {
+					const diskIds = m.layout.disks.filter((d) => d.device === 'disk').map((d) => d.id)
+					await remoteCall(hostId, 'vm-backup-import', {guestId: id, backupId, disks: diskIds})
+				} else if (cloneFrom) {
+					const diskNames = qcowDisks(cloneFrom).map((d) => guestFile(d.file)).filter((n) => n.endsWith('.qcow2'))
+					const files = (cloneFrom.layout?.disks ?? []).some((d) => d.role === 'seed' && guestFile(d.file) === 'seed.iso') ? ['seed.iso'] : []
+					await remoteCall(hostId, 'vm-guest-copy', {sourceId: cloneFrom.id, destId: id, disks: diskNames, files})
+					if (isNixosGuest(cloneFrom.osId, cloneFrom.nixos)) {
+						const parsed = readJson(await remoteCall(hostId, 'vm-read-nixos-config', {guestId: cloneFrom.id}), {})
+						if (parsed?.config) await remoteCall(hostId, 'vm-write-nixos-config', {guestId: id, configuration: parsed.config, ...(parsed.cacheConf ? {cacheConf: parsed.cacheConf} : {})})
+					}
+				}
+				await define(m)
+				delete m.state
+				endTask(m, t)
+				if (sourceTask) endTask(sourceTask.m, sourceTask.t)
+			} catch (error) {
+				Object.assign(m, {state: 'error', errorMessage: error.message})
+				endTask(m, t, error)
+				if (sourceTask) endTask(sourceTask.m, sourceTask.t, error)
+			} finally {
+				busy.delete(id)
+				if (sourceHold && busy.get(liveSource.id) === sourceHold) busy.delete(liveSource.id)
+				await save().catch(() => {})
+			}
+		})()
+		return {id}
+	}
 	async function backupsDir() {
 		if (!files) throw new RpcError('PRECONDITION_FAILED', 'Your files aren’t available')
 		const {real: home} = await files.resolve('/Home')
@@ -2539,9 +2788,18 @@ function domainXml(m, kvm, uuid = '') {
 		return dir
 	}
 	const BACKUP_ID = /^[\w][\w.-]{0,150}$/
-	async function listBackups(input = {}) {
+	async function listBackups(input = {}, ctx) {
 		await ready
-		if (input.id) assertLocal(find(input.id))
+		if (input.id) {
+			const m = find(input.id)
+			if (hostOf(m) !== 'server') {
+				await requireRemote(m, ctx)
+				return backupRows(await remoteCall(hostOf(m), 'vm-backup-list', {}))
+					.filter((row) => row?.sourceId === m.id)
+					.map((row) => ({id: row.id, name: row.name, vmid: row.vmid, sourceId: row.sourceId, createdAt: row.createdAt, notes: row.notes ?? '', live: !!row.live, sizeBytes: row.sizeBytes ?? 0, path: row.id}))
+					.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+			}
+		}
 		const dir = await backupsDir()
 		const out = []
 		for (const e of await readdir(dir, {withFileTypes: true}).catch(() => [])) {
@@ -2556,10 +2814,10 @@ function domainXml(m, kvm, uuid = '') {
 		return out.sort((a, b) => b.createdAt - a.createdAt)
 	}
 	const stamp = (t) => new Date(t).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15)
-	async function backup(input = {}) {
+	async function backup(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
-		assertLocal(m)
+		if (hostOf(m) !== 'server') return backupOnHost(m, input, ctx)
 		writable(m)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		const notes = String(input.notes ?? '').slice(0, 500)
@@ -2647,16 +2905,26 @@ function domainXml(m, kvm, uuid = '') {
 		}).catch(() => {})
 		return {backupId: id}
 	}
-	async function deleteBackup(input = {}) {
+	async function deleteBackup(input = {}, ctx) {
 		await ready
 		const id = String(input.backupId ?? '')
 		if (!BACKUP_ID.test(id)) throw new RpcError('BAD_REQUEST', 'Bad backup')
-		const dir = join(await backupsDir(), id)
-		const folder = await stat(dir).catch(() => null)
-		// A cut-short backup has a folder and no machine.json. Start already removes those; deleting one that is already gone stays not-found.
-		if (!folder?.isDirectory()) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
-		await rm(dir, {recursive: true, force: true})
-		return true
+		if (files) {
+			const dir = join(await backupsDir(), id)
+			const folder = await stat(dir).catch(() => null)
+			// A cut-short backup has a folder and no machine.json. Start already removes those; deleting one that is already gone stays not-found.
+			if (folder?.isDirectory()) {
+				await rm(dir, {recursive: true, force: true})
+				return true
+			}
+		} else if (!connector?.list) throw new RpcError('PRECONDITION_FAILED', 'Your files aren’t available')
+		for (const agent of await remoteBackupAgents(ctx)) {
+			const rows = backupRows(await remoteCall(agent.id, 'vm-backup-list', {}).catch(() => []))
+			if (!rows.some((row) => row.id === id)) continue
+			await remoteCall(agent.id, 'vm-backup-delete', {backupId: id})
+			return true
+		}
+		throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
 	}
 	// A backup that died before machine.json was written is only a folder. Drop those, and nothing else under Home.
 	async function removeUnfinishedBackups() {
@@ -2794,17 +3062,33 @@ function domainXml(m, kvm, uuid = '') {
 		for (let n = 2; machines.some((x) => x.name.toLowerCase() === name.toLowerCase()); n++) name = `${[...wanted].slice(0, 58).join('')} (${n})`
 		return name
 	}
-	async function restoreBackup(input = {}) {
+	function restoreName(input, machine) {
+		const name = input.name ? String(input.name).trim() : uniqueName(machine.name)
+		if (!name || [...name].length > 64 || machines.some((x) => x.name.toLowerCase() === name.toLowerCase())) throw new RpcError('CONFLICT', 'Choose a name no other machine has')
+		if (!xmlChars(name)) throw new RpcError('BAD_REQUEST', 'That name can’t be used')
+		return name
+	}
+	async function restoreBackup(input = {}, ctx) {
 		await ready
 		const id = String(input.backupId ?? '')
 		if (!BACKUP_ID.test(id)) throw new RpcError('BAD_REQUEST', 'Bad backup')
-		const dir = join(await backupsDir(), id)
-		const meta = await readFile(join(dir, 'machine.json'), 'utf8').then(JSON.parse, () => null)
-		if (!meta?.machine?.layout) throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
-		const name = input.name ? String(input.name).trim() : uniqueName(meta.machine.name)
-		if (!name || [...name].length > 64 || machines.some((x) => x.name.toLowerCase() === name.toLowerCase())) throw new RpcError('CONFLICT', 'Choose a name no other machine has')
-		if (!xmlChars(name)) throw new RpcError('BAD_REQUEST', 'That name can’t be used')
-		return adopt(meta.machine, {name, keepIds: true, copyDisk: (d, dst) => run('qemu-img', ['convert', '-O', 'qcow2', join(dir, `${d.id}.qcow2`), dst], {timeout: 6 * 60 * 60_000})})
+		if (files) {
+			const dir = join(await backupsDir(), id)
+			const meta = await readFile(join(dir, 'machine.json'), 'utf8').then(JSON.parse, () => null)
+			if (meta?.machine?.layout) {
+				const name = restoreName(input, meta.machine)
+				return adopt(meta.machine, {name, keepIds: true, copyDisk: (d, dst) => run('qemu-img', ['convert', '-O', 'qcow2', join(dir, `${d.id}.qcow2`), dst], {timeout: 6 * 60 * 60_000})})
+			}
+		} else if (!connector?.list) throw new RpcError('PRECONDITION_FAILED', 'Your files aren’t available')
+		for (const agent of await remoteBackupAgents(ctx)) {
+			const rows = backupRows(await remoteCall(agent.id, 'vm-backup-list', {}).catch(() => []))
+			if (!rows.some((row) => row.id === id)) continue
+			const meta = readJson(await remoteCall(agent.id, 'vm-backup-read', {backupId: id}), null)
+			if (!meta?.machine?.layout) continue
+			const name = restoreName(input, meta.machine)
+			return adoptOnHost(meta.machine, {name, hostId: agent.id, keepIds: true, backupId: id})
+		}
+		throw new RpcError('NOT_FOUND', 'That backup doesn’t exist')
 	}
 	// A VM brought over from another server (the Unraid importer): its settings, and disk images
 	// already copied to this server (raw or qcow2), each converted into the machine's own qcow2.
@@ -2827,15 +3111,26 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		return adopt(source, {name, keepIds: false, copyDisk: (d, dst) => run('qemu-img', ['convert', '-f', d.format, '-O', 'qcow2', d.file, dst], {timeout: 12 * 60 * 60_000})})
 	}
-	async function clone(input = {}) {
+	async function clone(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
-		assertLocal(m)
+		const remote = hostOf(m) !== 'server'
+		if (remote) await requireRemote(m, ctx)
 		writable(m)
 		await requireStopped(m, 'clone it')
 		const name = input.name ? String(input.name).trim() : uniqueName(`${m.name} copy`)
 		if (!name || [...name].length > 64 || machines.some((x) => x.name.toLowerCase() === name.toLowerCase())) throw new RpcError('CONFLICT', 'Choose a name no other machine has')
 		if (!xmlChars(name)) throw new RpcError('BAD_REQUEST', 'That name can’t be used')
+		if (remote) {
+			const sourceTask = beginTask(m, 'clone', name)
+			try {
+				return await adoptOnHost(m, {name, hostId: hostOf(m), keepIds: false, sourceTask: {m, t: sourceTask}, cloneFrom: m})
+			} catch (error) {
+				endTask(m, sourceTask, error)
+				await save().catch(() => {})
+				throw error
+			}
+		}
 		// The source's history entry stays running until the copy ends, then follows its result.
 		// No await between the name check above and adopt() adding the machine, or two clones could take one name.
 		// adopt() saves the registry, source history included.
@@ -2851,10 +3146,11 @@ function domainXml(m, kvm, uuid = '') {
 
 	// QEMU's own monitor (HMP), for the commands Proxmox's Monitor tab offers ("info status"…).
 	const MONITOR_COMMANDS = new Set(['info', 'help', '?', 'system_reset', 'system_powerdown', 'system_wakeup', 'sendkey', 'stop', 'cont', 'c', 'nmi', 'mouse_move', 'mouse_button', 'balloon', 'set_link'])
-	async function monitor(input = {}) {
+	async function monitor(input = {}, ctx) {
 		await ready
 		const m = find(input.id)
-		assertLocal(m)
+		const remote = hostOf(m) !== 'server'
+		if (remote) await requireRemote(m, ctx)
 		const command = String(input.command ?? '').trim()
 		if (!command || command.length > 500 || /[\r\n]/.test(command)) throw new RpcError('BAD_REQUEST', 'Enter one monitor command')
 		// Only commands that look at or act on the machine itself: none that read or write files on
@@ -2863,7 +3159,9 @@ function domainXml(m, kvm, uuid = '') {
 		const verb = command.split(/\s+/)[0].toLowerCase()
 		if (!MONITOR_COMMANDS.has(verb)) throw new RpcError('FORBIDDEN', `“${verb}” isn’t available here. You can use: ${[...MONITOR_COMMANDS].filter((c) => c.length > 2).join(', ')}.`)
 		if ((await liveState(m)) === 'stopped') throw new RpcError('PRECONDITION_FAILED', `${m.name} isn’t running`)
-		const out = await virsh('qemu-monitor-command', domain(m.id), '--hmp', command).catch((e) => e.message)
+		const out = remote
+			? await remoteCall(hostOf(m), 'vm-monitor', {guestId: m.id, command}).catch((e) => e.message)
+			: await virsh('qemu-monitor-command', domain(m.id), '--hmp', command).catch((e) => e.message)
 		return {output: String(out).slice(0, 64_000)}
 	}
 
@@ -2912,25 +3210,96 @@ function domainXml(m, kvm, uuid = '') {
 		const states = await domainStates()
 		const out = []
 		for (const m of machines) {
-			if (hostOf(m) !== 'server') continue
-			const running = STATE[states.get(domain(m.id))] === 'running'
+			const remote = hostOf(m) !== 'server'
+			let running = false
+			if (remote) {
+				try {
+					const word = parseVmState(await remoteCall(hostOf(m), 'vm-state', {}))[domain(m.id)]
+					running = STATE[word] === 'running'
+				} catch {
+					running = false
+				}
+			} else running = STATE[states.get(domain(m.id))] === 'running'
 			let liveIds = m.usbLive ?? []
 			if (running) {
 				try {
-					liveIds = parseUsbLive(await virsh('dumpxml', domain(m.id)), m.usbDevices ?? [])
+					const xml = remote ? await remoteCall(hostOf(m), 'vm-dumpxml', {guestId: m.id}) : await virsh('dumpxml', domain(m.id))
+					liveIds = parseUsbLive(String(xml ?? ''), m.usbDevices ?? [])
 					if (!liveIds.length && (m.usbLive ?? []).length) liveIds = m.usbLive
 				} catch {
 					liveIds = m.usbLive ?? []
 				}
 			}
-			out.push({kind: 'machine', id: m.id, name: m.name, devices: m.usbDevices ?? [], running, liveIds})
+			out.push({kind: 'machine', id: m.id, name: m.name, ...(remote ? {hostId: hostOf(m)} : {}), devices: m.usbDevices ?? [], running, liveIds})
 		}
 		return out
+	}
+	function usbCallArgs(m, rec) {
+		const args = {guestId: m.id, vendorId: String(rec.vendorId ?? '').toLowerCase(), productId: String(rec.productId ?? '').toLowerCase()}
+		if (rec.serial) args.serial = String(rec.serial)
+		return args
+	}
+	async function remoteUsbDevices(m) {
+		const raw = readJson(await remoteCall(hostOf(m), 'vm-usb-list', {}), {})
+		const rows = Array.isArray(raw?.devices) ? raw.devices : []
+		return rows.flatMap((d) => {
+			const vendorId = String(d?.vendorId ?? '').trim().toLowerCase()
+			const productId = String(d?.productId ?? '').trim().toLowerCase()
+			if (!/^[0-9a-f]{4}$/.test(vendorId) || !/^[0-9a-f]{4}$/.test(productId)) return []
+			const serial = String(d?.serial ?? '').trim()
+			const name = String(d?.name || d?.product || '').trim() || `${vendorId}:${productId}`
+			return [{id: serial ? `${vendorId}-${productId}-${serial}` : `${vendorId}-${productId}`, name, vendorId, productId, serial: serial || null, path: null, node: null, bus: String(d?.bus ?? '').trim(), device: String(d?.device ?? '').trim(), present: true}]
+		})
+	}
+	function decorateHostDevice(d, bindings) {
+		const owner = bindings.find((b) => (b.devices ?? []).some((x) => x.id === d.id))
+		return {...d, bound: owner ? {kind: 'machine', id: owner.id, name: owner.name} : null, needsRestart: !!(owner?.running && !(owner.liveIds ?? []).includes(d.id)), present: d.present !== false}
+	}
+	async function hostUsb(input, ctx) {
+		await ready
+		const m = find(input?.id)
+		const remote = hostOf(m) !== 'server'
+		if (remote) await requireRemote(m, ctx)
+		const rows = remote ? await remoteUsbDevices(m) : (await listHostUsb()).map((d) => ({...d, bus: '', device: '', present: true}))
+		const bindings = (await usbBindings()).filter((b) => (remote ? b.hostId === hostOf(m) : !b.hostId || b.hostId === 'server'))
+		return {devices: rows.map((d) => decorateHostDevice(d, bindings))}
+	}
+	async function attachUsb(input, ctx) {
+		await ready
+		const m = find(input?.id)
+		if (hostOf(m) === 'server') throw new RpcError('PRECONDITION_FAILED', 'Plug that stick into this server and use it from Devices')
+		await requireRemote(m, ctx)
+		const deviceId = String(input?.deviceId ?? '')
+		if (!deviceId) throw new RpcError('BAD_REQUEST', 'Choose a USB device')
+		const rec = (await remoteUsbDevices(m)).find((d) => d.id === deviceId)
+		if (!rec) throw new RpcError('PRECONDITION_FAILED', 'Plug that stick in, then try again')
+		const current = machines.find((x) => hostOf(x) === hostOf(m) && (x.usbDevices ?? []).some((d) => d.id === deviceId))
+		if (current && current.id !== m.id) throw new RpcError('CONFLICT', `That stick is already used by ${current.name}`)
+		if (!current) await bindUsb(m.id, {id: rec.id, vendorId: rec.vendorId, productId: rec.productId, serial: rec.serial, path: null, name: rec.name})
+		if ((await liveState(m)) !== 'running') return {needsRestart: false}
+		const live = await attachHostdev(m.id, rec)
+		if (live === true) return {needsRestart: false}
+		const qemu = typeof live === 'string' ? live : ''
+		return {needsRestart: true, message: `Restart ${m.name} to use this stick.${qemu ? ` ${qemu}` : ''}`}
+	}
+	async function detachUsb(input, ctx) {
+		await ready
+		const deviceId = String(input?.deviceId ?? '')
+		if (!deviceId) throw new RpcError('BAD_REQUEST', 'Choose a USB device')
+		const m = input?.id ? find(input.id) : machines.find((x) => (x.usbDevices ?? []).some((d) => d.id === deviceId))
+		if (!m || !(m.usbDevices ?? []).some((d) => d.id === deviceId)) return {needsRestart: false}
+		if (hostOf(m) === 'server') throw new RpcError('PRECONDITION_FAILED', 'Plug that stick into this server and use it from Devices')
+		await requireRemote(m, ctx)
+		const rec = m.usbDevices.find((d) => d.id === deviceId)
+		const running = (await liveState(m)) === 'running'
+		const live = running ? await detachHostdev(m.id, rec) : false
+		await unbindUsb(m.id, deviceId)
+		const needsRestart = running && live !== true
+		return {needsRestart, ...(needsRestart ? {message: `Restart ${m.name} to apply`} : {})}
 	}
 	async function bindUsb(id, rec) {
 		await ready
 		const m = find(id)
-		assertLocal(m)
 		if (!(m.usbDevices ?? []).some((d) => d.id === rec.id)) m.usbDevices = [...(m.usbDevices ?? []), rec]
 		await save()
 		await define(m).catch(() => {})
@@ -2939,7 +3308,6 @@ function domainXml(m, kvm, uuid = '') {
 	async function unbindUsb(id, deviceId) {
 		await ready
 		const m = find(id)
-		assertLocal(m)
 		m.usbDevices = (m.usbDevices ?? []).filter((d) => d.id !== deviceId)
 		m.usbLive = (m.usbLive ?? []).filter((x) => x !== deviceId)
 		await save()
@@ -2949,7 +3317,19 @@ function domainXml(m, kvm, uuid = '') {
 	async function attachHostdev(id, rec) {
 		await ready
 		const m = find(id)
-		assertLocal(m)
+		if (hostOf(m) !== 'server') {
+			try {
+				await remoteCall(hostOf(m), 'vm-attach-device', usbCallArgs(m, rec))
+				m.usbLive = [...new Set([...(m.usbLive ?? []), rec.id])]
+				delete m.lastUsbError
+				await save()
+				return true
+			} catch (error) {
+				m.lastUsbError = error.message
+				await save()
+				return error.message || false
+			}
+		}
 		const file = join(vmsDir, m.id, 'usb-hostdev.xml')
 		await writeFile(file, hostdevXml(rec), {mode: 0o600})
 		try {
@@ -2967,7 +3347,16 @@ function domainXml(m, kvm, uuid = '') {
 	async function detachHostdev(id, rec) {
 		await ready
 		const m = find(id)
-		assertLocal(m)
+		if (hostOf(m) !== 'server') {
+			try {
+				await remoteCall(hostOf(m), 'vm-detach-device', usbCallArgs(m, rec))
+				m.usbLive = (m.usbLive ?? []).filter((x) => x !== rec.id)
+				await save()
+				return true
+			} catch {
+				return false
+			}
+		}
 		const file = join(vmsDir, m.id, 'usb-hostdev.xml')
 		await writeFile(file, hostdevXml(rec), {mode: 0o600})
 		try {
@@ -3046,6 +3435,9 @@ function domainXml(m, kvm, uuid = '') {
 			'machines.deleteBackup': {kind: 'mutation', run: deleteBackup},
 			'machines.clone': {kind: 'mutation', run: clone},
 			'machines.monitor': {kind: 'mutation', run: monitor},
+			'machines.hostUsb': {kind: 'query', run: hostUsb},
+			'machines.attachUsb': {kind: 'mutation', run: attachUsb},
+			'machines.detachUsb': {kind: 'mutation', run: detachUsb},
 			'machines.installConnector': {kind: 'mutation', run: installConnector},
 			'machines.nixosConfig': {kind: 'query', run: nixosConfig},
 			'machines.setNixosConfig': {kind: 'mutation', run: setNixosConfig},

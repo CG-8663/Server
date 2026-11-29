@@ -40,7 +40,7 @@ export const READ_TOOLS = [
 	tool('containers_status', 'containers.status', 'Whether system containers (LXC/Incus) are set up on this server'),
 	tool('containers_list', 'containers.list', 'System containers (LXC) on this server — machines that share this server’s kernel, not App Store apps'),
 	tool('usb_list', 'usb.list', 'USB serial and Zigbee sticks plugged into this server, and which app or virtual machine holds each one'),
-	tool('swarm_list', 'swarm.list', 'Computers in the Local swarm', {}, true),
+	tool('swarm_list', 'swarm.list', 'Computers in the Local swarm. Each one includes connectorUpdate: installed and available checksums for the connector and each helper that computer may run, including a helper that is missing', {}, true),
 	tool('swarm_alerts', 'swarm.alerts', 'Active health alerts across computers in the Local swarm (offline nodes, high disk usage, high temperature, waiting updates, outdated connectors)', {}, true),
 	tool('swarm_history', 'swarm.history', 'Recent CPU, memory, disk, GPU and temperature history for one Local swarm computer', {
 		id: {type: 'string', description: 'Computer id from swarm_list'},
@@ -156,6 +156,10 @@ export const WRITE_TOOLS = [
 		theme: {type: 'string'},
 	}, true, ['id', 'name']),
 	mutation('swarm_rename', 'swarm.rename', 'Rename a swarm computer', {id: {type: 'string'}, name: {type: 'string'}}, true, ['id', 'name']),
+	mutation('swarm_update_connector', 'swarm.updateConnector', 'Download the current connector files onto one Local swarm computer and reconnect it. Use this when that computer’s connectorUpdate is not current, and also when the person asks to refresh a connector that is already up to date.', {
+		id: {type: 'string', description: 'Computer id from swarm_list'},
+	}, true, ['id']),
+	mutation('swarm_update_connectors', 'swarm.updateAllConnectors', 'Download the current connector files onto every Local swarm computer that is behind, then reconnect each one. Skips computers that are offline, not allowed to be managed, or already current.', {}, true),
 	mutation('desktop_setLayout', 'desktop.setLayout', 'Set this server’s Shape: Round (gnome: floating, rounded corners; was called Ubuntu) or Square (hyprland: tiling, square corners; was called Hyprland). Not a swarm theme and not omarchy_setTheme. Does not change phone or desktop layout.', {
 		shell: {type: 'string', enum: ['gnome', 'hyprland'], description: 'gnome = Round, floating, rounded. hyprland = Square, tiling, square.'},
 	}),

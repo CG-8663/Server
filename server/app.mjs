@@ -17,6 +17,7 @@ import {join} from 'node:path'
 import express from 'express'
 import WebSocket, {WebSocketServer} from 'ws'
 
+import {connectorScriptName} from '../omarchyd/connector.mjs'
 import {dualProtocolServer, fromLocalProxy, wantsUpgrade} from '../omarchyd/tls.mjs'
 import {linkProxy} from '../omarchyd/proxy-link.mjs'
 import {viewerBackpressure} from '../omarchyd/backpressure.mjs'
@@ -26,6 +27,11 @@ import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 
 export const VERSION = '0.9.115'
+
+/** Close codes the browser may see. 1011 carries why a console was refused. */
+export function relayCloseCode(code) {
+	return typeof code === 'number' && (code === 1000 || code === 1011 || (code >= 3000 && code <= 4999)) ? code : 1000
+}
 const COOKIE = 'omarchy_server_sid'
 const SESSION_MAX_AGE_S = 60 * 60 * 24 * 365
 const REFRESH_MARGIN_MS = 2 * 60 * 1000
@@ -320,6 +326,9 @@ export const ALLOWED = {
 	'unraid.forgetHost': 'mutation',
 	'machines.clone': 'mutation',
 	'machines.monitor': 'mutation',
+	'machines.hostUsb': 'query',
+	'machines.attachUsb': 'mutation',
+	'machines.detachUsb': 'mutation',
 	'machines.nixosConfig': 'query',
 	'machines.setNixosConfig': 'mutation',
 	'machines.applyNixosConfig': 'mutation',
@@ -946,14 +955,16 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			res.status(502).json({error: 'The server isn’t answering right now'})
 		}
 	})
-	// A connector fetching the bundled agent.py for self-update (omarchyd checks its key).
-	app.get('/connector/agent.py', async (req, res) => {
+	// A connector fetching its own scripts for self-update (omarchyd checks its key).
+	app.get('/connector/:name', async (req, res, next) => {
+		const scriptName = connectorScriptName(`/connector/${req.params.name}`)
+		if (!scriptName) return next()
 		const backend = getClient()
 		if (!backend) return res.status(503).end()
 		try {
 			const headers = {}
 			if (req.headers.authorization) headers.authorization = req.headers.authorization
-			const r = await fetchImpl(`${backend.baseUrl}/connector/agent.py`, {method: 'GET', headers, signal: AbortSignal.timeout(30_000)})
+			const r = await fetchImpl(`${backend.baseUrl}/connector/${scriptName}`, {method: 'GET', headers, signal: AbortSignal.timeout(30_000)})
 			const buf = Buffer.from(await r.arrayBuffer())
 			res.status(r.status)
 			for (const h of ['content-type', 'x-connector-sha256', 'cache-control']) {
@@ -1342,9 +1353,13 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const backend = getClient()
 		const name = String(req.query.name ?? '')
 		const path = String(req.query.path ?? '')
+		const hostId = String(req.query.hostId ?? '')
 		if (!CONTAINER_NAME.test(name) || !path.startsWith('/')) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Missing file parameters'}})
+		if (hostId && !/^[0-9a-f]{12}$/.test(hostId)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'That computer isn’t valid.'}})
+		const params = new URLSearchParams({name, path})
+		if (hostId) params.set('hostId', hostId)
 		try {
-			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/download?${new URLSearchParams({name, path})}`, {
+			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/download?${params}`, {
 				headers: {authorization: `Bearer ${await accessTokenFor(req.sid, session)}`},
 				signal: AbortSignal.timeout(180_000),
 			})
@@ -1365,7 +1380,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const backend = getClient()
 		const name = String(req.query.name ?? '')
 		const path = String(req.query.path ?? '')
+		const hostId = String(req.query.hostId ?? '')
 		if (!CONTAINER_NAME.test(name) || !path.startsWith('/')) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Missing file parameters'}})
+		if (hostId && !/^[0-9a-f]{12}$/.test(hostId)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'That computer isn’t valid.'}})
+		const params = new URLSearchParams({name, path})
+		if (hostId) params.set('hostId', hostId)
 		try {
 			let size = 0
 			const chunks = []
@@ -1374,7 +1393,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				if (size > 100 * 1024 * 1024) return res.status(413).json({error: {code: 'BAD_REQUEST', message: 'Files larger than 100 MB can’t be uploaded this way'}})
 				chunks.push(c)
 			}
-			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/upload?${new URLSearchParams({name, path})}`, {
+			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/upload?${params}`, {
 				method: 'POST',
 				headers: {authorization: `Bearer ${await accessTokenFor(req.sid, session)}`, 'content-type': 'application/octet-stream'},
 				body: Buffer.concat(chunks),
@@ -2868,7 +2887,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 					target.pathname = '/terminal'
 					const session = url.searchParams.get('session') ?? ''
 					if (session && !/^[A-Za-z0-9._-]{1,40}$/.test(session)) return refuse('400 Bad Request')
-					params = {...(appId ? {appId} : {}), ...(agentId ? {agentId} : {}), ...(containerId ? {containerId, containerMode} : {}), ...(session ? {session} : {}), cols: String(cols), rows: String(rows), ...(url.searchParams.get('fresh') === '1' ? {fresh: '1'} : {})}
+					const taskName = url.searchParams.get('task') ?? ''
+					if (taskName && (!agentId || !/^(update|screen-share|permissions)$/.test(taskName))) return refuse('400 Bad Request')
+					params = {...(appId ? {appId} : {}), ...(agentId ? {agentId} : {}), ...(containerId ? {containerId, containerMode} : {}), ...(session ? {session} : {}), cols: String(cols), rows: String(rows), ...(url.searchParams.get('fresh') === '1' ? {fresh: '1'} : {}), ...(url.searchParams.get('setup') === '1' && agentId ? {setup: '1'} : {}), ...(taskName ? {task: taskName} : {})}
 				}
 				const needsOwner = route === 'terminal' || route === 'hyprland' || params.machineId === 'desktop' || /^agent-[0-9a-f]{12}$/.test(params.machineId ?? '')
 				if (needsOwner) {
@@ -2934,7 +2955,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 								clearTimeout(proxyKeyTimer)
 								proxyKeyTimer = null
 							}
-							const safe = typeof code === 'number' && (code === 1000 || (code >= 3000 && code <= 4999)) ? code : 1000
+							const safe = relayCloseCode(code)
 							for (const ws of [client, upstream]) if (ws.readyState === WebSocket.OPEN) ws.close(safe, reason)
 						}
 						unregisterActive = registerSessionStream(sidKey, () => closeBoth(1008, 'Signed out'))

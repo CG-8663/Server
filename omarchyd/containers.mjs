@@ -383,38 +383,56 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			// Incus lists a new container (stopped) before `launch` has started it. Until launch
 			// finishes it's still being created: no Start button to race it.
 			const p = pending.get(row.name)
-			if (p && !p.error) return {...row, hostId: 'server', job: p.what, error: null, progress: p.progress ?? null, startedAt: p.startedAt ?? null}
-			return {...row, hostId: 'server', job: j && !j.error ? j.what : null, error: j?.error ?? null}
+			if (p && !p.error && (!p.hostId || p.hostId === 'server')) return {...row, hostId: 'server', job: p.what, error: null, progress: p.progress ?? null, startedAt: p.startedAt ?? null}
+			return {...row, hostId: 'server', job: j && !j.error && (!j.hostId || j.hostId === 'server') ? j.what : null, error: j && (!j.hostId || j.hostId === 'server') ? (j?.error ?? null) : null}
 		})
-		for (const [n, p] of pending)
-			if (!rows.some((r) => r.name === n))
-				rows.push({
-					...containerFrom({name: n, status: p.error ? 'error' : p.what}),
-					hostId: 'server',
-					os: p.os ?? '',
-					release: p.release ?? '',
-					job: null,
-					error: p.error ?? null,
-					from: p.from ?? null,
-					pending: true,
-					progress: p.error ? null : (p.progress ?? null),
-					startedAt: p.startedAt ?? null,
-				})
+		for (const [n, p] of pending) {
+			if (p.hostId && p.hostId !== 'server') continue
+			if (rows.some((r) => r.name === n)) continue
+			rows.push(pendingRow(n, p, 'server'))
+		}
 		return rows
 	}
 
+	const pendingRow = (n, p, hostId) => ({
+		...containerFrom({name: n, status: p.error ? 'error' : p.what}),
+		hostId,
+		os: p.os ?? '',
+		release: p.release ?? '',
+		job: null,
+		error: p.error ?? null,
+		from: p.from ?? null,
+		pending: true,
+		progress: p.error ? null : (p.progress ?? null),
+		startedAt: p.startedAt ?? null,
+	})
+
 	async function list() {
-		const rows = await localList()
+		// This server's own Incus can be missing. A joined computer's containers still list.
+		let rows
+		try {
+			rows = await localList()
+		} catch (error) {
+			if (!connector?.call) throw error
+			rows = []
+		}
 		if (!connector?.call) return rows.sort((a, b) => a.name.localeCompare(b.name))
 		for (const agent of await listedAgents()) {
 			if (!agent.online) continue
 			try {
 				const remoteRaw = await remoteContainerCall(connector, agent.id, 'lxc-list', {}, 30_000)
-				for (const c of parseRemoteContainerList(remoteRaw))
-					rows.push({...containerFrom(c), hostId: agent.id, job: null, error: null})
+				for (const c of parseRemoteContainerList(remoteRaw)) {
+					const j = jobs.get(String(c?.name ?? ''))
+					rows.push({...containerFrom(c), hostId: agent.id, job: j && !j.error ? j.what : null, error: j?.error ?? null})
+				}
 			} catch {
 				/* skip unreachable hosts */
 			}
+		}
+		for (const [n, p] of pending) {
+			if (!p.hostId || p.hostId === 'server') continue
+			if (rows.some((r) => r.name === n && r.hostId === p.hostId)) continue
+			rows.push(pendingRow(n, p, p.hostId))
 		}
 		return rows.sort((a, b) => a.name.localeCompare(b.name))
 	}
@@ -438,19 +456,32 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return rows[0].hostId || 'server'
 	}
 
-	async function requireServerContainer(n, preferredHostId) {
-		const hostId = await containerHost(n, preferredHostId)
-		if (hostId !== 'server') {
-			throw new RpcError('PRECONDITION_FAILED', `${n} is on another computer. That action isn’t available there yet.`)
-		}
-		return hostId
-	}
-
 	async function remoteAgent(hostId) {
 		const agent = (await listedAgents()).find((a) => a.id === hostId)
 		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
 		requireContainersGrant(agent)
 		return agent
+	}
+
+	const remoteJson = (raw) => {
+		if (raw == null || raw === '') return null
+		return typeof raw === 'string' ? JSON.parse(raw) : raw
+	}
+	const askedHost = (input) => {
+		if (input?.hostId === undefined || input?.hostId === null || String(input.hostId).trim() === '') return null
+		return normalizeHostId(input.hostId)
+	}
+	/** Validation from the helper is a bad request, not a broken link. Offline stays a precondition. */
+	async function remoteDo(hostId, action, args, timeout = 120_000) {
+		try {
+			return await remoteContainerCall(connector, hostId, action, args, timeout)
+		} catch (error) {
+			if (!(error instanceof RpcError) || error.code === 'PRECONDITION_FAILED') throw error
+			const msg = String(error.message ?? '')
+			if (/isn’t a folder|No such backup/.test(msg)) throw new RpcError('NOT_FOUND', msg)
+			if (/8 to 128|SSH public key|isn’t allowed|grow but not shrink|1024|snapshot name|full path|100 MB|Use 1 to|CPU share|CPU priority|more memory|under 2000|Tags are/.test(msg)) throw new RpcError('BAD_REQUEST', msg)
+			throw error
+		}
 	}
 
 	async function images({refresh = false, all: everything = false} = {}) {
@@ -468,7 +499,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 
 	/** The owner's own templates: containers saved as images, aliased modc/<name>. */
-	async function templates() {
+	async function templates(input = {}) {
+		const hostId = askedHost(input) ?? 'server'
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			const rows = remoteJson(await remoteDo(hostId, 'lxc-templates', {}, 30_000))
+			return (Array.isArray(rows) ? rows : []).sort((a, b) => String(a?.name ?? '').localeCompare(String(b?.name ?? '')))
+		}
 		const out = await incus(['image', 'list', '--format', 'json'], {timeout: 20_000})
 		let all = []
 		try {
@@ -553,8 +590,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		let osId = ''
 		if (image.startsWith('template:')) {
 			const alias = image.slice(9)
-			const tpl = (await templates()).find((t) => t.alias === alias)
-			if (!TEMPLATE.test(alias) || !tpl) throw new RpcError('BAD_REQUEST', 'That template isn’t on this server')
+			const tpl = (await templates(hostId === 'server' ? {} : {hostId})).find((t) => t.alias === alias)
+			if (!TEMPLATE.test(alias) || !tpl) throw new RpcError('BAD_REQUEST', hostId === 'server' ? 'That template isn’t on this server' : 'That template isn’t on that computer')
 			source = alias
 			osId = tpl.os
 			meta = {from: alias.slice(5), os: osId, release: tpl.release}
@@ -577,15 +614,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const cred = secrets(input)
 		if (pending.has(n) && !pending.get(n).error) throw new RpcError('CONFLICT', `${n} is already being created`)
 		if (hostId !== 'server') {
-			if (cred.password || cred.key) throw new RpcError('PRECONDITION_FAILED', 'Set the root password and SSH key on this server. A container on another computer keeps the sign-in that image ships with.')
-			if (image.startsWith('template:')) throw new RpcError('BAD_REQUEST', 'Templates on another computer aren’t supported yet. Use a library image.')
 			const agents = await listedAgents()
 			await remoteAgent(hostId)
 			if ((await list()).some((c) => c.name === n)) throw new RpcError('CONFLICT', `There’s already a container named ${n}`)
 			const remote = await remoteHostStatus({connector, agents, hostId})
 			if (!remote.available) {
 				const who = remote.hostName || 'That computer'
-				throw new RpcError('PRECONDITION_FAILED', `${who} needs Incus set up first. ${remote.reason} Run ${remote.setupCommand ?? setupCommand()} on ${who}.`)
+				throw new RpcError('PRECONDITION_FAILED', `${who} needs Incus set up first. ${remote.reason} Use Set up on ${who}.`)
 			}
 			if (nixos) {
 				await remoteContainerCall(
@@ -612,6 +647,14 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				{name: n, source, configs: config, diskGiB, ...(nixos ? {nixosShare: true} : {})},
 				30 * 60_000,
 			)
+			if (cred.password || cred.key) {
+				await remoteDo(
+					hostId,
+					'lxc-first-setup',
+					{name: n, ...(cred.password ? {password: cred.password} : {}), ...(cred.key ? {sshKey: cred.key} : {})},
+					120_000,
+				)
+			}
 			return {name: n, hostId, ...(nixos ? {nixos: true} : {})}
 		}
 		if (nixos) {
@@ -716,9 +759,14 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	const snapshot = (verb) => async (input = {}) => {
 		const n = name(input.name)
-		await requireServerContainer(n, input.hostId)
 		const s = String(input.snapshot ?? '')
 		if (!SNAPSHOT.test(s)) throw new RpcError('BAD_REQUEST', 'Use letters, numbers, dots, dashes and underscores for the snapshot name')
+		const hostId = await containerHost(n, input.hostId)
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			await remoteDo(hostId, 'lxc-snapshot', {name: n, snapshot: s, action: verb}, 300_000)
+			return {ok: true}
+		}
 		await incus(['snapshot', verb, n, s], {timeout: 300_000})
 		return {ok: true}
 	}
@@ -726,30 +774,83 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	const portNumber = (v, what) => intIn(v, 1, 65535, `${what} must be 1 to 65535`)
 	async function addPort(input = {}) {
 		const n = name(input.name)
-		await requireServerContainer(n, input.hostId)
 		const protocol = input.protocol === 'udp' ? 'udp' : 'tcp'
 		const hostPort = portNumber(input.hostPort, 'The server’s port')
 		const containerPort = portNumber(input.containerPort, 'The container’s port')
 		if (hostPort < 1024) throw new RpcError('BAD_REQUEST', 'Use a server port of 1024 or higher; lower ones belong to the server’s own services.')
-		if (reservedPorts.includes(hostPort)) throw new RpcError('CONFLICT', `Port ${hostPort} is My Own Data Center’s own`)
-		const taken = (await list()).find((c) => c.ports.some((p) => p.hostPort === hostPort && p.protocol === protocol))
+		const hostId = await containerHost(n, input.hostId)
+		if (hostId === 'server' && reservedPorts.includes(hostPort)) throw new RpcError('CONFLICT', `Port ${hostPort} is My Own Data Center’s own`)
+		const taken = (await list()).find((c) => (c.hostId || 'server') === hostId && c.ports.some((p) => p.hostPort === hostPort && p.protocol === protocol))
 		if (taken) throw new RpcError('CONFLICT', `${taken.name} already uses port ${hostPort}`)
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			await remoteDo(hostId, 'lxc-add-port', {name: n, protocol, hostPort, containerPort})
+			return {ok: true}
+		}
 		await incus(['config', 'device', 'add', n, `port-${protocol}-${hostPort}`, 'proxy', `listen=${protocol}:0.0.0.0:${hostPort}`, `connect=${protocol}:127.0.0.1:${containerPort}`])
 		return {ok: true}
 	}
 	async function removePort(input = {}) {
 		const n = name(input.name)
-		await requireServerContainer(n, input.hostId)
 		const protocol = input.protocol === 'udp' ? 'udp' : 'tcp'
 		const hostPort = portNumber(input.hostPort, 'The server’s port')
+		const hostId = await containerHost(n, input.hostId)
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			await remoteDo(hostId, 'lxc-remove-port', {name: n, protocol, hostPort})
+			return {ok: true}
+		}
 		await incus(['config', 'device', 'remove', n, `port-${protocol}-${hostPort}`])
 		return {ok: true}
+	}
+
+	/** Allowlisted config for a joined computer. CPU and memory caps are checked again on that computer. */
+	const remoteConfig = (n, input, disk) => {
+		const set = {}
+		const unset = []
+		if (input.cpus !== undefined) set['limits.cpu'] = String(intIn(input.cpus, 1, 1024, 'Use 1 to 1024 CPUs'))
+		if (input.cpuAllowance === null) unset.push('limits.cpu.allowance')
+		else if (input.cpuAllowance !== undefined) set['limits.cpu.allowance'] = `${intIn(input.cpuAllowance, 5, 100, 'Use a CPU share of 5 to 100%')}%`
+		if (input.cpuPriority !== undefined) set['limits.cpu.priority'] = String(intIn(input.cpuPriority, 0, 10, 'Use a CPU priority of 0 to 10'))
+		if (input.memoryMiB !== undefined) set['limits.memory'] = `${intIn(input.memoryMiB, 128, 1024 * 1024, 'That’s more memory than this computer has')}MiB`
+		if (input.swap !== undefined) set['limits.memory.swap'] = input.swap ? 'true' : 'false'
+		if (input.autostart !== undefined) set['boot.autostart'] = input.autostart ? 'true' : 'false'
+		if (input.bootOrder !== undefined) set['boot.autostart.priority'] = String(intIn(input.bootOrder, 0, 100, 'Use a start order of 0 to 100'))
+		if (input.bootDelay !== undefined) set['boot.autostart.delay'] = String(intIn(input.bootDelay, 0, 600, 'Use a delay of 0 to 600 seconds'))
+		if (input.protected !== undefined) set['security.protection.delete'] = input.protected ? 'true' : 'false'
+		if (input.notes !== undefined) {
+			const notes = String(input.notes)
+			if (notes.length > 2000) throw new RpcError('BAD_REQUEST', 'Keep notes under 2000 characters')
+			if (notes.trim()) set['user.modc.notes'] = notes
+			else unset.push('user.modc.notes')
+		}
+		if (input.tags !== undefined) {
+			const tags = [...new Set((Array.isArray(input.tags) ? input.tags : []).map((t) => String(t).trim().toLowerCase()).filter(Boolean))]
+			if (tags.length > 12 || tags.some((t) => !TAG.test(t))) throw new RpcError('BAD_REQUEST', 'Tags are short words: lowercase letters, numbers and dashes, up to 12 of them')
+			if (tags.length) set['user.modc.tags'] = tags.join(',')
+			else unset.push('user.modc.tags')
+		}
+		const body = {name: n, set, unset}
+		if (input.diskGiB !== undefined) {
+			const want = intIn(input.diskGiB, 1, 4096, 'Use 1 to 4096 GB of disk')
+			const have = /^(\d+)GiB$/.exec(String(disk ?? ''))
+			if (have && want < Number(have[1])) throw new RpcError('BAD_REQUEST', 'A container’s disk can grow but not shrink')
+			if (!have || want !== Number(have[1])) body.diskGiB = want
+		}
+		return body
 	}
 
 	/** CPUs, CPU share and priority, memory and swap (applied live), and growing the disk. */
 	async function setResources(input = {}) {
 		const n = name(input.name)
-		await requireServerContainer(n, input.hostId)
+		const hostId = await containerHost(n, input.hostId)
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			const c = (await list()).find((x) => x.name === n && (x.hostId || 'server') === hostId)
+			if (!c) throw new RpcError('NOT_FOUND', 'No such container')
+			await remoteDo(hostId, 'lxc-config', remoteConfig(n, input, c.disk), 120_000)
+			return {ok: true}
+		}
 		const c = (await list()).find((x) => x.name === n && (x.hostId || 'server') === 'server')
 		if (!c) throw new RpcError('NOT_FOUND', 'No such container')
 		const set = limits(input)
@@ -774,7 +875,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	/** Start with the server (and in what order), protection, notes and tags. */
 	async function setOptions(input = {}) {
 		const n = name(input.name)
-		await requireServerContainer(n, input.hostId)
+		const hostId = await containerHost(n, input.hostId)
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			await remoteDo(hostId, 'lxc-config', remoteConfig(n, input), 60_000)
+			return {ok: true}
+		}
 		const set = []
 		const unset = []
 		if (input.autostart !== undefined) set.push(`boot.autostart=${input.autostart ? 'true' : 'false'}`)
@@ -800,9 +906,14 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	async function clone(input = {}) {
 		const from = name(input.name)
-		await requireServerContainer(from, input.hostId)
 		const to = name(input.as)
+		const hostId = await containerHost(from, input.hostId)
 		if ((await list()).some((c) => c.name === to) || (pending.has(to) && !pending.get(to).error)) throw new RpcError('CONFLICT', `There’s already a container named ${to}`)
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			background(pending, to, 'cloning', () => remoteDo(hostId, 'lxc-copy', {name: from, as: to}, 30 * 60_000), {from, hostId})
+			return {name: to}
+		}
 		// A copy gets its own MAC and address; its snapshots stay with the original.
 		background(pending, to, 'cloning', () => incus(['copy', from, to, '--instance-only'], {timeout: 30 * 60_000}), {from})
 		return {name: to}
@@ -810,10 +921,15 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	async function saveTemplate(input = {}) {
 		const n = name(input.name)
-		await requireServerContainer(n, input.hostId)
 		const t = name(input.template)
-		if ((await templates()).some((x) => x.name === t)) throw new RpcError('CONFLICT', `There’s already a template named ${t}`)
+		const hostId = await containerHost(n, input.hostId)
+		if ((await templates(hostId === 'server' ? {} : {hostId})).some((x) => x.name === t)) throw new RpcError('CONFLICT', `There’s already a template named ${t}`)
 		notBusy(n)
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			background(jobs, n, 'saving as a template', () => remoteDo(hostId, 'lxc-publish', {name: n, template: t}, 30 * 60_000))
+			return {ok: true}
+		}
 		// Published from a snapshot, so a running container keeps running.
 		const snap = `modc-template-${now()}`
 		background(jobs, n, 'saving as a template', async () => {
@@ -828,6 +944,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function deleteTemplate(input = {}) {
 		const t = name(input.template)
+		const hostId = askedHost(input) ?? 'server'
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			if (!(await templates({hostId})).some((x) => x.name === t)) throw new RpcError('NOT_FOUND', 'No such template')
+			await remoteDo(hostId, 'lxc-delete-template', {template: t}, 120_000)
+			return {ok: true}
+		}
 		if (!(await templates()).some((x) => x.name === t)) throw new RpcError('NOT_FOUND', 'No such template')
 		await incus(['image', 'delete', `modc/${t}`])
 		return {ok: true}
@@ -839,8 +962,23 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return backupsDir
 	}
 	async function backups(input = {}) {
-		const dir = needBackups()
 		const only = input?.name ? name(input.name) : null
+		const chosen = askedHost(input)
+		let hostId = chosen
+		if (!hostId && only && connector?.call) {
+			try {
+				hostId = await containerHost(only)
+			} catch (error) {
+				if (!(error instanceof RpcError) || (error.code !== 'NOT_FOUND' && error.code !== 'CONFLICT')) throw error
+				hostId = 'server'
+			}
+		}
+		if (hostId && hostId !== 'server') {
+			await remoteAgent(hostId)
+			const rows = remoteJson(await remoteDo(hostId, 'lxc-backups', only ? {name: only} : {}, 30_000))
+			return Array.isArray(rows) ? rows : []
+		}
+		const dir = needBackups()
 		const names = await readdir(dir).catch(() => [])
 		const rows = []
 		for (const file of names) {
@@ -855,12 +993,18 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function backup(input = {}) {
 		const n = name(input.name)
-		await requireServerContainer(n, input.hostId)
+		const hostId = await containerHost(n, input.hostId)
+		const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
+		const file = `${n}--${stamp}.tar.gz`
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			notBusy(n)
+			background(jobs, n, 'backing up', () => remoteDo(hostId, 'lxc-backup', {name: n, file}, 30 * 60_000))
+			return {file}
+		}
 		const dir = needBackups()
 		notBusy(n)
 		await mkdir(dir, {recursive: true, mode: 0o700})
-		const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
-		const file = `${n}--${stamp}.tar.gz`
 		// Like Proxmox's backups: the container as it is now, without its snapshots.
 		background(jobs, n, 'backing up', async () => {
 			try {
@@ -873,21 +1017,36 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {file}
 	}
 	async function restoreBackup(input = {}) {
-		const dir = needBackups()
 		const file = String(input.file ?? '')
 		const m = BACKUP_FILE.exec(file)
 		if (!m) throw new RpcError('BAD_REQUEST', 'No such backup')
-		await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
 		const as = name(input.as ?? m[1])
-		if ((await raw()).some((c) => c.name === as) || (pending.has(as) && !pending.get(as).error))
+		const hostId = askedHost(input) ?? 'server'
+		if ((pending.has(as) && !pending.get(as).error)) throw new RpcError('CONFLICT', `There’s already a container named ${as}. Restore under a new name, or delete it first.`)
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			if ((await list()).some((c) => c.name === as && (c.hostId || 'server') === hostId))
+				throw new RpcError('CONFLICT', `There’s already a container named ${as}. Restore under a new name, or delete it first.`)
+			background(pending, as, 'restoring', () => remoteDo(hostId, 'lxc-restore-backup', {file, as}, 30 * 60_000), {from: m[1], hostId})
+			return {name: as}
+		}
+		const dir = needBackups()
+		await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
+		if ((await raw()).some((c) => c.name === as))
 			throw new RpcError('CONFLICT', `There’s already a container named ${as}. Restore under a new name, or delete it first.`)
 		background(pending, as, 'restoring', () => incus(['import', join(dir, file), as], {timeout: 60 * 60_000}), {from: m[1]})
 		return {name: as}
 	}
 	async function deleteBackup(input = {}) {
-		const dir = needBackups()
 		const file = String(input.file ?? '')
 		if (!BACKUP_FILE.test(file)) throw new RpcError('BAD_REQUEST', 'No such backup')
+		const hostId = askedHost(input)
+		if (hostId && hostId !== 'server') {
+			await remoteAgent(hostId)
+			await remoteDo(hostId, 'lxc-delete-backup', {file}, 60_000)
+			return {ok: true}
+		}
+		const dir = needBackups()
 		await rm(join(dir, file), {force: true})
 		return {ok: true}
 	}
@@ -940,8 +1099,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 	async function listDir(input = {}) {
 		const n = name(input.name)
-		await requireServerContainer(n, input.hostId)
 		const path = insidePath(input.path ?? '/root')
+		const hostId = await containerHost(n, input.hostId)
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			const parsed = remoteJson(await remoteDo(hostId, 'lxc-list-dir', {name: n, path}, 30_000)) ?? {}
+			return {path: parsed.path ?? path, entries: Array.isArray(parsed.entries) ? parsed.entries : []}
+		}
 		// The path is passed as an argument to the script, never pasted into it.
 		const script = 'cd "$1" || exit 3; for f in * .[!.]* ..?*; do [ -e "$f" ] || [ -L "$f" ] || continue; if [ -d "$f" ]; then t=d; elif [ -L "$f" ]; then t=l; else t=f; fi; s=$(wc -c < "$f" 2>/dev/null || echo 0); printf "%s\\t%s\\t%s\\n" "$t" "$s" "$f"; done'
 		let out
@@ -962,24 +1126,40 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {path, entries}
 	}
 	/** Read a file out of a container (for a download), up to 100 MB. */
-	async function readFile(n, path) {
-		const data = await incus(['file', 'pull', `${name(n)}${insidePath(path)}`, '-'], {timeout: 120_000, binary: true})
+	async function readFile(n, path, hostId) {
+		const wanted = name(n)
+		const p = insidePath(path)
+		const host = await containerHost(wanted, hostId)
+		if (host !== 'server') {
+			await remoteAgent(host)
+			const parsed = remoteJson(await remoteDo(host, 'lxc-pull-file', {name: wanted, path: p}, 120_000)) ?? {}
+			const data = Buffer.from(String(parsed.data ?? ''), 'base64')
+			if (data.length > FILE_LIMIT) throw new RpcError('BAD_REQUEST', 'Files larger than 100 MB can’t be downloaded this way')
+			return {name: parsed.name || p.split('/').pop() || 'file', data}
+		}
+		const data = await incus(['file', 'pull', `${wanted}${p}`, '-'], {timeout: 120_000, binary: true})
 		if (data.length > FILE_LIMIT) throw new RpcError('BAD_REQUEST', 'Files larger than 100 MB can’t be downloaded this way')
-		return {name: insidePath(path).split('/').pop() || 'file', data}
+		return {name: p.split('/').pop() || 'file', data}
 	}
 	/** Write an uploaded file into a container (as root). */
-	async function writeFile(n, path, data) {
+	async function writeFile(n, path, data, hostId) {
+		const wanted = name(n)
 		const p = insidePath(path)
 		if (data.length > FILE_LIMIT) throw new RpcError('BAD_REQUEST', 'Files larger than 100 MB can’t be uploaded this way')
-		await incus(['file', 'push', '-', `${name(n)}${p}`, '--uid', '0', '--gid', '0', '--mode', '0644'], {timeout: 120_000, input: data})
+		const host = await containerHost(wanted, hostId)
+		if (host !== 'server') {
+			await remoteAgent(host)
+			await remoteDo(host, 'lxc-push-file', {name: wanted, path: p, data: Buffer.from(data).toString('base64')}, 30 * 60_000)
+			return {path: p}
+		}
+		await incus(['file', 'push', '-', `${wanted}${p}`, '--uid', '0', '--gid', '0', '--mode', '0644'], {timeout: 120_000, input: data})
 		return {path: p}
 	}
 	/** Copy a file from a container into one of the server's folders (Files' own paths, like /Home/Downloads). */
 	async function copyToServer(input = {}) {
 		if (!files?.resolve) throw new RpcError('PRECONDITION_FAILED', 'Server file storage isn’t available')
 		const n = name(input.name)
-		await requireServerContainer(n, input.hostId)
-		const file = await readFile(n, input.path)
+		const file = await readFile(n, input.path, input.hostId)
 		const dir = String(input.serverDir || '/Home/Downloads').replace(/\/+$/, '')
 		const {real: realDir} = await files.resolve(dir, {mustExist: true})
 		if (!(await stat(realDir).catch(() => null))?.isDirectory()) throw new RpcError('BAD_REQUEST', 'Pick a folder on the server')
@@ -1105,11 +1285,15 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return startDownload({url, dir, name: fileName, jobs: downloads, now})
 	}
 
-	/** A root shell inside a running container, for the terminal. */
-	/** The container's own console (its login prompt, like Proxmox's), or a root shell inside it. */
+	/** This server's console or root shell. A container on another computer is opened there, not here. */
 	async function shellFor(n, mode = 'shell') {
-		const c = (await list()).find((x) => x.name === name(n))
-		if (!c) throw new RpcError('NOT_FOUND', 'No such container')
+		const wanted = name(n)
+		const rows = (await list()).filter((x) => x.name === wanted)
+		const c = rows.find((x) => !x.hostId || x.hostId === 'server')
+		if (!c) {
+			if (rows.some((x) => x.hostId && x.hostId !== 'server')) throw new RpcError('PRECONDITION_FAILED', `${wanted} is on another computer. Open its console from that computer.`)
+			throw new RpcError('NOT_FOUND', 'No such container')
+		}
 		if (c.status !== 'running') throw new RpcError('PRECONDITION_FAILED', `${c.name} isn’t running`)
 		if (mode === 'console') return {command: ['incus', 'console', c.name]}
 		return {command: ['incus', 'exec', c.name, '--env', 'TERM=xterm-256color', '--', 'su', '-l']}
@@ -1118,9 +1302,14 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	/** Set (or change) root's password, for signing in at the console or over SSH. */
 	async function setRootPassword(input = {}) {
 		const n = name(input.name)
-		await requireServerContainer(n, input.hostId)
 		const {password} = secrets({rootPassword: input.password})
 		if (!password) throw new RpcError('BAD_REQUEST', 'Type a password of 8 to 128 characters')
+		const hostId = await containerHost(n, input.hostId)
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			await remoteDo(hostId, 'lxc-first-setup', {name: n, password}, 120_000)
+			return {ok: true}
+		}
 		await firstSetup(n, {password, key: null}).catch((e) => Promise.reject(new RpcError('INTERNAL_SERVER_ERROR', e.message)))
 		return {ok: true}
 	}
@@ -1129,8 +1318,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function installConnector(input = {}) {
 		if (!connector?.pair || !connector?.list) throw new RpcError('PRECONDITION_FAILED', 'The local swarm isn’t ready yet.')
 		const n = name(input.name)
-		await requireServerContainer(n, input.hostId)
-		const c = (await list()).find((x) => x.name === n && (x.hostId || 'server') === 'server')
+		const hostId = await containerHost(n, input.hostId)
+		const c = (await list()).find((x) => x.name === n && (x.hostId || 'server') === hostId)
 		if (!c) throw new RpcError('NOT_FOUND', 'No such container')
 		if (c.status !== 'running') throw new RpcError('PRECONDITION_FAILED', 'Start the container first.')
 		const os = connectorKind(c.os)
@@ -1138,12 +1327,32 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const username = String(input?.username ?? '').trim()
 		if (!username) throw new RpcError('PRECONDITION_FAILED', 'Give the container account to install as.')
 		notBusy(n)
+		let execRun = run
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			if (typeof connector.prepareAgent === 'function') await connector.prepareAgent(hostId)
+			// The browser names the container. The connector runs incus exec of the installer's own argv.
+			execRun = async (args, opts = {}) => {
+				if (args[0] !== 'exec' || args[2] !== '--' || args[1] !== n || typeof args[3] !== 'string') {
+					const error = new Error('Unknown action')
+					error.code = 1
+					throw error
+				}
+				await remoteContainerCall(connector, hostId, 'lxc-guest-exec', {
+					name: n,
+					path: args[3],
+					args: args.slice(4),
+					...(opts.input !== undefined ? {input: opts.input} : {}),
+				}, Math.max(Number(opts.timeout) || 0, 10 * 60_000))
+				return ''
+			}
+		}
 		background(jobs, n, 'installing connector', () =>
 			installLxcConnector({
 				name: n,
 				username,
 				osId: c.os,
-				run,
+				run: execRun,
 				pair: (body) => connector.pair(body),
 				listAgents: () => connector.list(),
 				caCertificate: () => connector.caCertificate(),

@@ -18,7 +18,7 @@ import {isOwner} from '../isOwner'
 import {Icon, type IconName} from '../icons'
 import {Apps} from '../screens/Apps'
 import {OPEN_STORE, type StoreBinding} from '../fleet/openStore'
-import {OPEN_TERMINAL} from '../terminalEvent'
+import {OPEN_TERMINAL, terminalRequest} from '../terminalEvent'
 import {osLook} from '../osLook'
 import {closeAssistantView, keepAssistantWindow, openAssistantView, resetAssistantTurn} from '../assistantTurn'
 import {AssistantCharacterWidget} from '../character/widgets'
@@ -84,7 +84,7 @@ function WinFallback() {
 // ---- model ---------------------------------------------------------------------------------
 type RailPayload = {address: string; title: string; appId?: string; class?: string; hasIcon?: boolean}
 type Kind = 'home' | 'files' | 'apps' | 'store' | 'terminal' | 'machines' | 'terminals' | 'system' | 'settings' | 'personalize' | 'assistant' | 'console' | 'clips' | 'app' | 'rail'
-type Payload = {appId?: string; machineId?: string; name?: string; rail?: RailPayload; path?: string; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; input?: string; store?: StoreBinding}
+type Payload = {appId?: string; machineId?: string; name?: string; rail?: RailPayload; path?: string; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; agent?: {id: string; name: string}; input?: string; store?: StoreBinding}
 type Snap = 'max' | 'left' | 'right' | null
 type Rect = {x: number; y: number; w: number; h: number}
 type Win = Rect & {id: string; kind: Kind; key: string; payload?: Payload; z: number; min: boolean; snap: Snap; born: number; workspace?: number; float?: boolean; minAt?: number}
@@ -325,7 +325,7 @@ type DesktopApi = {
 	launch: (app: UserApp) => void
 	/** A machine's screen in a window: a virtual machine's id, 'desktop', or 'agent-<id>' for a connected computer. */
 	openConsole: (machineId: string, name?: string) => void
-	openTerminal: (app?: {id: string; name?: string; icon?: string}, input?: string) => void
+	openTerminal: (app?: {id: string; name?: string; icon?: string}, input?: string, agent?: {id: string; name: string}) => void
 	openItem: (key: string) => void
 	close: (id: string) => void
 	addIcon: (key: string, at?: {x: number; y: number}) => void
@@ -678,7 +678,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			const key = keyOf(kind, storedPayload)
 			const multi = kind === 'files' || kind === 'terminal'
 			const sameKey = winsRef.current.filter((w) => w.key === key)
-			const existing = (kind === 'terminal' ? sameShellWindows(sameKey, payload?.term) : sameKey).sort((a, b) => b.z - a.z)[0]
+			const existing = (kind === 'terminal' ? sameShellWindows(sameKey, payload?.term, payload?.agent) : sameKey).sort((a, b) => b.z - a.z)[0]
 			if (existing && !(multi && opts?.newWindow)) {
 				if (kind === 'personalize' && payload?.tab) update(existing.id, {payload})
 				if (kind === 'store') update(existing.id, {payload: storedPayload})
@@ -777,9 +777,9 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			open,
 			launch,
 			openConsole,
-			openTerminal: (term, input) => {
-				const action = extraWindowAction('terminal', sameShellWindows(winsRef.current, term).length > 0)
-				open('terminal', term || input ? {...(term ? {term} : {}), ...(input ? {input} : {})} : undefined, {newWindow: action === 'open'})
+			openTerminal: (term, input, agent) => {
+				const action = extraWindowAction('terminal', sameShellWindows(winsRef.current, term, agent).length > 0)
+				open('terminal', term || input || agent ? {...(term ? {term} : {}), ...(agent ? {agent} : {}), ...(input ? {input} : {})} : undefined, {newWindow: action === 'open'})
 			},
 			close,
 			openItem: (key) => {
@@ -880,7 +880,10 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	}, [open, close, appList, machineList, railApps, railWindows, setCfg, toast, boot.server, qc])
 	// "Open Terminal" buttons elsewhere (e.g. a one-time fix for network shares): a new terminal window.
 	useEffect(() => {
-		const onOpen = (e: Event) => api.openTerminal(undefined, (e as CustomEvent<string>).detail)
+		const onOpen = (e: Event) => {
+			const req = terminalRequest((e as CustomEvent<Parameters<typeof terminalRequest>[0]>).detail)
+			api.openTerminal(undefined, req.input, req.agent)
+		}
 		window.addEventListener(OPEN_TERMINAL, onOpen)
 		return () => window.removeEventListener(OPEN_TERMINAL, onOpen)
 	}, [api])
@@ -2872,6 +2875,7 @@ function winTitle(w: Win, appList: UserApp[], machineList: Machine[]) {
 		return name ? `${name} — Desktop` : 'Desktop'
 	}
 	if (w.kind === 'rail') return w.payload?.rail?.title || 'Linux App'
+	if (w.kind === 'terminal' && w.payload?.agent) return `Terminal — ${w.payload.agent.name}`
 	if (w.kind === 'terminal' && w.payload?.term) return `Terminal — ${w.payload.term.name ?? w.payload.term.id}`
 	if (w.kind === 'store') {
 		const name = w.payload?.store?.name?.trim()
@@ -3629,7 +3633,7 @@ const WindowContent = memo(
 						/>
 					)
 				case 'terminal':
-					return owner ? <TerminalScreen embedded app={win.payload?.term} input={win.payload?.input} onClose={close} /> : <div className="win-empty">Only the server’s owner can open a terminal.</div>
+					return owner ? <TerminalScreen embedded app={win.payload?.term} agent={win.payload?.agent} input={win.payload?.input} onClose={close} /> : <div className="win-empty">Only the server’s owner can open a terminal.</div>
 				case 'console':
 					return <ConsoleWindow machineId={win.payload!.machineId!} windowId={win.id} onClose={close} />
 				case 'rail':

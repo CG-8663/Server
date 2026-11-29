@@ -26,7 +26,7 @@ import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createClips} from './clips.mjs'
 import {createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
-import {closeReason, createConnector} from './connector.mjs'
+import {closeReason, connectorScriptName, createConnector, terminalUpgradePlan} from './connector.mjs'
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
 import {createTerminalSessions, createTmux} from './terminal.mjs'
@@ -1161,7 +1161,6 @@ WantedBy=graphical-session.target
 				if (!agentId) return sendJson(res, 401, {error: 'unauthorized'})
 				return await backups.handleUpload(req, res, agentId, url.pathname.slice('/connector/backup/'.length))
 			}
-			// A connector updating itself from this server (authenticated with its own key).
 			// The web server's remote-access gate reads its settings here: non-secret values only, and only
 			// for a caller on this machine.
 			// The web server's single-sign-on steps (connect-sso.mjs), on this machine only. Nothing secret
@@ -1199,12 +1198,16 @@ WantedBy=graphical-session.target
 				res.end(JSON.stringify(connect.remoteGate()))
 				return
 			}
-			if (url.pathname === '/connector/agent.py' && req.method === 'GET') {
+			// A connector updating itself from this server (authenticated with its own key).
+			const scriptName = connectorScriptName(url.pathname)
+			if (scriptName && req.method === 'GET') {
 				const agent = await connector.authenticateAgent(req)
 				if (!agent) return sendJson(res, 401, {error: 'unauthorized'})
-				const {bytes, sha256} = await connector.readAgentScript()
-				res.writeHead(200, {'content-type': 'text/x-python; charset=utf-8', 'content-length': bytes.length, 'x-connector-sha256': sha256, 'cache-control': 'no-store'})
-				return res.end(bytes)
+				const file = await connector.readConnectorFile(scriptName)
+				if (!file) return sendJson(res, 404, {error: 'not found'})
+				const type = scriptName.endsWith('.py') ? 'text/x-python; charset=utf-8' : 'text/plain; charset=utf-8'
+				res.writeHead(200, {'content-type': type, 'content-length': file.bytes.length, 'x-connector-sha256': file.sha256, 'cache-control': 'no-store'})
+				return res.end(file.bytes)
 			}
 			// A connector trading its one-time pairing code for its own id and key.
 			if (url.pathname === '/connector/enroll' && req.method === 'POST') {
@@ -1264,7 +1267,7 @@ WantedBy=graphical-session.target
 				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
 				ownerOnly(auth, 'download files from containers')
-				const file = await containers.readFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '')
+				const file = await containers.readFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', url.searchParams.get('hostId'))
 				res.writeHead(200, {
 					'content-type': 'application/octet-stream',
 					'content-length': file.data.length,
@@ -1284,7 +1287,7 @@ WantedBy=graphical-session.target
 					if (size > 100 * 1024 * 1024) return sendJson(res, 413, {error: 'Files larger than 100 MB can’t be uploaded this way'})
 					chunks.push(c)
 				}
-				return sendJson(res, 200, await containers.writeFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', Buffer.concat(chunks)))
+				return sendJson(res, 200, await containers.writeFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', Buffer.concat(chunks), url.searchParams.get('hostId')))
 			}
 			if (url.pathname === '/api/swarm/files/upload' && req.method === 'POST') {
 				const auth = accounts.authenticate(req)
@@ -1545,6 +1548,9 @@ WantedBy=graphical-session.target
 				const agentId = url.searchParams.get('agentId')
 				if (agentId) {
 					if (!/^[0-9a-f]{12}$/.test(agentId)) return refuse('400 Bad Request')
+					const plan = terminalUpgradePlan(url.searchParams)
+					if (plan.kind === 'refuse') return refuse('400 Bad Request')
+					if (plan.kind === 'setup' || plan.kind === 'task' || plan.kind === 'lxc') return wss.handleUpgrade(req, socket, head, (ws) => connector.openChannel(agentId, plan.kind, ws, {task: plan.task, name: plan.name, mode: plan.mode, cols, rows}))
 					const sessionParam = url.searchParams.get('session') ?? ''
 					const session = /^[A-Za-z0-9._-]{1,40}$/.test(sessionParam) ? sessionParam : 'main'
 					const fresh = url.searchParams.get('fresh') === '1'

@@ -201,7 +201,7 @@ export function createUsb({enumerate = listHostUsb, guests = {bindings: () => []
 	const liveDetach = guests.liveDetach ?? (async () => false)
 	async function list() {
 		const host = await enumerate()
-		const bindings = await guests.bindings()
+		const bindings = (await guests.bindings()).filter((g) => !(g?.kind === 'machine' && g.hostId && g.hostId !== 'server'))
 		const byDevice = new Map()
 		for (const g of bindings) for (const d of g.devices ?? []) byDevice.set(d.id, g)
 		const seen = new Set()

@@ -136,7 +136,7 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		const p = await pair({terminal: true, desktop: true, manage: true})
 		assert.match(p.token, /^[A-Za-z0-9_-]{32}$/)
 		assert.match(p.ca, /^[0-9a-f]{64}$/)
-		assert.equal(p.source, 'https://raw.githubusercontent.com/MyOwnDataCenter/server')
+		assert.equal(p.source, '')
 		assert.equal(p.port, webPort)
 		assert.ok(Array.isArray(p.addresses))
 		assert.ok(p.expiresAt > Date.now() + 14 * 60_000)

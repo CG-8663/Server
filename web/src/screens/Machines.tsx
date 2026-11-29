@@ -449,11 +449,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 										key={containerFleetId(selectedContainer)}
 										c={selectedContainer}
 										all={containerRows}
-										onBack={() => {
-											const hostId = selectedContainer.hostId
-											if (hostId && hostId !== SERVER_FLEET_ID) openMember('computer', hostId)
-											else openMember('server', SERVER_FLEET_ID)
-										}}
+										onBack={() => (selectedContainer.hostId && selectedContainer.hostId !== SERVER_FLEET_ID ? openMember('computer', selectedContainer.hostId) : openMember('server', SERVER_FLEET_ID))}
 										onOpen={(name) => setContainerId(name)}
 									/>
 								) : (
@@ -532,7 +528,7 @@ function MachineSheet({machine: m, onClose, onConsole, bare}: {machine: Machine;
 		if (id === 'cloudinit') return <CloudInitPanel d={d} />
 		if (id === 'options') return <OptionsPanel d={d} />
 		if (id === 'network') return <PortForwarding machine={m} />
-		if (id === 'usb') return <DevicesPanel guest={{kind: 'machine', id: m.id, name: m.name}} />
+		if (id === 'usb') return <DevicesPanel guest={{kind: 'machine', id: m.id, name: m.name, hostId: m.hostId}} />
 		if (id === 'clips') return <GuestClips machine={m} />
 		if (id === 'snapshots') return <SnapshotsPanel d={d} />
 		if (id === 'history') return <HistoryPanel d={d} />

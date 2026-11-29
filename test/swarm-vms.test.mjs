@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import {mkdtemp, readFile, rm, writeFile, mkdir} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
+import {fileURLToPath} from 'node:url'
 import {test} from 'node:test'
 
 import {createMachines} from '../omarchyd/machines.mjs'
+import {createUsb} from '../omarchyd/usb.mjs'
 
 test('machines.list reports hostId server when the file has none', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'swarm-vms-'))
@@ -171,13 +173,14 @@ test('an interrupted remote install is an error and is not resumed', async () =>
 
 const box = {id: 'abcd1234', name: 'Box', hostId: 'abc123abc123', osId: 'debian-12', cores: 1, memoryGb: 1, memoryMb: 1024, diskSizeGb: 8, mac: '52:54:00:11:22:33', cloudInit: {username: 'chris', hostname: 'box'}, layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [{id: 'disk0', file: 'disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2'}, {id: 'seed', role: 'seed', file: 'seed.iso', device: 'cdrom', bus: 'sata', format: 'raw'}]}, options: {agent: true}, boot: ['disk0'], portForwards: []}
 
-async function readyWithBox(calls, {offline = false} = {}) {
+async function readyWithBox(calls, {offline = false, state = 'running', freeGb = 40, answer} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'swarm-box-'))
 	const data = join(root, 'data')
 	await mkdir(join(data, 'machines'), {recursive: true})
 	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({machines: [box]}))
 	const machines = createMachines({
 		dataDir: data,
+		catalogUrl: fileURLToPath(new URL('../omarchyd/machine-catalog.json', import.meta.url)),
 		run: async () => { throw new Error('local virsh') },
 		kvmDevice: join(root, 'no-kvm'),
 		isOwner: (ctx) => ctx?.auth?.role === 'owner',
@@ -188,19 +191,28 @@ async function readyWithBox(calls, {offline = false} = {}) {
 			call: async (id, name, args) => {
 				if (offline) throw new Error('offline')
 				calls.push({id, name, args})
-				if (name === 'vm-state') return {'omarchy-abcd1234': 'running'}
-				if (name === 'vm-inspect') return {state: 'running', disks: []}
+				if (answer) {
+					const custom = answer(name, args)
+					if (custom !== undefined) return custom
+				}
+				if (name === 'vm-state') return {'omarchy-abcd1234': state}
+				if (name === 'vm-inspect') return {state, disks: [{file: 'disk.qcow2', virtualGb: 8, usedGb: 1}]}
 				if (name === 'vm-stats') return ''
-				if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', threads: 4, memoryMb: 8192, freeGb: 40, videoModels: ['vga']}
+				if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', threads: 4, memoryMb: 8192, freeGb, videoModels: ['vga']}
+				if (name === 'vm-usb-list') return {devices: [{vendorId: '10c4', productId: 'ea60', bus: '1', device: '4', serial: '0001', manufacturer: 'Silicon Labs', product: 'CP2102', name: 'CP2102'}]}
+				if (name === 'vm-backup-list') return []
+				if (name === 'vm-snap-list') return 'Snapshot list:\n1         before                  0  2024-01-01 00:00:00   00:00:00.000\n'
+				if (name === 'vm-dumpxml') return ''
+				if (name === 'vm-monitor') return 'status ok'
 				return 'ok'
 			},
 		},
 	})
 	await machines.ready
-	return {machines, root}
+	return {machines, root, data}
 }
 
-test('remote power, options, and uninstall use the host, and snapshots do not', async () => {
+test('remote power, options, cloud-init, and uninstall use the host; a snapshot waits until the machine is shut down', async () => {
 	const calls = []
 	const {machines} = await readyWithBox(calls)
 	const auth = {auth: {role: 'owner'}}
@@ -210,10 +222,14 @@ test('remote power, options, and uninstall use the host, and snapshots do not', 
 	await machines.procedures['machines.updateOptions'].run({id: 'abcd1234', notes: 'hi'}, auth)
 	assert.ok(calls.some((c) => c.name === 'vm-define'))
 	await machines.procedures['machines.updateCloudInit'].run({id: 'abcd1234', username: 'chris', hostname: 'box', sshKeys: []}, auth)
-	assert.ok(calls.some((c) => c.name === 'vm-seed'))
-	await assert.rejects(machines.procedures['machines.snapshot'].run({id: 'abcd1234', name: 's'}, auth), /isn’t available there yet/)
-	await assert.rejects(machines.procedures['machines.hibernate'].run({id: 'abcd1234'}, auth), /isn’t available there yet/)
-	await assert.rejects(machines.procedures['machines.addDisk'].run({id: 'abcd1234', sizeGb: 2}, auth), /isn’t available there yet/)
+	const seeded = calls.find((c) => c.name === 'vm-seed')
+	assert.ok(seeded)
+	const userData = seeded.args.files['user-data']
+	assert.match(userData, /qemu-guest-agent/)
+	assert.match(userData, /python3/)
+	assert.match(userData, /systemctl/)
+	assert.equal(userData.includes('secret-pass'), false)
+	await assert.rejects(machines.procedures['machines.snapshot'].run({id: 'abcd1234', name: 's'}, auth), /Shut down Box first/)
 	assert.equal(calls.some((c) => String(c.name).startsWith('vm-ga-')), false)
 	calls.length = 0
 	await machines.procedures['machines.uninstall'].run({id: 'abcd1234'}, auth)
@@ -462,6 +478,212 @@ test('a host coming online starts its onBoot guests and treats already active as
 	const server = await readFile(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
 	assert.match(server, /onOnline: \(id\) => machines\.bootRemote\(id\)/)
 	await rm(root, {recursive: true, force: true})
+})
+
+const auth = {auth: {role: 'owner'}}
+
+test('remote disks, cd, and media stay on the hosting computer', async () => {
+	const calls = []
+	const running = await readyWithBox(calls)
+	const added = await running.machines.procedures['machines.addDisk'].run({id: 'abcd1234', sizeGb: 2}, auth)
+	assert.equal(added.diskId, 'disk1')
+	const created = calls.find((c) => c.name === 'vm-disk-add')
+	assert.equal(created.args.guestId, 'abcd1234')
+	assert.equal(created.args.file, 'disk1.qcow2')
+	assert.equal(created.args.sizeGb, 2)
+	assert.ok(calls.some((c) => c.name === 'vm-define'))
+	calls.length = 0
+	await running.machines.procedures['machines.updateDisk'].run({id: 'abcd1234', diskId: 'disk1', cache: 'writeback'}, auth)
+	assert.equal(calls.some((c) => c.name === 'vm-disk-add'), false)
+	assert.ok(calls.some((c) => c.name === 'vm-define'))
+	calls.length = 0
+	await running.machines.procedures['machines.resizeDisk'].run({id: 'abcd1234', diskId: 'disk0', sizeGb: 10}, auth)
+	const resized = calls.find((c) => c.name === 'vm-disk-resize')
+	assert.equal(resized.args.file, 'disk.qcow2')
+	assert.equal(resized.args.sizeGb, 10)
+	assert.equal(resized.args.target, 'vda')
+	const stopped = []
+	const off = await readyWithBox(stopped, {state: 'shut off'})
+	await off.machines.procedures['machines.addCdrom'].run({id: 'abcd1234'}, auth)
+	assert.equal(stopped.find((c) => c.name === 'vm-blank-file')?.args?.file, 'cd0.iso')
+	const defined = stopped.filter((c) => c.name === 'vm-define').at(-1)
+	assert.equal(defined.args.spec.disks.find((d) => d.id === 'cd0').file, 'cd0.iso')
+	await off.machines.procedures['machines.addDisk'].run({id: 'abcd1234', sizeGb: 1}, auth)
+	stopped.length = 0
+	await off.machines.procedures['machines.removeDisk'].run({id: 'abcd1234', diskId: 'disk1', deleteFile: true}, auth)
+	assert.equal(stopped.find((c) => c.name === 'vm-disk-delete')?.args?.file, 'disk1.qcow2')
+	await assert.rejects(
+		off.machines.procedures['machines.setMedia'].run({id: 'abcd1234', diskId: 'cd0', iso: '/etc/hostname'}, auth),
+		(e) => e.code === 'PRECONDITION_FAILED' && /ISO is on this server/.test(e.message),
+	)
+	await off.machines.procedures['machines.setMedia'].run({id: 'abcd1234', diskId: 'cd0', iso: 'linuxmint-22.3-cinnamon-amd64'}, auth)
+	const media = stopped.filter((c) => c.name === 'vm-define').at(-1)
+	assert.equal(media.args.spec.disks.find((d) => d.id === 'cd0').file, 'image:linuxmint-22.3-cinnamon-amd64')
+	await rm(running.root, {recursive: true, force: true})
+	await rm(off.root, {recursive: true, force: true})
+})
+
+test('remote addDisk uses the host free space and skips a missing report', async () => {
+	const calls = []
+	const tight = await readyWithBox(calls, {freeGb: 0})
+	await assert.rejects(
+		tight.machines.procedures['machines.addDisk'].run({id: 'abcd1234', sizeGb: 2}, auth),
+		(e) => e.code === 'PRECONDITION_FAILED' && /Not enough free space/.test(e.message),
+	)
+	assert.equal(calls.some((c) => c.name === 'vm-disk-add'), false)
+	const open = []
+	const skip = await readyWithBox(open, {answer: (name) => (name === 'vm-status' ? {libvirt: true, kvm: true, arch: 'amd64', threads: 4, memoryMb: 8192, videoModels: ['vga']} : undefined)})
+	const added = await skip.machines.procedures['machines.addDisk'].run({id: 'abcd1234', sizeGb: 2}, auth)
+	assert.equal(added.diskId, 'disk1')
+	assert.ok(open.some((c) => c.name === 'vm-disk-add'))
+	await rm(tight.root, {recursive: true, force: true})
+	await rm(skip.root, {recursive: true, force: true})
+})
+
+test('remote hibernate saves on the host and lists as hibernated once stopped', async () => {
+	const calls = []
+	const {machines, data, root} = await readyWithBox(calls)
+	await machines.procedures['machines.hibernate'].run({id: 'abcd1234'}, auth)
+	assert.equal(calls.some((c) => c.name === 'vm-managedsave' && c.args.guestId === 'abcd1234'), true)
+	assert.equal(calls.some((c) => String(c.name).startsWith('vm-ga-')), false)
+	const saved = JSON.parse(await readFile(join(data, 'machines', 'machines.json'), 'utf8'))
+	assert.equal(saved.machines[0].hibernated, true)
+	await rm(root, {recursive: true, force: true})
+	const stopped = []
+	const off = await readyWithBox(stopped, {state: 'shut off'})
+	const raw = JSON.parse(await readFile(join(off.data, 'machines', 'machines.json'), 'utf8'))
+	raw.machines[0].hibernated = true
+	await writeFile(join(off.data, 'machines', 'machines.json'), JSON.stringify(raw))
+	const again = createMachines({
+		dataDir: off.data,
+		run: async () => { throw new Error('local virsh') },
+		kvmDevice: join(off.root, 'no-kvm'),
+		connector: {
+			list: async () => [{id: 'abc123abc123', name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
+			call: async (id, name, args) => {
+				stopped.push({id, name, args})
+				if (name === 'vm-state') return {'omarchy-abcd1234': 'shut off'}
+				return 'ok'
+			},
+		},
+	})
+	await again.ready
+	const row = (await again.procedures['machines.list'].run()).find((m) => m.id === 'abcd1234')
+	assert.equal(row.state, 'hibernated')
+	const details = await again.procedures['machines.details'].run({id: 'abcd1234'})
+	assert.equal(details.state, 'hibernated')
+	await rm(off.root, {recursive: true, force: true})
+})
+
+test('remote snapshots stay in the guest directory and refuse a running domain', async () => {
+	const calls = []
+	const running = await readyWithBox(calls)
+	await assert.rejects(running.machines.procedures['machines.snapshot'].run({id: 'abcd1234', name: 'before'}, auth), /Shut down Box first to take a snapshot/)
+	const stopped = []
+	const off = await readyWithBox(stopped, {state: 'shut off'})
+	const {machines} = off
+	await machines.procedures['machines.snapshot'].run({id: 'abcd1234', name: 'before'}, auth)
+	const created = stopped.find((c) => c.name === 'vm-snap-create')
+	assert.equal(created.args.name, 'before')
+	assert.deepEqual(created.args.files, ['disk.qcow2'])
+	await machines.procedures['machines.revertSnapshot'].run({id: 'abcd1234', name: 'before'}, auth)
+	assert.ok(stopped.some((c) => c.name === 'vm-snap-list' && c.args.file === 'disk.qcow2'))
+	assert.ok(stopped.some((c) => c.name === 'vm-snap-apply' && c.args.name === 'before'))
+	assert.ok(stopped.some((c) => c.name === 'vm-managedsave-remove'))
+	await machines.procedures['machines.deleteSnapshot'].run({id: 'abcd1234', name: 'before'}, auth)
+	assert.ok(stopped.some((c) => c.name === 'vm-snap-delete'))
+	await rm(running.root, {recursive: true, force: true})
+	await rm(off.root, {recursive: true, force: true})
+})
+
+test('remote backup clone and restore keep disks on that computer', async () => {
+	const calls = []
+	const remoteBackups = []
+	const held = await readyWithBox(calls, {
+		state: 'shut off',
+		answer: (name, args) => {
+			if (name === 'vm-backup') {
+				remoteBackups.push({id: args.backupId, sourceId: args.guestId, name: 'Box', vmid: 100, createdAt: Date.now(), notes: args.meta?.notes ?? '', live: !!args.live, sizeBytes: 1})
+				return 'ok'
+			}
+			if (name === 'vm-backup-list') return remoteBackups
+		},
+	})
+	const {machines} = held
+	const {backupId} = await machines.procedures['machines.backup'].run({id: 'abcd1234', notes: 'nightly'}, auth)
+	assert.match(backupId, /^\d+-box-\d{8}-\d{6}$/)
+	await waitUntil(() => calls.some((c) => c.name === 'vm-backup'))
+	const backup = calls.find((c) => c.name === 'vm-backup')
+	assert.equal(backup.args.guestId, 'abcd1234')
+	assert.equal(backup.args.backupId, backupId)
+	assert.equal(backup.args.live, false)
+	assert.equal(backup.args.disks[0].file, 'disk.qcow2')
+	assert.equal(JSON.stringify(backup.args.disks).includes('/'), false)
+	assert.equal(JSON.stringify(backup.args.meta).includes('secret-pass'), false)
+	const listed = await machines.procedures['machines.backups'].run({id: 'abcd1234'}, auth)
+	assert.ok(listed.some((row) => row.id === backupId))
+	const copy = await machines.procedures['machines.clone'].run({id: 'abcd1234', name: 'Box copy'}, auth)
+	await waitUntil(async () => (await machines.procedures['machines.list'].run()).some((m) => m.id === copy.id && m.state !== 'installing'))
+	const row = (await machines.procedures['machines.list'].run()).find((m) => m.id === copy.id)
+	assert.equal(row.hostId, 'abc123abc123')
+	assert.notEqual(row.state, 'error')
+	const guestCopy = calls.find((c) => c.name === 'vm-guest-copy')
+	assert.equal(guestCopy.args.sourceId, 'abcd1234')
+	assert.equal(guestCopy.args.destId, copy.id)
+	assert.deepEqual(guestCopy.args.disks, ['disk.qcow2'])
+	assert.deepEqual(guestCopy.args.files, ['seed.iso'])
+	await rm(held.root, {recursive: true, force: true})
+})
+
+test('remote monitor allowlist and host usb stay on that computer', async () => {
+	const calls = []
+	const {machines} = await readyWithBox(calls)
+	const out = await machines.procedures['machines.monitor'].run({id: 'abcd1234', command: 'info status'}, auth)
+	assert.match(out.output, /status ok/)
+	const mon = calls.find((c) => c.name === 'vm-monitor')
+	assert.equal(mon.args.command, 'info status')
+	assert.equal(mon.args.guestId, 'abcd1234')
+	await assert.rejects(
+		machines.procedures['machines.monitor'].run({id: 'abcd1234', command: 'migrate exec:cat /etc/passwd'}, auth),
+		/isn’t available/,
+	)
+	const usb = await machines.procedures['machines.hostUsb'].run({id: 'abcd1234'}, auth)
+	assert.equal(usb.devices[0].id, '10c4-ea60-0001')
+	assert.equal(usb.devices[0].bus, '1')
+	assert.equal(usb.devices[0].device, '4')
+	assert.equal(usb.devices[0].vendorId, '10c4')
+	await machines.procedures['machines.attachUsb'].run({id: 'abcd1234', deviceId: '10c4-ea60-0001'}, auth)
+	const defined = calls.filter((c) => c.name === 'vm-define').at(-1)
+	assert.equal(defined.args.spec.usbDevices[0].vendorId, '10c4')
+	assert.equal(defined.args.spec.usbDevices[0].productId, 'ea60')
+	const attached = calls.find((c) => c.name === 'vm-attach-device')
+	assert.equal(attached.args.vendorId, '10c4')
+	assert.equal(attached.args.serial, '0001')
+	assert.equal(attached.args.xml, undefined)
+	await machines.procedures['machines.detachUsb'].run({id: 'abcd1234', deviceId: '10c4-ea60-0001'}, auth)
+	assert.ok(calls.some((c) => c.name === 'vm-detach-device' && c.args.productId === 'ea60'))
+	const bindings = await machines.usbBindings()
+	assert.equal(bindings.some((b) => b.id === 'abcd1234' && b.hostId === 'abc123abc123'), true)
+	const local = createUsb({
+		enumerate: async () => [{id: 'local', name: 'Local', vendorId: 'aaaa', productId: 'bbbb', serial: null, path: null, node: null}],
+		guests: {bindings: async () => [{kind: 'machine', id: 'abcd1234', name: 'Box', hostId: 'abc123abc123', devices: [{id: '10c4-ea60-0001', name: 'CP2102', vendorId: '10c4', productId: 'ea60', serial: '0001'}], running: false, liveIds: []}, {kind: 'machine', id: 'localbox', name: 'Here', devices: [], running: false, liveIds: []}]},
+	})
+	const listed = await local.procedures['usb.list'].run()
+	assert.equal(listed.devices.some((d) => d.id === '10c4-ea60-0001'), false)
+	assert.equal(listed.devices.some((d) => d.id === 'local'), true)
+})
+
+test('the Devices panel asks the hosting computer for its sticks', async () => {
+	const src = await readFile(new URL('../web/src/usb.tsx', import.meta.url), 'utf8')
+	assert.match(src, /machines\.hostUsb/)
+	assert.match(src, /machines\.attachUsb/)
+	assert.match(src, /machines\.detachUsb/)
+	assert.match(src, /list\.error && !devices\.length/)
+	assert.match(src, /Plug a serial adapter or Zigbee stick into this server/)
+	const machines = await readFile(new URL('../web/src/screens/Machines.tsx', import.meta.url), 'utf8')
+	assert.match(machines, /hostId: m\.hostId/)
+	const detail = await readFile(new URL('../web/src/machines/pveDetail.tsx', import.meta.url), 'utf8')
+	assert.match(detail, /hostId: m\.hostId/)
 })
 
 test('a member cannot start a remote guest', async () => {
