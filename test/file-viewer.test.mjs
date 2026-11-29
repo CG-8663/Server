@@ -182,19 +182,13 @@ test('delimited round-trip keeps CRLF and leaves LF files as LF', () => {
 	assert.equal(toDelimited(quoted, ','), 'a,"b\r\nc",d\r\n')
 })
 
-test('FileViewer decodes text with the fatal UTF-8 helper and restores BOM and line endings on save', async () => {
-	const src = await readFile(new URL('../web/src/screens/viewer/FileViewer.tsx', import.meta.url), 'utf8')
-	assert.match(src, /decodeTextFile\(/)
-	assert.match(src, /encodeTextFile\(/)
-	assert.match(src, /draft\.replace\(\/\\n\/g, eol\)|encodeTextFile\(draft/)
-	assert.match(src, /textEditable !== false/)
-})
-
-test('FileViewer TextView uses renderMarkdownHtml and handleDocumentLinkClick', async () => {
-	const src = await readFile(new URL('../web/src/screens/viewer/FileViewer.tsx', import.meta.url), 'utf8')
-	assert.match(src, /renderMarkdownHtml/)
-	assert.match(src, /fv-md[\s\S]{0,160}handleDocumentLinkClick/)
-	assert.doesNotMatch(src, /if \(a\?\.href\)/)
+test('opening a file uses the read-only view instead of the old editor', async () => {
+	const files = await readFile(new URL('../web/src/screens/Files.tsx', import.meta.url), 'utf8')
+	const view = await readFile(new URL('../web/src/screens/FileReadView.tsx', import.meta.url), 'utf8')
+	assert.match(files, /FileReadView/)
+	assert.equal(files.includes('screens/viewer/FileViewer'), false)
+	assert.match(view, /readOnly/)
+	assert.equal(view.includes('There’s no viewer for this kind of file yet'), false)
 })
 
 test('DocxView handles mammoth internal bookmark links and external links safely', async () => {
@@ -262,9 +256,6 @@ test('DocxView handles mammoth internal bookmark links and external links safely
 	const mailClick = makeAnchorEvent('mailto:help@example.com', [bookmark])
 	assert.deepEqual(handleDocumentLinkClick(mailClick.event, (u) => opened.push(u)), {kind: 'mailto'})
 	assert.equal(mailClick.isPrevented(), false)
-
-	const src = await readFile(new URL('../web/src/screens/viewer/FileViewer.tsx', import.meta.url), 'utf8')
-	assert.match(src, /fv-paper[\s\S]{0,160}handleDocumentLinkClick/)
 })
 
 test('ZipView shows a note when a zip archive has more than 5,000 entries', async () => {
@@ -272,10 +263,6 @@ test('ZipView shows a note when a zip archive has more than 5,000 entries', asyn
 	assert.equal(zipTruncatedNote(0), null)
 	assert.equal(zipTruncatedNote(5000), null)
 	assert.equal(zipTruncatedNote(6000), 'Showing the first 5,000 of 6,000 entries.')
-
-	const src = await readFile(new URL('../web/src/screens/viewer/FileViewer.tsx', import.meta.url), 'utf8')
-	assert.match(src, /entries\.slice\(0,\s*ZIP_ENTRY_LIMIT\)/)
-	assert.match(src, /fv-note[\s\S]{0,80}zipTruncatedNote/)
 })
 
 test('PdfView and PptxView ignore keyboard navigation inside editable fields or open sheets', async () => {
@@ -296,8 +283,4 @@ test('PdfView and PptxView ignore keyboard navigation inside editable fields or 
 	assert.equal(shouldIgnoreViewerKey(fakeTarget(null), noSheet), false)
 	assert.equal(shouldIgnoreViewerKey(null, noSheet), false)
 	assert.equal(shouldIgnoreViewerKey({}, noSheet), false)
-
-	const src = await readFile(new URL('../web/src/screens/viewer/FileViewer.tsx', import.meta.url), 'utf8')
-	assert.match(src, /function PdfView[\s\S]*?if \(!doc \|\| shouldIgnoreViewerKey\(e\.target\)\) return;/)
-	assert.match(src, /function PptxView[\s\S]*?if \(!deck \|\| shouldIgnoreViewerKey\(e\.target\)\) return;/)
 })

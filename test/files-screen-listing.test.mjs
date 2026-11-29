@@ -7,7 +7,7 @@ const {nice, readStoredFilesPath, filesPathToStore, PHONE_FILES_PATH_KEY, filesL
 const {nextGridCell} = await import('../web/src/screens/viewer/helpers.ts')
 
 const filesSrc = await readFile(new URL('../web/src/screens/Files.tsx', import.meta.url), 'utf8')
-const viewerSrc = await readFile(new URL('../web/src/screens/viewer/FileViewer.tsx', import.meta.url), 'utf8')
+const viewerSrc = await readFile(new URL('../web/src/screens/FileReadView.tsx', import.meta.url), 'utf8')
 const deskSrc = await readFile(new URL('../web/src/desktop/Desktop.tsx', import.meta.url), 'utf8')
 
 describe('files screen listing helpers', () => {
@@ -122,10 +122,12 @@ describe('files screen listing helpers', () => {
 		assert.equal(filesSrc.includes('navigator.clipboard?.writeText(v)'), false)
 	})
 
-	test('photo wheel is not passive and zoom buttons see the current pan', () => {
-		assert.match(viewerSrc, /addEventListener\("wheel", onWheel, \{ passive: false \}\)/)
-		assert.match(viewerSrc, /\}, \[z\.s, z\.x, z\.y\]\)/)
-		assert.equal(viewerSrc.includes('onWheel={(e) =>'), false)
+	test('opening a file uses the read-only view', () => {
+		assert.match(filesSrc, /<FileReadView /)
+		assert.equal(filesSrc.includes('FileViewer'), false)
+		assert.match(viewerSrc, /readOnly/)
+		assert.match(viewerSrc, /Copy region/)
+		assert.equal(viewerSrc.includes('There’s no viewer for this kind of file yet'), false)
 	})
 
 	test('grid cells move left on Shift+Tab and wrap at the end of a row', () => {
@@ -135,8 +137,5 @@ describe('files screen listing helpers', () => {
 		assert.deepEqual(nextGridCell(1, 2, 3, 2, 'Tab', false), [1, 2])
 		assert.deepEqual(nextGridCell(0, 1, 3, 2, 'Enter', false), [1, 1])
 		assert.equal(nextGridCell(0, 0, 3, 2, 'F2', false), null)
-		assert.match(viewerSrc, /tabIndex=\{editable \? 0 : undefined\}/)
-		assert.match(viewerSrc, /e\.key === "Enter" \|\| e\.key === "F2"/)
-		assert.match(viewerSrc, /nextGridCell/)
 	})
 })
