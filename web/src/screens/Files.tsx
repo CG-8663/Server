@@ -28,7 +28,8 @@ import { computerPlacePath, filePlaces, filesParent, parseComputerPlace, parseGu
 import { ClipPasteSheet } from "../clips/ClipPasteSheet";
 import { PasteMenu } from "../clips/PasteMenu";
 import { fileClipInput, latestFileClip } from "../clips/view";
-import { NuEntries, type NuItem } from "../fleet/NuEntries";
+import { MORE_ICONS, MoreMenu, type MoreItem } from "../fleet/MoreMenu";
+import { useExtraActions } from "../fleet/useExtraActions";
 import { queryProblem, useBrowserOnline } from "../connection";
 import { Icon, type IconName } from "../icons";
 import { Card, CardHead, Sheet, SheetHeader, bytes, haptic, scrollPhoneToTop, useConfirm, usePortalRoot, useToast } from "../ui";
@@ -36,7 +37,7 @@ import { SearchField } from "./Apps";
 import { useDesktop } from "../desktop/Desktop";
 import { canQuickTransfer, QuickTransferSheet, type TransferTarget } from "./QuickTransfer";
 import { openTerminalWith } from "../terminalEvent";
-import { safeLocal, safeSession } from "../safeStorage";
+import { safeSession } from "../safeStorage";
 import { FileRoots, PlaceList, TreeChildren, type FileRoot, type TreeActions, type TreeMachine, type TreeSource } from "../fleet/FileTree";
 import { FileReadView } from "./FileReadView";
 import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, readStoredFilesPath, searchMatchNote, selectionAfterQuery, type BatchKind } from "./filesRules";
@@ -53,6 +54,10 @@ function folderOf(filePath: string): string {
   const i = filePath.lastIndexOf("/");
   if (i <= 0) return "/Home";
   return filePath.slice(0, i);
+}
+function withinPin(root: string, next: string | null): boolean {
+  if (!next) return false;
+  return next === root || next.startsWith(`${root}/`);
 }
 // A pipe or socket is not a file. serveFile refuses it; the row must not offer Download or View.
 const offersFile = (f: FileEntry) =>
@@ -84,25 +89,29 @@ function Shelf({title, empty, rows}: {title: string; empty: string; rows: {key: 
           <ul>
             {rows.map((row) => (
               <li key={row.key}>
-                <div className="nu-recent-row">
+                <div
+                  className="nu-recent-row"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => row.onOpen?.()}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter" && e.key !== " ") return;
+                    e.preventDefault();
+                    row.onOpen?.();
+                  }}
+                >
                   <div className="nu-recent-meta">
                     <b>{row.name}</b>
                     <span>{row.sub}</span>
                   </div>
                   <div className="nu-recent-actions">
-                    <button type="button" aria-pressed={row.favorite} aria-label={row.favorite ? `Unfavorite ${row.name}` : `Favorite ${row.name}`} onClick={row.onFavorite}>
+                    <button type="button" aria-pressed={row.favorite} aria-label={row.favorite ? `Unfavorite ${row.name}` : `Favorite ${row.name}`} onClick={(e) => (e.stopPropagation(), row.onFavorite())}>
                       <Icon name={row.favorite ? "star-filled" : "star"} size={16} />
                     </button>
-                    <button type="button" onClick={row.onOpenLocation}>
+                    <button type="button" onClick={(e) => (e.stopPropagation(), row.onOpenLocation())}>
                       <Icon name="folder" size={16} />
                       Open Location
                     </button>
-                    {row.onOpen && (
-                      <button type="button" onClick={row.onOpen}>
-                        <Icon name="file" size={16} />
-                        Open
-                      </button>
-                    )}
                   </div>
                 </div>
               </li>
@@ -498,7 +507,7 @@ type Place = {
   sub?: string;
 };
 
-export function Files({ initialPath, windowId, scope }: { initialPath?: string; windowId?: string; scope?: FilesScope } = {}) {
+export function Files({ initialPath, windowId, scope, pinned = false }: { initialPath?: string; windowId?: string; scope?: FilesScope; pinned?: boolean } = {}) {
   const portalRoot = usePortalRoot();
   const boot = useBootstrap();
   const user = useUser();
@@ -508,16 +517,14 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const act = useFileAction();
   const disk = useDisk();
   const storageId = windowId ?? (scope ? `machine:${scope.kind === "computer" ? scope.id : "server"}` : undefined);
+  const pinRoot = pinned ? (initialPath ?? null) : null;
   const [nav, setNav] = useState(() => {
     const start = withinScope(scope, readStoredFilesPath(storageId, initialPath ?? (scope ? null : undefined), (key) => safeSession.get(key)));
-    return {entries: [start] as (string | null)[], index: 0};
+    const next = pinRoot && !withinPin(pinRoot, start) ? pinRoot : start;
+    return {entries: [next] as (string | null)[], index: 0};
   });
   const path = nav.entries[nav.index] ?? null;
   const [listLimit, setListLimit] = useState(FILES_LIST_PAGE);
-  const [sort, setSort] = useState<"name" | "modified" | "size">("name");
-  const [grid, setGrid] = useState(
-    () => safeLocal.get("omarchy-server:files-grid") === "1",
-  );
   const [q, setQ] = useState("");
   const searching = filesSearching(q);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -542,13 +549,19 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const deskMode = !!desk;
   const slideSeq = useRef(0);
   const [slides, setSlides] = useState<{id: string; path: string; name: string}[]>([]);
+  const noteRecent = (filePath: string, directory: boolean) => {
+    void mutate("files.touchRecent", {path: filePath, directory})
+      .then(() => qc.invalidateQueries({queryKey: ["files.recents"]}))
+      .catch(() => {});
+  };
   const openFolder = (folderPath: string, name?: string) => {
     const next = withinScope(scope, folderPath);
     if (!next) return;
     const label = name || titleOf(next);
+    noteRecent(next, true);
     haptic(5);
     if (desk) {
-      desk.open("files", {path: next, name: label}, {newWindow: true});
+      desk.open("files", {path: next, name: label, pinned: true}, {newWindow: true});
       return;
     }
     const id = `slide-${++slideSeq.current}`;
@@ -569,8 +582,6 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     long: (_f: FileEntry) => {},
   });
   const onRowActivate = useCallback((f: FileEntry) => rowApi.current.activate(f), []);
-  const onRowDownload = useCallback((f: FileEntry) => rowApi.current.download([f.path]), []);
-  const onRowMore = useCallback((f: FileEntry) => rowApi.current.more(f), []);
   const onRowMenu = useCallback((f: FileEntry) => rowApi.current.menu(f), []);
   const onRowLong = useCallback((f: FileEntry) => rowApi.current.long(f), []);
   const [openFolders, setOpenFolders] = useState<Set<string>>(() => new Set());
@@ -607,7 +618,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     setSelected((current) => selectionAfterQuery(current, previous, q));
   }, [q]);
 
-  const listing = useListing(path, sort, listLimit);
+  const listing = useListing(path, "name", listLimit);
   const searchPath =
     path && (path === "/Home" || path === "/Trash" || path.startsWith("/Home/") || path.startsWith("/Trash/"))
       ? path
@@ -616,17 +627,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const recents = useQuery({
     queryKey: ["files.recents"],
     queryFn: () => query<FileEntry[]>("files.recents"),
-    enabled: scope?.kind === "server" || (!scope && !owner),
-  });
-  const fleetRecents = useQuery({
-    queryKey: ["files.fleetRecents"],
-    queryFn: () => query<FileEntry[]>("files.fleetRecents"),
-    enabled: !scope && owner,
-  });
-  const computerRecents = useQuery({
-    queryKey: ["swarm.files.recents", scope?.kind === "computer" ? scope.id : ""],
-    queryFn: () => query<{files: {name: string; path: string; size: number; mtime: number; dir: boolean}[]}>("swarm.files.recents", {id: scope?.kind === "computer" ? scope.id : ""}),
-    enabled: scope?.kind === "computer" && owner,
+    enabled: !pinned,
   });
   const favorites = useQuery({
     queryKey: ["files.favorites"],
@@ -684,6 +685,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
 
   const go = (p: string | null) => {
     const next = withinScope(scope, p);
+    if (pinRoot && !withinPin(pinRoot, next)) return;
     haptic(5);
     setQ("");
     scrollPhoneToTop();
@@ -725,6 +727,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const activate = (f: FileEntry) => {
     if (selecting) return toggle(f);
     if (isDir(f)) return openFolder(f.path, f.name);
+    noteRecent(f.path, false);
     haptic(6);
     if (inTrash || f.path.startsWith("/Trash/")) return setOpen(f);
     setPreview(f);
@@ -757,26 +760,8 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       ? !!(computerKnown.online && computerKnown.allowed?.files && computerKnown.on?.files)
       : !swarm.isFetched;
 
-  const recentQuery = scope?.kind === "computer" ? computerRecents : !scope && owner ? fleetRecents : recents;
-  const recentSource: FileEntry[] = (
-    scope?.kind === "computer"
-      ? (computerRecents.data?.files ?? []).flatMap((row) => {
-          const next = computerPlacePath(scope.id, row.path);
-          if (!next) return [];
-          const entry: FileEntry = {
-            name: row.name,
-            path: next,
-            type: row.dir ? "directory" : "application/octet-stream",
-            size: row.size,
-            modified: row.mtime,
-            operations: ["favorite", "copy", "move"],
-          };
-          return [entry];
-        })
-      : !scope && owner
-        ? (fleetRecents.data ?? [])
-        : (recents.data ?? [])
-  ).filter((f) => {
+  const recentQuery = recents;
+  const recentSource: FileEntry[] = (recents.data ?? []).filter((f) => {
     if (scope?.kind === "computer") return f.path.startsWith(`::computer/${scope.id}/`);
     if (scope?.kind === "server") return !f.path.startsWith("::");
     return true;
@@ -940,11 +925,6 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const latestClip = latestFileClip(clipBook.data?.clips ?? []);
   const folderOpen = !searching && !selecting && !inTrash && ((!!path && path.startsWith("/") && !path.startsWith("/Trash")) || !!(computerHere && computerBrowsable));
   const serverPlacesView = path === SERVER_FILES && !searching;
-  const setFileMode = (next: boolean) => {
-    haptic(5);
-    safeLocal.set("omarchy-server:files-grid", next ? "1" : "0");
-    setGrid(next);
-  };
   // Connected computers and the virtual machines running on this server, each a tree of its files.
   const agentsAll = swarm.data ?? [];
   const treeMachines: TreeMachine[] = [
@@ -987,13 +967,14 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       if (source.kind === "server") return node.entry ? openShown(node.entry) : undefined;
       const place = computerPlacePath(source.id, node.path);
       if (!place) return;
+      noteRecent(place, false);
       setPreview({
         name: node.name,
         path: place,
         type: "application/octet-stream",
         size: node.size ?? 0,
         modified: 0,
-        operations: ["copy"],
+        operations: ["copy", "move", "rename", "trash", "favorite"],
       });
     },
     onCopy: (source, node) => {
@@ -1037,22 +1018,37 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
         }
       })();
     },
-    onMore: (source, node) => {
-      if (node.entry) {
-        setOpen(node.entry);
-        return;
-      }
-      const place = treePlace(source, node.path);
+    onRename: (source, node) => {
+      const place = node.entry?.path ?? treePlace(source, node.path);
       if (!place) return;
-      const computer = source.kind === "computer" && !!node.path;
-      setOpen({
-        name: node.name,
-        path: place,
-        type: "directory",
-        modified: 0,
-        operations: computer ? ["writable", "trash", "copy", "favorite"] : ["writable"],
+      setPrompt({
+        kind: "rename",
+        entry: node.entry ?? {
+          name: node.name,
+          path: place,
+          type: node.dir ? "directory" : "application/octet-stream",
+          modified: 0,
+          operations: ["rename"],
+        },
       });
     },
+    onFavorite: (source, node) => {
+      const place = node.entry?.path ?? treePlace(source, node.path);
+      if (place) toggleFavorite(place);
+    },
+    onDownload: (source, node) => {
+      if (source.kind !== "server") return;
+      const place = node.entry?.path ?? (node.path.startsWith("/") ? node.path : null);
+      if (place) download([place]);
+    },
+    onShare: owner
+      ? (source, node) => {
+          if (source.kind !== "server") return;
+          const place = node.entry?.path ?? (node.path.startsWith("/") ? node.path : "");
+          if (!place.startsWith("/Home/")) return;
+          setShareFor({path: place, name: node.name});
+        }
+      : undefined,
     paste: {
       clipboard: !!latestClip,
       onClipboard: (source, folder) => {
@@ -1125,8 +1121,8 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     else go(null);
   };
   const openShown = (f: FileEntry) => {
-    if (f.path.startsWith("::")) return;
     if (isDir(f)) return openFolder(f.path, f.name);
+    noteRecent(f.path, false);
     if (f.path.startsWith("/Trash/")) return setOpen(f);
     setPreview(f);
   };
@@ -1136,7 +1132,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     sub: `${f.size != null ? bytes(f.size) : "–"} · ${placeLabel(f.path)}`,
     favorite: favSet.has(f.path),
     onOpenLocation: () => openLocation(f.path),
-    onOpen: f.path.startsWith("::") ? undefined : () => openShown(f),
+    onOpen: () => openShown(f),
     onFavorite: () => toggleFavorite(f.path),
   });
   const recentRows = recentSource.map(shelfRow);
@@ -1148,80 +1144,82 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       return true;
     })
     .map(shelfRow);
-  const placeItems: NuItem[] = places
-    .filter((p) => isServedFilePlace(p.path))
-    .map((p) => ({
-      key: p.path,
-      name: p.label,
-      icon: p.icon,
-      onOpen: () =>
-        p.path === PHOTOS
-          ? mutate("files.createDirectory", {path: PHOTOS})
-              .catch(() => {})
-              .finally(() => openFolder(PHOTOS, p.label))
-          : openFolder(p.path, p.label),
-    }));
-  const bar = (
-    <div className="nu-bar">
-      <h1 className="sr-only">{heading}</h1>
-      {owner && path && path.startsWith("/Home/") && (
-        <button
-          className="nu-nav"
-          aria-label="Share this folder on your home LAN"
-          title="Share on your home LAN"
-          aria-pressed={shareMap.has(path)}
-          onClick={() => (haptic(5), setShareFor({path, name: titleOf(path)}))}
-        >
-          <Icon name="folder-share" size={16} />
-        </button>
-      )}
-      {path && !path.startsWith("::") && (
-        <button
-          type="button"
-          className="nu-nav"
-          aria-label={`Sort by ${sort === "name" ? "date" : sort === "modified" ? "size" : "name"}`}
-          onClick={() => {
-            haptic(5);
-            const next = sort === "name" ? "modified" : sort === "modified" ? "size" : "name";
-            setSort(next);
-            toast(`Sorted by ${next === "modified" ? "date" : next}`);
-          }}
-        >
-          <Icon name="sort" size={16} />
-        </button>
-      )}
-      <div className="nu-modes" role="group" aria-label="View">
-        <button type="button" aria-label="List" aria-pressed={!grid} onClick={() => setFileMode(false)}>
-          <Icon name="list" size={16} />
-        </button>
-        <button type="button" aria-label="Grid" aria-pressed={grid} onClick={() => setFileMode(true)}>
-          <Icon name="grid" size={16} />
-        </button>
-      </div>
-    </div>
-  );
 
   rowApi.current.activate = activate;
-  rowApi.current.download = download;
-  rowApi.current.more = (f) => {
-    haptic(6);
-    setOpen(f);
-  };
-  rowApi.current.menu = (f) => setOpen(f);
+  rowApi.current.menu = () => {};
   rowApi.current.long = (f) => {
     if (!f.operations.length) return;
     haptic(15);
     setSelected((s) => new Set(s).add(f.path));
   };
   const showParent = searching;
+  const trashEntry = (f: FileEntry) => {
+    const computer = parseComputerPlace(f.path);
+    if (!computer) {
+      void trashItems([f.path]);
+      return;
+    }
+    void (async () => {
+      const ok = await confirm({
+        title: `Move “${f.name}” to Trash?`,
+        body: "You can restore them from Trash later.",
+        confirm: "Move to Trash",
+        danger: true,
+        icon: "trash",
+      });
+      if (!ok) return;
+      try {
+        await mutate("swarm.files.trash", {id: computer.id, path: computer.rel ? `/Home/${computer.rel}` : "/Home"});
+        toast("Moved to Trash");
+      } catch (e) {
+        toast(nice((e as Error).message), true);
+      } finally {
+        qc.invalidateQueries({queryKey: ["swarm.files.list", computer.id]});
+      }
+    })();
+  };
+  const overflowFor = (f: FileEntry): MoreItem[] => {
+    const can = (op: FileEntry["operations"][number]) => f.operations.includes(op);
+    const computer = f.path.startsWith("::computer/");
+    if (inTrash || f.path.startsWith("/Trash/")) {
+      const trashed: MoreItem[] = [];
+      if (can("restore")) trashed.push({id: "restore", label: "Restore"});
+      if (can("delete")) trashed.push({id: "delete", label: "Delete forever"});
+      return trashed;
+    }
+    const items: MoreItem[] = [];
+    if (isDir(f) && (computer || can("writable"))) items.push({id: "new-folder", label: "New folder"});
+    if (!isDir(f) && (computer || can("move"))) items.push({id: "cut", label: "Cut"});
+    if (computer || can("trash")) items.push({id: "trash", label: "Move to Trash"});
+    if (!computer && !isDir(f) && offersFile(f)) items.push({id: "download", label: "Download"});
+    if (computer || can("rename")) items.push({id: "rename", label: "Rename"});
+    if (isDir(f) && (computer || can("move"))) items.push({id: "move", label: "Move"});
+    if (!computer && isDir(f) && f.path.startsWith("/") && !f.path.startsWith("/Trash")) items.push({id: "download-zip", label: "Download zip"});
+    if (computer || can("favorite") || favSet.has(f.path)) items.push({id: "favorite", label: favSet.has(f.path) ? "Unfavorite" : "Favorite"});
+    if (!computer && owner && isDir(f) && f.path.startsWith("/Home/") && (can("share") || shareMap.has(f.path)))
+      items.push({id: "share", label: shareMap.has(f.path) ? "Shared on your LAN" : "Share on your home LAN"});
+    return items;
+  };
+  const runMore = (id: string, f: FileEntry) => {
+    if (id === "new-folder") setPrompt({kind: "folder", parent: f.path});
+    else if (id === "cut" || id === "move") {
+      setPicker({mode: "move", paths: [f.path]});
+      rememberClip([f.path], true);
+    } else if (id === "trash") trashEntry(f);
+    else if (id === "rename") setPrompt({kind: "rename", entry: f});
+    else if (id === "download" || id === "download-zip") download([f.path]);
+    else if (id === "favorite") toggleFavorite(f.path);
+    else if (id === "share") toggleShare(f);
+    else if (id === "restore") void restore([f.path]);
+    else if (id === "delete") void deleteForever([f.path]);
+  };
   // In the list view the triangle opens a folder in place. Open puts that folder in the sheet, or in a new window on the desktop.
-  const treeRows = !grid && !selecting && !searching && !inTrash && !!path && !path.startsWith("::");
+  const treeRows = !selecting && !searching && !inTrash && !!path && !path.startsWith("::");
   const renderRow = (f: FileEntry) =>
     treeRows && isDir(f) ? (
       <div key={f.path} className={`file-tree-row${openFolders.has(f.path) ? " open" : ""}`}>
         <FileRow
           f={f}
-          grid={false}
           selected={false}
           selecting={false}
           favorite={favSet.has(f.path)}
@@ -1229,20 +1227,13 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           inTrash={false}
           showParent={showParent}
           activate={toggleFolder}
-          onMore={onRowMore}
-          onDownload={onRowDownload}
-          onFavorite={(f) => toggleFavorite(f.path)}
           onLong={onRowLong}
           onMenu={onRowMenu}
           onEnter={onRowEnter}
           expanded={openFolders.has(f.path)}
           onCopy={(file) => rememberClip([file.path])}
-          onCut={(file) => {
-            setPicker({mode: "move", paths: [file.path]});
-            rememberClip([file.path], true);
-          }}
-          onDelete={(file) => void trashItems([file.path])}
-          onNewFolder={(file) => setPrompt({kind: "folder", parent: file.path})}
+          moreItems={overflowFor(f)}
+          onMoreItem={runMore}
           clipboard={!!latestClip}
           onPasteClipboard={(file) => latestClip && void pasteClip(latestClip.id, {kind: "server", folder: file.path})}
           onPasteBook={(file) => {
@@ -1256,7 +1247,6 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     <FileRow
       key={f.path}
       f={f}
-      grid={grid}
       selected={selected.has(f.path)}
       selecting={selecting}
       favorite={favSet.has(f.path)}
@@ -1264,18 +1254,11 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       inTrash={inTrash}
       showParent={showParent}
       activate={onRowActivate}
-      onMore={onRowMore}
-      onDownload={onRowDownload}
-      onFavorite={(f) => toggleFavorite(f.path)}
       onLong={onRowLong}
       onMenu={onRowMenu}
       onCopy={(file) => rememberClip([file.path])}
-      onCut={(file) => {
-        setPicker({mode: "move", paths: [file.path]});
-        rememberClip([file.path], true);
-      }}
-      onDelete={(file) => void trashItems([file.path])}
-      onNewFolder={(file) => setPrompt({kind: "folder", parent: file.path})}
+      moreItems={overflowFor(f)}
+      onMoreItem={runMore}
       clipboard={!!latestClip}
       onPasteClipboard={(file) => latestClip && void pasteClip(latestClip.id, {kind: "server", folder: file.path})}
       onPasteBook={(file) => {
@@ -1413,7 +1396,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           (e.target.value = "")
         )}
       />
-      {bar}
+      <h1 className="sr-only">{heading}</h1>
       <SearchField
         value={q}
         onChange={setQ}
@@ -1468,7 +1451,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       )}
 
       <div className="nu-body">
-        {!scope && <aside className="nu-side" aria-label="Places">
+        {!scope && !pinned && <aside className="nu-side" aria-label="Places">
           <h3>Places</h3>
           <button type="button" className="nu-place" aria-current={path === null ? "page" : undefined} onClick={() => go(null)}>
             <span className="dot" />
@@ -1492,8 +1475,8 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           ))}
         </aside>}
         <div className="nu-main">
-      <Shelf title="Favorites" empty={favorites.isLoading ? "Loading…" : "No favorites yet."} rows={favoriteRows} />
-      <Shelf title="Recent" empty={recentQuery.isLoading ? "Loading…" : "No recent files."} rows={recentRows} />
+      {!pinned && <Shelf title="Favorites" empty={favorites.isLoading ? "Loading…" : "No favorites yet."} rows={favoriteRows} />}
+      {!pinned && <Shelf title="Recent" empty={recentQuery.isLoading ? "Loading…" : "No recent files."} rows={recentRows} />}
       {machineRoot && (
         <>
           <FileRoots roots={fileRoots} actions={treeActions} />
@@ -1505,7 +1488,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
 
       {serverPlacesView && (
         <>
-          {grid ? <NuEntries items={placeItems} grid={grid} /> : <PlaceList places={servedPlaces} actions={treeActions} />}
+          <PlaceList places={servedPlaces} actions={treeActions} />
           {disk.data && (
             <Card className="storage-card">
               <CardHead
@@ -1584,7 +1567,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
             </section>
           )}
           <div className="nu-status">
-            {placeItems.length} item{placeItems.length === 1 ? "" : "s"}
+            {servedPlaces.length} item{servedPlaces.length === 1 ? "" : "s"}
           </div>
         </>
       )}
@@ -1602,33 +1585,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       )}
 
       {computerHere && computerBrowsable && (
-        <ComputerFolder
-          id={computerHere.id}
-          rel={computerHere.rel}
-          grid={grid}
-          favoriteOf={(rel) => {
-            const next = computerPlacePath(computerHere.id, rel)
-            return !!next && favSet.has(next)
-          }}
-          onToggleFavorite={(rel) => {
-            const next = computerPlacePath(computerHere.id, rel)
-            if (next) toggleFavorite(next)
-          }}
-          onOpen={(rel) => {
-            const next = computerPlacePath(computerHere.id, rel)
-            const name = rel.split("/").filter(Boolean).pop()
-            if (next) openFolder(next, name)
-          }}
-          onMove={(rel) => {
-            const next = computerPlacePath(computerHere.id, rel);
-            if (next) setPicker({mode: "move", paths: [next]});
-          }}
-          onCopy={(rel) => {
-            const next = computerPlacePath(computerHere.id, rel);
-            if (next) rememberClip([next]);
-          }}
-          actions={treeActions}
-        />
+        <ComputerFolder id={computerHere.id} rel={computerHere.rel} actions={treeActions} />
       )}
 
       {(path !== null || searching) && !computerHere && !guestHere && !serverPlacesView && (
@@ -1701,11 +1658,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
               </b>
               {uploadHint && <span>{uploadHint}</span>}
             </div>
-          ) : items.length === 0 ? null : grid && !searching ? (
-            <div className="file-grid screen-list glass">
-              {items.map((f) => renderRow(f))}
-            </div>
-          ) : (
+          ) : items.length === 0 ? null : (
             <div
               className="glass group screen-list"
               style={
@@ -1904,11 +1857,19 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
             }
             else {
               const from = prompt.entry!.path;
-              await act(
-                "files.rename",
-                { path: from, newName: name },
-                "Renamed",
-              );
+              const computer = parseComputerPlace(from);
+              if (computer)
+                await act(
+                  "swarm.files.rename",
+                  {id: computer.id, path: `/Home/${computer.rel}`, newName: name},
+                  "Renamed",
+                );
+              else
+                await act(
+                  "files.rename",
+                  { path: from, newName: name },
+                  "Renamed",
+                );
               setPreview((current) => (current?.path === from ? null : current));
               setOpen(null);
             }
@@ -1988,7 +1949,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       {slides.map((slide, i) => (
         <Sheet key={slide.id} open tall onClose={() => setSlides((cur) => cur.slice(0, i))} label={slide.name}>
           <SheetHeader title={slide.name} onClose={() => setSlides((cur) => cur.slice(0, i))} />
-          <Files initialPath={slide.path} windowId={slide.id} />
+          <Files initialPath={slide.path} windowId={slide.id} scope={scope} pinned />
         </Sheet>
       ))}
     </div>
@@ -2042,7 +2003,6 @@ function useLongPress(onLong: (f: FileEntry) => void, onMenu?: (f: FileEntry) =>
 
 const FileRow = memo(function FileRow({
   f,
-  grid,
   selected,
   selecting,
   favorite,
@@ -2050,32 +2010,26 @@ const FileRow = memo(function FileRow({
   inTrash,
   showParent,
   activate,
-  onMore,
-  onDownload,
-  onFavorite,
   onLong,
   onMenu,
   onEnter,
   expanded,
   onCopy,
-  onCut,
-  onDelete,
-  onNewFolder,
   clipboard,
   onPasteClipboard,
   onPasteBook,
+  moreItems,
+  onMoreItem,
 }: {
   onEnter?: (f: FileEntry) => void;
   expanded?: boolean;
   onCopy?: (f: FileEntry) => void;
-  onCut?: (f: FileEntry) => void;
-  onDelete?: (f: FileEntry) => void;
-  onNewFolder?: (f: FileEntry) => void;
   clipboard?: boolean;
   onPasteClipboard?: (f: FileEntry) => void;
   onPasteBook?: (f: FileEntry) => void;
+  moreItems: MoreItem[];
+  onMoreItem: (id: string, f: FileEntry) => void;
   f: FileEntry;
-  grid: boolean;
   selected: boolean;
   selecting: boolean;
   favorite: boolean;
@@ -2083,9 +2037,6 @@ const FileRow = memo(function FileRow({
   inTrash: boolean;
   showParent: boolean;
   activate: (f: FileEntry) => void;
-  onMore: (f: FileEntry) => void;
-  onDownload: (f: FileEntry) => void;
-  onFavorite: (f: FileEntry) => void;
   onLong: (f: FileEntry) => void;
   onMenu: (f: FileEntry) => void;
 }) {
@@ -2095,51 +2046,16 @@ const FileRow = memo(function FileRow({
       ? `Folder · ${ago(f.modified)}`
       : "Folder"
     : `${bytes(f.size)} · ${ago(f.modified)}`;
-  const canFavorite = !selecting && !inTrash && !f.path.startsWith("/Trash/") && (f.operations.includes("favorite") || favorite);
-  const showActs = !selecting && !inTrash && !f.path.startsWith("/Trash/");
   const canAct = (op: FileEntry["operations"][number]) => f.operations.includes(op);
-  const favoriteBtn = canFavorite ? (
-    <button
-      type="button"
-      className="icon-btn tile-fav"
-      aria-pressed={favorite}
-      aria-label={favorite ? `Unfavorite ${f.name}` : `Favorite ${f.name}`}
-      title={favorite ? "Unfavorite" : "Favorite"}
-      onPointerDown={(e) => e.stopPropagation()}
-      onClick={(e) => {
-        e.stopPropagation();
-        onFavorite(f);
-      }}
-    >
-      <Icon name={favorite ? "star-filled" : "star"} size={16} />
-    </button>
-  ) : null;
-  if (grid)
-    return (
-      <div
-        className={`file-tile${selected ? " sel" : ""}`}
-        role="button"
-        tabIndex={0}
-        aria-pressed={selecting ? selected : undefined}
-        onClick={() => activate(f)}
-        onKeyDown={(e) => {
-          if (!shouldActivateRowOnKey(e)) return;
-          e.preventDefault();
-          activate(f);
-        }}
-        {...press(f)}
-      >
-        <span className="tile-art">
-          <FileIcon f={f} size={isDir(f) ? 64 : 92} />
-          {selecting && <Icon name={selected ? "checked" : "unchecked"} size={22} className="tile-check" />}
-          {favoriteBtn}
-        </span>
-        <span className="name">{f.name}</span>
-        <span className="sub">{isDir(f) ? "Folder" : bytes(f.size)}</span>
-      </div>
-    );
+  const showCopy = !selecting && !inTrash && !f.path.startsWith("/Trash/") && !!onCopy && (isDir(f) || canAct("copy"));
+  const showPaste = !selecting && !inTrash && !f.path.startsWith("/Trash/") && isDir(f) && !!onPasteBook;
+  const reserved = (showCopy ? 1 : 0) + (showPaste ? 1 : 0) + (selecting ? 0 : 2);
+  const {rowRef, nameRef, extra} = useExtraActions(reserved);
+  const shown = moreItems.slice(0, extra);
+  const rest = moreItems.slice(extra);
   return (
     <div
+      ref={rowRef}
       className={`row file-row${selected ? " sel" : ""}`}
       role="button"
       tabIndex={0}
@@ -2170,16 +2086,16 @@ const FileRow = memo(function FileRow({
       )}
       <FileIcon f={f} />
       <span className="main">
-        <b>
+        <b ref={nameRef}>
           {f.name}
           {favorite && <Icon name="star-filled" size={13} className="fav" />}
           {shared && <Icon name="folder-share" size={14} className="shared" />}
         </b>
         <span>{showParent ? parentOf(f.path) : sub}</span>
       </span>
-      {showActs ? (
+      {!selecting && (
         <span className="file-acts">
-          {(isDir(f) || canAct("copy")) && onCopy && (
+          {showCopy && onCopy && (
             <button
               type="button"
               className="ftree-go"
@@ -2194,52 +2110,23 @@ const FileRow = memo(function FileRow({
               <Icon name="copy" size={16} />
             </button>
           )}
-          {isDir(f) && canAct("writable") && onNewFolder && (
+          {shown.map((item) => (
             <button
+              key={item.id}
               type="button"
-              className="ftree-go later"
-              aria-label={`New folder in ${f.name}`}
-              title="New folder"
+              className="ftree-go"
+              aria-label={`${item.label} ${f.name}`}
+              title={item.label}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
-                onNewFolder(f);
+                onMoreItem(item.id, f);
               }}
             >
-              <Icon name="folder-plus" size={16} />
+              <Icon name={MORE_ICONS[item.id] ?? "dots"} size={16} />
             </button>
-          )}
-          {!isDir(f) && canAct("move") && onCut && (
-            <button
-              type="button"
-              className="ftree-go later"
-              aria-label={`Cut ${f.name}`}
-              title="Cut"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onCut(f);
-              }}
-            >
-              <Icon name="cut" size={16} />
-            </button>
-          )}
-          {canAct("trash") && onDelete && (
-            <button
-              type="button"
-              className="ftree-go later"
-              aria-label={`Delete ${f.name}`}
-              title="Delete"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onDelete(f);
-              }}
-            >
-              <Icon name="trash" size={16} />
-            </button>
-          )}
-          {isDir(f) && onPasteBook && (
+          ))}
+          {showPaste && onPasteBook && (
             <PasteMenu
               name={f.name}
               clipboard={!!clipboard && !!onPasteClipboard}
@@ -2247,19 +2134,7 @@ const FileRow = memo(function FileRow({
               onClipBook={() => onPasteBook(f)}
             />
           )}
-          <button
-            type="button"
-            className="ftree-go"
-            aria-label={`More for ${f.name}`}
-            title="More"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              onMore(f);
-            }}
-          >
-            <Icon name="dots" size={16} />
-          </button>
+          <MoreMenu name={f.name} items={rest} onPick={(id) => onMoreItem(id, f)} />
           <button
             type="button"
             className="ftree-go"
@@ -2274,20 +2149,6 @@ const FileRow = memo(function FileRow({
             <Icon name="open" size={16} />
           </button>
         </span>
-      ) : (
-        !selecting && (
-          <button
-            className="icon-btn"
-            style={{ alignSelf: "center", background: "transparent" }}
-            aria-label={`More for ${f.name}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onMore(f);
-            }}
-          >
-            <Icon name="dots" size={18} />
-          </button>
-        )
       )}
     </div>
   );

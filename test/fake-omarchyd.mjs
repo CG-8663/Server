@@ -96,6 +96,7 @@ export async function startFakeserverd({
 		}
 	}
 	const favorites = new Set(['/Home/Documents'])
+	const opened = []
 	const smbShares = [{name: 'Home', path: '/Home', available: true, sharename: 'Home'}]
 	const fsOp = (fn) => (input, auth) => {
 		try {
@@ -580,7 +581,24 @@ export async function startFakeserverd({
 			}),
 		},
 		'files.search': {kind: 'query', run: ({query}) => [...fsTree.keys()].filter((k) => !k.startsWith('/Trash') && baseName(k).toLowerCase().includes(query.toLowerCase())).slice(0, 50).map(entry)},
-		'files.recents': {kind: 'query', run: () => ['/Home/Documents/Notes.txt', '/Home/Photos/Sunset.jpg'].filter((p) => fsTree.has(p)).map(entry)},
+		'files.touchRecent': {kind: 'mutation', run: ({path, directory}) => {
+			const at = opened.findIndex((row) => row.path === path)
+			if (at >= 0) opened.splice(at, 1)
+			opened.unshift({path, directory: directory === true})
+			opened.splice(30)
+			return true
+		}},
+		'files.recents': {kind: 'query', run: () => {
+			const rows = opened.length
+				? opened
+				: [{path: '/Home/Documents/Notes.txt', directory: false}, {path: '/Home/Photos/Sunset.jpg', directory: false}]
+			return rows.flatMap((row) => {
+				if (typeof row.path === 'string' && row.path.startsWith('::')) {
+					return [{name: baseName(row.path), path: row.path, type: row.directory ? 'directory' : 'application/octet-stream', modified: 0, operations: ['favorite']}]
+				}
+				return fsTree.has(row.path) ? [entry(row.path)] : []
+			})
+		}},
 		'files.favorites': {kind: 'query', run: () => [...favorites].filter((p) => fsTree.has(p))},
 		'files.addFavorite': {kind: 'mutation', run: ({path}) => (favorites.add(path), true)},
 		'files.removeFavorite': {kind: 'mutation', run: ({path}) => (favorites.delete(path), true)},

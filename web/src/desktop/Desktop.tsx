@@ -84,7 +84,7 @@ function WinFallback() {
 // ---- model ---------------------------------------------------------------------------------
 type RailPayload = {address: string; title: string; appId?: string; class?: string; hasIcon?: boolean}
 type Kind = 'home' | 'files' | 'apps' | 'store' | 'terminal' | 'machines' | 'terminals' | 'system' | 'settings' | 'personalize' | 'assistant' | 'console' | 'clips' | 'app' | 'rail'
-type Payload = {appId?: string; machineId?: string; name?: string; rail?: RailPayload; path?: string; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; agent?: {id: string; name: string}; input?: string; store?: StoreBinding}
+type Payload = {appId?: string; machineId?: string; name?: string; rail?: RailPayload; path?: string; pinned?: boolean; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; agent?: {id: string; name: string}; input?: string; store?: StoreBinding}
 type Snap = 'max' | 'left' | 'right' | null
 type Rect = {x: number; y: number; w: number; h: number}
 type Win = Rect & {id: string; kind: Kind; key: string; payload?: Payload; z: number; min: boolean; snap: Snap; born: number; workspace?: number; float?: boolean; minAt?: number}
@@ -3597,7 +3597,7 @@ const WindowContent = memo(
 						/>
 					)
 				case 'files':
-					return <Files windowId={win.id} initialPath={win.payload?.path} />
+					return <Files windowId={win.id} initialPath={win.payload?.path} pinned={win.payload?.pinned === true} />
 				case 'apps':
 					return <AppsWindow />
 				case 'store':

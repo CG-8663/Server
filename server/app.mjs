@@ -397,6 +397,7 @@ export const ALLOWED = {
 	'files.list': 'query',
 	'files.search': 'query',
 	'files.recents': 'query',
+	'files.touchRecent': 'mutation',
 	'files.favorites': 'query',
 	'files.addFavorite': 'mutation',
 	'files.removeFavorite': 'mutation',

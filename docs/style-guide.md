@@ -33,7 +33,7 @@ Secondary text, placeholders, and hints are at least 4.5:1 on the page, the soli
 Prefer the existing piece over a new one with the same job.
 
 - A machine uses the machine page. A virtual machine uses that page.
-- A file list uses the file manager. A shorter list still has the path bar, favorites, and recent files.
+- A file list uses the file manager. The list is a tree. Open on a folder opens that folder on its own, pinned to it: the slide-up sheet on a phone, a new window on the desktop. That view cannot leave the folder. A deeper folder opens the same way. More is a flyout of the actions that do not fit on the row. There is no path bar and no grid. Recent files are the ones this person opened.
 - A measure on Home uses the gauge. On a machine, the account's saved drawing shows the same readings as one line, three lines, or gauges. That account chooses which readings are shown. Temperatures keep their own defaults. Another account is unchanged. A shell uses the terminal. A yes-or-no uses the confirm sheet. A short form uses a sheet.
 - An application uses the app row and the app page.
 
@@ -185,7 +185,7 @@ A named section of a machine: USB, snapshots, backups, monitor, history. It is s
 
 ### Sheet
 
-A short task over a page: add a computer, install a connector, confirm a destructive action, a few fields. It closes back to the page. A confirm may sit on top of a sheet. A sheet does not hold a file manager or a machine page.
+A short task over a page: add a computer, install a connector, confirm a destructive action, a few fields. It closes back to the page. A confirm may sit on top of a sheet. A folder opened from the file manager uses the sheet on a phone, and that sheet stays inside the folder. A sheet does not hold a machine page.
 
 ### Window
 

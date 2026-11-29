@@ -8,6 +8,8 @@ import {query, type FileEntry, type Listing} from '../api'
 import {PasteMenu} from '../clips/PasteMenu'
 import {Icon, type IconName} from '../icons'
 import {bytes, haptic} from '../ui'
+import {MORE_ICONS, MoreMenu, type MoreItem} from './MoreMenu'
+import {useExtraActions} from './useExtraActions'
 
 export type TreeSource = {kind: 'server'} | {kind: 'computer'; id: string}
 
@@ -37,7 +39,7 @@ function useChildren(source: TreeSource, path: string, limit: number) {
 	})
 }
 
-export type TreeNodeRef = {path: string; name: string; entry?: FileEntry; size?: number}
+export type TreeNodeRef = {path: string; name: string; entry?: FileEntry; size?: number; dir?: boolean}
 
 export type TreeActions = {
 	/** Go into a folder in the main view (with uploads, selection and the rest). */
@@ -49,7 +51,11 @@ export type TreeActions = {
 	onDelete?: (source: TreeSource, node: TreeNodeRef) => void
 	/** Make a folder inside this one. */
 	onNewFolder?: (source: TreeSource, node: TreeNodeRef) => void
-	onMore?: (source: TreeSource, node: TreeNodeRef) => void
+	onRename?: (source: TreeSource, node: TreeNodeRef) => void
+	onFavorite?: (source: TreeSource, node: TreeNodeRef) => void
+	onDownload?: (source: TreeSource, node: TreeNodeRef) => void
+	/** Publish this folder on the home LAN. Server folders only. */
+	onShare?: (source: TreeSource, node: TreeNodeRef) => void
 	/** Paste into a folder. Clipboard is offered only when the newest clip is a file or folder. */
 	paste?: {
 		clipboard: boolean
@@ -68,11 +74,11 @@ function fileGlyph(name: string): IconName {
 	return 'file'
 }
 
-function Act({label, title, icon, later, onClick}: {label: string; title: string; icon: IconName; later?: boolean; onClick: () => void}) {
+function Act({label, title, icon, onClick}: {label: string; title: string; icon: IconName; onClick: () => void}) {
 	return (
 		<button
 			type="button"
-			className={`ftree-go${later ? ' later' : ''}`}
+			className="ftree-go"
 			aria-label={label}
 			title={title}
 			onPointerDown={(e) => e.stopPropagation()}
@@ -144,21 +150,41 @@ export function TreeChildren({source, path, depth, actions}: {source: TreeSource
 	)
 }
 
-/** One file: icon, name, size, then Copy, Cut, Delete, More, and Open last so the Open buttons line up. */
+function extraButtons(name: string, shown: MoreItem[], onPick: (id: string) => void) {
+	return shown.map((item) => (
+		<Act key={item.id} label={`${item.label} ${name}`} title={item.label} icon={MORE_ICONS[item.id] ?? 'dots'} onClick={() => onPick(item.id)} />
+	))
+}
+
+/** One file: icon, name, size, then Copy, the actions that fit, More, and Open last so the Open buttons line up. */
 export function TreeFile({source, path, name, size, depth, entry, actions}: {source: TreeSource; path: string; name: string; size?: number; depth: number; entry?: FileEntry; actions: TreeActions}) {
-	const node = {path, name, entry}
+	const node = {path, name, entry, dir: false}
+	const extras: MoreItem[] = []
+	if (actions.onCut) extras.push({id: 'cut', label: 'Cut'})
+	if (actions.onDelete) extras.push({id: 'trash', label: 'Move to Trash'})
+	if (actions.onDownload && source.kind === 'server' && (entry?.operations as readonly string[] | undefined)?.includes('download')) extras.push({id: 'download', label: 'Download'})
+	if (actions.onRename) extras.push({id: 'rename', label: 'Rename'})
+	if (actions.onFavorite) extras.push({id: 'favorite', label: 'Favorite'})
+	const reserved = (actions.onCopy ? 1 : 0) + 2
+	const {rowRef, nameRef, extra} = useExtraActions(reserved)
+	const pick = (id: string) => {
+		if (id === 'cut') actions.onCut?.(source, node)
+		else if (id === 'trash') actions.onDelete?.(source, node)
+		else if (id === 'download') actions.onDownload?.(source, node)
+		else if (id === 'rename') actions.onRename?.(source, node)
+		else if (id === 'favorite') actions.onFavorite?.(source, node)
+	}
 	return (
 		<li>
-			<div className="ftree-row" style={{'--depth': depth} as React.CSSProperties}>
+			<div ref={rowRef} className="ftree-row" style={{'--depth': depth} as React.CSSProperties}>
 				<span className="ftree-chev" />
 				<Icon name={fileGlyph(name)} size={16} />
-				<span className="ftree-name">{name}</span>
+				<span ref={nameRef} className="ftree-name">{name}</span>
 				{size != null && <span className="ftree-size">{bytes(size)}</span>}
 				<span className="ftree-acts">
 					{actions.onCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, node)} />}
-					{actions.onCut && <Act label={`Cut ${name}`} title="Cut" icon="cut" later onClick={() => actions.onCut?.(source, node)} />}
-					{actions.onDelete && <Act label={`Delete ${name}`} title="Delete" icon="trash" later onClick={() => actions.onDelete?.(source, node)} />}
-					{actions.onMore && entry && <Act label={`More for ${name}`} title="More" icon="dots" onClick={() => actions.onMore?.(source, node)} />}
+					{extraButtons(name, extras.slice(0, extra), pick)}
+					<MoreMenu name={name} items={extras.slice(extra)} onPick={pick} />
 					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFile(source, {...node, size})} />
 				</span>
 			</div>
@@ -166,26 +192,45 @@ export function TreeFile({source, path, name, size, depth, entry, actions}: {sou
 	)
 }
 
-/** One folder: the triangle opens it in place. New folder and Delete hide on a narrow row and stay in More. Open is the last button. */
+/** One folder: the triangle opens it in place. Actions that fit sit on the row. The rest stay in More. Open is the last button. */
 export function TreeFolder({source, path, name, depth, entry, actions, icon = 'folder', sub, open: startOpen = false}: {source: TreeSource; path: string; name: string; depth: number; entry?: FileEntry; actions: TreeActions; icon?: IconName; sub?: string; open?: boolean}) {
 	const [open, setOpen] = useState(startOpen)
 	const glyph = open && icon === 'folder' ? 'folder-open' : icon
-	const node = {path, name, entry}
+	const node = {path, name, entry, dir: true}
 	const canMake = !!actions.onNewFolder && (source.kind === 'computer' || !entry || entry.operations.includes('writable'))
 	const canTrash = !!actions.onDelete && (source.kind === 'computer' || !!entry?.operations.includes('trash'))
+	const sharePath = entry?.path ?? (path.startsWith('/') ? path : '')
+	const extras: MoreItem[] = []
+	if (canMake) extras.push({id: 'new-folder', label: 'New folder'})
+	if (canTrash) extras.push({id: 'trash', label: 'Move to Trash'})
+	if (actions.onRename) extras.push({id: 'rename', label: 'Rename'})
+	if (actions.onCut) extras.push({id: 'move', label: 'Move'})
+	if (actions.onDownload && source.kind === 'server') extras.push({id: 'download-zip', label: 'Download zip'})
+	if (actions.onFavorite) extras.push({id: 'favorite', label: 'Favorite'})
+	if (actions.onShare && source.kind === 'server' && sharePath.startsWith('/Home/')) extras.push({id: 'share', label: 'Share on your home LAN'})
+	const reserved = (actions.onCopy ? 1 : 0) + (actions.paste ? 1 : 0) + 2
+	const {rowRef, nameRef, extra} = useExtraActions(reserved)
+	const pick = (id: string) => {
+		if (id === 'new-folder') actions.onNewFolder?.(source, node)
+		else if (id === 'trash') actions.onDelete?.(source, node)
+		else if (id === 'rename') actions.onRename?.(source, node)
+		else if (id === 'move') actions.onCut?.(source, node)
+		else if (id === 'download-zip') actions.onDownload?.(source, node)
+		else if (id === 'favorite') actions.onFavorite?.(source, node)
+		else if (id === 'share') actions.onShare?.(source, node)
+	}
 	return (
 		<li>
-			<div className={`ftree-row ftree-folder${open ? ' open' : ''}`} style={{'--depth': depth} as React.CSSProperties}>
+			<div ref={rowRef} className={`ftree-row ftree-folder${open ? ' open' : ''}`} style={{'--depth': depth} as React.CSSProperties}>
 				<button type="button" className="ftree-toggle" aria-expanded={open} onClick={() => (haptic(5), setOpen(!open))}>
 					<Icon name="chevron" size={14} className="ftree-chev" />
 					<Icon name={glyph} size={16} />
-					<span className="ftree-name">{name}</span>
+					<span ref={nameRef} className="ftree-name">{name}</span>
 					{sub && <span className="ftree-size">{sub}</span>}
 				</button>
 				<span className="ftree-acts">
 					{actions.onCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, node)} />}
-					{canMake && <Act label={`New folder in ${name}`} title="New folder" icon="folder-plus" later onClick={() => actions.onNewFolder?.(source, node)} />}
-					{canTrash && <Act label={`Delete ${name}`} title="Delete" icon="trash" later onClick={() => actions.onDelete?.(source, node)} />}
+					{extraButtons(name, extras.slice(0, extra), pick)}
 					{actions.paste && (
 						<PasteMenu
 							name={name}
@@ -194,7 +239,7 @@ export function TreeFolder({source, path, name, depth, entry, actions, icon = 'f
 							onClipBook={() => actions.paste?.onClipBook(source, path)}
 						/>
 					)}
-					{actions.onMore && <Act label={`More for ${name}`} title="More" icon="dots" onClick={() => actions.onMore?.(source, node)} />}
+					<MoreMenu name={name} items={extras.slice(extra)} onPick={pick} />
 					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFolder(source, path)} />
 				</span>
 			</div>
