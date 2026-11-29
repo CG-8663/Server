@@ -23,7 +23,7 @@ import {linkProxy} from '../omarchyd/proxy-link.mjs'
 import {viewerBackpressure} from '../omarchyd/backpressure.mjs'
 import {createBackendClient, BackendError} from './backend.mjs'
 import {hashId, newSessionId} from './store.mjs'
-import {createQuickTransfer, cleanUploadName, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
+import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 
 export const VERSION = '0.9.108'
 
@@ -1805,15 +1805,18 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const session = requireSession(req, res)
 		if (!session) return
 		const {kind, path, name, size, theme, background} = req.body ?? {}
-		if ((kind !== 'download' && kind !== 'upload') || typeof path !== 'string' || !path.startsWith('/') || path.length > 4096 || path.includes('\0'))
-			return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Choose a file or a folder'}})
-		// This server's own files only (Home and its drives), never the Trash or another computer.
-		if (!/^\/(Home|External)(\/|$)/.test(path) || /(^|\/)\.\.?(\/|$)/.test(path)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Only files on this server can be shared this way'}})
-		if (kind === 'upload') {
+		const place = kind === 'download' || kind === 'upload' ? transferPlace(path) : null
+		if (!place) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Choose a file or a folder'}})
+		if (kind === 'upload' && place.where === 'server') {
 			// The folder must exist and take new files, as this person.
 			const listing = await authedCall(req, 'files.list', 'query', {path, limit: 1}).catch(() => null)
 			if (!listing || listing.type !== 'directory' || !listing.operations?.includes('writable'))
 				return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Files can’t be added to this folder'}})
+		}
+		if (kind === 'upload' && place.where === 'computer') {
+			const listing = await authedCall(req, 'swarm.files.list', 'query', {id: place.id, path: place.remote}).catch(() => null)
+			const items = listing?.items ?? listing?.entries
+			if (!Array.isArray(items)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Files can’t be added to this folder'}})
 		}
 		const shown = typeof name === 'string' && name.trim() ? name.trim().slice(0, 240) : path.split('/').pop() || 'File'
 		const t = transfers.create({kind, path, name: shown, size: kind === 'download' ? Number(size) : null, sid: req.sid, accountId: session.accountId, theme, bg: background})
@@ -3094,7 +3097,96 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const s = transferOf(req)
 		return s && s.kind === 'download' ? {sid: s.sid, paths: [s.path]} : null
 	})
-	app.get('/t/:token/file', (req, res) => (transferHeaders(res), transferFile(req, res)))
+	// A joined computer's file uses the same link. This server asks that machine for the bytes.
+	const sendComputerFile = async (req, res, share, place) => {
+		try {
+			if (!store.getSession(share.sid)) return res.status(401).json({error: {code: 'UNAUTHORIZED', message: 'Signed out'}})
+			const token = await fileUrlToken(share.sid)
+			const auth = await browserAuth(share.sid)
+			const url = new URL(`${getClient().baseUrl}/api/swarm/files/download`)
+			url.searchParams.set('id', place.id)
+			url.searchParams.set('path', place.remote)
+			url.searchParams.set('token', token)
+			const upstream = await fetchImpl(url, {headers: {cookie: auth.cookie}, signal: AbortSignal.timeout(60_000)})
+			if (upstream.status === 401) {
+				forgetUrlToken(share.sid)
+				await upstream.body?.cancel?.().catch(() => {})
+				return res.status(409).json({error: {code: 'CONSOLE_SESSION_REQUIRED', message: 'Sign out and back in to use this'}})
+			}
+			res.status(upstream.status)
+			for (const h of PASS_HEADERS) {
+				const v = upstream.headers.get(h)
+				if (v) res.setHeader(h, v)
+			}
+			res.setHeader('Cache-Control', 'private, no-store')
+			res.setHeader('X-Content-Type-Options', 'nosniff')
+			if (!upstream.body) return res.end()
+			const {Readable} = await import('node:stream')
+			const body = Readable.fromWeb(upstream.body)
+			req.on('close', () => body.destroy())
+			body.on('error', () => res.destroy())
+			body.pipe(res)
+		} catch (error) {
+			sendError(res, error)
+		}
+	}
+	app.get('/t/:token/file', (req, res) => {
+		transferHeaders(res)
+		const s = transferOf(req)
+		const place = s && s.kind === 'download' ? transferPlace(s.path) : null
+		if (place?.where === 'computer') return sendComputerFile(req, res, s, place)
+		return transferFile(req, res)
+	})
+	const spareUploadName = (name, taken) => {
+		if (!taken.has(name)) return name
+		const dot = name.lastIndexOf('.')
+		const stem = dot > 0 ? name.slice(0, dot) : name
+		const ext = dot > 0 ? name.slice(dot) : ''
+		for (let n = 2; n < 1000; n++) {
+			const next = `${stem} (${n})${ext}`
+			if (!taken.has(next)) return next
+		}
+		return null
+	}
+	const sendComputerUpload = async (req, res, share, place) => {
+		try {
+			const name = cleanUploadName(req.query.name)
+			if (!name) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'That file name can’t be used'}})
+			if (!store.getSession(share.sid)) return res.status(401).json({error: {code: 'UNAUTHORIZED', message: 'Signed out'}})
+			const chunks = []
+			let size = 0
+			for await (const chunk of req) {
+				size += chunk.length
+				if (size > 20 * 1024 * 1024) return res.status(413).json({error: {code: 'BAD_REQUEST', message: 'Files larger than 20 MB can’t be transferred through the swarm'}})
+				chunks.push(chunk)
+			}
+			const listing = await authedCall({sid: share.sid}, 'swarm.files.list', 'query', {id: place.id, path: place.remote})
+			const items = listing?.items ?? listing?.entries ?? []
+			const saved = spareUploadName(name, new Set(items.map((item) => item?.name).filter(Boolean)))
+			if (!saved) return res.status(409).json({error: {code: 'UPLOAD_FAILED', message: 'A file with that name already exists'}})
+			const auth = await browserAuth(share.sid)
+			const url = new URL(`${getClient().baseUrl}/api/swarm/files/upload`)
+			url.searchParams.set('id', place.id)
+			url.searchParams.set('path', `${place.remote.replace(/\/$/, '')}/${saved}`)
+			const upstream = await fetchImpl(url, {
+				method: 'POST',
+				headers: {authorization: `Bearer ${auth.token}`, cookie: auth.cookie, 'content-type': 'application/octet-stream', 'content-length': String(size)},
+				body: Buffer.concat(chunks),
+				signal: AbortSignal.timeout(60_000),
+			})
+			const text = await upstream.text()
+			let body = {}
+			try {
+				body = JSON.parse(text)
+			} catch {
+				/* the machine's answer was not JSON */
+			}
+			if (!upstream.ok) return res.status(upstream.status).json({error: {code: 'UPLOAD_FAILED', message: body.error ?? `Upload failed (HTTP ${upstream.status})`}})
+			res.json({ok: true, path: body.path ?? `${place.path}/${saved}`})
+		} catch (error) {
+			sendError(res, error)
+		}
+	}
 	app.get('/t/:token/background', async (req, res) => {
 		transferHeaders(res)
 		const s = transferOf(req)
@@ -3124,6 +3216,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		transferHeaders(res)
 		// Only the portal's own script sends this header; another site would need a CORS preflight, which is refused.
 		if (req.headers['x-modc-transfer'] !== '1') return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Refused'}})
+		const s = transferOf(req)
+		const place = s && s.kind === 'upload' ? transferPlace(s.path) : null
+		if (place?.where === 'computer') return sendComputerUpload(req, res, s, place)
 		transferUpload(req, res)
 	})
 	// This server's tools for a Hermes agent on another computer or in the cloud (Settings › Assistant ›

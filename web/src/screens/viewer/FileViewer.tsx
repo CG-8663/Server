@@ -11,6 +11,7 @@ import { bytes, haptic, useConfirm, usePortalRoot, useToast } from "../../ui";
 import { ZIP_ENTRY_LIMIT, decodeTextFile, encodeTextFile, handleDocumentLinkClick, nextGridCell, renderMarkdownHtml, shouldIgnoreViewerKey, zipTruncatedNote } from "./helpers";
 import type { Sheet, Shape, ZipEntry } from "./office";
 import { panDeltaForKey } from "./panKeys";
+import { canQuickTransfer } from "../QuickTransfer";
 
 const enc = encodeURIComponent;
 const viewUrl = (path: string) => `/api/files/view?path=${enc(path)}`;
@@ -352,7 +353,7 @@ export function FileViewer(p: ViewerProps) {
               Share
             </button>
           )}
-          {p.onQrShare && /^\/(Home|External)(\/|$)/.test(f.path) && (
+          {p.onQrShare && canQuickTransfer(f.path) && (
             <button type="button" className="btn small" onClick={() => p.onQrShare?.(f)}>
               <Icon name="share" size={16} />
               Share via QR code

@@ -51,6 +51,8 @@ Backups belong to the machine they protect. This server can keep the copies. Res
 
 There is one file manager. It lists this server and the other machines whose files can be read. A machine that cannot be read is left out. Move, copy, and the clip book work across this server, joined computers, and virtual machines whose files can be read. Each of those machines keeps its own recent files and favorites. The lists at the top of Files are those collections added together. A file shows which machine it came from.
 
+A file action is the same whether the file is on this server or on a joined computer. Open, copy, move, rename, trash, download, share, save, and share with a QR code use the same control and the same words. The QR code is a link this server makes. That link names the file and the machine that holds it. This server reads the file from that machine and gives it to the phone. The phone does not talk to the other machine. Leaving an action out because the file is on a joined computer is a defect. When the machine itself cannot do the thing, the screen shows that machine's answer. It does not grow a second, smaller set of actions.
+
 ### The screen and the shell
 
 Every machine that can show a screen offers Desktop, and that includes a virtual machine's screen. Desktop is the screen. Every machine that can offer a shell offers Terminal, with the same controls. Terminal is the command prompt by itself. The terminal is the shell. The desktop is the screen.

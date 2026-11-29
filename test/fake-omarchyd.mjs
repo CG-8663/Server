@@ -867,6 +867,20 @@ export async function startFakeserverd({
 			send(httpStatus, {error: {message, code: -32000, data: {code, httpStatus, path: ''}}})
 		}
 		const url = new URL(req.url, 'http://x')
+		if (url.pathname === '/api/swarm/files/download' && req.method === 'GET') {
+			const cookie = /OMARCHY_BROWSER_SESSION=([^;]+)/.exec(req.headers.cookie ?? '')?.[1]
+			const t = url.searchParams.get('token')
+			if (!urlTokens.get(t) || urlTokens.get(t) !== cookie) {
+				res.writeHead(401, {'content-type': 'application/json'})
+				return res.end('{"error":"unauthorized"}')
+			}
+			const id = url.searchParams.get('id') ?? ''
+			const remote = url.searchParams.get('path') ?? ''
+			calls.push({path: 'swarm.files.download', input: {id, path: remote}})
+			const data = Buffer.from(`computer:${id}:${remote}`)
+			res.writeHead(200, {'content-type': 'application/octet-stream', 'content-length': String(data.length), 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(remote.split('/').pop() || 'file')}`})
+			return res.end(data)
+		}
 		if (url.pathname.startsWith('/api/files/')) return fileApi(req, res, url)
 		// omarchyd's app gateway sign-in check (/app-auth/v1/account/session). The fake
 		// accepts the session token "good-app-session"; the app "private-notes" isn't shared.

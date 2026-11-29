@@ -714,6 +714,14 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		assert.equal((await send('late.txt', 'x')).status, 404)
 		assert.equal((await fetch(`${touch.base}/t/${'A'.repeat(32)}/info`)).status, 404)
 		assert.equal((await fetch(`${touch.base}/t/short/info`)).status, 404)
+
+		for (const path of ['::computer/../x', '::computer/agent-1/../secret', '::guest/abc/file']) assert.equal((await make({kind: 'download', path})).status, 400, path)
+		const remote = await make({kind: 'download', path: '::computer/agent-1/notes.txt', name: 'notes.txt', size: 4})
+		assert.equal(remote.status, 200)
+		const got = await fetch(`${touch.base}${remote.body.path}/file`)
+		assert.equal(got.status, 200)
+		assert.equal(await got.text(), 'computer:agent-1:/Home/notes.txt')
+		assert.match(got.headers.get('content-disposition') ?? '', /notes\.txt/)
 	})
 	test('community app stores can be listed, added and removed', async () => {
 		const url = 'https://github.com/MyOwnDataCenter/app-store'

@@ -2368,7 +2368,7 @@ function ItemSheet(p: {
           label: "Share via QR code",
           icon: "share",
           onClick: () => p.onQrShare?.(),
-          show: !!p.quickTransfer && !isDir(f) && offersFile(f),
+          show: !!p.quickTransfer && !isDir(f) && (offersFile(f) || f.path.startsWith("::computer/")),
         },
         {
           id: "qr-upload",
