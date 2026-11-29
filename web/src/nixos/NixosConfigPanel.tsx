@@ -169,7 +169,7 @@ export function NixosConfigPanel({id, kind, busy, running, onApply, readConfig, 
 						{save.isPending ? <span className="spinner" /> : null}
 						Save
 					</button>
-					<button type="button" className="btn small primary" disabled={actionBusy} onClick={() => apply.mutate()}>
+					<button type="button" className="btn small primary nixos-apply" disabled={actionBusy} onClick={() => apply.mutate()}>
 						{apply.isPending ? <span className="spinner" /> : null}
 						Apply
 					</button>

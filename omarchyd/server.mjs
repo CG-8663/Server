@@ -601,7 +601,11 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 					? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'install a guest connector'), p.run(input))}]
 					: name === 'machines.downloadIso' || name === 'machines.isoDownloads'
 						? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'download ISOs to this server'), p.run(input))}]
-						: [name, p],
+						: name === 'machines.nixosConfig' || name === 'machines.setNixosConfig' || name === 'machines.applyNixosConfig'
+							? [name, {kind: p.kind, run: (input, ctx) => (ownerOnly(ctx.auth, 'manage a NixOS configuration'), p.run(input, ctx))}]
+							: name === 'machines.create'
+								? [name, {kind: p.kind, run: (input, ctx) => (input?.nixosConfig ? ownerOnly(ctx.auth, 'manage a NixOS configuration') : null, p.run(input, ctx))}]
+								: [name, p],
 			),
 		),
 		...Object.fromEntries(
