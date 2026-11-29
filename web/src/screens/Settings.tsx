@@ -16,6 +16,7 @@ import {StoragePage} from './Storage'
 import {OmarchyThemes} from '../OmarchyThemes'
 import {UnraidPage} from '../unraid'
 import {OidcSheet} from './Oidc'
+import {ConnectPage, connectSummary, useConnectStatus} from './Connect'
 import {WhatsNewSheet, allReleases} from '../WhatsNew'
 import {clearTotpSetupQuery} from './twoFactorQuery'
 import {MIN_PASSWORD_LENGTH, PASSWORD_SHEET_SUBTITLE, browserName, updateFinished, updateStartFailure} from './settingsHelpers'
@@ -106,10 +107,10 @@ export function Settings({
 	const save = useSave()
 	const [sheet, setSheet] = useState<SheetId>(null)
 	const inWindow = useContext(InWindow)
-	type Page = 'main' | 'appearance' | 'storage' | 'unraid' | 'omarchy-themes' | 'assistant'
+	type Page = 'main' | 'appearance' | 'storage' | 'unraid' | 'omarchy-themes' | 'assistant' | 'connect'
 	const [page, setPage] = useState<Page>(() => {
 		const saved = safeSession.get('omarchy-server:settings-page')
-		return saved === 'appearance' || saved === 'storage' || saved === 'unraid' || saved === 'omarchy-themes' || saved === 'assistant' ? saved : 'main'
+		return saved === 'appearance' || saved === 'storage' || saved === 'unraid' || saved === 'omarchy-themes' || saved === 'assistant' || saved === 'connect' ? saved : 'main'
 	})
 	const openPage = (p: Page) => {
 		haptic(5)
@@ -123,11 +124,15 @@ export function Settings({
 
 	const twoFactor = useQ<boolean>('user.is2faEnabled')
 	const oidc = useQ<{clientCount: number}>('oidc.status', undefined, {enabled: owner})
+	// MODC Connect is a pre-release: shown only after the owner turns on "Pre-release Cloud Connect" (a paired server counts as ticked).
+	const prealpha = useQ<{on: boolean; locked: boolean}>('connect.prealpha', undefined, {enabled: owner})
+	const connectShown = owner && prealpha.data?.on === true
+	const connect = useConnectStatus(connectShown && page === 'main')
 	// Starts after a restart or power cut with nobody signed in (headless servers).
 	const bootStart = useQ<{startsAtBoot: boolean | null; diskLock?: {encrypted: boolean; unlocksItself: boolean} | null}>('system.bootStart', undefined, {enabled: owner})
 	const diskWaits = !!bootStart.data?.diskLock?.encrypted && !bootStart.data.diskLock.unlocksItself
 	const sessions = useQ<ActiveSession[]>('user.listSessions')
-	const check = useQ<{available: boolean; version: string; name: string; releaseNotes?: string}>('system.checkUpdate', undefined, {enabled: owner})
+	const check = useQ<{available: boolean; version: string; name: string; channel?: 'stable' | 'prerelease'; releaseNotes?: string}>('system.checkUpdate', undefined, {enabled: owner})
 	const [updating, setUpdating] = useState(false)
 	const [updateError, setUpdateError] = useState<string | null>(null)
 	const [notes, setNotes] = useState(false)
@@ -183,6 +188,7 @@ export function Settings({
 		save.mutate({path: 'user.revokeOtherSessions', done: 'Other devices signed out', refresh: ['user.listSessions']})
 	}
 	if (page === 'unraid' && owner) return <UnraidPage onBack={() => openPage('main')} />
+	if (page === 'connect' && connectShown) return <ConnectPage onBack={() => openPage('main')} />
 	if (page === 'assistant') return <AssistantPage onBack={() => openPage('main')} />
 	// Drives, pools, drive health and sleep on the host server (also under Machines › the server).
 	if (page === 'storage' && owner) return <StoragePage onBack={() => openPage('main')} target="host" />
@@ -268,6 +274,7 @@ export function Settings({
 					<Row icon="info" color="var(--blue)" label="Restore tutorials" sub="Show the notes you have dismissed" onClick={() => setPrefs({...prefs, dismissedTutorials: []})} />
 					{owner && <Row icon="disk" color="var(--teal)" label="Storage" sub="Drives, pools, drive health and sleep" onClick={() => openPage('storage')} />}
 					{owner && <Row icon="move" color="var(--orange, #f59e0b)" label="Move from Unraid" onClick={() => openPage('unraid')} />}
+					{connectShown && <Row icon="link" color="var(--accent)" label="MODC Connect" sub="Link this server to myowndatacenter.com" value={connectSummary(connect.data)} onClick={() => openPage('connect')} />}
 				</div>
 			</div>
 
@@ -390,7 +397,7 @@ export function Settings({
 						<Row
 							icon="check"
 							color="var(--green)"
-							label={check.isFetching ? 'Checking…' : check.error ? 'Couldn’t check for updates' : 'Up to date'}
+							label={check.isFetching ? 'Checking…' : check.error ? 'Couldn’t check for updates' : check.data?.channel === 'prerelease' ? 'Up to date · Pre-release' : 'Up to date'}
 							trailing={
 								<button className="btn get" onClick={() => check.refetch()} disabled={check.isFetching}>
 									Check
@@ -398,7 +405,20 @@ export function Settings({
 							}
 						/>
 					)}
-
+					<Row
+						icon="link"
+						color="var(--accent)"
+						label="Pre-release Cloud Connect"
+						sub={prealpha.data?.locked ? 'On while this server is paired. Disconnect it in Settings → MODC Connect to turn this off.' : 'Shows MODC Connect in Settings. An early test: it can change or break.'}
+						trailing={
+							<Switch
+								on={!!prealpha.data?.on}
+								disabled={!prealpha.data || prealpha.data.locked || save.isPending}
+								label="Pre-release Cloud Connect"
+								onChange={(v) => save.mutate({path: 'connect.setPrealpha', input: {on: v}, done: v ? 'MODC Connect is in Settings' : 'MODC Connect is hidden', refresh: ['connect.prealpha', 'connect.status']})}
+							/>
+						}
+					/>
 				</Group>
 			)}
 

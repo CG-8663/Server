@@ -287,13 +287,38 @@ const icons = {
 	wrap: IconTextWrap,
 } satisfies Record<string, TablerIcon>
 
-export type IconName = keyof typeof icons
+// Drawn here because Tabler has no icon for several terminals at once: the front window with a prompt,
+// two more stacked behind it. `paint` lets the Terminals tile stroke it with a gradient.
+type GlyphProps = {size?: number; stroke?: number; className?: string; style?: React.CSSProperties; paint?: string}
+export const TERMINALS_PATHS = {
+	back: 'M8.5 5.5V5A2.5 2.5 0 0 1 11 2.5h9A2.5 2.5 0 0 1 22.5 5v7.5A2.5 2.5 0 0 1 20 15h-1',
+	middle: 'M5 8.5V8A2.5 2.5 0 0 1 7.5 5.5h9A2.5 2.5 0 0 1 19 8v7.5A2.5 2.5 0 0 1 16.5 18h-1',
+	front: 'M4 8.5h9a2.5 2.5 0 0 1 2.5 2.5v7.5a2.5 2.5 0 0 1-2.5 2.5H4a2.5 2.5 0 0 1-2.5-2.5V11A2.5 2.5 0 0 1 4 8.5z',
+	prompt: 'M4.75 12.25l2.5 2.25-2.5 2.25M9.5 17.25h3.25',
+}
+export function TerminalsGlyph({size = 24, stroke = 2, className, style, paint = 'currentColor'}: GlyphProps) {
+	return (
+		<svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={paint} strokeWidth={stroke} strokeLinecap="round" strokeLinejoin="round" className={className} style={style} aria-hidden="true">
+			<path d={TERMINALS_PATHS.back} opacity={0.55} />
+			<path d={TERMINALS_PATHS.middle} opacity={0.8} />
+			<path d={TERMINALS_PATHS.front} />
+			<path d={TERMINALS_PATHS.prompt} />
+		</svg>
+	)
+}
+const glyphs = {terminals: TerminalsGlyph}
+
+export type IconName = keyof typeof icons | keyof typeof glyphs
 
 export function hasIcon(name: string): name is IconName {
-	return Object.hasOwn(icons, name)
+	return Object.hasOwn(icons, name) || Object.hasOwn(glyphs, name)
 }
 
 export function Icon({name, size = 22, stroke = 1.75, className, style}: {name: IconName; size?: number; stroke?: number; className?: string; style?: React.CSSProperties}) {
-	const Component = icons[name]
+	if (name in glyphs) {
+		const Glyph = glyphs[name as keyof typeof glyphs]
+		return <Glyph size={size} stroke={stroke} className={className} style={style} />
+	}
+	const Component = icons[name as keyof typeof icons]
 	return <Component size={size} stroke={stroke} className={className} style={style} aria-hidden="true" />
 }

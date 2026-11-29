@@ -4,6 +4,20 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.110',
+		date: '2026-11-28',
+		title: 'Pre-release Cloud Connect, and a Terminals icon of its own',
+		added: [
+			'Settings → Software update has a Pre-release Cloud Connect switch. It is off unless you turn it on. On, Settings shows MODC Connect. Why: Connect is still being tested, so it stays out of the way until you choose to try it.',
+			'With Connect on, pair this server with your account on myowndatacenter.com and choose its address. The website sets up a private tunnel; nothing on your network has to be opened. Settings → MODC Connect shows whether remote access is on, and can turn it off from here at any time.',
+			'A server that was already paired keeps Connect on after this update, with its pairing, address and tunnel as they were.',
+			'Terminals has its own icon, a stack of terminal windows, so it no longer looks like Terminal.',
+		],
+		fixed: [
+			'machines-add-lxc could stop at the end with “this account still can’t reach it”, even though Incus worked a moment later. Why: the first time your account talks to Incus, Incus builds your own space for containers, and the script asked only once. It now keeps asking for up to a minute, and shows Incus’s own answer if it never replies.',
+		],
+	},
+	{
 		version: '0.9.109',
 		date: '2026-11-28',
 		title: 'Windows computers can join again',
