@@ -124,7 +124,10 @@ export function Settings({
 
 	const twoFactor = useQ<boolean>('user.is2faEnabled')
 	const oidc = useQ<{clientCount: number}>('oidc.status', undefined, {enabled: owner})
-	const connect = useConnectStatus(owner && page === 'main')
+	// MODC Connect is pre-alpha: shown only after the owner ticks "Test MODC Connect" (a paired server counts as ticked).
+	const prealpha = useQ<{on: boolean; locked: boolean}>('connect.prealpha', undefined, {enabled: owner})
+	const connectShown = owner && prealpha.data?.on === true
+	const connect = useConnectStatus(connectShown && page === 'main')
 	// Starts after a restart or power cut with nobody signed in (headless servers).
 	const bootStart = useQ<{startsAtBoot: boolean | null; diskLock?: {encrypted: boolean; unlocksItself: boolean} | null}>('system.bootStart', undefined, {enabled: owner})
 	const diskWaits = !!bootStart.data?.diskLock?.encrypted && !bootStart.data.diskLock.unlocksItself
@@ -185,7 +188,7 @@ export function Settings({
 		save.mutate({path: 'user.revokeOtherSessions', done: 'Other devices signed out', refresh: ['user.listSessions']})
 	}
 	if (page === 'unraid' && owner) return <UnraidPage onBack={() => openPage('main')} />
-	if (page === 'connect' && owner) return <ConnectPage onBack={() => openPage('main')} />
+	if (page === 'connect' && connectShown) return <ConnectPage onBack={() => openPage('main')} />
 	if (page === 'assistant') return <AssistantPage onBack={() => openPage('main')} />
 	// Drives, pools, drive health and sleep on the host server (also under Machines › the server).
 	if (page === 'storage' && owner) return <StoragePage onBack={() => openPage('main')} target="host" />
@@ -271,7 +274,7 @@ export function Settings({
 					<Row icon="info" color="var(--blue)" label="Restore tutorials" sub="Show the notes you have dismissed" onClick={() => setPrefs({...prefs, dismissedTutorials: []})} />
 					{owner && <Row icon="disk" color="var(--teal)" label="Storage" sub="Drives, pools, drive health and sleep" onClick={() => openPage('storage')} />}
 					{owner && <Row icon="move" color="var(--orange, #f59e0b)" label="Move from Unraid" onClick={() => openPage('unraid')} />}
-					{owner && <Row icon="link" color="var(--accent)" label="MODC Connect" sub="Link this server to myowndatacenter.com" value={connectSummary(connect.data)} onClick={() => openPage('connect')} />}
+					{connectShown && <Row icon="link" color="var(--accent)" label="MODC Connect" sub="Link this server to myowndatacenter.com" value={connectSummary(connect.data)} onClick={() => openPage('connect')} />}
 				</div>
 			</div>
 
@@ -402,7 +405,20 @@ export function Settings({
 							}
 						/>
 					)}
-
+					<Row
+						icon="link"
+						color="var(--accent)"
+						label="Test MODC Connect (pre-alpha)"
+						sub={prealpha.data?.locked ? 'On while this server is paired. Disconnect it in Settings → MODC Connect to turn this off.' : 'Shows MODC Connect in Settings. An early test: it can change or break.'}
+						trailing={
+							<Switch
+								on={!!prealpha.data?.on}
+								disabled={!prealpha.data || prealpha.data.locked || save.isPending}
+								label="Test MODC Connect (pre-alpha)"
+								onChange={(v) => save.mutate({path: 'connect.setPrealpha', input: {on: v}, done: v ? 'MODC Connect is in Settings' : 'MODC Connect is hidden', refresh: ['connect.prealpha', 'connect.status']})}
+							/>
+						}
+					/>
 				</Group>
 			)}
 

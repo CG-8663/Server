@@ -115,6 +115,7 @@ async function setup({mach = machine(), pinned, connectOpts = {}} = {}) {
 		dataDir: root,
 		fetchImpl: site.fetchImpl,
 		autoStart: false,
+		prealpha: true,
 		now: () => clock,
 		log: (m) => logs.push(m),
 		tunnelOptions: {unitDir: join(root, 'units'), sh: mach.sh, systemPaths: [bin], random: () => 0.5, ...(pinned ? {pinned, arch: 'amd64'} : {})},

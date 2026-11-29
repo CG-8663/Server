@@ -361,6 +361,8 @@ export const ALLOWED = {
 	// MODC Connect: pairing with myowndatacenter.com and its check-ins. Owner only, checked in omarchyd.
 	// The answers never carry the polling secret or the device credential.
 	'connect.status': 'query',
+	'connect.prealpha': 'query',
+	'connect.setPrealpha': 'mutation',
 	'connect.pair': 'mutation',
 	'connect.cancel': 'mutation',
 	'connect.dismiss': 'mutation',
@@ -576,6 +578,14 @@ export function normalizeAppHosts(input) {
 }
 
 export function createApp({store, staticDir, connectorDir = staticDir ? join(staticDir, '..', 'connector') : '', fetchImpl = fetch, secureCookies = false, tls = null, relayPortBase = Number(process.env.TOUCH_APP_PORT_BASE ?? 7800), relayHost = process.env.HOST ?? '0.0.0.0', remoteGate = null, ssoCheckMs = 15_000}) {
+	// Pre-alpha: while MODC Connect is off on this server (the owner hasn't ticked "Test MODC Connect"),
+	// proxy headers are read exactly as before Connect existed, so a reverse proxy or a Cloudflare tunnel
+	// of the owner's own keeps working. Only the remote-ingress listener (7781, for MODC's cloudflared)
+	// is always gated. Until omarchyd has said whether Connect is on, the strict rules apply.
+	const connectOn = () => gate.connectOn?.() ?? true
+	const dropForwarding = (req) => (connectOn() ? stripForwarding(req) : false)
+	const remoteReq = (req) => req.socket?.__modcRemote === true || (connectOn() && viaTunnel(req))
+	const proxyProto = (req) => (connectOn() ? forwardedProto(req) : String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim().toLowerCase())
 	const app = express()
 	app.disable('x-powered-by')
 	app.set('trust proxy', 'loopback')
@@ -583,7 +593,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	// Serve). From anyone else they are dropped before anything reads them, so no one on the network
 	// can claim to be https, another host or another address.
 	app.use((req, _res, next) => {
-		stripForwarding(req)
+		dropForwarding(req)
 		next()
 	})
 
@@ -664,7 +674,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	// and answered synthetically — refused, or 204 where the sign-in page would load. It never reaches a
 	// handler, never uses a session and never grants anything; the active protection is unchanged.
 	app.use(async (req, res, next) => {
-		if (req.headers['x-modc-probe'] !== 'sso_only' || !viaTunnel(req)) return next()
+		if (req.headers['x-modc-probe'] !== 'sso_only' || !remoteReq(req)) return next()
 		res.set('Cache-Control', 'no-store').set('x-modc-probe', 'sso_only')
 		if (req.socket?.__modcRemote) req.headers['x-forwarded-proto'] = 'https'
 		const g = await gate.check(req, {as: 'modc_sso'}).catch(() => ({ok: false, status: 503, code: 'REMOTE_OFF'}))
@@ -715,7 +725,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	// Only through the tunnel, after the gate (Cloudflare Access) let the browser in.
 	app.get('/modc/auth/start', async (req, res) => {
 		res.set('Cache-Control', 'no-store')
-		if (!viaTunnel(req)) return res.status(404).type('text/plain').send('Not found')
+		if (!remoteReq(req)) return res.status(404).type('text/plain').send('Not found')
 		const g = await passGate(req).catch(() => ({ok: false, status: 503, message: 'Remote access isn’t available right now.'}))
 		if (!g.ok) return res.status(g.status).type('text/plain').send(g.message)
 		const r = await ssoCall('start', {hostname: host(req)})
@@ -727,7 +737,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	})
 	app.get('/modc/auth/callback', async (req, res) => {
 		res.set('Cache-Control', 'no-store')
-		if (!viaTunnel(req)) return res.status(404).type('text/plain').send('Not found')
+		if (!remoteReq(req)) return res.status(404).type('text/plain').send('Not found')
 		const g = await passGate(req).catch(() => ({ok: false, status: 503, message: 'Remote access isn’t available right now.'}))
 		if (!g.ok) return res.status(g.status).type('text/plain').send(g.message)
 		const tx = parseCookies(req.headers.cookie)[SSO_TX]
@@ -763,7 +773,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		res.type('html').send('<!doctype html><meta http-equiv="refresh" content="0;url=/"><title>Signed in</title>')
 	})
 	app.use(async (req, res, next) => {
-		if (!viaTunnel(req)) return next()
+		if (!remoteReq(req)) return next()
 		const g = await passGate(req).catch(() => ({ok: false, status: 503, code: 'REMOTE_OFF', message: 'Remote access isn’t available right now.'}))
 		const refusal = g.ok && g.mode === 'modc_sso' ? ssoRefusal(req, !!req.ssoSession) : null
 		if (refusal) return sendSsoRefusal(res, refusal)
@@ -774,7 +784,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	})
 	// Computers joining the local swarm, and their backups, are for this network only: not through the
 	// tunnel (a browser behind Cloudflare Access never needs them).
-	app.use(['/connector', '/api/connector'], (req, res, next) => (viaTunnel(req) ? res.status(404).type('text/plain').send('Not found') : next()))
+	app.use(['/connector', '/api/connector'], (req, res, next) => (remoteReq(req) ? res.status(404).type('text/plain').send('Not found') : next()))
 	// This server's certificate authority, for devices to trust its https:// pages (public by nature).
 	app.get('/api/tls/ca.crt', (_req, res) => {
 		const ca = tls?.ca()
@@ -838,7 +848,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			'Referrer-Policy': 'no-referrer',
 			'X-Content-Type-Options': 'nosniff',
 			// Through the tunnel the address is always https: browsers remember that (not for subdomains).
-			...(viaTunnel(req) ? {'Strict-Transport-Security': 'max-age=31536000'} : {}),
+			...(remoteReq(req) ? {'Strict-Transport-Security': 'max-age=31536000'} : {}),
 		})
 		next()
 	})
@@ -1128,7 +1138,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			accounts: [],
 			session: session ? {accountId: session.accountId, mode: session.mode, console: !!session.console} : null,
 			// Through the tunnel: offer "Continue with myowndatacenter.com" (the only way, in SSO-only mode).
-			sso: viaTunnel(req) && (!!req.remote || req.remoteMode === 'modc_sso'),
+			sso: remoteReq(req) && (!!req.remote || req.remoteMode === 'modc_sso'),
 			ssoOnly: req.remoteMode === 'modc_sso',
 		}
 		if (!backend) return res.json(out)
@@ -2393,7 +2403,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 						if (to.port === String(relay.targetPort) && (to.hostname === hostname || isLoopback(to.hostname) || to.hostname === serverHost)) {
 							// Back to the address the browser used: its scheme and its host, port and all (an
 							// app address behind a TLS proxy has no port, and \`to.host = …\` would keep the old one).
-							const proto = forwardedProto(req) || (req.socket.encrypted ? 'https' : 'http')
+							const proto = proxyProto(req) || (req.socket.encrypted ? 'https' : 'http')
 							headers.location = `${proto === 'https' ? 'https' : 'http'}://${req.headers.host}${to.pathname}${to.search}${to.hash}`
 						}
 					} catch {
@@ -2611,7 +2621,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) return res.status(400).type('text/plain').send('Bad app')
 		if (!store.getSession(req.sid)) return res.redirect(302, '/')
 		// An app's own port isn't reachable through the tunnel: never send the browser there.
-		if (viaTunnel(req)) return res.status(409).type('text/plain').send('Opening apps remotely needs app addresses')
+		if (remoteReq(req)) return res.status(409).type('text/plain').send('Opening apps remotely needs app addresses')
 		try {
 			const {ticket, port} = await authedCall(req, 'apps.accessTicket', 'mutation', {appId: id, view: req.query.view === '1'})
 			const h = bracketHost(req.hostname)
@@ -2714,7 +2724,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			// would otherwise raise an unhandled 'error' on its socket and end this process.
 			socket.on('error', () => {})
 			// Upgrades skip Express: drop untrusted forwarding headers here too.
-			stripForwarding(req)
+			dropForwarding(req)
 			// App relays (by host) are reached only after the remote gate below.
 			const refuse = (status, extra = '') => {
 				if (socket.destroyed) return
@@ -2722,7 +2732,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				socket.destroy()
 			}
 			// Remote WebSockets pass the same gate as remote pages, before anything else.
-			if (viaTunnel(req)) {
+			if (remoteReq(req)) {
 				const g = await passGate(req).catch(() => ({ok: false, status: 503}))
 				if (!g.ok) return refuse(g.status === 421 ? '421 Misdirected Request' : g.status === 403 ? '403 Forbidden' : '503 Service Unavailable')
 				// Marked like every other SSO-only refusal, so the website's outside check knows this server's
@@ -2747,7 +2757,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				// A connector on another computer: no browser session; it signs in with its own key,
 				// which omarchyd checks. Passed straight through.
 				if (url.pathname === '/connector/ws') {
-					if (viaTunnel(req)) return refuse('404 Not Found')
+					if (remoteReq(req)) return refuse('404 Not Found')
 					const target = new URL(getClient().baseUrl)
 					target.protocol = target.protocol === 'https:' ? 'wss:' : 'ws:'
 					target.pathname = '/connector/ws'
@@ -2784,7 +2794,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				if (origin) {
 					try {
 						const ou = new URL(origin)
-						const expectedProto = req.socket?.encrypted || forwardedProto(req) === 'https' ? 'https:' : 'http:'
+						const expectedProto = req.socket?.encrypted || proxyProto(req) === 'https' ? 'https:' : 'http:'
 						originOk = ou.host === req.headers.host && ou.protocol === expectedProto
 					} catch {}
 				}

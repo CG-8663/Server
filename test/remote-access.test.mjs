@@ -27,12 +27,12 @@ const LAN = Object.values(os.networkInterfaces())
 	.flat()
 	.find((a) => a && !a.internal && a.family === 'IPv4')?.address
 
-async function stack() {
+async function stack({config = openConfig} = {}) {
 	const fake = await startFakeserverd()
 	const dir = await mkdtemp(join(os.tmpdir(), 'remote-access-'))
 	const store = await createStore(dir)
 	await store.setConfig({backendUrl: fake.url})
-	const remoteGate = createRemoteGate({fetchConfig: async () => openConfig(), verifier: team.verifier(), log: () => {}})
+	const remoteGate = createRemoteGate({fetchConfig: async () => config(), verifier: team.verifier(), log: () => {}})
 	const app = createApp({store, relayPortBase: 0, relayHost: '127.0.0.1', remoteGate})
 	// Listen everywhere, like the real server (0.0.0.0), so the network address can be tried too.
 	const server = await new Promise((resolve) => {
@@ -259,5 +259,29 @@ test('an update-hold file keeps a development build from being replaced', async 
 		await assert.rejects(held.procedures['system.update'].run(), /Updates are paused/)
 	} finally {
 		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+// Pre-alpha: with MODC Connect off on this server (never ticked, never paired), a Cloudflare tunnel or
+// reverse proxy of the owner's own works as it did before Connect existed. Ticked, the gate applies.
+test('MODC Connect off: the owner’s own tunnel or proxy is not gated; on: it is', async () => {
+	const off = await stack({config: () => ({enabled: false, verified: false, blocked: false, syncedAt: null, connect: false})})
+	try {
+		const own = await request(off.port, {path: '/api/bootstrap', headers: TUNNEL()})
+		assert.equal(own.status, 200, 'a cloudflared of the owner’s own, on this machine')
+		assert.equal(own.headers['strict-transport-security'], undefined)
+		if (LAN) {
+			const proxied = await request(off.port, {path: '/api/bootstrap', address: LAN, headers: {host: 'home.example', 'x-forwarded-proto': 'https', 'x-forwarded-for': '203.0.113.5'}})
+			assert.equal(proxied.status, 200, 'a reverse proxy on another computer')
+		}
+	} finally {
+		await off.close()
+	}
+	const on = await stack({config: () => ({enabled: false, verified: false, blocked: false, syncedAt: null, connect: true})})
+	try {
+		const r = await request(on.port, {path: '/api/bootstrap', headers: TUNNEL()})
+		assert.equal(r.status, 503, 'Connect on, remote access off: refused')
+	} finally {
+		await on.close()
 	}
 })

@@ -249,9 +249,9 @@ export function fromLocalProxy(req) {
 
 export function wantsUpgrade(req, policy, ctx) {
 	if (!policy?.alwaysHttps || !ctx || req.socket?.encrypted) return false
-	// Behind a proxy on this machine that already handles https (Cloudflare Tunnel, Tailscale Serve):
-	// it decides, not us. Only a proxy on this machine is believed; anyone else could just send the header.
-	if (req.headers['x-forwarded-proto'] && fromLocalProxy(req)) return false
+	// Behind a proxy that already handles https (remote access): it decides, not us. With MODC Connect on,
+	// the web server has already dropped this header from anything not on this machine (server/app.mjs).
+	if (req.headers['x-forwarded-proto']) return false
 	if (req.method !== 'GET' && req.method !== 'HEAD') return false
 	const mode = req.headers['sec-fetch-mode']
 	if (mode) return mode === 'navigate'

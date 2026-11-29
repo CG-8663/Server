@@ -17,7 +17,7 @@
 // the tunnel set up on the website (deny-all ingress, remote access off). It uses the same device
 // credential; a revoked device stops the connector, and a removed tunnel leaves the device paired.
 // Nothing here listens or opens a port.
-import {chmod, mkdir, stat} from 'node:fs/promises'
+import {chmod, mkdir, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 
@@ -88,11 +88,18 @@ function validState(v) {
 	return true
 }
 
-export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch, now = () => Date.now(), version = '', autoStart = true, autoConnect = autoStart, log = (m) => console.error(m), tunnelOptions = {}, remoteOptions = {}, accounts = null, ssoOptions = {}}) {
+export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch, now = () => Date.now(), version = '', autoStart = true, autoConnect = autoStart, log = (m) => console.error(m), tunnelOptions = {}, remoteOptions = {}, accounts = null, ssoOptions = {}, prealpha: prealphaOn = false}) {
 	const base = String(apiBase).replace(/\/+$/, '')
 	if (!/^https:\/\//.test(base)) throw new Error('MODC Connect needs an https address')
 	const dir = join(dataDir, 'connect')
 	const file = join(dir, 'connect.json')
+	// Pre-alpha: MODC Connect is shown and can be paired only after the owner ticks "Test MODC Connect"
+	// (Settings → Software update). This file says they did. A server that is already paired, or is
+	// pairing, counts as ticked, so an update never cuts off a pairing, address or tunnel.
+	const prealphaFile = join(dir, 'prealpha')
+	let prealpha = prealphaOn
+	const engaged = () => !!(state.device || state.pairing)
+	const enabled = () => prealpha || engaged()
 
 	// {device: {deviceId, dataCenterId, name, pairedAt, credential?, revokedAt?, lastCheckIn?},
 	//  pairing: {code, pollingSecret, expiresAt, interval, pairUrl, name, startedAt}, notice: {kind, at}}
@@ -181,6 +188,7 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 	const ready = (async () => {
 		await mkdir(dir, {recursive: true, mode: 0o700}).catch(() => {})
 		await chmod(dir, 0o700).catch(() => {})
+		prealpha = prealpha || !!(await stat(prealphaFile).catch(() => null))
 		const got = await readJsonState(file, {validate: validState, label: 'connect', log: (m) => log(m), preserveCopy: true})
 		if (got.status === 'ok') {
 			state = {device: got.value.device ?? null, pairing: got.value.pairing ?? null, notice: got.value.notice ?? null}
@@ -396,6 +404,7 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 
 	async function pair(input) {
 		await ready
+		if (!enabled()) throw new RpcError('PRECONDITION_FAILED', 'MODC Connect is in pre-alpha testing. Turn on Test MODC Connect in Settings → Software update first.')
 		return serial(async () => {
 			if (state.device?.credential) throw new RpcError('CONFLICT', 'This server is already connected. Disconnect it first to pair it again.')
 			// A code still waiting: show the same one (codes are limited to five per network per 10 minutes).
@@ -473,14 +482,34 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		return full()
 	}
 
+	// The pre-alpha switch. Turning it off is refused while this server is paired or pairing: disconnect
+	// first, so switching it off never leaves a tunnel running that nobody can see.
+	const prealphaStatus = () => ({on: enabled(), locked: engaged()})
+	async function setPrealpha(input) {
+		await ready
+		const on = input?.on === true
+		return serial(async () => {
+			if (!on && engaged()) throw new RpcError('CONFLICT', 'This server is paired with myowndatacenter.com. Disconnect it in Settings → MODC Connect first.')
+			await mkdir(dir, {recursive: true, mode: 0o700})
+			if (on) await writeFile(prealphaFile, 'MODC Connect pre-alpha testing is on for this server.\n', {mode: 0o600})
+			else await rm(prealphaFile, {force: true})
+			prealpha = on
+			return prealphaStatus()
+		})
+	}
+
 	return {
 		ready,
+		enabled: async () => (await ready, enabled()),
+		setPrealpha,
 		status: async () => (await ready, full()),
 		tunnel,
 		remote,
 		sso,
 		// For the web server's remote-access gate (non-secret settings only).
-		remoteGate: () => (state.device?.credential ? remote.gate() : {enabled: false, verified: false, blocked: false, syncedAt: null}),
+		// `connect` says whether Connect is on at all; while it's off the web server treats proxy headers as
+		// it always has (see server/app.mjs).
+		remoteGate: () => ({...(state.device?.credential ? remote.gate() : {enabled: false, verified: false, blocked: false, syncedAt: null}), connect: enabled()}),
 		pair,
 		cancel,
 		dismiss,
@@ -498,6 +527,8 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		},
 		procedures: {
 			'connect.status': {kind: 'query', run: async () => (await ready, full())},
+			'connect.prealpha': {kind: 'query', run: async () => (await ready, prealphaStatus())},
+			'connect.setPrealpha': {kind: 'mutation', run: (input) => setPrealpha(input)},
 			'connect.pair': {kind: 'mutation', run: (input) => pair(input)},
 			'connect.cancel': {kind: 'mutation', run: () => cancel()},
 			'connect.dismiss': {kind: 'mutation', run: () => dismiss()},

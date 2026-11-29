@@ -51,7 +51,7 @@ async function setup(script, extra = {}) {
 	const site = website(script)
 	const logs = []
 	let clock = Date.now()
-	const make = (more = {}) => createConnect({dataDir: root, fetchImpl: site.fetchImpl, autoStart: false, version: '0.9.76', now: () => clock, log: (m) => logs.push(m), tunnelOptions: {unitDir: join(root, 'units'), systemPaths: [], sh: async () => ({ok: false, code: 1, out: '', err: ''})}, ...extra, ...more})
+	const make = (more = {}) => createConnect({dataDir: root, fetchImpl: site.fetchImpl, autoStart: false, prealpha: true, version: '0.9.76', now: () => clock, log: (m) => logs.push(m), tunnelOptions: {unitDir: join(root, 'units'), systemPaths: [], sh: async () => ({ok: false, code: 1, out: '', err: ''})}, ...extra, ...more})
 	const connect = make()
 	await connect.ready
 	return {root, site, logs, connect, make, file: join(root, 'connect', 'connect.json'), advance: (ms) => (clock += ms), cleanup: () => (connect.close(), rm(root, {recursive: true, force: true}))}
@@ -400,18 +400,74 @@ test('through omarchyd: owner only, never a secret in an answer, and the server 
 		const denied = await call('mutation', 'connect.pair', {name: 'x'}, member)
 		assert.equal(denied.status, 403)
 		assert.equal((await call('query', 'connect.status', undefined, member)).status, 403)
+		// Pre-alpha: off until the owner ticks it, and only the owner can.
+		assert.deepEqual(JSON.parse((await call('query', 'connect.prealpha', undefined, owner)).text).result.data, {on: false, locked: false})
+		assert.equal((await call('mutation', 'connect.setPrealpha', {on: true}, member)).status, 403)
+		const notYet = await call('mutation', 'connect.pair', {name: 'Home server'}, owner)
+		assert.notEqual(notYet.status, 200)
+		assert.match(notYet.text, /pre-alpha/)
 		assert.equal(site.calls.length, 0)
+		assert.equal((await call('mutation', 'connect.setPrealpha', {on: true}, owner)).status, 200)
 		const paired = await call('mutation', 'connect.pair', {name: 'Home server'}, owner)
 		assert.equal(paired.status, 200)
 		assert.match(paired.text, /ABCD-EFGH/)
 		assert.ok(!paired.text.includes(SECRET))
 		const status = await call('query', 'connect.status', undefined, owner)
 		assert.ok(!status.text.includes(SECRET))
+		// While a code waits, the switch can't be turned off (that would hide a pairing in progress).
+		assert.deepEqual(JSON.parse((await call('query', 'connect.prealpha', undefined, owner)).text).result.data, {on: true, locked: true})
+		assert.equal((await call('mutation', 'connect.setPrealpha', {on: false}, owner)).status, 409)
 		// Without the website (never reached, or down), signing in and the rest still work.
 		assert.equal((await call('query', 'system.version', undefined, owner)).status, 200)
 		assert.equal((await login('owner')).authorization.startsWith('Bearer '), true)
 	} finally {
 		await d?.close()
 		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('pre-alpha: off by default, remembered across restarts, and a paired server counts as on', async () => {
+	const t = await setup()
+	try {
+		const off = t.make({prealpha: false})
+		await off.ready
+		assert.equal(await off.enabled(), false)
+		assert.deepEqual(off.procedures['connect.prealpha'].run && (await off.procedures['connect.prealpha'].run()), {on: false, locked: false})
+		await assert.rejects(off.pair({name: 'Home'}), /pre-alpha/)
+		assert.equal(t.site.calls.length, 0, 'nothing reaches the website while it is off')
+		assert.equal(off.remoteGate().connect, false)
+		// Ticked: saved owner-only, and still on after a restart.
+		assert.deepEqual(await off.setPrealpha({on: true}), {on: true, locked: false})
+		assert.equal((await stat(join(t.root, 'connect', 'prealpha'))).mode & 0o777, 0o600)
+		assert.equal(off.remoteGate().connect, true)
+		off.close()
+		const again = t.make({prealpha: false})
+		await again.ready
+		assert.equal(await again.enabled(), true)
+		// Unticked: gone, and gone after a restart.
+		assert.deepEqual(await again.setPrealpha({on: false}), {on: false, locked: false})
+		again.close()
+		const third = t.make({prealpha: false})
+		await third.ready
+		assert.equal(await third.enabled(), false)
+		third.close()
+		// A server paired before this switch existed (no file): on, and can't be switched off until disconnected.
+		await t.connect.pair({name: 'Home'})
+		t.site.state.status = 'authorized'
+		await t.connect.tick()
+		await t.connect.tick()
+		assert.ok((await t.connect.status()).device, 'paired')
+		t.connect.close()
+		await rm(join(t.root, 'connect', 'prealpha'), {force: true})
+		const paired = t.make({prealpha: false})
+		await paired.ready
+		assert.deepEqual(paired.procedures && (await paired.procedures['connect.prealpha'].run()), {on: true, locked: true})
+		assert.equal(paired.remoteGate().connect, true)
+		await assert.rejects(paired.setPrealpha({on: false}), /Disconnect/)
+		await paired.disconnect()
+		assert.deepEqual(await paired.procedures['connect.prealpha'].run(), {on: false, locked: false})
+		paired.close()
+	} finally {
+		await rm(t.root, {recursive: true, force: true})
 	}
 })
