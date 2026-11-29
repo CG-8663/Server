@@ -47,7 +47,7 @@ import {viewerBackpressure} from './backpressure.mjs'
 import {readNixCache, writeNixCache} from './nix-cache.mjs'
 import {writeCacheFragment} from './nixos-config.mjs'
 
-export const OMARCHYD_VERSION = '0.9.112'
+export const OMARCHYD_VERSION = '0.9.113'
 // Written by install.sh when the owner turns on unattended boot: the disk then unlocks itself at boot.
 export const UNATTENDED_BOOT_CONF = '/etc/mkinitcpio.conf.d/zz-modc-unattended.conf'
 
