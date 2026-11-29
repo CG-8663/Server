@@ -4,12 +4,22 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
-		version: '0.9.113',
+		version: '0.9.114',
 		date: '2026-11-29',
 		title: 'Cloud Connect: a home router can’t stall remote access',
 		fixed: [
 			'With Cloud Connect on, the connector could stay paused for up to 30 minutes after setting an address up again. Why: your router (or Pi-hole, or internet provider) kept saying the address didn’t exist, so this server couldn’t check that its address is protected. It now asks Cloudflare’s DNS directly when that happens.',
 			'Settings → MODC Connect says why the connector is paused (for example ENOTFOUND: this computer’s DNS has no answer for the address) instead of guessing “no internet?”.',
+		],
+	},
+	{
+		version: '0.9.113',
+		date: '2026-11-29',
+		title: 'Import a disk, set up NixOS, and keep apps off system containers',
+		added: [
+			'Import a RAW or QCOW2 disk from Home as a stopped machine. The original file stays where it is. Why: a disk you already have can become a computer without installing from an ISO.',
+			'Apps install on this server, a joined computer, or a virtual machine. A system container is not offered. With a connector, Terminal, Pin, Files, and folder backups still follow the grants. Why: a stock system container does not run the store’s apps.',
+			'A NixOS machine or system container can use a configuration kept on this server. The guest applies it when it starts. Only the owner can read or change it. Why: that configuration is the guest’s system, and another account should not be able to rewrite it.',
 		],
 	},
 	{

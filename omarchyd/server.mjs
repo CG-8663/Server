@@ -44,8 +44,10 @@ import {createSampler} from './stats.mjs'
 import {createOsInfo} from './os-info.mjs'
 import {WebSocketServer} from 'ws'
 import {viewerBackpressure} from './backpressure.mjs'
+import {readNixCache, writeNixCache} from './nix-cache.mjs'
+import {writeCacheFragment} from './nixos-config.mjs'
 
-export const OMARCHYD_VERSION = '0.9.113'
+export const OMARCHYD_VERSION = '0.9.114'
 // Written by install.sh when the owner turns on unattended boot: the disk then unlocks itself at boot.
 export const UNATTENDED_BOOT_CONF = '/etc/mkinitcpio.conf.d/zz-modc-unattended.conf'
 
@@ -106,6 +108,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const containers = createContainers({
 		reservedPorts: [port, webPort],
 		backupsDir: join(dataDir, 'container-backups'),
+		dataDir,
 		files,
 		connector: {
 			pair: (input) => connector.procedures['swarm.pair'].run(input),
@@ -501,6 +504,23 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				lockAfterRemote: security.lockAfterRemote !== false,
 			}),
 		},
+		'nix.cache': {kind: 'query', run: () => readNixCache(dataDir)},
+		'nix.setCache': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'change the Nix binary cache')
+				const state = await writeNixCache(dataDir, input ?? {})
+				const configsRoot = join(dataDir, 'nixos-configs')
+				try {
+					for (const entryId of await readdir(configsRoot)) {
+						await writeCacheFragment(dataDir, entryId, state)
+					}
+				} catch (e) {
+					if (e?.code !== 'ENOENT') throw e
+				}
+				return state
+			},
+		},
 		'system.setSecurity': {
 			kind: 'mutation',
 			run: async (input, {auth}) => {
@@ -577,11 +597,17 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		),
 		...Object.fromEntries(
 			Object.entries(machines.procedures).map(([name, p]) =>
-				name === 'machines.installConnector'
+				['machines.localDiskImages', 'machines.inspectDiskImage', 'machines.importDiskImage'].includes(name)
+					? [name, {kind: p.kind, run: (input, ctx) => (ownerOnly(ctx.auth, 'import disk images'), p.run(input, ctx))}]
+					: name === 'machines.installConnector'
 					? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'install a guest connector'), p.run(input))}]
 					: name === 'machines.downloadIso' || name === 'machines.isoDownloads'
 						? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'download ISOs to this server'), p.run(input))}]
-						: [name, p],
+						: name === 'machines.nixosConfig' || name === 'machines.setNixosConfig' || name === 'machines.applyNixosConfig'
+							? [name, {kind: p.kind, run: (input, ctx) => (ownerOnly(ctx.auth, 'manage a NixOS configuration'), p.run(input, ctx))}]
+							: name === 'machines.create'
+								? [name, {kind: p.kind, run: (input, ctx) => (input?.nixosConfig ? ownerOnly(ctx.auth, 'manage a NixOS configuration') : null, p.run(input, ctx))}]
+								: [name, p],
 			),
 		),
 		...Object.fromEntries(

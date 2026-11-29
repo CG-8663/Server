@@ -28,9 +28,12 @@ import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLa
 import {createQemuAgent} from './qemu-agent.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
 import {RpcError} from './rpc.mjs'
+import {inspectDiskImage} from './machine-disk-image.mjs'
 import {hostdevXml, parseUsbLive} from './usb.mjs'
 import {stoppedMessage} from './exec-error.mjs'
 import {checkLink, fileNameFor, listDownloads, startDownload} from './download.mjs'
+import {readNixCache} from './nix-cache.mjs'
+import {configDir, ensureConfigDir, readConfiguration, validateNixosConfig, writeCacheFragment, writeConfiguration} from './nixos-config.mjs'
 
 export const CATALOG_URL = 'https://raw.githubusercontent.com/MyOwnDataCenter/app-store/main/machines/catalog.json'
 const BUNDLED_CATALOG = fileURLToPath(new URL('./machine-catalog.json', import.meta.url))
@@ -54,6 +57,15 @@ function execP(cmd, args, {input, cwd, timeout = 120_000} = {}) {
 }
 
 const xml = (s) => String(s).replace(/[<>&'"]/g, (c) => ({'<': '&lt;', '>': '&gt;', '&': '&amp;', "'": '&apos;', '"': '&quot;'})[c])
+const NIXOS_CONFIG_SHARE_TARGET = 'modc-nixos-config'
+export function nixosConfigFilesystemXml(sourceDir) {
+	return `<filesystem type='mount' accessmode='passthrough'>
+  <driver type='virtio-9p' wrpolicy='immediate'/>
+  <source dir='${xml(sourceDir)}'/>
+  <target dir='${NIXOS_CONFIG_SHARE_TARGET}'/>
+  <readonly/>
+</filesystem>`
+}
 // XML 1.0 Char. Tab, LF, and CR are allowed; other controls make libvirt reject the domain.
 function xmlChars(s) {
 	for (const ch of String(s)) {
@@ -295,6 +307,67 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		return entry.promise
 	}
 
+	// Files already uploaded through Files. Listing never opens an image with QEMU.
+	async function localDiskImages() {
+		if (!files) return []
+		const {real: home} = await files.resolve('/Home')
+		const found = []
+		const walk = async (dir, depth) => {
+			if (depth > 4 || found.length >= 50) return
+			for (const entry of await readdir(dir, {withFileTypes: true}).catch(() => [])) {
+				if (entry.name.startsWith('.') || ['node_modules', 'Pools'].includes(entry.name)) continue
+				const full = join(dir, entry.name)
+				if (entry.isDirectory()) await walk(full, depth + 1)
+				else if (entry.isFile() && /\.(raw|img|qcow2)$/i.test(entry.name) && found.length < 50) found.push({path: `/Home${full.slice(home.length)}`, name: entry.name})
+			}
+		}
+		await walk(home, 0)
+		return found.sort((a, b) => a.path.localeCompare(b.path))
+	}
+	async function localDisk(input) {
+		if (!files || typeof input.path !== 'string' || !input.path.startsWith('/Home/') || input.path.split('/').some((part) => part.startsWith('.'))) throw new RpcError('BAD_REQUEST', 'Choose a disk image in Files → Home')
+		const {real} = await files.resolve(input.path)
+		return {real, ...await inspectDiskImage(real, run)}
+	}
+	async function inspectLocalDisk(input = {}) {
+		const {real, ...info} = await localDisk(input)
+		return info
+	}
+	async function importDiskImage(input = {}, ctx) {
+		await ready
+		if (!isOwner(ctx)) throw new RpcError('FORBIDDEN', 'Only the server’s owner can import disk images')
+		if (input.hostId && input.hostId !== 'server') throw new RpcError('BAD_REQUEST', 'Import disk images on this server')
+		const caps = await capabilities()
+		if (!caps.libvirtAvailable) throw new RpcError('PRECONDITION_FAILED', 'Virtual machines need libvirt and QEMU')
+		const name = String(input.name ?? '').trim()
+		if (!name || [...name].length > 64 || !xmlChars(name)) throw new RpcError('BAD_REQUEST', 'Enter a name up to 64 characters')
+		return lock(`create:${name.toLowerCase()}`, async () => {
+			if (machines.some((m) => m.name.toLowerCase() === name.toLowerCase())) throw new RpcError('CONFLICT', 'A machine with that name already exists')
+			const cores = Number(input.cores)
+			const memoryGb = Number(input.memoryGb)
+			if (!Number.isInteger(cores) || cores < 1 || cores > (os.cpus().length || 1)) throw new RpcError('BAD_REQUEST', 'Choose an available number of CPU cores')
+			if (!Number.isInteger(memoryGb) || memoryGb < 1 || memoryGb > Math.max(1, Math.floor(os.totalmem() / 1024 ** 3) - 1)) throw new RpcError('BAD_REQUEST', 'Choose an available amount of memory')
+			if (!['efi', 'bios'].includes(input.firmware)) throw new RpcError('BAD_REQUEST', 'Choose UEFI or BIOS firmware')
+			const image = await localDisk(input)
+			const diskSizeGb = Number(input.diskSizeGb)
+			if (!Number.isInteger(diskSizeGb) || diskSizeGb < Math.ceil(image.virtualSize / 1024 ** 3) || diskSizeGb > 4096) throw new RpcError('BAD_REQUEST', 'The new disk must fit the image and be no larger than 4096 GB')
+			const fs = await statfs(vmsDir)
+			if (fs.bavail * fs.bsize < image.virtualSize + 1024 ** 3) throw new RpcError('PRECONDITION_FAILED', 'Not enough free space to import that image')
+			const source = {name, osId: 'imported', cores, memoryMb: memoryGb * 1024, memoryGb, diskSizeGb, options: {agent: false}, layout: {firmware: input.firmware, machineType: 'q35', nic: 'virtio', video: 'vga', disks: [{id: 'disk0', file: image.real, device: 'disk', bus: 'virtio', format: image.format, sizeGb: diskSizeGb}]}}
+			return adopt(source, {name, keepIds: false, taskType: 'import', copyDisk: async (d, dst) => {
+				const part = `${dst}.part`
+				try {
+					await inspectDiskImage(d.file, run)
+					await run('qemu-img', ['convert', '-f', image.format, '-O', 'qcow2', d.file, part], {timeout: 12 * 60 * 60_000})
+					await run('qemu-img', ['resize', part, `${diskSizeGb}G`])
+					await rename(part, dst)
+				} finally {
+					await rm(part, {force: true}).catch(() => {})
+				}
+			}})
+		})
+	}
+
 	// ---- libvirt --------------------------------------------------------------------------------
 	const kvmWarning = 'Hardware virtualization (KVM) isn’t available, so machines run much slower. Turn on VT-x/AMD-V in the BIOS, or nested virtualization if this is itself a VM.'
 	async function hostStatus(hostId, ctx) {
@@ -469,10 +542,10 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	const CPU_TYPES = ['host', 'host-model', 'max', 'qemu64']
 	// The list carries the start of each machine's notes, so they can be searched; the full text is in its details.
 	const LIST_NOTES_MAX = 500
-	const NICS = ['virtio', 'e1000e', 'e1000', 'rtl8139']
-	const CACHES = ['default', 'none', 'writeback', 'writethrough', 'directsync', 'unsafe']
-	const BUSES = ['virtio', 'sata', 'scsi', 'ide']
-	function domainXml(m, kvm, uuid = '') {
+const NICS = ['virtio', 'e1000e', 'e1000', 'rtl8139']
+const CACHES = ['default', 'none', 'writeback', 'writethrough', 'directsync', 'unsafe']
+const BUSES = ['virtio', 'sata', 'scsi', 'ide']
+function domainXml(m, kvm, uuid = '') {
 		const dir = join(vmsDir, m.id)
 		const layout = m.layout ?? layoutFor('cloud', dir)
 		const o = m.options ?? {}
@@ -539,7 +612,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
     <graphics type='vnc' socket='${xml(join(dir, 'vnc.sock'))}'/>
     <video><model type='${arm && layout.video !== 'none' ? 'virtio' : layout.video}'/></video>${o.tablet === false ? '' : "\n    <input type='tablet' bus='usb'/>"}${o.agent ? "\n    <channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel>" : ''}
     <rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>
-    ${(m.usbDevices ?? []).map((d) => hostdevXml(d)).join('\n    ')}
+    ${(m.usbDevices ?? []).map((d) => hostdevXml(d)).join('\n    ')}${m.nixos ? `\n    ${nixosConfigFilesystemXml(configDir(dataDir, m.id))}` : ''}
   </devices>
 </domain>
 `
@@ -555,6 +628,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		}
 	}
 	async function define(m) {
+		if (m.nixos) await ensureConfigDir(dataDir, m.id)
 		if (hostOf(m) !== 'server') {
 			const status = readVmStatus(await remoteCall(hostOf(m), 'vm-status', {}))
 			await remoteCall(hostOf(m), 'vm-define', {guestId: m.id, spec: defineSpec(m, status)})
@@ -707,6 +781,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				portForwards: forwardsFor(m, state),
 				...(b?.progress !== undefined ? {installProgress: b.progress} : {}),
 				...(state === 'error' && m.errorMessage ? {errorMessage: m.errorMessage} : {}),
+				...(m.nixos ? {nixos: true} : {}),
 			}
 		})
 		if (persist) await save().catch(() => {})
@@ -755,12 +830,31 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			boot: m.boot ?? [layout.disks.find((d) => d.device === 'disk')?.id ?? 'disk0'],
 			disks,
 			portForwards: (m.portForwards ?? []).map((f) => ({protocol: f.protocol, hostPort: f.hostPort, guestPort: f.guestPort})),
+			...(m.nixos
+				? {
+						filesystems: [{source: configDir(dataDir, m.id), target: NIXOS_CONFIG_SHARE_TARGET, readonly: true}],
+					}
+				: {}),
 		}
 	}
 	function layoutBasenames(kind, img) {
 		const layout = layoutFor(kind, '', img)
 		for (const d of layout.disks) if (d.file) d.file = basename(d.file)
 		return layout
+	}
+	async function recordNixosOnCreate(input, img, id) {
+		const nixos = img?.nixos === true || img?.familyId === 'nixos'
+		if (input.nixosConfig && !nixos) throw new RpcError('BAD_REQUEST', 'NixOS configuration is only for NixOS images.')
+		if (nixos && input.nixosConfig) {
+			const checked = validateNixosConfig(input.nixosConfig)
+			if (!checked.ok) throw new RpcError('BAD_REQUEST', checked.error)
+			if (checked.config.trim()) {
+				await writeConfiguration(dataDir, id, checked.config)
+				const cache = await readNixCache(dataDir)
+				await writeCacheFragment(dataDir, id, cache)
+			}
+		}
+		return nixos
 	}
 	async function hostCall(hostId, guestId, name, args) {
 		const timeout = name === 'vm-fetch' || name === 'vm-disk-create' ? 30 * 60_000 : name === 'vm-status' ? 30_000 : 120_000
@@ -838,6 +932,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			let id
 			do id = randomBytes(4).toString('hex')
 			while (machines.some((m) => m.id === id))
+			const nixos = await recordNixosOnCreate(input, img, id)
 			const layout = layoutBasenames(kind === 'cloud' ? 'cloud' : kind === 'windows' ? 'windows' : 'iso', img)
 			if (kind === 'omarchy' || kind === 'windows' || kind === 'manual') {
 				layout.disks.splice(1, 0, {id: 'cd0', file: `image:${img.id}`, device: 'cdrom', bus: 'sata', format: 'raw'})
@@ -860,6 +955,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				layout,
 				...(kind === 'omarchy' || kind === 'windows' || kind === 'manual' ? {boot: ['disk0', 'cd0']} : {}),
 			})
+			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
 			machines.push(m)
 			try {
@@ -1001,8 +1097,10 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			let id
 			do id = randomBytes(4).toString('hex')
 			while (machines.some((m) => m.id === id))
+			const nixos = await recordNixosOnCreate(input, img, id)
 			const dir = join(vmsDir, id)
 			const m = normalize({id, name, osId, cores, memoryGb, memoryMb: memoryGb * 1024, diskSizeGb, portForwards: [], createdAt: Date.now(), state: 'installing', options: {agent: true}, layout: layoutFor(kind === 'cloud' ? 'cloud' : kind === 'windows' || local?.platform === 'windows' ? 'windows' : 'iso', dir, img)})
+			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
 			machines.push(m)
 			try {
@@ -1927,7 +2025,36 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			snapshots: m.snapshots ?? [],
 			tasks: (m.tasks ?? []).slice(0, 50),
 			guestIps,
+			...(m.nixos ? {nixos: true} : {}),
 		}
+	}
+
+	async function nixosConfig(input = {}) {
+		await ready
+		const m = find(input.id)
+		if (!m.nixos) throw new RpcError('BAD_REQUEST', 'That machine isn’t a NixOS guest.')
+		return readConfiguration(dataDir, m.id)
+	}
+	async function setNixosConfig(input = {}) {
+		await ready
+		const m = find(input.id)
+		if (!m.nixos) throw new RpcError('BAD_REQUEST', 'That machine isn’t a NixOS guest.')
+		const checked = validateNixosConfig(input.config ?? '')
+		if (!checked.ok) throw new RpcError('BAD_REQUEST', checked.error)
+		try {
+			await writeConfiguration(dataDir, m.id, checked.config)
+		} catch (error) {
+			throw new RpcError('BAD_REQUEST', String(error?.message ?? error))
+		}
+		const cache = await readNixCache(dataDir)
+		await writeCacheFragment(dataDir, m.id, cache)
+		return readConfiguration(dataDir, m.id)
+	}
+	async function applyNixosConfig(input = {}, ctx) {
+		if (input.config !== undefined && input.config !== null) {
+			await setNixosConfig({id: input.id, config: input.config})
+		}
+		return lifecycle((d) => ['reboot', d], 'restarting')(input, ctx)
 	}
 
 	async function updateHardware(input = {}, ctx) {
@@ -2511,7 +2638,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		}
 	}
 	// A new machine from copied disks and settings (used by restore and clone).
-	async function adopt(source, {name, copyDisk, keepIds, sourceTask}) {
+	async function adopt(source, {name, copyDisk, keepIds, sourceTask, taskType}) {
 		let id
 		do id = randomBytes(4).toString('hex')
 		while (machines.some((x) => x.id === id))
@@ -2552,7 +2679,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		const previous = liveSource ? busy.get(liveSource.id) : null
 		const sourceHold = liveSource && (!previous || previous.settling) ? {state: 'stopped'} : null
 		if (sourceHold) busy.set(liveSource.id, sourceHold)
-		const t = beginTask(m, keepIds ? 'restore' : 'clone', source.name)
+		const t = beginTask(m, taskType ?? (keepIds ? 'restore' : 'clone'), source.name)
 		;(async () => {
 			try {
 				await mkdir(dir, {recursive: true, mode: 0o700})
@@ -2612,6 +2739,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				Object.assign(m, {state: 'error', errorMessage: error.message})
 				endTask(m, t, error)
 				if (sourceTask) endTask(sourceTask.m, sourceTask.t, error)
+				if (taskType === 'import') await rm(dir, {recursive: true, force: true}).catch(() => {})
 			} finally {
 				busy.delete(id)
 				if (sourceHold && busy.get(liveSource.id) === sourceHold) busy.delete(liveSource.id)
@@ -2838,6 +2966,9 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			'machines.capabilities': {kind: 'query', run: capabilities},
 			'machines.osImages': {kind: 'query', run: osImages},
 			'machines.localIsos': {kind: 'query', run: localIsos},
+			'machines.localDiskImages': {kind: 'query', run: localDiskImages},
+			'machines.inspectDiskImage': {kind: 'query', run: inspectLocalDisk},
+			'machines.importDiskImage': {kind: 'mutation', run: importDiskImage},
 			'machines.isoDownloads': {kind: 'query', run: async () => listDownloads(isoDownloads)},
 			'machines.downloadIso': {kind: 'mutation', run: downloadIso},
 			'machines.list': {kind: 'query', run: list},
@@ -2875,6 +3006,9 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			'machines.clone': {kind: 'mutation', run: clone},
 			'machines.monitor': {kind: 'mutation', run: monitor},
 			'machines.installConnector': {kind: 'mutation', run: installConnector},
+			'machines.nixosConfig': {kind: 'query', run: nixosConfig},
+			'machines.setNixosConfig': {kind: 'mutation', run: setNixosConfig},
+			'machines.applyNixosConfig': {kind: 'mutation', run: applyNixosConfig},
 		},
 	}
 }
