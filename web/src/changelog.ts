@@ -4,6 +4,14 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.112',
+		date: '2026-11-28',
+		title: 'Select terminal text on your phone',
+		added: [
+			'In a terminal on a phone, press and hold, then tap Select text. The terminal’s text, history included, opens as ordinary text: drag the handles, then Copy, as on any web page. Copy all copies everything. Why: a phone couldn’t select terminal text at all, because a drag scrolls the terminal.',
+		],
+	},
+	{
 		version: '0.9.111',
 		date: '2026-11-28',
 		title: 'The Terminals icon follows your theme',
