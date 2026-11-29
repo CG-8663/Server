@@ -16,7 +16,7 @@ import {SERVER_FLEET_ID} from '../fleet/list'
 import {MachineActions} from '../fleet/machineActions'
 import {MachineTabs} from '../fleet/MachineTabs'
 import {openStore} from '../fleet/openStore'
-import {PinButton} from '../fleet/PinButton'
+import {PinButton, usePins} from '../fleet/PinButton'
 import {containerAgent, isContainerAgent, isGuestAgent, linuxConnectorOs} from '../swarm/guestLink'
 import {agentMay, ConnectorControls, useSwarm} from '../swarm/Swarm'
 import {NixosConfigPanel} from '../nixos/NixosConfigPanel'
@@ -917,6 +917,7 @@ function NotesAndTags({c, busy, run}: {c: Container; busy: boolean; run: (path: 
 
 export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Container[]; onBack: () => void; onOpen: (name: string) => void}) {
 	const action = useContainerAction()
+	const pins = usePins()
 	const confirm = useConfirm()
 	const toast = useToast()
 	const owner = isOwner(useUser().data)
@@ -937,6 +938,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 	const pill = containerPill(c)
 	const busy = action.isPending || pill.kind === 'busy' || installing || c.job === 'installing connector'
 	const hostInput = c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {}
+	const dropPin = () => pins.remove({kind: 'machine', id: c.name, computer: SERVER_FLEET_ID})
 	const remoteHost = !!(c.hostId && c.hostId !== SERVER_FLEET_ID)
 	const hostLabel = remoteHost ? (swarm.data ?? []).find((a) => a.id === c.hostId)?.name || 'that computer' : 'this server'
 	const run = (path: string, done?: string, extra: Record<string, unknown> = {}) => action.mutate({path, input: {name: c.name, ...hostInput, ...extra}, done})
@@ -1020,7 +1022,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 			)}
 			{placeholder ? (
 				c.status === 'error' ? (
-					<button className="btn block" onClick={() => action.mutate({path: 'containers.delete', input: {name: c.name, ...hostInput}}, {onSuccess: onBack})}>
+					<button className="btn block" onClick={() => action.mutate({path: 'containers.delete', input: {name: c.name, ...hostInput}}, {onSuccess: () => (dropPin(), onBack())})}>
 						<Icon name="close" size={18} /> Dismiss
 					</button>
 				) : (
@@ -1290,7 +1292,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 						disabled={action.isPending || c.protected || !!c.job}
 						onClick={async () => {
 							if (!(await confirm({title: `Delete ${c.name}?`, body: 'The container, its files and its snapshots are deleted. Backups stay. This can’t be undone.', confirm: 'Delete container', danger: true, icon: 'alert'}))) return
-							action.mutate({path: 'containers.delete', input: {name: c.name, ...hostInput}, done: `${c.name} deleted`}, {onSuccess: onBack})
+							action.mutate({path: 'containers.delete', input: {name: c.name, ...hostInput}, done: `${c.name} deleted`}, {onSuccess: () => (dropPin(), onBack())})
 						}}
 					>
 						<Icon name="trash" size={18} /> {c.protected ? 'Protected from deleting' : 'Delete container'}
