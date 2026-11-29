@@ -19,7 +19,6 @@ import {APP_TITLE, pageTitle} from './pageTitle'
 import {Apps} from './screens/Apps'
 import {Connect, Login} from './screens/Auth'
 import {Home} from './screens/Home'
-import {Desktop} from './desktop/Desktop'
 import {TransferDetailHost} from './transfers/TransferJobs'
 import {RemoveComputerHost} from './swarm/removeHost'
 import {MovePinSettle} from './fleet/MovePinSettle'
@@ -41,6 +40,8 @@ import {AssistantLookContext, cleanLook, DEFAULT_LOOK, type AssistantLook} from 
 import {StatViewProvider} from './fleet/StatRegion'
 import {AssistantCharacterWidget} from './character/widgets'
 
+// The desktop shell is only for the desktop layout; the phone layout never loads it.
+const Desktop = lazy(() => import('./desktop/Desktop').then((m) => ({default: m.Desktop})))
 const Clips = lazy(() => import('./screens/Clips').then((m) => ({default: m.Clips})))
 const Files = lazy(() => import('./screens/Files').then((m) => ({default: m.Files})))
 const Machines = lazy(() => import('./screens/Machines').then((m) => ({default: m.Machines})))
@@ -157,7 +158,11 @@ export function App() {
 			<BootstrapContext.Provider value={b}>
 			<AssistantLookContext.Provider value={lookValue}>
 			<StatViewProvider prefs={prefs} setPrefs={setPrefs}>
-				{layout.desktop ? <Desktop boot={b} prefs={prefs} setPrefs={setPrefs} onSignedOut={refresh} reopenAssistant={reopenAssistant} /> : <Shell boot={b} prefs={prefs} setPrefs={setPrefs} onSignedOut={refresh} reopenAssistant={reopenAssistant} />}
+				{layout.desktop ? (
+					<Suspense fallback={<ScreenFallback />}>
+						<Desktop boot={b} prefs={prefs} setPrefs={setPrefs} onSignedOut={refresh} reopenAssistant={reopenAssistant} />
+					</Suspense>
+				) : <Shell boot={b} prefs={prefs} setPrefs={setPrefs} onSignedOut={refresh} reopenAssistant={reopenAssistant} />}
 				{askLayout ? <WelcomeForUser prefs={prefs} setPrefs={setPrefs} onDone={() => setAskLayout(false)} /> : <WhatsNewOnUpdate version={b.touch.version} onDone={() => setWhatsNewDone(true)} />}
 				<InstallerPrompt ready={whatsNewDone} />
 				<RemoveComputerHost />
