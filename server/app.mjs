@@ -831,14 +831,6 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (body == null) return res.status(404).type('text/plain').send('Not found')
 		res.set({'content-type': type, 'cache-control': 'no-store'}).send(body)
 	})
-	// machines-add-lxc is installed on this server only. A joined computer downloads this copy.
-	const setupScript = staticDir ? join(staticDir, '..', 'bin', 'machines-add-lxc') : ''
-	app.get('/api/setup/machines-add-lxc', async (_req, res) => {
-		if (!setupScript) return res.status(404).type('text/plain').send('Not found')
-		const body = await readFile(setupScript, 'utf8').catch(() => null)
-		if (body == null || !body.startsWith('#!')) return res.status(404).type('text/plain').send('Not found')
-		res.set({'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store'}).send(body)
-	})
 	// "Always use the secure address" (Settings → Security): page loads over http:// go to https://.
 	// The certificate download above stays reachable either way.
 	app.use((req, res, next) => {

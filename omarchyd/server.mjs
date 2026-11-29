@@ -21,7 +21,6 @@ import {installTargetId} from './install-target.mjs'
 import {fileUrl, localGitDir} from './local-source.mjs'
 import {createMachines} from './machines.mjs'
 import {createContainers} from './containers.mjs'
-import {reachableSetupOrigin} from './remote-containers.mjs'
 import {createOmarchyTheme} from './omarchy-theme.mjs'
 import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createClips} from './clips.mjs'
@@ -117,7 +116,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
 			caCertificate: () => connector.caCertificate(),
 		},
-		setupOrigin: () => reachableSetupOrigin(os.networkInterfaces(), webPort),
 		...containerOptions,
 	})
 	const storage = createStorage({dataDir, home, files, ...storageOptions})

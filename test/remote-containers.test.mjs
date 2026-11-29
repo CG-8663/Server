@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 
 import {createContainers} from '../omarchyd/containers.mjs'
-import {readLxcStatus, remoteHostStatus, remoteSetupCommand, reachableSetupOrigin} from '../omarchyd/remote-containers.mjs'
+import {readLxcStatus, remoteHostStatus} from '../omarchyd/remote-containers.mjs'
 
 const DEB_IMG = {
 	type: 'container',
@@ -14,25 +14,13 @@ const DEB_IMG = {
 	properties: {os: 'Debian', release: '12', variant: 'default', architecture: 'amd64'},
 }
 
-test('a joined computer downloads machines-add-lxc from this server', () => {
-	assert.equal(remoteSetupCommand(''), 'machines-add-lxc')
-	assert.equal(remoteSetupCommand('not a url'), 'machines-add-lxc')
-	assert.equal(
-		remoteSetupCommand('http://192.168.84.81:7780'),
-		"curl -fsSLk --max-time 120 'http://192.168.84.81:7780/api/setup/machines-add-lxc' | bash",
-	)
-	assert.equal(
-		reachableSetupOrigin(
-			{
-				'incusbr-1000': [{address: '10.30.150.1', family: 'IPv4', internal: false}],
-				enp5s0: [{address: '192.168.84.81', family: 'IPv4', internal: false}],
-				tailscale0: [{address: '100.102.248.24', family: 'IPv4', internal: false}],
-				lo: [{address: '127.0.0.1', family: 'IPv4', internal: true}],
-			},
-			7780,
-		),
-		'http://192.168.84.81:7780',
-	)
+test('a joined computer is not told to skip certificate checks', () => {
+	const src = readFile(new URL('../omarchyd/remote-containers.mjs', import.meta.url), 'utf8')
+	return src.then((text) => {
+		assert.doesNotMatch(text, /fsSLk/)
+		assert.doesNotMatch(text, /\| bash/)
+		assert.doesNotMatch(text, /api\/setup\/machines-add-lxc/)
+	})
 })
 
 test('readLxcStatus maps unavailable Incus with setup command', () => {
@@ -63,11 +51,10 @@ test('containers.hostStatus on a remote computer surfaces setup when Incus is mi
 	assert.deepEqual(calls.map((c) => c.name), ['lxc-status'])
 })
 
-test('containers.hostStatus on a joined computer downloads the setup script from this server', async () => {
+test('containers.hostStatus keeps the setup name and does not build a download command', async () => {
 	const hostId = 'abcdabcdabcd'
 	const mod = createContainers({
 		run: async () => '',
-		setupOrigin: 'http://192.168.84.81:7780',
 		connector: {
 			list: async () => [{id: hostId, name: 'Jules', online: true, allowed: {containers: true}, on: {containers: true}}],
 			call: async (_id, name) => {
@@ -78,7 +65,8 @@ test('containers.hostStatus on a joined computer downloads the setup script from
 	})
 	const s = await mod.procedures['containers.hostStatus'].run({hostId})
 	assert.equal(s.hostName, 'Jules')
-	assert.equal(s.setupCommand, "curl -fsSLk --max-time 120 'http://192.168.84.81:7780/api/setup/machines-add-lxc' | bash")
+	assert.equal(s.setupCommand, 'machines-add-lxc')
+	assert.doesNotMatch(s.setupCommand, /curl|http/)
 })
 
 test('create on a remote host refuses when Incus is unavailable', async () => {
@@ -109,7 +97,8 @@ test('create on a remote host refuses when Incus is unavailable', async () => {
 		(err) => {
 			assert.equal(err.code, 'PRECONDITION_FAILED')
 			assert.match(err.message, /Garage/)
-			assert.match(err.message, /machines-add-lxc/)
+			assert.match(err.message, /Set up/)
+			assert.doesNotMatch(err.message, /curl|fsSLk/)
 			return true
 		},
 	)
