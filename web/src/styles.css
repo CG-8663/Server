@@ -9447,7 +9447,7 @@ html[data-shape='square'] :is(.win.active, .sheet, .temp-dialog) {
 }
 .installer-manual summary {
 	cursor: pointer;
-	color: var(--muted, inherit);
+	color: var(--muted);
 	font-size: 0.9em;
 }
 .installer-copy {
@@ -11954,6 +11954,166 @@ input.temp-unit-box.fallback:checked {
 	flex: 1 1 200px;
 	min-width: 0;
 }
+
+/* ---- Settings › MODC Connect ------------------------------------------------------------------ */
+.connect-intro {
+	font-size: 14px;
+	margin: 0 4px 16px;
+	line-height: 1.45;
+}
+.connect-card {
+	display: flex;
+	gap: 12px;
+	align-items: flex-start;
+	padding: 14px 16px;
+	margin-bottom: 16px;
+	border-radius: var(--r-lg);
+}
+.connect-card > svg {
+	flex: none;
+	color: var(--accent);
+}
+.connect-card.warn > svg {
+	color: var(--peach);
+}
+.connect-card > div {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+}
+.connect-card span {
+	font-size: 13.5px;
+	color: var(--muted);
+}
+.connect-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 8px;
+}
+.connect-form {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 14px 16px 16px;
+}
+.connect-pair {
+	display: grid;
+	grid-template-columns: 1fr auto;
+	gap: 16px 20px;
+	padding: 18px;
+	margin-bottom: 18px;
+	border-radius: var(--r-lg);
+}
+.connect-pair-code {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	min-width: 0;
+}
+.connect-code {
+	all: unset;
+	cursor: pointer;
+	font-size: clamp(30px, 9vw, 44px);
+	font-weight: 700;
+	letter-spacing: 0.08em;
+	line-height: 1.1;
+	overflow-wrap: anywhere;
+	color: var(--fg);
+}
+.connect-code:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 4px;
+	border-radius: 6px;
+}
+.connect-timer {
+	font-size: 14px;
+	font-variant-numeric: tabular-nums;
+	color: var(--muted);
+}
+.connect-timer.low {
+	color: var(--red);
+}
+.connect-pair-qr {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	text-align: center;
+}
+.connect-qr {
+	width: 132px;
+	height: 132px;
+	border-radius: 10px;
+	display: block;
+}
+.connect-steps {
+	grid-column: 1 / -1;
+	margin: 0;
+	padding-left: 22px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	font-size: 14.5px;
+	line-height: 1.4;
+}
+.connect-steps a {
+	color: var(--accent);
+	overflow-wrap: anywhere;
+}
+.connect-wait {
+	grid-column: 1 / -1;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 0;
+	font-size: 13.5px;
+	color: var(--muted);
+}
+.connect-pair > .connect-actions {
+	grid-column: 1 / -1;
+	margin-top: 0;
+}
+.connect-id {
+	font-size: 12px;
+	max-width: 46vw;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	display: inline-block;
+	vertical-align: middle;
+}
+.connect-disconnect {
+	margin-top: 18px;
+	color: var(--red);
+}
+@media (max-width: 420px) {
+	.connect-pair {
+		grid-template-columns: 1fr;
+	}
+	.connect-pair-qr {
+		order: 3;
+	}
+	.connect-qr {
+		width: 168px;
+		height: 168px;
+	}
+}
+.connect-note {
+	font-size: 13px;
+	margin: -6px 4px 16px;
+	line-height: 1.45;
+}
+.connect-page .row .btn.small {
+	flex: none;
+	white-space: nowrap;
+}
+.connect-host {
+	font-size: 12.5px;
+	overflow-wrap: anywhere;
+}
 .hypr-view {
 	position: relative;
 	display: flex;
@@ -12224,17 +12384,29 @@ input.temp-unit-box.fallback:checked {
 	background: #ef4444;
 	color: #fff;
 }
+.connect-card.critical {
+	border: 1px solid color-mix(in srgb, var(--red) 55%, transparent);
+	background: color-mix(in srgb, var(--red) 12%, transparent);
+}
+.connect-card.critical > svg {
+	color: var(--red);
+}
 
 /* Terminal: press and hold → Paste (phones) */
 .term-press-scrim {
 	position: fixed;
 	inset: 0;
-	z-index: 60;
+	z-index: 100035;
+}
+.term-press-menu {
+	position: fixed;
+	z-index: 100036;
+	display: flex;
+	gap: 6px;
 }
 .term-press-paste {
-	position: fixed;
-	z-index: 61;
 	min-width: 80px;
+	min-height: 44px;
 	padding: 10px 16px;
 	border: 1px solid rgba(255, 255, 255, 0.12);
 	border-radius: 12px;
@@ -12354,4 +12526,48 @@ input.temp-unit-box.fallback:checked {
 /* A terminal opened from a sheet (a container's page) goes above the sheet (51/52), not behind it. */
 .console.terminal.over-sheet {
 	z-index: 53;
+}
+
+/* Select text (phones): the terminal's text as plain, selectable page text. */
+.term-select {
+	position: fixed;
+	inset: 0;
+	z-index: 100040;
+	display: flex;
+	flex-direction: column;
+	background: #0b0b0e;
+	color: #e6e6ea;
+}
+.term-select-bar {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: calc(env(safe-area-inset-top, 0px) + 8px) 12px 8px;
+	border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+	font-size: 13px;
+	color: #a1a1aa;
+}
+.term-select-bar span {
+	flex: 1;
+	min-width: 0;
+}
+.term-select-bar .btn {
+	min-height: 44px;
+}
+.nixos-apply {
+	min-height: 44px;
+}
+.term-select-text {
+	flex: 1;
+	overflow: auto;
+	padding: 10px 12px calc(env(safe-area-inset-bottom, 0px) + 16px);
+	font-family: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+	font-size: 13px;
+	line-height: 1.4;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	-webkit-user-select: text;
+	user-select: text;
+	-webkit-touch-callout: default;
+	overscroll-behavior: contain;
 }

@@ -4,6 +4,54 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.113',
+		date: '2026-11-29',
+		title: 'Import a disk, set up NixOS, and keep apps off system containers',
+		added: [
+			'Import a RAW or QCOW2 disk from Home as a stopped machine. The original file stays where it is. Why: a disk you already have can become a computer without installing from an ISO.',
+			'Apps install on this server, a joined computer, or a virtual machine. A system container is not offered. With a connector, Terminal, Pin, Files, and folder backups still follow the grants. Why: a stock system container does not run the store’s apps.',
+			'A NixOS machine or system container can use a configuration kept on this server. The guest applies it when it starts. Only the owner can read or change it. Why: that configuration is the guest’s system, and another account should not be able to rewrite it.',
+		],
+	},
+	{
+		version: '0.9.112',
+		date: '2026-11-28',
+		title: 'Select terminal text on your phone',
+		added: [
+			'In a terminal on a phone, press and hold, then tap Select text. The terminal’s text, history included, opens as ordinary text: drag the handles, then Copy, as on any web page. Copy all copies everything. Why: a phone couldn’t select terminal text at all, because a drag scrolls the terminal.',
+		],
+	},
+	{
+		version: '0.9.111',
+		date: '2026-11-28',
+		title: 'The Terminals icon follows your theme',
+		fixed: [
+			'The Terminals icon now changes with every theme, the same way Terminal does. Why: it had fixed green and cyan colors, so it stood apart from Terminal and the rest of the icons.',
+		],
+	},
+	{
+		version: '0.9.110',
+		date: '2026-11-28',
+		title: 'Pre-release Cloud Connect, and a Terminals icon of its own',
+		added: [
+			'Settings → Software update has a Pre-release Cloud Connect switch. It is off unless you turn it on. On, Settings shows MODC Connect. Why: Connect is still being tested, so it stays out of the way until you choose to try it.',
+			'With Connect on, pair this server with your account on myowndatacenter.com and choose its address. The website sets up a private tunnel; nothing on your network has to be opened. Settings → MODC Connect shows whether remote access is on, and can turn it off from here at any time.',
+			'A server that was already paired keeps Connect on after this update, with its pairing, address and tunnel as they were.',
+			'Terminals has its own icon, a stack of terminal windows, so it no longer looks like Terminal.',
+		],
+		fixed: [
+			'machines-add-lxc could stop at the end with “this account still can’t reach it”, even though Incus worked a moment later. Why: the first time your account talks to Incus, Incus builds your own space for containers, and the script asked only once. It now keeps asking for up to a minute, and shows Incus’s own answer if it never replies.',
+		],
+	},
+	{
+		version: '0.9.109',
+		date: '2026-11-28',
+		title: 'Windows computers can join again',
+		fixed: [
+			'Adding a Windows computer failed at “Enrolling” with an error about os.uname. Why: a check for whether Linux needs a restart ran on Windows too, where that call does not exist. On Windows it now reports no restart needed.',
+		],
+	},
+	{
 		version: '0.9.108',
 		date: '2026-11-28',
 		title: 'The Home icon opens Home, and a system container is a machine',

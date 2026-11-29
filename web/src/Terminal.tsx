@@ -14,7 +14,7 @@ import {Icon} from './icons'
 import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
 import {terminalCloseOutcome, terminalStatusLabel} from './terminalClose'
 import {forwardTerminalInput, ignoreOpeningFocus} from './terminalInput'
-import {isTerminalReply, pasteInto, terminalPasteDecision} from './terminalPaste'
+import {isTerminalReply, pasteInto, selectableLines, terminalPasteDecision} from './terminalPaste'
 import {SEQ, applyTerminalModifiers} from './terminalKeys'
 import {AppIcon, haptic, useConfirm, usePortalRoot, useScreenLock, useToast} from './ui'
 
@@ -93,8 +93,12 @@ export function TerminalScreen({
 	const [alt, setAlt] = useState(false)
 	const [kbd, setKbd] = useState(false)
 	const [pasteBox, setPasteBox] = useState(false)
-	// Long-press on a phone: a small Paste button where the finger was.
+	// Long-press on a phone: Paste and Select text, where the finger was.
 	const [pressPaste, setPressPaste] = useState<{x: number; y: number} | null>(null)
+	// Select text (phones): the terminal's text as ordinary page text, so the phone's own selection
+	// handles, Copy and Select All work as on any web page. `at` is the line that was pressed.
+	const [selecting, setSelecting] = useState<{lines: string[]; at: number} | null>(null)
+	const selectAt = useRef<HTMLDivElement>(null)
 	const pasteRef = useRef<() => void>(() => {})
 	const [pasteText, setPasteText] = useState('')
 	const pasteField = useRef<HTMLTextAreaElement>(null)
@@ -652,6 +656,52 @@ export function TerminalScreen({
 		setPasteBox(true)
 	}
 	pasteRef.current = () => void paste()
+	const openSelect = (y: number) => {
+		const term = termRef.current
+		if (!term) return
+		const buf = term.buffer.active
+		const rows = []
+		for (let i = 0; i < buf.length; i++) {
+			const line = buf.getLine(i)
+			rows.push({text: line?.translateToString(true) ?? '', wrapped: !!line?.isWrapped})
+		}
+		// The row under the finger: the screen's top row is buf.viewportY.
+		const screen = host.current?.querySelector('.xterm-screen')?.getBoundingClientRect()
+		const rowH = screen && term.rows ? screen.height / term.rows : 0
+		const onScreen = screen && rowH ? Math.max(0, Math.min(term.rows - 1, Math.floor((y - screen.top) / rowH))) : term.rows - 1
+		haptic(6)
+		setSelecting(selectableLines(rows, buf.viewportY + onScreen))
+	}
+	useEffect(() => {
+		if (!selecting) return
+		selectAt.current?.scrollIntoView({block: 'center'})
+		// Copied from here: into the clip book too, as a copy from the terminal is.
+		const onCopy = () => {
+			const text = window.getSelection()?.toString() ?? ''
+			if (text) clipText(text, 'terminal').catch(() => {})
+		}
+		document.addEventListener('copy', onCopy)
+		return () => document.removeEventListener('copy', onCopy)
+	}, [selecting])
+	const copyAll = () => {
+		if (!selecting) return
+		const text = selecting.lines.join('\n')
+		const done = () => (toast('Copied'), clipText(text, 'terminal').catch(() => {}))
+		if (window.isSecureContext && navigator.clipboard?.writeText) return void navigator.clipboard.writeText(text).then(done, () => toast('Couldn’t copy', true))
+		const t = document.createElement('textarea')
+		t.value = text
+		t.style.cssText = 'position:fixed;opacity:0;pointer-events:none'
+		document.body.appendChild(t)
+		t.select()
+		const ok = document.execCommand('copy')
+		t.remove()
+		if (ok) done()
+		else toast('Couldn’t copy', true)
+	}
+	const closeSelect = () => {
+		window.getSelection()?.removeAllRanges()
+		setSelecting(null)
+	}
 	useEffect(() => {
 		if (!pressPaste) return
 		const t = window.setTimeout(() => setPressPaste(null), 4000)
@@ -766,18 +816,44 @@ export function TerminalScreen({
 					</div>
 				)}
 			</div>
-			{pressPaste && (
-				<>
-					<div className="term-press-scrim" onPointerDown={() => setPressPaste(null)} />
-					<button
-						className="term-press-paste"
-						style={{left: Math.min(Math.max(12, pressPaste.x - 40), window.innerWidth - 92), top: Math.max(12, pressPaste.y - 56)}}
-						onClick={() => (setPressPaste(null), void paste())}
-					>
-						Paste
-					</button>
-				</>
-			)}
+			{/* Over the whole page, not just this terminal's box (it can sit inside a card or a window). */}
+			{pressPaste &&
+				createPortal(
+					<>
+						<div className="term-press-scrim" onPointerDown={() => setPressPaste(null)} />
+						<div className="term-press-menu" role="menu" style={{left: Math.min(Math.max(12, pressPaste.x - 90), window.innerWidth - 192), top: Math.max(12, pressPaste.y - 60)}}>
+							<button role="menuitem" className="term-press-paste" onClick={() => (setPressPaste(null), void paste())}>
+								Paste
+							</button>
+							<button role="menuitem" className="term-press-paste" onClick={() => (setPressPaste(null), openSelect(pressPaste.y))}>
+								Select text
+							</button>
+						</div>
+					</>,
+					document.body,
+				)}
+			{selecting &&
+				createPortal(
+					<div className="term-select" role="dialog" aria-label="Select text from the terminal">
+						<div className="term-select-bar">
+							<span>Press and hold to select, then Copy</span>
+							<button className="btn ghost small" onClick={copyAll}>
+								Copy all
+							</button>
+							<button className="btn primary small" onClick={closeSelect}>
+								Done
+							</button>
+						</div>
+						<div className="term-select-text">
+							{selecting.lines.map((l, i) => (
+								<div key={i} ref={i === selecting.at ? selectAt : undefined}>
+									{l || '\u00a0'}
+								</div>
+							))}
+						</div>
+					</div>,
+					document.body,
+				)}
 			{pasteBox && (
 				<div className="term-paste" role="dialog" aria-label="Paste into terminal">
 					<div className="term-paste-card">

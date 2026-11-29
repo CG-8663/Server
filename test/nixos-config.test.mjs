@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {mkdtemp, readFile, access} from 'node:fs/promises'
+import {readFileSync} from 'node:fs'
 import os from 'node:os'
 import {join} from 'node:path'
 import {
@@ -12,6 +13,14 @@ import {
 	writeCacheFragment,
 	configDir,
 } from '../omarchyd/nixos-config.mjs'
+
+test('Apply on the NixOS configuration is tall enough for a thumb', () => {
+	const css = readFileSync(new URL('../web/src/styles.css', import.meta.url), 'utf8')
+	const panel = readFileSync(new URL('../web/src/nixos/NixosConfigPanel.tsx', import.meta.url), 'utf8')
+	assert.match(panel, /className="btn small primary nixos-apply"/)
+	const block = css.slice(css.indexOf('.nixos-apply {'), css.indexOf('}', css.indexOf('.nixos-apply {')))
+	assert.match(block, /min-height:\s*44px/)
+})
 
 test('isNixosOs', () => {
 	assert.equal(isNixosOs('nixos'), true)
