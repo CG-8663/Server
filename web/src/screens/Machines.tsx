@@ -32,6 +32,7 @@ import {applyPrefsUpdate} from '../photoPrefs'
 import {dismissTutorial, type TutorialId} from '../tutorials'
 import {SheetHeader, StatusPill, Switch, haptic, machineStatus, type Prefs} from '../ui'
 import {MachineManager} from '../fleet/MachineManager'
+import {TransferJobs} from '../transfers/TransferJobs'
 import {GuestClips} from '../clips/GuestClips'
 
 const COMPACT_KEY = 'omarchy-server:machines-compact'
@@ -361,40 +362,43 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 		</>
 	)
 	const manager = (lines: boolean) => (
-		<MachineManager
-			owner={owner}
-			serverTerminal={!!onTerminal}
-			online={online}
-			total={members.length}
-			loading={machines.isLoading}
-			problem={problem}
-			swarmProblem={swarmProblem}
-			members={members}
-			machines={list}
-			containers={containerRows}
-			agents={agents}
-			lines={lines}
-			selectedKey={selectedKey}
-			queryValue={wide ? queryText : undefined}
-			onQueryText={wide ? setQueryText : undefined}
-			filterValue={wide ? filter : undefined}
-			onFilter={wide ? setFilter : undefined}
-			onManage={openMember}
-			onServerTerminal={openServerTerminal}
-			onServerDesktop={openDesktop}
-			onGuestDesktop={(id) => {
-				haptic(8)
-				if (desk) desk.openConsole(id)
-				else setConsoleId(id)
-			}}
-			onAddComputer={() => setAdding(true)}
-			onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
-			dismissedTutorials={prefs?.dismissedTutorials}
-			onDismissTutorial={(id: TutorialId) => {
-				if (!setPrefs) return
-				applyPrefsUpdate(setPrefs, (latest) => ({...latest, dismissedTutorials: dismissTutorial(latest.dismissedTutorials, id)}))
-			}}
-		/>
+		<>
+			<TransferJobs kinds={['guest']} presentation="shelf" />
+			<MachineManager
+				owner={owner}
+				serverTerminal={!!onTerminal}
+				online={online}
+				total={members.length}
+				loading={machines.isLoading}
+				problem={problem}
+				swarmProblem={swarmProblem}
+				members={members}
+				machines={list}
+				containers={containerRows}
+				agents={agents}
+				lines={lines}
+				selectedKey={selectedKey}
+				queryValue={wide ? queryText : undefined}
+				onQueryText={wide ? setQueryText : undefined}
+				filterValue={wide ? filter : undefined}
+				onFilter={wide ? setFilter : undefined}
+				onManage={openMember}
+				onServerTerminal={openServerTerminal}
+				onServerDesktop={openDesktop}
+				onGuestDesktop={(id) => {
+					haptic(8)
+					if (desk) desk.openConsole(id)
+					else setConsoleId(id)
+				}}
+				onAddComputer={() => setAdding(true)}
+				onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
+				dismissedTutorials={prefs?.dismissedTutorials}
+				onDismissTutorial={(id: TutorialId) => {
+					if (!setPrefs) return
+					applyPrefsUpdate(setPrefs, (latest) => ({...latest, dismissedTutorials: dismissTutorial(latest.dismissedTutorials, id)}))
+				}}
+				/>
+		</>
 	)
 	return (
 		<div className={wide ? 'machines-frame' : 'stagger'}>

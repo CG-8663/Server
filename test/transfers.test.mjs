@@ -293,14 +293,15 @@ test('started, finished, and problem toasts are written on the account', async (
 	const now = () => 5_000
 	const clean = await boot(async () => ({path: '/Home/a', size: 1}), async () => null, now)
 	try {
-		await clean.transfers.procedures['transfers.start'].run(startInput([clip('a', 'Notes')]), clean.ctx)
+		const startedJob = await clean.transfers.procedures['transfers.start'].run(startInput([clip('a', 'Notes')]), clean.ctx)
+		const href = `#/transfer/${startedJob.id}`
 		const started = jobToast('started', 'This server')
 		const finished = jobToast('finished', 'This server')
 		const notes = await until(async () => {
 			if ((await jobsOf(clean))[0]?.state !== 'done') return null
 			const rows = await clean.toasts.procedures['toasts.list'].run({}, clean.ctx)
-			const hasStarted = rows.some((row) => row.text === started.text && row.level === 'note' && row.href === '#/clips' && row.expireAt === now() + TOAST_LIFE_MS)
-			const hasFinished = rows.some((row) => row.text === finished.text && row.level === 'note' && row.href === '#/clips' && row.expireAt === now() + TOAST_LIFE_MS)
+			const hasStarted = rows.some((row) => row.text === started.text && row.level === 'note' && row.href === href && row.expireAt === now() + TOAST_LIFE_MS)
+			const hasFinished = rows.some((row) => row.text === finished.text && row.level === 'note' && row.href === href && row.expireAt === now() + TOAST_LIFE_MS)
 			return hasStarted && hasFinished ? rows : null
 		})
 		assert.equal(notes.some((row) => row.text === started.text), true)
@@ -313,12 +314,12 @@ test('started, finished, and problem toasts are written on the account', async (
 		throw new RpcError('PRECONDITION_FAILED', 'offline')
 	}, async () => null, now)
 	try {
-		await problem.transfers.procedures['transfers.start'].run(startInput([clip('a', 'Notes')]), problem.ctx)
+		const problemJob = await problem.transfers.procedures['transfers.start'].run(startInput([clip('a', 'Notes')]), problem.ctx)
 		const expected = jobToast('problem', 'This server')
 		const notes = await until(async () => {
 			if ((await jobsOf(problem))[0]?.state !== 'paused') return null
 			const rows = await problem.toasts.procedures['toasts.list'].run({}, problem.ctx)
-			return rows.some((row) => row.text === expected.text && row.level === 'problem' && row.href === '#/clips' && row.expireAt == null) ? rows : null
+			return rows.some((row) => row.text === expected.text && row.level === 'problem' && row.href === `#/transfer/${problemJob.id}` && row.expireAt == null) ? rows : null
 		})
 		assert.equal(notes.some((row) => row.text === expected.text && row.expireAt == null), true)
 	} finally {
@@ -353,6 +354,56 @@ test('a toast that cannot be saved does not stop the transfer', async () => {
 		assert.deepEqual(errors, [])
 	} finally {
 		process.off('unhandledRejection', onError)
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a file copy runs through the mover and a guest move does not wait for it', async () => {
+	const moved = []
+	let release
+	const b = await boot(async () => {
+		throw new Error('clips are not files')
+	})
+	try {
+		b.transfers.useMover((_auth, input) => {
+			moved.push(input.path)
+			return new Promise((resolve) => {
+				release = () => resolve('/Home/Docs/a.txt')
+			})
+		})
+		const guest = await b.transfers.procedures['transfers.begin'].run({kind: 'guest', name: 'Windows'}, b.ctx)
+		assert.equal(guest.kind, 'guest')
+		assert.equal(guest.canCancel, false)
+		assert.equal(guest.canResume, false)
+		const file = await b.transfers.procedures['transfers.startFile'].run({name: 'Docs', mode: 'copy', to: '/Home/Docs', paths: ['/Home/a.txt']}, b.ctx)
+		assert.equal(file.kind, 'file')
+		await until(async () => (moved.length === 1 ? true : null))
+		const mid = await jobsOf(b)
+		assert.equal(mid.find((job) => job.id === guest.id).state, 'running')
+		assert.equal(mid.find((job) => job.id === file.id).state, 'running')
+		release()
+		await until(async () => ((await jobsOf(b)).find((job) => job.id === file.id)?.state === 'done' ? true : null))
+		const failed = await b.transfers.procedures['transfers.finish'].run({id: guest.id, ok: false, error: 'The other computer refused it'}, b.ctx)
+		assert.equal(failed.state, 'failed')
+		assert.equal(failed.canResume, false)
+		assert.equal(failed.canDismiss, true)
+		assert.equal(moved.length, 1)
+		await assert.rejects(() => b.transfers.procedures['transfers.cancel'].run({id: guest.id}, b.ctx), (error) => error.code === 'PRECONDITION_FAILED')
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a guest move left running is failed when the server starts again', async () => {
+	const b = await boot(async () => ({path: '/Home/a', size: 1}))
+	try {
+		const guest = await b.transfers.procedures['transfers.begin'].run({kind: 'guest', name: 'Windows'}, b.ctx)
+		const second = createTransfers({dataDir: b.root, toasts: b.toasts, paste: async () => ({path: '/Home/a', size: 1}), now: b.now})
+		await second.kick()
+		const row = (await second.procedures['transfers.list'].run({}, b.ctx)).find((job) => job.id === guest.id)
+		assert.equal(row.state, 'failed')
+		assert.match(row.error, /restarted/)
+	} finally {
 		await rm(b.root, {recursive: true, force: true})
 	}
 })

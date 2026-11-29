@@ -1533,7 +1533,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		await remoteDo(host, 'lxc-delete-backup', {file}, 30_000).catch(() => {})
 	}
-	async function move(input = {}) {
+	let transferJobs = null
+	function bindJobs(next) {
+		transferJobs = next || null
+	}
+	async function move(input = {}, ctx) {
 		const mode = String(input.mode ?? '')
 		if (mode !== 'offline' && mode !== 'live') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
 		const n = name(input.name)
@@ -1564,7 +1568,23 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const file = `${n}--${stamp}.tar.gz`
 		let backedUp = false
 		let restored = false
+		let jobId = null
+		const note = async (step) => {
+			if (!jobId || !transferJobs?.progress) return
+			await transferJobs.progress(ctx?.auth, jobId, 0, 0, step).catch(() => {})
+		}
+		const settle = async (ok, error) => {
+			if (!jobId || !transferJobs?.finish) return
+			const id = jobId
+			jobId = null
+			await transferJobs.finish(ctx?.auth, id, ok, error ? String(error.message || error) : undefined).catch(() => {})
+		}
 		try {
+			if (transferJobs?.begin) {
+				const started = await transferJobs.begin(ctx?.auth, n).catch(() => null)
+				jobId = started?.id || null
+			}
+			await note('Saving a copy')
 			if (source === 'server') {
 				const dir = needBackups()
 				await mkdir(dir, {recursive: true, mode: 0o700})
@@ -1573,7 +1593,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				await remoteDo(source, 'lxc-backup', {name: n, file}, 30 * 60_000)
 			}
 			backedUp = true
+			await note('Sending it')
 			await relayContainerBackup(source, dest, file)
+			await note('Opening it there')
 			if (dest === 'server') await incus(['import', join(needBackups(), file), n], {timeout: 60 * 60_000})
 			else await remoteDo(dest, 'lxc-restore-backup', {file, as: n}, 30 * 60_000)
 			restored = true
@@ -1581,11 +1603,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			frozen = false
 			if (source === 'server') await incus(['delete', n, '--force'])
 			else await remoteDo(source, 'lxc-delete', {name: n}, 120_000)
+			await settle(true)
 			return {name: n, hostId: dest}
 		} catch (error) {
 			if (restored && dest !== 'server') await remoteDo(dest, 'lxc-delete', {name: n}, 120_000).catch(() => {})
 			if (restored && dest === 'server') await incus(['delete', n, '--force']).catch(() => {})
 			if (frozen) await wake(source).catch(() => {})
+			await settle(false, error)
 			throw error instanceof RpcError ? error : new RpcError('BAD_GATEWAY', String(error?.message ?? error).slice(0, 300))
 		} finally {
 			if (backedUp) {
@@ -1603,6 +1627,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 
 	return {
+		bindJobs,
 		shellFor,
 		readFile,
 		writeFile,

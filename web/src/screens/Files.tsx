@@ -36,6 +36,7 @@ import { Card, CardHead, Sheet, SheetHeader, bytes, haptic, scrollPhoneToTop, us
 import { SearchField } from "./Apps";
 import { useDesktop } from "../desktop/Desktop";
 import { canQuickTransfer, QuickTransferSheet, type TransferTarget } from "./QuickTransfer";
+import { TransferJobs } from "../transfers/TransferJobs";
 import { openTerminalWith } from "../terminalEvent";
 import { safeSession } from "../safeStorage";
 import { FileRoots, PlaceList, TreeChildren, type FileRoot, type TreeActions, type TreeMachine, type TreeSource } from "../fleet/FileTree";
@@ -458,6 +459,18 @@ function useUploads(onDone: () => void) {
       if (!dirFailed) toast(dirs.length === 1 ? "Folder created" : `${dirs.length} folders created`);
       return;
     }
+    let jobId: string | null = null;
+    let sent = 0;
+    try {
+      const started = await mutate<{id?: string} | null>("transfers.begin", {
+        kind: "upload",
+        name: dir.split("/").pop() || "Home",
+        total: items.length,
+      });
+      jobId = started?.id ?? null;
+    } catch {
+      jobId = null;
+    }
     // Three at a time, so a folder of hundreds of files doesn't swamp the connection.
     let next = 0;
     let failed = 0;
@@ -474,6 +487,11 @@ function useUploads(onDone: () => void) {
             setUploads((u) => u.map((x) => (x.id === ids[i] ? { ...x, loaded } : x))),
           );
           setUploads((u) => u.map((x) => (x.id === ids[i] ? { ...x, state: "done", loaded: x.total } : x)));
+          sent += 1;
+          if (jobId) {
+            const done = sent;
+            void mutate("transfers.progress", {id: jobId, done, total: items.length, step: it.rel ?? it.file.name}).catch(() => {});
+          }
         } catch (e) {
           failed++;
           setUploads((u) => u.map((x) => (x.id === ids[i] ? { ...x, state: "error", error: (e as Error).message } : x)));
@@ -482,6 +500,13 @@ function useUploads(onDone: () => void) {
       }
     };
     await Promise.all(Array.from({ length: Math.min(3, items.length) }, worker));
+    if (jobId) {
+      await mutate("transfers.finish", {
+        id: jobId,
+        ok: failed === 0,
+        error: failed ? `${failed === 1 ? "1 file" : `${failed} files`} didn’t upload` : undefined,
+      }).catch(() => {});
+    }
     onDone();
     if (failed > 3) toast(`${failed} files didn’t upload`, true);
     window.setTimeout(() => setUploads((u) => (u.some((x) => x.state !== "done") ? u : [])), 2500);
@@ -1498,6 +1523,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
           ))}
         </aside>}
         <div className="nu-main">
+      {!pinned && <TransferJobs kinds={["file", "upload"]} presentation="shelf" onOpenFolder={(folder) => go(folder)} />}
       {!pinned && <Shelf title="Favorites" empty={favorites.isLoading ? "Loading…" : "No favorites yet."} rows={favoriteRows} />}
       {!pinned && <Shelf title="Recent" empty={recentQuery.isLoading ? "Loading…" : "No recent files."} rows={recentRows} />}
       {machineRoot && (
@@ -1986,34 +2012,22 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
           exclude={picker.paths}
           onClose={() => setPicker(null)}
           onPick={async (dir) => {
-            const cross = picker.paths.some((p) => p.startsWith("::computer/")) || dir.startsWith("::computer/");
-            const verb = picker.mode === "move" ? "files.move" : "files.copy";
-            let ok = 0;
-            for (const p of picker.paths) {
+            const paths = picker.paths.filter((p) => {
               const fromParent = p.startsWith("::") ? filesParent(p) : parentOf(p);
-              if (fromParent === dir && picker.mode === "move") continue;
-              try {
-                const next = cross
-                  ? await act("files.transfer", {path: p, toDirectory: dir, mode: picker.mode})
-                  : await act(verb, {
-                      path: p,
-                      toDirectory: dir,
-                      collision: "keep-both",
-                    });
-                if (picker.mode === "move")
-                  setPreview((current) => (current && (current.path === p || current.path === next) ? null : current));
-                ok++;
-              } catch {
-                // useFileAction already showed this call's error.
-              }
-            }
-            if (ok)
-              toast(
-                `${ok === 1 ? "1 item" : `${ok} items`} ${picker.mode === "move" ? "moved" : "copied"} to ${pickerTitle(dir, computerFiles.places)}`,
-              );
+              return !(fromParent === dir && picker.mode === "move");
+            });
+            if (picker.mode === "move")
+              setPreview((current) => (current && paths.includes(current.path) ? null : current));
             setPicker(null);
             setSelected(new Set());
             setOpen(null);
+            if (!paths.length) return;
+            const name = pickerTitle(dir, computerFiles.places);
+            await act(
+              "transfers.startFile",
+              {name, mode: picker.mode, paths, to: dir},
+              picker.mode === "move" ? `Moving to ${name}` : `Copying to ${name}`,
+            );
           }}
         />
       )}

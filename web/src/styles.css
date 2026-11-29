@@ -3826,6 +3826,14 @@ html.screen-locked .auth {
 	border-radius: 10px;
 	cursor: pointer;
 }
+button.nu-recent-row {
+	width: 100%;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+}
 .nu-recent-row:hover,
 .nu-recent-row:focus-within {
 	background: var(--glass-2);
@@ -11156,6 +11164,53 @@ button.file-tree-chev {
 	border-radius: 16px;
 	background: var(--glass);
 	border: 1px solid var(--line);
+}
+button.clip-job {
+	width: 100%;
+	color: inherit;
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+.transfer-rows {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.transfer-detail h2 {
+	margin: 0 0 6px;
+	font-size: 22px;
+	font-weight: 650;
+	letter-spacing: -0.02em;
+}
+.transfer-detail p {
+	margin: 0 0 10px;
+	color: var(--muted);
+}
+.transfer-items {
+	margin: 0 0 12px;
+	padding: 0;
+	list-style: none;
+}
+.transfer-items li {
+	display: flex;
+	justify-content: space-between;
+	gap: 12px;
+	padding: 8px 0;
+	border-top: 1px solid var(--line);
+}
+.transfer-items span {
+	color: var(--muted);
+	text-align: right;
+}
+.transfer-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 8px;
 }
 .clip-job-copy {
 	flex: 1;

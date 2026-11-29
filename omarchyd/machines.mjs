@@ -3495,6 +3495,10 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		await remoteCall(host, 'vm-backup-delete', {backupId})
 	}
+	let transferJobs = null
+	function bindJobs(next) {
+		transferJobs = next || null
+	}
 	async function move(input = {}, ctx) {
 		assertOwner(ctx)
 		const m = find(input.id)
@@ -3520,14 +3524,33 @@ function domainXml(m, kvm, uuid = '') {
 		busy.set(m.id, {state: 'moving', progress: 0})
 		let relayed = false
 		let suspended = false
+		let jobId = null
+		const note = async (step) => {
+			if (!jobId || !transferJobs?.progress) return
+			await transferJobs.progress(ctx.auth, jobId, 0, 0, step).catch(() => {})
+		}
+		const settle = async (ok, error) => {
+			if (!jobId || !transferJobs?.finish) return
+			const id = jobId
+			jobId = null
+			await transferJobs.finish(ctx.auth, id, ok, error ? String(error.message || error) : undefined).catch(() => {})
+		}
 		try {
+			if (transferJobs?.begin) {
+				const started = await transferJobs.begin(ctx.auth, m.name).catch(() => null)
+				jobId = started?.id || null
+			}
 			if (wasRunning) {
+				await note('Pausing it')
 				await guestPower(source, 'suspend')
 				suspended = true
 			}
+			await note('Saving a copy')
 			await createMoveBackup(m, backupId)
+			await note('Sending it')
 			await relayBackup(source, dest, backupId)
 			relayed = true
+			await note('Opening it there')
 			await importMoveBackup(m, dest, backupId)
 			retargetLayout(m)
 			m.hostId = dest
@@ -3552,6 +3575,7 @@ function domainXml(m, kvm, uuid = '') {
 				await remoteCall(source, 'vm-undefine', {guestId: m.id}).catch(() => {})
 			}
 			suspended = false
+			await settle(true)
 			return {id: m.id, hostId: dest}
 		} catch (error) {
 			if (suspended) await guestPower(source, 'resume').catch(() => {})
@@ -3563,6 +3587,7 @@ function domainXml(m, kvm, uuid = '') {
 					await remoteCall(dest, 'vm-undefine', {guestId: m.id}).catch(() => {})
 				}
 			}
+			await settle(false, error)
 			throw error instanceof RpcError ? error : engineFailure(error, m.name, 'move')
 		} finally {
 			await dropMoveBackup(source, backupId).catch(() => {})
@@ -3573,6 +3598,7 @@ function domainXml(m, kvm, uuid = '') {
 	}
 
 	return {
+		bindJobs,
 		ready,
 		usage,
 		uninstallAll,

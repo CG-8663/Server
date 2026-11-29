@@ -26,7 +26,8 @@ export function resumeIds(items) {
 	const list = Array.isArray(items) ? items : []
 	return list
 		.filter((item) => item.state === 'waiting' || item.state === 'sending' || (item.state === 'failed' && item.reason === 'transient'))
-		.map((item) => item.clipId)
+		.map((item) => item.clipId || item.source)
+		.filter(Boolean)
 }
 
 export function canResume(state, items) {

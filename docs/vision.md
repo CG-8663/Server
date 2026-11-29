@@ -51,6 +51,8 @@ Backups belong to the machine they protect. This server can keep the copies. Res
 
 There is one file manager. It lists this server and the other machines whose files can be read. A machine that cannot be read is left out. Move, copy, and the clip book work across this server, joined computers, and virtual machines whose files can be read. Each of those machines keeps its own recent files and favorites. The lists at the top of Files are those collections added together. A file shows which machine it came from.
 
+Copy, move, upload, a clip send, and a move of a virtual machine or container are one transfer. Files shows the file jobs. Clip book shows the clip jobs. Machines shows the guest moves. Opening one shows what it is doing and the actions that are still possible. A guest move does not wait behind a file copy.
+
 A file action is the same whether the file is on this server or on a joined computer. Open, copy, move, rename, trash, download, share, save, and share with a QR code use the same control and the same words. The QR code is a link this server makes. That link names the file and the machine that holds it. This server reads the file from that machine and gives it to the phone. The phone does not talk to the other machine. Leaving an action out because the file is on a joined computer is a defect. When the machine itself cannot do the thing, the screen shows that machine's answer. It does not grow a second, smaller set of actions.
 
 ### The screen and the shell

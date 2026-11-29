@@ -10,6 +10,7 @@ import {Icon, type IconName} from '../icons'
 import {isOwner} from '../isOwner'
 import {type Agent} from '../swarm/Swarm'
 import {FilterBar} from '../FilterBar'
+import {TransferJobs} from '../transfers/TransferJobs'
 import {Field, InWindow, Row, Sheet, SheetHeader, haptic, useConfirm, usePortalRoot, useToast} from '../ui'
 import {
 	batchPlan,
@@ -54,13 +55,6 @@ type Clip = {
 	ref?: ClipRef
 }
 type Book = {clips: Clip[]; damaged: boolean}
-type TransferJob = {
-	id: string
-	state: 'queued' | 'running' | 'paused' | 'done' | 'cancelled'
-	name: string
-	canResume: boolean
-	progress: {done: number; total: number; current: string | null}
-}
 type SendDraft = {ids: string[]; target: string; folder: string}
 type AskAnchor = {id: string; top: number; left: number; bottom: number; right: number}
 
@@ -93,14 +87,6 @@ function clipIcon(clip: {kind: string; dir?: boolean}): IconName {
 function clipPaths(clip: Clip): string {
 	if (clip.ref?.items?.length) return clip.ref.items.map((item) => item.path).join('\n')
 	return clip.ref?.path ?? ''
-}
-
-function jobTitle(job: TransferJob): string {
-	if (job.state === 'queued') return `Waiting to send to ${job.name}`
-	if (job.state === 'running') return `Sending to ${job.name}`
-	if (job.state === 'paused') return `Paused · ${job.name}`
-	if (job.state === 'cancelled') return `Cancelled · ${job.name}`
-	return `Sent to ${job.name}`
 }
 
 function folderFor(target: ClipHere, current: string): string {
@@ -168,7 +154,6 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 	const owner = isOwner(user.data)
 	const inWindow = useContext(InWindow)
 	const book = useQuery({queryKey: ['clips.list'], queryFn: () => query<Book>('clips.list')})
-	const jobs = useQuery({queryKey: ['transfers.list'], queryFn: () => query<TransferJob[]>('transfers.list'), enabled: !here, refetchInterval: here ? false : 2000})
 	const machines = useQuery({queryKey: ['machines.list'], queryFn: () => query<Machine[]>('machines.list'), enabled: owner && !here})
 	const computers = useQuery({queryKey: ['swarm.list'], queryFn: () => query<Agent[]>('swarm.list'), enabled: owner && !here})
 	const [open, setOpen] = useState<Clip | null>(null)
@@ -274,7 +259,7 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 			setSelected(new Set())
 		})
 
-	// The server keeps sending after this page closes. The global Clip book shows how far it got.
+	// The server keeps sending after this page closes. Clip book shows those jobs.
 	const deliverFiles = (ids: string[], target: ClipHere, folder: string) => {
 		if (busyRef.current) return
 		busyRef.current = true
@@ -286,24 +271,6 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 				await mutate('transfers.start', {name: target.name, dest, clips: named})
 				setSelected(new Set())
 				setSend(null)
-				void qc.invalidateQueries({queryKey: ['transfers.list']})
-				void qc.invalidateQueries({queryKey: ['toasts.list']})
-			} catch (error) {
-				toast((error as Error).message, true)
-			} finally {
-				busyRef.current = false
-				setBusy(false)
-			}
-		})()
-	}
-
-	const changeJob = (path: 'transfers.resume' | 'transfers.cancel' | 'transfers.dismiss', id: string) => {
-		if (busyRef.current) return
-		busyRef.current = true
-		setBusy(true)
-		void (async () => {
-			try {
-				await mutate(path, {id})
 				void qc.invalidateQueries({queryKey: ['transfers.list']})
 				void qc.invalidateQueries({queryKey: ['toasts.list']})
 			} catch (error) {
@@ -465,44 +432,7 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 					{(book.error as Error).message}
 				</div>
 			)}
-			{!here && (jobs.data?.length ?? 0) > 0 && (
-				<section className="clip-jobs" aria-label="Transfers">
-					<h2>Transfers</h2>
-					{jobs.data?.map((job) => {
-						const moving = job.progress.current ? ` · ${job.progress.current}` : ''
-						const gap = job.state !== 'running' && job.state !== 'queued' && job.progress.done < job.progress.total ? ' · Some didn’t send.' : ''
-						return (
-							<div key={job.id} className="clip-job">
-								<div className="clip-job-copy">
-									<b>{jobTitle(job)}</b>
-									<p>
-										{job.progress.done} of {job.progress.total}
-										{moving}
-										{gap}
-									</p>
-								</div>
-								<div className="clip-job-actions">
-									{job.canResume && (
-										<button type="button" className="btn" disabled={busy} onClick={() => changeJob('transfers.resume', job.id)}>
-											Resume
-										</button>
-									)}
-									{(job.state === 'running' || job.state === 'queued') && (
-										<button type="button" className="btn" disabled={busy} onClick={() => changeJob('transfers.cancel', job.id)}>
-											Cancel
-										</button>
-									)}
-									{(job.state === 'done' || job.state === 'cancelled' || job.state === 'paused') && (
-										<button type="button" className="btn" disabled={busy} onClick={() => changeJob('transfers.dismiss', job.id)}>
-											Dismiss
-										</button>
-									)}
-								</div>
-							</div>
-						)
-					})}
-				</section>
-			)}
+			{!here && <TransferJobs kinds={['clip']} presentation="section" />}
 			<FilterBar
 				query={text}
 				onQuery={setText}

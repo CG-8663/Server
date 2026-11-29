@@ -810,6 +810,17 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	remoteApps = () => connector.remoteApps()
 	const transfer = createFileTransfer({files, fleet: connector.files})
 	const crossesComputers = (input) => [input?.path, input?.toDirectory].some((p) => typeof p === 'string' && p.startsWith('::'))
+	transfers.useMover(async (auth, input) => {
+		if (crossesComputers(input)) ownerOnly(auth, 'move files between computers')
+		return transfer.transfer(input)
+	})
+	const guestJobs = {
+		begin: (auth, name) => transfers.procedures['transfers.begin'].run({kind: 'guest', name}, {auth}),
+		progress: (auth, id, done, total, step) => transfers.procedures['transfers.progress'].run({id, done, total, step}, {auth}),
+		finish: (auth, id, ok, error) => transfers.procedures['transfers.finish'].run({id, ok, error}, {auth}),
+	}
+	machines.bindJobs(guestJobs)
+	containers.bindJobs(guestJobs)
 	Object.assign(procedures, {
 		'files.transfer': {
 			kind: 'mutation',
