@@ -4,6 +4,14 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.117',
+		date: '2026-11-29',
+		title: 'Cloud Connect: a new setup no longer stops at “Secure gateway ready”',
+		fixed: [
+			'Setting up Cloud Connect on myowndatacenter.com could stop at “Waiting for your installation to report the secure gateway is ready.” Why: the website waits for this server’s sign-in self-test before switching to MODC sign-in, but the server only sent it once remote access was already on. It now sends it while remote access is still off. Nothing opens until the website turns remote access on.',
+		],
+	},
+	{
 		version: '0.9.116',
 		date: '2026-11-29',
 		title: 'The same actions on a joined computer, and a way to move',
