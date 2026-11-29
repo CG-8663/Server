@@ -25,7 +25,7 @@ import {reachableSetupOrigin} from './remote-containers.mjs'
 import {createOmarchyTheme} from './omarchy-theme.mjs'
 import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createClips} from './clips.mjs'
-import {createToasts} from './toasts.mjs'
+import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, terminalUpgradePlan} from './connector.mjs'
 import {createStorage} from './storage.mjs'
@@ -790,6 +790,13 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	Object.assign(procedures, clips.procedures)
 	toasts = createToasts({dataDir})
 	Object.assign(procedures, toasts.procedures)
+	bindAccountNotice(
+		(auth, input) => toasts.procedures['toasts.add'].run(input, {auth}),
+		() => {
+			const owner = accounts.listAccounts().find((account) => account.role === 'owner')
+			return owner ? {userId: owner.userId, role: owner.role} : null
+		},
+	)
 	transfers = createTransfers({
 		dataDir,
 		toasts,

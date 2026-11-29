@@ -7,6 +7,31 @@ import {join} from 'node:path'
 import {readJsonState, writeAtomic} from './atomic.mjs'
 import {RpcError} from './rpc.mjs'
 
+let fanout = null
+let ownerOf = () => null
+
+// Later modules (backups, machines) tell the signed-in person after this is bound.
+export function bindAccountNotice(send, owner = null) {
+	fanout = typeof send === 'function' ? send : null
+	if (typeof owner === 'function') ownerOf = owner
+}
+
+export function noticeOwner() {
+	try {
+		return ownerOf() ?? null
+	} catch {
+		return null
+	}
+}
+
+export function accountNotice(auth, input) {
+	const who = auth?.userId ? auth : noticeOwner()
+	if (!fanout || !who?.userId || !input?.text) return Promise.resolve()
+	return Promise.resolve(fanout(who, input)).catch((error) => {
+		console.error('[omarchyd] toast:', error instanceof Error ? error.message : error)
+	})
+}
+
 const USER_ID = /^[A-Za-z0-9_-]{1,64}$/
 const TOAST_ID = /^[0-9a-f]{16}$/
 const DAMAGED = 'Toasts are damaged and were left unchanged.'

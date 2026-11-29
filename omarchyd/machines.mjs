@@ -11,6 +11,8 @@
 // against the publisher's checksum file, then copied per machine. cloud-init sets up the account
 // on first boot; only a SHA-512 crypt hash of the password is written, never the password.
 import {writeAtomic} from './atomic.mjs'
+import {accountNotice} from './toasts.mjs'
+import {TOAST_LIFE_MS} from './transferRules.mjs'
 import {createKeyedLock} from './locks.mjs'
 import {execFile} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
@@ -1632,7 +1634,7 @@ function domainXml(m, kvm, uuid = '') {
 		runWait().catch(() => {})
 	}
 
-	async function installConnector(input = {}) {
+	async function installConnector(input = {}, ctx) {
 		await ready
 		const m = find(input?.id)
 		// qemu-ga is root: sudoPassword is accepted and discarded, never saved.
@@ -1689,14 +1691,20 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			throw new Error('The connector didn’t join in time')
 		}
+		const who = ctx?.auth?.userId ? ctx.auth : null
+		const joined = () => accountNotice(who, {text: `${m.name} joined`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS})
 		const existing = (m.tasks ?? []).find((row) => row.type === 'connector' && row.status === 'running')
 		if (existing) {
 			await poll()
+			void joined()
 			return {status: 'started', os, taskId: existing.id}
 		}
 		const work = task(m, 'connector', null, poll)
 		const taskId = m.tasks[0].id
-		work.catch(() => {})
+		work.then(
+			() => joined(),
+			() => {},
+		)
 		return {status: 'started', os, taskId}
 	}
 
@@ -2633,7 +2641,10 @@ function domainXml(m, kvm, uuid = '') {
 			} finally {
 				busy.delete(m.id)
 			}
-		}).catch(() => {})
+		}).then(
+			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS}),
+			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null}),
+		)
 		return {backupId: id}
 	}
 	function remoteCopyLayout(source, {cloneFrom}) {
@@ -2841,7 +2852,10 @@ function domainXml(m, kvm, uuid = '') {
 			} finally {
 				busy.delete(m.id)
 			}
-		}).catch(() => {})
+		}).then(
+			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS}),
+			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null}),
+		)
 		return {backupId: id}
 	}
 	async function deleteBackup(input = {}, ctx) {

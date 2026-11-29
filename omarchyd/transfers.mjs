@@ -113,6 +113,16 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		const href = `#/transfer/${job.id}`
 		const kind = job.kind === 'file' || job.kind === 'guest' || job.kind === 'upload' ? job.kind : 'clip'
 		if (kind === 'clip') return {...jobToast(phase, job.name), href}
+		if (kind === 'guest') {
+			if (phase === 'started') return {text: `Moving ${job.name}`, level: 'note', untilDismiss: false, href}
+			if (phase === 'finished') return {text: `Moved ${job.name}`, level: 'note', untilDismiss: false, href}
+			return {text: `Couldn’t move ${job.name}. It’s still on the computer it started on.`, level: 'problem', untilDismiss: true, href}
+		}
+		if (kind === 'upload') {
+			if (phase === 'started') return {text: `Uploading to ${job.name}`, level: 'note', untilDismiss: false, href}
+			if (phase === 'finished') return {text: `Uploaded to ${job.name}`, level: 'note', untilDismiss: false, href}
+			return {text: job.error || `Something didn’t upload to ${job.name}. It’s in Files.`, level: 'problem', untilDismiss: true, href}
+		}
 		const moving = job.mode === 'move'
 		if (phase === 'started') return {text: moving ? `Moving to ${job.name}` : `Copying to ${job.name}`, level: 'note', untilDismiss: false, href}
 		if (phase === 'finished') return {text: moving ? `Moved to ${job.name}` : `Copied to ${job.name}`, level: 'note', untilDismiss: false, href}
@@ -422,6 +432,11 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			await save(who, book.jobs)
 			return job
 		})
+		try {
+			await writeToast(row.auth, 'started', row)
+		} catch (error) {
+			console.error('[omarchyd] transfer toast:', error instanceof Error ? error.message : error)
+		}
 		return publish(row)
 	}
 	async function progress(input, ctx) {
@@ -449,6 +464,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		const who = actor(ctx.auth)
 		const id = String(input?.id ?? '')
 		if (!JOB_ID.test(id)) throw new RpcError('BAD_REQUEST', 'That transfer isn’t there')
+		let tell = false
 		const job = await withFile(who, async () => {
 			const book = await load(who)
 			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
@@ -456,6 +472,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			if (!row) throw new RpcError('NOT_FOUND', 'That transfer isn’t there')
 			if (row.kind !== 'guest' && row.kind !== 'upload') throw new RpcError('PRECONDITION_FAILED', 'That transfer finishes on its own')
 			if (row.state !== 'running' && row.state !== 'queued') return row
+			tell = true
 			const ok = input?.ok !== false
 			row.state = ok ? 'done' : 'failed'
 			row.error = ok ? null : String(input?.error ?? 'That transfer didn’t finish').slice(0, 300)
@@ -468,6 +485,13 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			await save(who, book.jobs)
 			return row
 		})
+		if (tell) {
+			try {
+				await writeToast(job.auth, job.state === 'failed' ? 'problem' : 'finished', job)
+			} catch (error) {
+				console.error('[omarchyd] transfer toast:', error instanceof Error ? error.message : error)
+			}
+		}
 		return publish(job)
 	}
 	async function recover(userId) {

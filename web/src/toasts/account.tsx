@@ -6,7 +6,7 @@ import {mutate, query} from '../api'
 import {liveRegionText} from '../focus'
 import {Icon} from '../icons'
 import {openToastPlace} from './open'
-import {liveToasts, toastRemaining, type ToastRecord} from './view'
+import {liveToasts, toastExpireAt, toastRemaining, type ToastRecord} from './view'
 
 export const TOASTS_QUERY_KEY = ['toasts.list'] as const
 
@@ -167,7 +167,7 @@ export function AccountToastProvider({children}: {children: ReactNode}) {
 			const at = Date.now()
 			const id = newToastId()
 			const level = error ? 'problem' : 'note'
-			const expireAt = at + (error ? 4500 : 2600)
+			const expireAt = toastExpireAt(at, error)
 			const provisional: ToastRecord = {id, text: cleaned, at, href: null, expireAt, level}
 			qc.setQueryData<ToastRecord[]>(TOASTS_QUERY_KEY, (current) => [...(current ?? []), provisional])
 			void mutate<ToastRecord>('toasts.add', {text: cleaned, href: null, expireAt, level})

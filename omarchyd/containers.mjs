@@ -12,6 +12,8 @@
 // owner's own templates (a container saved as an image). Small app recipes are the App Store's job.
 
 import {spawn} from 'node:child_process'
+import {accountNotice} from './toasts.mjs'
+import {TOAST_LIFE_MS} from './transferRules.mjs'
 import {createHash} from 'node:crypto'
 import {createReadStream, createWriteStream} from 'node:fs'
 import {mkdir, mkdtemp, open, readdir, rm, stat, statfs, writeFile as writeFs} from 'node:fs/promises'
@@ -993,29 +995,39 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 	}
-	async function backup(input = {}) {
+	async function backup(input = {}, ctx) {
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
 		const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
 		const file = `${n}--${stamp}.tar.gz`
+		const noted = (work) => Promise.resolve().then(work).then(
+			(value) => {
+				void accountNotice(ctx?.auth, {text: `Backup of ${n} is ready`, href: '#/machines', level: 'note', expireAt: now() + TOAST_LIFE_MS})
+				return value
+			},
+			(error) => {
+				void accountNotice(ctx?.auth, {text: `Backup of ${n} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null})
+				throw error
+			},
+		)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
 			notBusy(n)
-			background(jobs, n, 'backing up', () => remoteDo(hostId, 'lxc-backup', {name: n, file}, 30 * 60_000))
+			background(jobs, n, 'backing up', () => noted(() => remoteDo(hostId, 'lxc-backup', {name: n, file}, 30 * 60_000)))
 			return {file}
 		}
 		const dir = needBackups()
 		notBusy(n)
 		await mkdir(dir, {recursive: true, mode: 0o700})
 		// Like Proxmox's backups: the container as it is now, without its snapshots.
-		background(jobs, n, 'backing up', async () => {
+		background(jobs, n, 'backing up', () => noted(async () => {
 			try {
 				await incus(['export', n, join(dir, file), '--instance-only'], {timeout: 60 * 60_000})
 			} catch (error) {
 				await rm(join(dir, file), {force: true})
 				throw error
 			}
-		})
+		}))
 		return {file}
 	}
 	async function restoreBackup(input = {}) {

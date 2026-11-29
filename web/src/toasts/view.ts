@@ -1,5 +1,13 @@
 // Rules for toasts. The screen renders these. It does not decide them.
 
+// A short note used to leave after 2.6s. A quarter longer, so it can be read.
+export const TOAST_NOTE_MS = 3_250
+
+export function toastExpireAt(at: number, error = false): number | null {
+	if (error) return null
+	return at + TOAST_NOTE_MS
+}
+
 export type ToastLevel = 'note' | 'problem'
 
 export type ToastRecord = {

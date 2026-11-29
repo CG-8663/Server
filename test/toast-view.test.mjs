@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {liveToasts, toastRemaining, toastSurface} from '../web/src/toasts/view.ts'
+import {TOAST_NOTE_MS, liveToasts, toastExpireAt, toastRemaining, toastSurface} from '../web/src/toasts/view.ts'
 
 const toast = (over) => ({
 	id: 'a',
@@ -37,6 +37,12 @@ test('the character speaks when it is on screen, and the box is used when it is 
 	assert.equal(toastSurface({floating: true, covered: false}), 'bubble')
 	assert.equal(toastSurface({floating: true, covered: true}), 'box')
 	assert.equal(toastSurface({floating: false, covered: false}), 'box')
+})
+
+test('a note lasts a quarter longer than it used to, and an error waits until it is dismissed', () => {
+	assert.equal(TOAST_NOTE_MS, 3_250)
+	assert.equal(toastExpireAt(1_000, false), 4_250)
+	assert.equal(toastExpireAt(1_000, true), null)
 })
 
 test('toastRemaining empties from create to expiry and is null when untimed', () => {

@@ -508,7 +508,6 @@ function useUploads(onDone: () => void) {
       }).catch(() => {});
     }
     onDone();
-    if (failed > 3) toast(`${failed} files didn’t upload`, true);
     window.setTimeout(() => setUploads((u) => (u.some((x) => x.state !== "done") ? u : [])), 2500);
   };
   const clear = () => setUploads((u) => u.filter((x) => x.state === "uploading"));
@@ -2023,11 +2022,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
             setOpen(null);
             if (!paths.length) return;
             const name = pickerTitle(dir, computerFiles.places);
-            await act(
-              "transfers.startFile",
-              {name, mode: picker.mode, paths, to: dir},
-              picker.mode === "move" ? `Moving to ${name}` : `Copying to ${name}`,
-            );
+            await act("transfers.startFile", {name, mode: picker.mode, paths, to: dir});
           }}
         />
       )}

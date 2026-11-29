@@ -47,10 +47,7 @@ export function MoveGuestSheet(props: Props) {
 			if (props.kind === 'vm') return mutate('machines.move', {id: props.id, hostId, mode})
 			return mutate('containers.move', {name: props.name, ...(props.currentHostId && props.currentHostId !== 'server' ? {hostId: props.currentHostId} : {}), toHostId: hostId, mode})
 		},
-		onSuccess: () => {
-			toast(`${props.name} is moving`)
-			props.onClose()
-		},
+		onSuccess: () => props.onClose(),
 		onError: (error: Error) => toast(error.message, true),
 	})
 	const data = preview.data ?? null
