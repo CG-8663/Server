@@ -4,6 +4,15 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.116',
+		date: '2026-11-29',
+		title: 'The same actions on a joined computer, and a way to move',
+		added: [
+			'A joined computer can create, start, and shut down a system container or a virtual machine, and change its disks, snapshots, backups, files, and the USB devices plugged into that computer. Set up installs Incus over the paired connection, with this server’s certificate. Update connector brings that computer’s connector in line with this server. Only the owner can change one. Why: the computer in the room can host the same machines as this server.',
+			'Move a virtual machine or a system container onto this server or another joined computer. Live pauses it, copies it, and starts it there. Offline copies it while it is shut down. The copy on the computer it left is removed after the new one is ready, and Move asks first. A pin follows a system container. Why: a machine can live on the computer that has room for it.',
+		],
+	},
+	{
 		version: '0.9.115',
 		date: '2026-11-29',
 		title: 'A system container on a joined computer',
