@@ -21,6 +21,7 @@ import {openStore} from '../fleet/openStore'
 import {GuestLive} from '../fleet/GuestLive'
 import {MachineShell, MachineTabs, type MachineTab} from '../fleet/MachineTabs'
 import {NixosConfigPanel} from '../nixos/NixosConfigPanel'
+import {MoveGuestSheet} from '../fleet/MoveGuestSheet'
 import {PinButton} from '../fleet/PinButton'
 import {ServerSheet} from '../fleet/ServerSheet'
 import {containerState, ContainerDetail, ContainerSheet, useContainers, useContainerStatus} from '../containers/Containers'
@@ -514,6 +515,7 @@ function MachineSheet({machine: m, onClose, onConsole, bare}: {machine: Machine;
 	const d = details.data
 	const power = usePowerActions({id: m.id, name: m.name, state: m.state, protected: m.protected})!
 	const machineAction = useMachineAction()
+	const [moving, setMoving] = useState(false)
 	const busy = status.kind === 'busy' || power.pending
 	const os = osLook(m.osId)
 	// A machine that isn't running opens on Power, where Start is.
@@ -567,6 +569,10 @@ function MachineSheet({machine: m, onClose, onConsole, bare}: {machine: Machine;
 					<Icon name="copy" size={22} />
 					Clone
 				</button>
+				<button className="action" onClick={() => setMoving(true)} disabled={busy}>
+					<Icon name="share" size={22} />
+					Move to…
+				</button>
 			</div>
 			<div className="stack" style={{marginTop: 18}}>
 				<button className="btn danger block" onClick={() => power.remove(onClose)} disabled={busy}>
@@ -589,6 +595,7 @@ function MachineSheet({machine: m, onClose, onConsole, bare}: {machine: Machine;
 
 	return (
 		<MachineShell bare={bare} label={m.name} onClose={onClose}>
+			<MoveGuestSheet open={moving} onClose={() => setMoving(false)} kind="vm" id={m.id} name={m.name} currentHostId={m.hostId || 'server'} />
 			<SheetHeader
 				icon={
 					<span className="vm-os" style={{width: 64, height: 64, borderRadius: 19, background: os.bg}}>

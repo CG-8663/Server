@@ -69,6 +69,8 @@ const SLOW_RPC = new Set([
 	'machines.backup',
 	'machines.restoreBackup',
 	'machines.clone',
+	'machines.move',
+	'containers.move',
 	'machines.installConnector',
 	'containers.installConnector',
 	'wifi.connect',

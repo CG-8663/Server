@@ -16,6 +16,7 @@ import {SERVER_FLEET_ID} from '../fleet/list'
 import {MachineActions} from '../fleet/machineActions'
 import {MachineTabs} from '../fleet/MachineTabs'
 import {openStore} from '../fleet/openStore'
+import {MoveGuestSheet} from '../fleet/MoveGuestSheet'
 import {PinButton, usePins} from '../fleet/PinButton'
 import {containerAgent, isContainerAgent, isGuestAgent, linuxConnectorOs} from '../swarm/guestLink'
 import {agentMay, ConnectorControls, useSwarm} from '../swarm/Swarm'
@@ -930,6 +931,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 	const [snap, setSnap] = useState('')
 	const [port, setPort] = useState({host: '', inner: '', protocol: 'tcp' as 'tcp' | 'udp'})
 	const [copy, setCopy] = useState<null | 'clone' | 'template'>(null)
+	const [moving, setMoving] = useState(false)
 	const [copyName, setCopyName] = useState('')
 	const [askUser, setAskUser] = useState(false)
 	const [installUser, setInstallUser] = useState('')
@@ -996,6 +998,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 	const placeholder = !!c.pending || c.job === 'creating'
 	return (
 		<div className="ct-col" style={{display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
+			<MoveGuestSheet open={moving} onClose={() => setMoving(false)} kind="container" name={c.name} currentHostId={c.hostId || SERVER_FLEET_ID} />
 			{terminal}
 			{/* The same header as a virtual machine's page. */}
 			<SheetHeader
@@ -1259,6 +1262,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 					<NotesAndTags c={c} busy={busy} run={run} />
 					<Group title="Copies">
 						<Row icon="copy" label="Clone" sub="A new container that starts as an exact copy" disabled={busy} onClick={() => (setCopy('clone'), setCopyName(`${c.name}-2`))} />
+						<Row icon="share" label="Move to…" sub="Run this container on another computer" disabled={busy} onClick={() => setMoving(true)} />
 						<Row icon="save" label="Save as a template" sub="Appears under Your templates when you make a new container" disabled={busy} onClick={() => (setCopy('template'), setCopyName(c.name))} />
 						{copy && (
 							<div style={{display: 'flex', flexWrap: 'wrap', gap: 8, padding: '4px 12px 12px', alignItems: 'end'}}>
