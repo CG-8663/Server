@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 
@@ -18,6 +19,11 @@ VERBS = frozenset([
     "reboot", "destroy", "suspend", "resume", "undefine", "state", "vnc-path",
     "inspect", "stats", "ga-ping", "ga-exec", "ga-status",
     "write-nixos-config", "read-nixos-config",
+    "disk-add", "disk-resize", "disk-delete", "blank-file", "change-media",
+    "managedsave", "managedsave-remove",
+    "snap-create", "snap-apply", "snap-delete", "snap-list",
+    "backup", "backup-list", "backup-read", "backup-delete", "backup-import",
+    "guest-copy", "monitor", "usb-list", "attach-device", "detach-device", "dumpxml",
 ])
 ARITY = {
     "status": (0, 0),
@@ -41,6 +47,28 @@ ARITY = {
     "ga-status": (2, 2),
     "write-nixos-config": (1, 1),
     "read-nixos-config": (1, 1),
+    "disk-add": (3, 3),
+    "disk-resize": (3, 4),
+    "disk-delete": (2, 2),
+    "blank-file": (2, 2),
+    "change-media": (3, 3),
+    "managedsave": (1, 1),
+    "managedsave-remove": (1, 1),
+    "snap-create": (2, 2),
+    "snap-apply": (2, 2),
+    "snap-delete": (2, 2),
+    "snap-list": (2, 2),
+    "backup": (2, 2),
+    "backup-list": (0, 0),
+    "backup-read": (1, 1),
+    "backup-delete": (1, 1),
+    "backup-import": (1, 1),
+    "guest-copy": (0, 0),
+    "monitor": (1, 1),
+    "usb-list": (0, 0),
+    "attach-device": (1, 1),
+    "detach-device": (1, 1),
+    "dumpxml": (1, 1),
 }
 IMAGE_ID = re.compile(r"^[a-z0-9][a-z0-9.-]{1,63}$")
 GUEST_ID = re.compile(r"^[a-f0-9]{8}$")
@@ -66,7 +94,18 @@ DEFINE_FIELDS = {
     "id", "name", "memoryMb", "sockets", "cores", "cpuType", "mac", "firmware",
     "arch", "machineType", "nic", "video", "kvm", "tablet", "acpi", "agent",
     "bootMenu", "notes", "linkDown", "boot", "disks", "portForwards", "filesystems",
+    "usbDevices",
 }
+USB_FIELDS = {"vendorId", "productId", "serial"}
+HEX4 = re.compile(r"^[0-9a-f]{4}$")
+SNAP_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,39}$")
+BACKUP_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,150}$")
+TARGET_NAME = re.compile(r"^(?:vd|sd|hd)[a-z]$")
+MONITOR_COMMANDS = frozenset([
+    "info", "help", "?", "system_reset", "system_powerdown", "system_wakeup",
+    "sendkey", "stop", "cont", "c", "nmi", "mouse_move", "mouse_button",
+    "balloon", "set_link",
+])
 DISK_FIELDS = {"id", "device", "bus", "format", "role", "cache", "discard", "file"}
 FORWARD_FIELDS = {"protocol", "hostPort", "guestPort"}
 FS_FIELDS = {"source", "target", "readonly"}
@@ -92,7 +131,9 @@ def default_run(cmd, args, input=None):
     env["LC_ALL"] = "C"
     timeout = 30
     if cmd == "qemu-img" and args and args[0] in ("convert", "create"):
-        timeout = 30 * 60
+        timeout = 6 * 60 * 60 if args[0] == "convert" and "-c" in args else 30 * 60
+    elif cmd == "qemu-img" and args and args[0] in ("snapshot", "resize"):
+        timeout = 10 * 60
     elif cmd == "xorriso":
         timeout = 120
     try:
@@ -658,6 +699,22 @@ def validate_filesystem(fs):
     return fs
 
 
+def validate_usb_device(device):
+    if not isinstance(device, dict) or set(device) - USB_FIELDS:
+        raise HelperError("Invalid usb device")
+    vendor = device.get("vendorId")
+    product = device.get("productId")
+    if not isinstance(vendor, str) or HEX4.fullmatch(vendor) is None:
+        raise HelperError("Invalid usb device")
+    if not isinstance(product, str) or HEX4.fullmatch(product) is None:
+        raise HelperError("Invalid usb device")
+    if "serial" in device and device["serial"] is not None:
+        serial = device["serial"]
+        if not isinstance(serial, str) or len(serial) > 128 or "\0" in serial:
+            raise HelperError("Invalid usb device")
+    return device
+
+
 def validate_spec(spec, guest_id, arch):
     if set(spec) - DEFINE_FIELDS:
         raise HelperError("Unexpected field")
@@ -716,6 +773,11 @@ def validate_spec(spec, guest_id, arch):
         raise HelperError("Invalid filesystems")
     for fs in filesystems:
         validate_filesystem(fs)
+    usb = spec.get("usbDevices", [])
+    if not isinstance(usb, list) or len(usb) > 16:
+        raise HelperError("Invalid usb device")
+    for dev in usb:
+        validate_usb_device(dev)
     if spec.get("arch") != "arm64" and spec.get("machineType") == "q35":
         for disk in disks:
             if disk.get("bus") == "ide":
@@ -738,6 +800,25 @@ def disk_targets(disks, bus_of):
             out[disk["id"]] = "sd" + chr(97 + sd)
             sd += 1
     return out
+
+
+def hostdev_serial_ok(serial):
+    if not isinstance(serial, str) or not serial:
+        return False
+    if re.search(r"[<>&'\"]", serial):
+        return False
+    return re.fullmatch(r"[\x21-\x7e](?:[\x20-\x7e]{0,126}[\x21-\x7e])?", serial) is not None
+
+
+def hostdev_xml(device):
+    serial = device.get("serial") or ""
+    ser = "<serial>%s</serial>" % xml_escape(serial) if hostdev_serial_ok(serial) else ""
+    return (
+        "<hostdev mode='subsystem' type='usb' managed='yes'>"
+        "<source startupPolicy='optional'>"
+        "<vendor id='0x%s'/><product id='0x%s'/>%s"
+        "</source></hostdev>" % (device["vendorId"], device["productId"], ser)
+    )
 
 
 def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
@@ -850,7 +931,9 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
             "</filesystem>"
             % (xml_escape(source), xml_escape(fs["target"]), readonly)
         )
-    filesystems = ("\n    " + "\n    ".join(fs_xml)) if fs_xml else ""
+    pieces = [hostdev_xml(dev) for dev in spec.get("usbDevices") or []]
+    pieces.extend(fs_xml)
+    filesystems = ("\n    " + "\n    ".join(pieces)) if pieces else ""
     vnc = xml_escape(os.path.join(guest_dir, "vnc.sock"))
     features = "%s%s" % ("" if spec["acpi"] is False else "<acpi/>", "" if arm else "<apic/>")
     return (
@@ -911,10 +994,25 @@ def do_define(args, stdin, run, data_dir, kvm_path, uname):
     guest = ensure_dir(guest_root(data_dir, guest_id))
     files = {}
     for disk in spec["disks"]:
+        name = disk.get("file")
+        if disk["device"] == "cdrom" and name == "":
+            files[disk["id"]] = ""
+            continue
         path = resolve_disk_file(data_dir, guest_id, disk)
+        if isinstance(name, str) and name.startswith("image:") and not os.path.isfile(path):
+            raise HelperError("That image isn’t downloaded")
         if disk["device"] == "disk" and not os.path.isfile(path):
             raise HelperError("That disk isn’t on this computer")
-        files[disk["id"]] = path
+        # A zero-byte file in the guest directory is an empty tray, not a disc.
+        blank = (
+            disk["device"] == "cdrom"
+            and disk.get("role") not in ("seed", "answer")
+            and isinstance(name, str)
+            and not name.startswith("image:")
+            and os.path.isfile(path)
+            and os.path.getsize(path) == 0
+        )
+        files[disk["id"]] = "" if blank else path
     for fs in spec.get("filesystems") or []:
         fs["_resolved_source"] = nixos_config_root(data_dir, guest_id)
     kvm_usable = os.access(kvm_path, os.R_OK | os.W_OK)
@@ -1210,7 +1308,657 @@ def do_ga_status(args, run):
     return json.dumps({"exited": exited, "exitcode": exitcode, "out": stdout, "err": stderr})
 
 
-def handle(verb, args, stdin=None, run=None, fetch=None, data_dir=None, kvm_path=None, uid=None, uname=None, meminfo=None):
+def parse_file_name(value):
+    if not isinstance(value, str) or FILE_NAME.fullmatch(value) is None or value in (".", ".."):
+        raise HelperError("Invalid disk file")
+    if os.path.basename(value) != value:
+        raise HelperError("Invalid disk file")
+    return value
+
+
+def parse_qcow_name(value):
+    name = parse_file_name(value)
+    if not name.endswith(".qcow2"):
+        raise HelperError("Invalid disk file")
+    return name
+
+
+def parse_iso_name(value):
+    name = parse_file_name(value)
+    if not name.endswith(".iso"):
+        raise HelperError("Invalid disk file")
+    return name
+
+
+def parse_target(value):
+    if not isinstance(value, str) or TARGET_NAME.fullmatch(value) is None:
+        raise HelperError("Invalid disk")
+    return value
+
+
+def parse_snap_name(value):
+    if not isinstance(value, str) or SNAP_NAME.fullmatch(value) is None:
+        raise HelperError("Invalid snapshot")
+    return value
+
+
+def parse_backup_id(value):
+    if not isinstance(value, str) or BACKUP_ID.fullmatch(value) is None or value in (".", ".."):
+        raise HelperError("Bad backup")
+    return value
+
+
+def refuse_symlink(path):
+    if os.path.islink(path):
+        raise HelperError("That path isn’t allowed")
+
+
+def guest_qcow(data_dir, guest_id, name):
+    guest_id = parse_guest_id(guest_id)
+    name = parse_qcow_name(name)
+    guest = guest_root(data_dir, guest_id)
+    path = os.path.join(guest, name)
+    refuse_symlink(path)
+    if not os.path.isdir(guest):
+        raise HelperError("That disk isn’t on this computer")
+    path = require_inside(path, guest)
+    if not os.path.isfile(path):
+        raise HelperError("That disk isn’t on this computer")
+    return guest, path
+
+
+def do_disk_add(args, run, data_dir):
+    guest_id = parse_guest_id(args[0])
+    name = parse_qcow_name(args[1])
+    size = parse_size_gb(args[2])
+    guest = ensure_dir(guest_root(data_dir, guest_id))
+    final = os.path.join(guest, name)
+    refuse_symlink(final)
+    final = require_inside(final, guest)
+    if os.path.exists(final):
+        raise HelperError("That disk is already on this computer")
+    part = final + ".part"
+    refuse_symlink(part)
+    require_inside(part, guest)
+    try:
+        if os.path.lexists(part):
+            os.remove(part)
+        run("qemu-img", ["create", "-f", "qcow2", part, "%dG" % size])
+        finish_part(part, final)
+    except Exception:
+        try:
+            if os.path.isfile(part) and not os.path.islink(part):
+                os.remove(part)
+        except OSError:
+            pass
+        raise
+    return "ok"
+
+
+def do_disk_resize(args, run, data_dir):
+    guest_id = parse_guest_id(args[0])
+    _guest, path = guest_qcow(data_dir, guest_id, args[1])
+    size = parse_size_gb(args[2])
+    if len(args) == 4:
+        target = parse_target(args[3])
+        virsh(run, "blockresize", domain(guest_id), target, "%dG" % size)
+    else:
+        run("qemu-img", ["resize", path, "%dG" % size])
+    return "ok"
+
+
+def do_disk_delete(args, data_dir):
+    _guest, path = guest_qcow(data_dir, args[0], args[1])
+    os.remove(path)
+    return "ok"
+
+
+def do_blank_file(args, data_dir):
+    guest_id = parse_guest_id(args[0])
+    name = parse_iso_name(args[1])
+    guest = ensure_dir(guest_root(data_dir, guest_id))
+    path = os.path.join(guest, name)
+    refuse_symlink(path)
+    path = require_inside(path, guest)
+    if os.path.isfile(path):
+        return "ok"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    return "ok"
+
+
+def do_change_media(args, run, data_dir):
+    guest_id = parse_guest_id(args[0])
+    target = parse_target(args[1])
+    source = args[2]
+    if source == "eject":
+        virsh(run, "change-media", domain(guest_id), target, "--eject", "--live")
+        return "ok"
+    if isinstance(source, str) and source.startswith("image:"):
+        image_id = parse_image_id(source[6:])
+        path = require_inside(os.path.join(images_root(data_dir), image_id), images_root(data_dir))
+        if not os.path.isfile(path):
+            raise HelperError("That image isn’t downloaded")
+    else:
+        name = parse_iso_name(source)
+        guest = guest_root(data_dir, guest_id)
+        path = os.path.join(guest, name)
+        refuse_symlink(path)
+        if not os.path.isdir(guest):
+            raise HelperError("That disk isn’t on this computer")
+        path = require_inside(path, guest)
+        if not os.path.isfile(path):
+            raise HelperError("That disk isn’t on this computer")
+    virsh(run, "change-media", domain(guest_id), target, path, "--update", "--live")
+    return "ok"
+
+
+def do_managedsave(args, run):
+    guest_id = parse_guest_id(args[0])
+    virsh(run, "managedsave", domain(guest_id))
+    return "ok"
+
+
+def do_managedsave_remove(args, run):
+    guest_id = parse_guest_id(args[0])
+    try:
+        virsh(run, "managedsave-remove", domain(guest_id))
+    except HelperError as err:
+        if re.search(r"managed save", err.message, re.I) is None:
+            raise
+    return "ok"
+
+
+def require_shut_off(run, guest_id):
+    word = list_states(run).get(domain(guest_id))
+    if word not in (None, "shut off"):
+        raise HelperError("Shut down the machine first")
+
+
+def snap_paths(stdin, data_dir, guest_id):
+    if isinstance(stdin, str) and len(stdin) > 1_000_000:
+        raise HelperError("That request is too large")
+    body = read_object(stdin)
+    if set(body) - {"files"}:
+        raise HelperError("Unexpected field")
+    files = body.get("files")
+    if not isinstance(files, list) or not files or len(files) > 16:
+        raise HelperError("Invalid disk file")
+    paths = []
+    for name in files:
+        _guest, path = guest_qcow(data_dir, guest_id, name)
+        paths.append(path)
+    return paths
+
+
+def do_snap_create(args, stdin, run, data_dir):
+    guest_id = parse_guest_id(args[0])
+    name = parse_snap_name(args[1])
+    require_shut_off(run, guest_id)
+    paths = snap_paths(stdin, data_dir, guest_id)
+    done = []
+    try:
+        for path in paths:
+            run("qemu-img", ["snapshot", "-c", name, path])
+            done.append(path)
+    except Exception:
+        for path in done:
+            try:
+                run("qemu-img", ["snapshot", "-d", name, path])
+            except Exception:
+                pass
+        raise
+    return "ok"
+
+
+def do_snap_apply(args, stdin, run, data_dir):
+    guest_id = parse_guest_id(args[0])
+    name = parse_snap_name(args[1])
+    require_shut_off(run, guest_id)
+    for path in snap_paths(stdin, data_dir, guest_id):
+        run("qemu-img", ["snapshot", "-a", name, path])
+    return "ok"
+
+
+def do_snap_delete(args, stdin, run, data_dir):
+    guest_id = parse_guest_id(args[0])
+    name = parse_snap_name(args[1])
+    require_shut_off(run, guest_id)
+    for path in snap_paths(stdin, data_dir, guest_id):
+        try:
+            run("qemu-img", ["snapshot", "-d", name, path])
+        except Exception as err:
+            text = getattr(err, "message", None) or str(err)
+            if re.search(r"snapshot\b.*\bnot found", text, re.I) is None:
+                raise
+    return "ok"
+
+
+def do_snap_list(args, run, data_dir):
+    guest_id = parse_guest_id(args[0])
+    _guest, path = guest_qcow(data_dir, guest_id, args[1])
+    out = run("qemu-img", ["snapshot", "-l", path])
+    return out if isinstance(out, str) else ""
+
+
+def backups_root(data_dir):
+    return os.path.join(os.path.realpath(data_dir), "vms", "backups")
+
+
+def backup_folder(data_dir, backup_id):
+    backup_id = parse_backup_id(backup_id)
+    root = backups_root(data_dir)
+    path = os.path.join(root, backup_id)
+    return root, path, backup_id
+
+
+META_FIELDS = {"format", "sourceId", "createdAt", "notes", "live", "machine", "disks"}
+
+
+def do_backup(args, stdin, run, data_dir):
+    if isinstance(stdin, str) and len(stdin) > 1_000_000:
+        raise HelperError("That backup is too large")
+    guest_id = parse_guest_id(args[0])
+    backup_id = parse_backup_id(args[1])
+    body = read_object(stdin)
+    if set(body) - {"live", "disks", "meta"}:
+        raise HelperError("Unexpected field")
+    live = body.get("live")
+    if type(live) is not bool:
+        raise HelperError("Invalid backup")
+    disks = body.get("disks")
+    meta = body.get("meta")
+    if not isinstance(disks, list) or not disks or len(disks) > 16 or not isinstance(meta, dict):
+        raise HelperError("Invalid backup")
+    if set(meta) - META_FIELDS:
+        raise HelperError("Unexpected field")
+    sources = []
+    for disk in disks:
+        if not isinstance(disk, dict) or set(disk) - {"id", "file", "target"}:
+            raise HelperError("Invalid disk")
+        disk_id = disk.get("id")
+        if not isinstance(disk_id, str) or DISK_ID.fullmatch(disk_id) is None:
+            raise HelperError("Invalid disk")
+        _guest, path = guest_qcow(data_dir, guest_id, disk.get("file"))
+        target_name = parse_target(disk.get("target"))
+        sources.append((disk_id, path, target_name))
+    root = ensure_dir(backups_root(data_dir))
+    target = os.path.join(root, backup_id)
+    if os.path.lexists(target):
+        raise HelperError("That backup already exists")
+    target = require_inside(target, root)
+    os.makedirs(target, mode=0o700)
+    try:
+        if live:
+            live_backup(run, guest_id, target, sources)
+        else:
+            for disk_id, path, _target_name in sources:
+                dest = os.path.join(target, "%s.qcow2" % disk_id)
+                part = dest + ".part"
+                require_inside(dest, target)
+                require_inside(part, target)
+                run("qemu-img", ["convert", "-c", "-O", "qcow2", path, part])
+                finish_part(part, dest)
+        meta_path = os.path.join(target, "machine.json")
+        require_inside(meta_path, target)
+        fd = os.open(meta_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(meta, fh)
+    except Exception:
+        shutil.rmtree(target, ignore_errors=True)
+        raise
+    return "ok"
+
+
+def live_backup(run, guest_id, target, sources):
+    tmp = os.path.join(target, ".live")
+    os.makedirs(tmp, mode=0o700)
+    parts = []
+    for disk_id, _path, target_name in sources:
+        live_file = os.path.join(tmp, "%s.qcow2" % disk_id)
+        parts.append(
+            "<disk name='%s' backup='yes' type='file'><target file='%s'/><driver type='qcow2'/></disk>"
+            % (target_name, xml_escape(live_file))
+        )
+    xml_path = os.path.join(tmp, "backup.xml")
+    fd = os.open(xml_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write("<domainbackup mode='push'><disks>%s</disks></domainbackup>" % "".join(parts))
+    name = domain(guest_id)
+    virsh(run, "backup-begin", name, "--backupxml", xml_path)
+    end = time.time() + 6 * 60 * 60
+    while True:
+        info = virsh(run, "domjobinfo", name)
+        if not re.search(r"Job type:\s+(Unbounded|Bounded)", info or ""):
+            break
+        if time.time() > end:
+            try:
+                virsh(run, "domjobabort", name)
+            except HelperError:
+                pass
+            raise HelperError("The backup took too long and was stopped")
+        time.sleep(1)
+    done = virsh(run, "domjobinfo", name, "--completed")
+    if not re.search(r"Job type:\s+Completed", done or ""):
+        try:
+            virsh(run, "domjobabort", name)
+        except HelperError:
+            pass
+        raise HelperError("QEMU couldn’t finish the backup")
+    for disk_id, _path, _target_name in sources:
+        live_file = os.path.join(tmp, "%s.qcow2" % disk_id)
+        dest = os.path.join(target, "%s.qcow2" % disk_id)
+        part = dest + ".part"
+        run("qemu-img", ["convert", "-c", "-O", "qcow2", live_file, part])
+        finish_part(part, dest)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def iter_backups(data_dir):
+    root = backups_root(data_dir)
+    try:
+        names = os.listdir(root)
+    except OSError:
+        return
+    for name in names:
+        if BACKUP_ID.fullmatch(name) is None:
+            continue
+        folder = os.path.join(root, name)
+        if os.path.islink(folder) or not os.path.isdir(folder):
+            continue
+        real = os.path.realpath(folder)
+        if os.path.basename(real) != name or not inside(real, root):
+            continue
+        yield name, real
+
+
+def read_backup_meta(folder):
+    try:
+        with open(os.path.join(folder, "machine.json"), encoding="utf-8") as fh:
+            meta = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(meta, dict) or not isinstance(meta.get("machine"), dict):
+        return None
+    return meta
+
+
+def do_backup_list(data_dir):
+    out = []
+    for name, folder in iter_backups(data_dir):
+        meta = read_backup_meta(folder)
+        if meta is None:
+            continue
+        size = 0
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            names = []
+        for fn in names:
+            fp = os.path.join(folder, fn)
+            if os.path.isfile(fp) and not os.path.islink(fp):
+                try:
+                    size += os.path.getsize(fp)
+                except OSError:
+                    pass
+        machine = meta["machine"]
+        out.append({
+            "id": name,
+            "name": machine.get("name"),
+            "vmid": machine.get("vmid"),
+            "sourceId": meta.get("sourceId"),
+            "createdAt": meta.get("createdAt"),
+            "notes": meta.get("notes") or "",
+            "live": bool(meta.get("live")),
+            "sizeBytes": size,
+        })
+    out.sort(key=lambda row: row.get("createdAt") or 0, reverse=True)
+    return json.dumps(out)
+
+
+def do_backup_read(args, data_dir):
+    root, path, backup_id = backup_folder(data_dir, args[0])
+    if os.path.islink(path) or not os.path.isdir(path):
+        raise HelperError("That backup doesn’t exist")
+    real = require_inside(path, root)
+    if os.path.basename(real) != backup_id:
+        raise HelperError("That path isn’t allowed")
+    meta_path = os.path.join(real, "machine.json")
+    if not os.path.isfile(meta_path):
+        raise HelperError("That backup doesn’t exist")
+    with open(meta_path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def do_backup_delete(args, data_dir):
+    root, path, backup_id = backup_folder(data_dir, args[0])
+    refuse_symlink(path)
+    if not os.path.isdir(path):
+        raise HelperError("That backup doesn’t exist")
+    real = require_inside(path, root)
+    if os.path.basename(real) != backup_id or real == os.path.realpath(root):
+        raise HelperError("That path isn’t allowed")
+    shutil.rmtree(real)
+    return "ok"
+
+
+def do_backup_import(args, stdin, run, data_dir):
+    dest_id = parse_guest_id(args[0])
+    if isinstance(stdin, str) and len(stdin) > 1_000_000:
+        raise HelperError("That backup is too large")
+    body = read_object(stdin)
+    if set(body) - {"backupId", "disks"}:
+        raise HelperError("Unexpected field")
+    backup_id = parse_backup_id(body.get("backupId"))
+    disks = body.get("disks")
+    if not isinstance(disks, list) or not disks or len(disks) > 16:
+        raise HelperError("Invalid backup")
+    root = backups_root(data_dir)
+    src_dir = os.path.join(root, backup_id)
+    refuse_symlink(src_dir)
+    if not os.path.isdir(src_dir):
+        raise HelperError("That backup doesn’t exist")
+    src_dir = require_inside(src_dir, root)
+    planned = []
+    for disk_id in disks:
+        if not isinstance(disk_id, str) or DISK_ID.fullmatch(disk_id) is None:
+            raise HelperError("Invalid disk")
+        src = os.path.join(src_dir, "%s.qcow2" % disk_id)
+        refuse_symlink(src)
+        if not os.path.isfile(src):
+            raise HelperError("That disk isn’t on this computer")
+        src = require_inside(src, src_dir)
+        dest_name = "disk.qcow2" if disk_id == "disk0" else "%s.qcow2" % disk_id
+        parse_qcow_name(dest_name)
+        planned.append((src, dest_name))
+    dest = ensure_dir(guest_root(data_dir, dest_id))
+    for src, dest_name in planned:
+        final = require_inside(os.path.join(dest, dest_name), dest)
+        part = final + ".part"
+        require_inside(part, dest)
+        if os.path.lexists(part) and not os.path.islink(part):
+            os.remove(part)
+        run("qemu-img", ["convert", "-O", "qcow2", src, part])
+        finish_part(part, final)
+    return "ok"
+
+
+def do_guest_copy(stdin, run, data_dir):
+    if isinstance(stdin, str) and len(stdin) > 1_000_000:
+        raise HelperError("That request is too large")
+    body = read_object(stdin)
+    if set(body) - {"sourceId", "destId", "disks", "files"}:
+        raise HelperError("Unexpected field")
+    source_id = parse_guest_id(body.get("sourceId"))
+    dest_id = parse_guest_id(body.get("destId"))
+    if source_id == dest_id:
+        raise HelperError("Invalid copy")
+    disks = body.get("disks")
+    files = body.get("files")
+    if not isinstance(disks, list) or not disks or len(disks) > 16 or not isinstance(files, list) or len(files) > 8:
+        raise HelperError("Invalid copy")
+    disk_names = [parse_qcow_name(name) for name in disks]
+    file_names = []
+    for name in files:
+        parsed = parse_file_name(name)
+        if not (parsed.endswith(".iso") or parsed.endswith(".fd")):
+            raise HelperError("Invalid disk file")
+        file_names.append(parsed)
+    source = guest_root(data_dir, source_id)
+    sources = []
+    for name in disk_names:
+        path = os.path.join(source, name)
+        refuse_symlink(path)
+        if not os.path.isdir(source):
+            raise HelperError("That disk isn’t on this computer")
+        path = require_inside(path, source)
+        if not os.path.isfile(path):
+            raise HelperError("That disk isn’t on this computer")
+        sources.append((name, path))
+    optional = []
+    for name in file_names:
+        path = os.path.join(source, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        if os.path.isdir(source):
+            path = require_inside(path, source)
+        optional.append((name, path))
+    dest = ensure_dir(guest_root(data_dir, dest_id))
+    for name, src in sources:
+        final = require_inside(os.path.join(dest, name), dest)
+        part = final + ".part"
+        require_inside(part, dest)
+        if os.path.lexists(part) and not os.path.islink(part):
+            os.remove(part)
+        run("qemu-img", ["convert", "-O", "qcow2", src, part])
+        finish_part(part, final)
+    for name, src in optional:
+        dst = require_inside(os.path.join(dest, name), dest)
+        shutil.copyfile(src, dst)
+        try:
+            os.chmod(dst, 0o600)
+        except OSError:
+            pass
+    return "ok"
+
+
+def do_monitor(args, stdin, run):
+    guest_id = parse_guest_id(args[0])
+    if isinstance(stdin, str) and len(stdin) > 100_000:
+        raise HelperError("Enter one monitor command")
+    body = read_object(stdin)
+    if set(body) - {"command"}:
+        raise HelperError("Unexpected field")
+    command = body.get("command")
+    if not isinstance(command, str):
+        raise HelperError("Enter one monitor command")
+    command = command.strip()
+    if not command or len(command) > 500 or "\n" in command or "\r" in command or "\0" in command:
+        raise HelperError("Enter one monitor command")
+    verb = command.split()[0].lower()
+    if verb not in MONITOR_COMMANDS:
+        raise HelperError("That monitor command isn’t available")
+    out = virsh(run, "qemu-monitor-command", domain(guest_id), "--hmp", command)
+    return out[:64000]
+
+
+USB_SYS = re.compile(r"^[0-9]+-[0-9.]+$")
+
+
+def read_sysfs_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+def hex_field(text, width):
+    t = (text or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]+", t or ""):
+        return ""
+    return t.zfill(width)[-width:]
+
+
+def usb_excluded(root, name, devdir):
+    if hex_field(read_sysfs_text(os.path.join(devdir, "bDeviceClass")), 2) in ("08", "09"):
+        return True
+    iface_dirs = []
+    try:
+        kids = os.listdir(devdir)
+    except OSError:
+        kids = []
+    iface_dirs.extend(os.path.join(devdir, kid) for kid in kids if ":" in kid)
+    try:
+        parent = os.listdir(root)
+    except OSError:
+        parent = []
+    iface_dirs.extend(os.path.join(root, item) for item in parent if item.startswith(name + ":"))
+    for iface in iface_dirs:
+        cls = hex_field(read_sysfs_text(os.path.join(iface, "bInterfaceClass")), 2)
+        if cls in ("08", "09"):
+            return True
+        sub = hex_field(read_sysfs_text(os.path.join(iface, "bInterfaceSubClass")), 2)
+        proto = hex_field(read_sysfs_text(os.path.join(iface, "bInterfaceProtocol")), 2)
+        if cls == "03" and sub == "01" and proto in ("01", "02"):
+            return True
+    return False
+
+
+def do_usb_list(sysfs):
+    root = sysfs or "/sys/bus/usb/devices"
+    devices = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        names = []
+    for name in names:
+        if USB_SYS.fullmatch(name) is None:
+            continue
+        devdir = os.path.join(root, name)
+        if not os.path.isdir(devdir) or os.path.islink(devdir):
+            continue
+        if usb_excluded(root, name, devdir):
+            continue
+        vendor = hex_field(read_sysfs_text(os.path.join(devdir, "idVendor")), 4)
+        product = hex_field(read_sysfs_text(os.path.join(devdir, "idProduct")), 4)
+        if not vendor or not product:
+            continue
+        serial = read_sysfs_text(os.path.join(devdir, "serial")).strip()
+        manufacturer = read_sysfs_text(os.path.join(devdir, "manufacturer")).strip()
+        product_name = read_sysfs_text(os.path.join(devdir, "product")).strip()
+        devices.append({
+            "vendorId": vendor,
+            "productId": product,
+            "bus": read_sysfs_text(os.path.join(devdir, "busnum")).strip(),
+            "device": read_sysfs_text(os.path.join(devdir, "devnum")).strip(),
+            "serial": serial,
+            "manufacturer": manufacturer,
+            "product": product_name,
+            "name": product_name or " ".join(part for part in (manufacturer, product_name) if part) or "%s:%s" % (vendor, product),
+        })
+    return json.dumps({"devices": devices})
+
+
+def do_attach_device(args, stdin, run, data_dir, detach=False):
+    guest_id = parse_guest_id(args[0])
+    body = read_object(stdin)
+    validate_usb_device(body)
+    guest = ensure_dir(guest_root(data_dir, guest_id))
+    path = require_inside(os.path.join(guest, "usb-hostdev.xml"), guest)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(hostdev_xml(body))
+    virsh(run, "detach-device" if detach else "attach-device", domain(guest_id), path, "--live")
+    return "ok"
+
+
+def do_dumpxml(args, run):
+    guest_id = parse_guest_id(args[0])
+    return virsh(run, "dumpxml", domain(guest_id))
+
+
+def handle(verb, args, stdin=None, run=None, fetch=None, data_dir=None, kvm_path=None, uid=None, uname=None, meminfo=None, sysfs=None):
     if uid is None:
         uid = os.geteuid()
     if uid == 0:
@@ -1261,6 +2009,50 @@ def handle(verb, args, stdin=None, run=None, fetch=None, data_dir=None, kvm_path
         return do_write_nixos_config(args, stdin, data_dir)
     if verb == "read-nixos-config":
         return do_read_nixos_config(args, data_dir)
+    if verb == "disk-add":
+        return do_disk_add(args, run, data_dir)
+    if verb == "disk-resize":
+        return do_disk_resize(args, run, data_dir)
+    if verb == "disk-delete":
+        return do_disk_delete(args, data_dir)
+    if verb == "blank-file":
+        return do_blank_file(args, data_dir)
+    if verb == "change-media":
+        return do_change_media(args, run, data_dir)
+    if verb == "managedsave":
+        return do_managedsave(args, run)
+    if verb == "managedsave-remove":
+        return do_managedsave_remove(args, run)
+    if verb == "snap-create":
+        return do_snap_create(args, stdin, run, data_dir)
+    if verb == "snap-apply":
+        return do_snap_apply(args, stdin, run, data_dir)
+    if verb == "snap-delete":
+        return do_snap_delete(args, stdin, run, data_dir)
+    if verb == "snap-list":
+        return do_snap_list(args, run, data_dir)
+    if verb == "backup":
+        return do_backup(args, stdin, run, data_dir)
+    if verb == "backup-list":
+        return do_backup_list(data_dir)
+    if verb == "backup-read":
+        return do_backup_read(args, data_dir)
+    if verb == "backup-delete":
+        return do_backup_delete(args, data_dir)
+    if verb == "backup-import":
+        return do_backup_import(args, stdin, run, data_dir)
+    if verb == "guest-copy":
+        return do_guest_copy(stdin, run, data_dir)
+    if verb == "monitor":
+        return do_monitor(args, stdin, run)
+    if verb == "usb-list":
+        return do_usb_list(sysfs)
+    if verb == "attach-device":
+        return do_attach_device(args, stdin, run, data_dir, detach=False)
+    if verb == "detach-device":
+        return do_attach_device(args, stdin, run, data_dir, detach=True)
+    if verb == "dumpxml":
+        return do_dumpxml(args, run)
     raise HelperError("Unknown action")
 
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Per-user Incus helper for swarm computers. Runs as the connector user: no sudo, no shell."""
+import base64
 import hashlib
 import json
 import os
@@ -7,8 +8,38 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
-VERBS = frozenset(("status", "list", "launch", "start", "stop", "restart", "force-stop", "delete", "write-config", "read-config", "ensure-nixos-image", "guest-exec"))
+VERBS = frozenset((
+    "status",
+    "list",
+    "launch",
+    "start",
+    "stop",
+    "restart",
+    "force-stop",
+    "delete",
+    "write-config",
+    "read-config",
+    "ensure-nixos-image",
+    "guest-exec",
+    "first-setup",
+    "config",
+    "add-port",
+    "remove-port",
+    "snapshot",
+    "list-dir",
+    "pull-file",
+    "push-file",
+    "backups",
+    "backup",
+    "restore-backup",
+    "delete-backup",
+    "copy",
+    "publish",
+    "delete-template",
+    "templates",
+))
 ARITY = {
     "status": (0, 0),
     "list": (0, 0),
@@ -22,7 +53,45 @@ ARITY = {
     "read-config": (1, 1),
     "ensure-nixos-image": (0, 0),
     "guest-exec": (0, 0),
+    "first-setup": (0, 0),
+    "config": (0, 0),
+    "add-port": (0, 0),
+    "remove-port": (0, 0),
+    "snapshot": (0, 0),
+    "list-dir": (0, 0),
+    "pull-file": (0, 0),
+    "push-file": (0, 0),
+    "backups": (0, 0),
+    "backup": (0, 0),
+    "restore-backup": (0, 0),
+    "delete-backup": (0, 0),
+    "copy": (0, 0),
+    "publish": (0, 0),
+    "delete-template": (0, 0),
+    "templates": (0, 0),
 }
+JSON_VERBS = frozenset((
+    "launch",
+    "write-config",
+    "ensure-nixos-image",
+    "guest-exec",
+    "first-setup",
+    "config",
+    "add-port",
+    "remove-port",
+    "snapshot",
+    "list-dir",
+    "pull-file",
+    "push-file",
+    "backups",
+    "backup",
+    "restore-backup",
+    "delete-backup",
+    "copy",
+    "publish",
+    "delete-template",
+    "templates",
+))
 GUEST_EXEC_PATHS = frozenset((
     "bash",
     "loginctl",
@@ -40,21 +109,52 @@ MODC_NIXOS_INCUS_URL = (
 )
 MODC_NIXOS_INCUS_SHA256 = "14bfa0cf8e93d4519afd25cef81ba8632fe55fb05e7f46ff3f40509b48d98b4a"
 NAME = re.compile(r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
+SNAPSHOT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+TEMPLATE = re.compile(r"^modc/[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
+PORT_DEVICE = re.compile(r"^port-(tcp|udp)-(\d{1,5})$")
+BACKUP_FILE = re.compile(r"^([a-z]([a-z0-9-]{0,61}[a-z0-9])?)--(\d{8}T\d{6}Z)\.tar\.gz$")
+SSH_KEY = re.compile(
+    r"^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) [A-Za-z0-9+/]+={0,3}( [^\r\n]*)?$"
+)
+TAG = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")
+FILE_LIMIT = 100 * 1024 * 1024
+CONFIG_KEYS = frozenset((
+    "limits.cpu",
+    "limits.cpu.allowance",
+    "limits.cpu.priority",
+    "limits.memory",
+    "limits.memory.swap",
+    "boot.autostart",
+    "boot.autostart.priority",
+    "boot.autostart.delay",
+    "security.protection.delete",
+    "user.modc.notes",
+    "user.modc.tags",
+))
+LIST_SCRIPT = (
+    'cd "$1" || exit 3; for f in * .[!.]* ..?*; do '
+    '[ -e "$f" ] || [ -L "$f" ] || continue; '
+    'if [ -d "$f" ]; then t=d; elif [ -L "$f" ]; then t=l; else t=f; fi; '
+    's=$(wc -c < "$f" 2>/dev/null || echo 0); '
+    'printf "%s\\t%s\\t%s\\n" "$t" "$s" "$f"; done'
+)
+KEY_SCRIPT = "umask 077 && mkdir -p /root/.ssh && cat >> /root/.ssh/authorized_keys"
 SETUP = "machines-add-lxc"
 CHECKSUM_MESSAGE = "The image didn’t match its checksum"
 
 
 class HelperError(Exception):
-    def __init__(self, message):
+    def __init__(self, message, code=None):
         super().__init__(message)
         self.message = message
+        self.code = code
 
 
-def default_run(cmd, args, input=None, timeout=120):
+def default_run(cmd, args, input=None, timeout=120, binary=False):
     env = dict(os.environ)
     env["LC_ALL"] = "C"
     try:
-        kw = {"capture_output": True, "text": True, "timeout": timeout, "env": env}
+        kw = {"capture_output": True, "text": not binary, "timeout": timeout, "env": env}
         if input is None:
             kw["stdin"] = subprocess.DEVNULL
         else:
@@ -65,8 +165,13 @@ def default_run(cmd, args, input=None, timeout=120):
     except subprocess.TimeoutExpired:
         raise HelperError("%s took too long" % cmd)
     if r.returncode:
-        err = (r.stderr or r.stdout or "%s failed" % cmd).strip().split("\n")[-1]
-        raise HelperError(err[:300])
+        err = r.stderr or r.stdout or ("%s failed" % cmd)
+        if isinstance(err, bytes):
+            err = err.decode("utf-8", "replace")
+        err = (err or "%s failed" % cmd).strip().split("\n")[-1]
+        raise HelperError((err or "%s failed" % cmd)[:300], code=r.returncode)
+    if binary:
+        return r.stdout or b""
     return r.stdout or ""
 
 
@@ -365,6 +470,515 @@ def delete_container(run=None, name=None):
     return json.dumps({"ok": True})
 
 
+def require_fields(body, allowed):
+    if body is None:
+        body = {}
+    if not isinstance(body, dict) or set(body) - allowed or "command" in body:
+        raise HelperError("Unknown action")
+    return body
+
+
+def exec_retry(run, incus, args, stdin, attempts=8):
+    last = None
+    for i in range(attempts):
+        try:
+            return run(incus, args, input=stdin, timeout=10)
+        except HelperError as e:
+            last = e
+            if i + 1 == attempts:
+                break
+            time.sleep(1.5)
+    raise HelperError(last.message if last else "Couldn’t set up the container")
+
+
+def check_password(password):
+    if not isinstance(password, str) or len(password) < 8 or len(password) > 128 or re.search(r"[\r\n:]", password):
+        raise HelperError("Use 8 to 128 characters for the root password, without line breaks or colons")
+
+
+def check_ssh_key(key):
+    if not isinstance(key, str) or not SSH_KEY.match(key.strip()):
+        raise HelperError("That doesn’t look like an SSH public key (it starts with ssh-ed25519, ssh-rsa or ecdsa-…)")
+    return key.strip()
+
+
+def first_setup(run=None, body=None):
+    """Root password and SSH key. Both go to incus exec on stdin, never on the command line."""
+    run = run or default_run
+    body = require_fields(body, {"name", "password", "sshKey"})
+    name = body.get("name")
+    valid_name(name)
+    password = body.get("password")
+    key = body.get("sshKey")
+    if password is not None:
+        check_password(password)
+    if key is not None:
+        key = check_ssh_key(key)
+    incus = incus_path()
+    if password:
+        try:
+            exec_retry(run, incus, ["exec", name, "--", "chpasswd"], "root:%s\n" % password)
+        except HelperError as e:
+            raise HelperError("Couldn’t set the root password: %s" % e.message)
+    if key:
+        try:
+            exec_retry(run, incus, ["exec", name, "--", "sh", "-c", KEY_SCRIPT], key + "\n")
+        except HelperError as e:
+            raise HelperError("Couldn’t add the SSH key: %s" % e.message)
+    return json.dumps({"ok": True})
+
+
+def host_cpus():
+    return os.cpu_count() or 1
+
+
+def host_memory_mib():
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("MemTotal:"):
+                    return max(1, int(line.split()[1]) // 1024)
+    except (OSError, ValueError, IndexError):
+        return 1024 * 1024
+    return 1024 * 1024
+
+
+def check_config_value(key, value):
+    if not isinstance(value, str) or "\0" in value:
+        raise HelperError("That setting isn’t allowed")
+    cap = 2000 if key == "user.modc.notes" else 400 if key == "user.modc.tags" else 64
+    if len(value) > cap:
+        if key == "user.modc.notes":
+            raise HelperError("Keep notes under 2000 characters")
+        raise HelperError("That setting is too long")
+    if key != "user.modc.notes" and ("\n" in value or "\r" in value):
+        raise HelperError("That setting isn’t allowed")
+    if key == "limits.cpu":
+        cores = host_cpus()
+        if not re.fullmatch(r"\d+", value) or not (1 <= int(value) <= cores):
+            raise HelperError("Use 1 to %d CPUs" % cores)
+    elif key == "limits.cpu.allowance":
+        match = re.fullmatch(r"(\d{1,3})%", value)
+        if not match or not (5 <= int(match.group(1)) <= 100):
+            raise HelperError("Use a CPU share of 5 to 100%")
+    elif key == "limits.cpu.priority":
+        if not re.fullmatch(r"\d+", value) or not (0 <= int(value) <= 10):
+            raise HelperError("Use a CPU priority of 0 to 10")
+    elif key == "limits.memory":
+        match = re.fullmatch(r"(\d+)MiB", value)
+        cap_mib = host_memory_mib()
+        if not match or not (128 <= int(match.group(1)) <= cap_mib):
+            raise HelperError("That’s more memory than this computer has")
+    elif key in ("limits.memory.swap", "boot.autostart", "security.protection.delete"):
+        if value not in ("true", "false"):
+            raise HelperError("Unknown action")
+    elif key == "boot.autostart.priority":
+        if not re.fullmatch(r"\d+", value) or not (0 <= int(value) <= 100):
+            raise HelperError("Use a start order of 0 to 100")
+    elif key == "boot.autostart.delay":
+        if not re.fullmatch(r"\d+", value) or not (0 <= int(value) <= 600):
+            raise HelperError("Use a delay of 0 to 600 seconds")
+    elif key == "user.modc.tags":
+        tags = [t for t in value.split(",") if t != ""]
+        if len(tags) > 12 or any(not TAG.fullmatch(t) for t in tags):
+            raise HelperError("Tags are short words: lowercase letters, numbers and dashes, up to 12 of them")
+
+
+def current_root_gib(run, incus, name):
+    out = run(incus, ["list", name, "--format", "json"], timeout=20)
+    try:
+        rows = json.loads(out or "[]")
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if isinstance(rows, dict):
+        rows = [rows]
+    if not isinstance(rows, list) or not rows:
+        return None
+    row = next((c for c in rows if isinstance(c, dict) and c.get("name") == name), rows[0] if isinstance(rows[0], dict) else {})
+    root = ((row.get("expanded_devices") or {}).get("root") or (row.get("devices") or {}).get("root") or {})
+    match = re.fullmatch(r"(\d+)GiB", str(root.get("size") or ""))
+    return int(match.group(1)) if match else None
+
+
+def set_disk(run, incus, name, disk):
+    try:
+        want = int(disk)
+    except (TypeError, ValueError):
+        raise HelperError("Use 1 to 4096 GB of disk")
+    if isinstance(disk, bool) or want < 1 or want > 4096:
+        raise HelperError("Use 1 to 4096 GB of disk")
+    have = current_root_gib(run, incus, name)
+    if have is not None and want < have:
+        raise HelperError("A container’s disk can grow but not shrink")
+    if have is not None and want == have:
+        return
+    size = "size=%dGiB" % want
+    try:
+        run(incus, ["config", "device", "set", name, "root", size], timeout=60)
+    except HelperError:
+        run(incus, ["config", "device", "override", name, "root", size], timeout=60)
+
+
+def apply_config(run=None, body=None):
+    run = run or default_run
+    body = require_fields(body, {"name", "set", "unset", "diskGiB"})
+    name = body.get("name")
+    valid_name(name)
+    sets = body.get("set") or {}
+    unsets = body.get("unset") or []
+    if not isinstance(sets, dict) or not isinstance(unsets, list):
+        raise HelperError("Unknown action")
+    pairs = []
+    for key, value in sets.items():
+        if key not in CONFIG_KEYS:
+            raise HelperError("That setting isn’t allowed")
+        check_config_value(key, value)
+        pairs.append("%s=%s" % (key, value))
+    for key in unsets:
+        if not isinstance(key, str) or key not in CONFIG_KEYS:
+            raise HelperError("That setting isn’t allowed")
+    incus = incus_path()
+    if pairs:
+        run(incus, ["config", "set", name, *pairs], timeout=60)
+    for key in unsets:
+        run(incus, ["config", "unset", name, key], timeout=30)
+    if "diskGiB" in body and body.get("diskGiB") is not None:
+        set_disk(run, incus, name, body.get("diskGiB"))
+    return json.dumps({"ok": True})
+
+
+def port_number(value, what):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 65535:
+        raise HelperError("%s must be 1 to 65535" % what)
+    return value
+
+
+def port_body(body, with_container):
+    allowed = {"name", "protocol", "hostPort"}
+    if with_container:
+        allowed.add("containerPort")
+    body = require_fields(body, allowed)
+    name = body.get("name")
+    valid_name(name)
+    protocol = body.get("protocol")
+    if protocol not in ("tcp", "udp"):
+        raise HelperError("Unknown action")
+    host_port = port_number(body.get("hostPort"), "The computer’s port")
+    if host_port < 1024:
+        raise HelperError("Use a server port of 1024 or higher; lower ones belong to the server’s own services.")
+    container_port = port_number(body.get("containerPort"), "The container’s port") if with_container else None
+    return name, protocol, host_port, container_port
+
+
+def taken_port(run, incus, protocol, host_port):
+    out = run(incus, ["list", "--format", "json"], timeout=20)
+    try:
+        rows = json.loads(out or "[]")
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(rows, list):
+        return None
+    device = "port-%s-%d" % (protocol, host_port)
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        dev = (row.get("devices") or {}).get(device)
+        if isinstance(dev, dict) and dev.get("type") == "proxy":
+            return str(row.get("name") or "a container")
+    return None
+
+
+def add_port(run=None, body=None):
+    run = run or default_run
+    name, protocol, host_port, container_port = port_body(body, True)
+    incus = incus_path()
+    taken = taken_port(run, incus, protocol, host_port)
+    if taken:
+        raise HelperError("%s already uses port %d" % (taken, host_port))
+    run(
+        incus,
+        [
+            "config",
+            "device",
+            "add",
+            name,
+            "port-%s-%d" % (protocol, host_port),
+            "proxy",
+            "listen=%s:0.0.0.0:%d" % (protocol, host_port),
+            "connect=%s:127.0.0.1:%d" % (protocol, container_port),
+        ],
+        timeout=60,
+    )
+    return json.dumps({"ok": True})
+
+
+def remove_port(run=None, body=None):
+    run = run or default_run
+    name, protocol, host_port, _container = port_body(body, False)
+    run(incus_path(), ["config", "device", "remove", name, "port-%s-%d" % (protocol, host_port)], timeout=60)
+    return json.dumps({"ok": True})
+
+
+def snapshot_action(run=None, body=None):
+    run = run or default_run
+    body = require_fields(body, {"name", "snapshot", "action"})
+    action = body.get("action")
+    if action not in ("create", "restore", "delete"):
+        raise HelperError("Unknown action")
+    name = body.get("name")
+    snap = body.get("snapshot")
+    valid_name(name)
+    if not isinstance(snap, str) or not SNAPSHOT.fullmatch(snap):
+        raise HelperError("Use letters, numbers, dots, dashes and underscores for the snapshot name")
+    run(incus_path(), ["snapshot", action, name, snap], timeout=300)
+    return json.dumps({"ok": True})
+
+
+def inside_guest_path(value):
+    if not isinstance(value, str) or not value.startswith("/") or "\0" in value or ".." in value.split("/"):
+        raise HelperError("Use a full path inside the container, like /root")
+    return value.rstrip("/") or "/"
+
+
+def list_dir(run=None, body=None):
+    run = run or default_run
+    body = require_fields(body, {"name", "path"})
+    name = body.get("name")
+    valid_name(name)
+    path = inside_guest_path(body.get("path"))
+    try:
+        out = run(incus_path(), ["exec", name, "--", "sh", "-c", LIST_SCRIPT, "sh", path], timeout=30)
+    except HelperError as e:
+        if e.code == 3 or "exited 3" in (e.message or ""):
+            raise HelperError("%s isn’t a folder in %s" % (path, name))
+        raise
+    entries = []
+    for line in (out or "").split("\n"):
+        if not line:
+            continue
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        kind, size, entry = parts[0], parts[1], "\t".join(parts[2:])
+        if kind == "d":
+            entries.append({"name": entry, "type": "folder", "size": None})
+        else:
+            try:
+                nbytes = int((size or "0").strip() or 0)
+            except ValueError:
+                nbytes = 0
+            entries.append({"name": entry, "type": "link" if kind == "l" else "file", "size": nbytes})
+    entries.sort(key=lambda e: (e["type"] != "folder", e["name"]))
+    return json.dumps({"path": path, "entries": entries})
+
+
+def pull_file(run=None, body=None):
+    run = run or default_run
+    body = require_fields(body, {"name", "path"})
+    name = body.get("name")
+    valid_name(name)
+    path = inside_guest_path(body.get("path"))
+    data = run(incus_path(), ["file", "pull", "%s%s" % (name, path), "-"], timeout=120, binary=True)
+    if isinstance(data, str):
+        data = data.encode("utf-8")
+    if len(data) > FILE_LIMIT:
+        raise HelperError("Files larger than 100 MB can’t be downloaded this way")
+    return json.dumps({"name": os.path.basename(path) or "file", "data": base64.b64encode(data).decode("ascii")})
+
+
+def push_file(run=None, body=None):
+    run = run or default_run
+    body = require_fields(body, {"name", "path", "data"})
+    name = body.get("name")
+    valid_name(name)
+    path = inside_guest_path(body.get("path"))
+    raw = body.get("data")
+    if not isinstance(raw, str):
+        raise HelperError("Unknown action")
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except (ValueError, TypeError):
+        raise HelperError("Unknown action")
+    if len(data) > FILE_LIMIT:
+        raise HelperError("Files larger than 100 MB can’t be uploaded this way")
+    run(
+        incus_path(),
+        ["file", "push", "-", "%s%s" % (name, path), "--uid", "0", "--gid", "0", "--mode", "0644"],
+        input=data,
+        timeout=120,
+        binary=True,
+    )
+    return json.dumps({"path": path})
+
+
+def connector_home():
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(base, "omarchy-connector")
+
+
+def backups_home():
+    root = os.path.join(connector_home(), "container-backups")
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    return root
+
+
+def backup_iso(stamp):
+    match = re.fullmatch(r"(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z", stamp)
+    if not match:
+        return stamp
+    return "%s-%s-%sT%s:%s:%sZ" % match.groups()
+
+
+def backup_file_path(file):
+    if not isinstance(file, str) or not BACKUP_FILE.fullmatch(file) or os.path.basename(file) != file:
+        raise HelperError("No such backup")
+    root = backups_home()
+    dest = os.path.join(root, file)
+    if not inside(dest, root):
+        raise HelperError("No such backup")
+    return dest
+
+
+def list_backups(run=None, body=None):
+    body = require_fields(body, {"name"})
+    only = body.get("name")
+    if only is not None:
+        valid_name(only)
+    rows = []
+    root = backups_home()
+    for file in os.listdir(root):
+        match = BACKUP_FILE.fullmatch(file)
+        if not match or (only and match.group(1) != only):
+            continue
+        st = os.stat(os.path.join(root, file))
+        rows.append({"file": file, "name": match.group(1), "createdAt": backup_iso(match.group(3)), "size": st.st_size})
+    rows.sort(key=lambda r: r["createdAt"], reverse=True)
+    return json.dumps(rows)
+
+
+def create_backup(run=None, body=None):
+    run = run or default_run
+    body = require_fields(body, {"name", "file"})
+    name = body.get("name")
+    valid_name(name)
+    file = body.get("file")
+    if not isinstance(file, str) or not file.startswith(name + "--"):
+        raise HelperError("No such backup")
+    dest = backup_file_path(file)
+    try:
+        run(incus_path(), ["export", name, dest, "--instance-only"], timeout=29 * 60)
+    except HelperError:
+        if os.path.isfile(dest):
+            os.remove(dest)
+        raise
+    return json.dumps({"file": file})
+
+
+def restore_backup(run=None, body=None):
+    run = run or default_run
+    body = require_fields(body, {"file", "as"})
+    file = body.get("file")
+    match = BACKUP_FILE.fullmatch(file) if isinstance(file, str) else None
+    if not match:
+        raise HelperError("No such backup")
+    as_name = body.get("as") or match.group(1)
+    valid_name(as_name)
+    src = backup_file_path(file)
+    if not os.path.isfile(src):
+        raise HelperError("No such backup")
+    run(incus_path(), ["import", src, as_name], timeout=29 * 60)
+    return json.dumps({"name": as_name})
+
+
+def delete_backup(run=None, body=None):
+    body = require_fields(body, {"file"})
+    src = backup_file_path(body.get("file"))
+    if os.path.isfile(src):
+        os.remove(src)
+    return json.dumps({"ok": True})
+
+
+def copy_instance(run=None, body=None):
+    run = run or default_run
+    body = require_fields(body, {"name", "as"})
+    src = body.get("name")
+    dst = body.get("as")
+    valid_name(src)
+    valid_name(dst)
+    if src == dst:
+        raise HelperError("There’s already a container named %s" % dst)
+    run(incus_path(), ["copy", src, dst, "--instance-only"], timeout=29 * 60)
+    return json.dumps({"name": dst})
+
+
+def list_templates(run=None, body=None):
+    run = run or default_run
+    body = require_fields(body, set())
+    out = run(incus_path(), ["image", "list", "--format", "json"], timeout=20)
+    try:
+        images = json.loads(out or "[]")
+    except (json.JSONDecodeError, TypeError):
+        return json.dumps([])
+    if not isinstance(images, list):
+        images = []
+    rows = []
+    for img in images:
+        if not isinstance(img, dict):
+            continue
+        if img.get("type") and img.get("type") != "container":
+            continue
+        alias = next((a.get("name") for a in (img.get("aliases") or []) if isinstance(a, dict) and isinstance(a.get("name"), str) and TEMPLATE.fullmatch(a.get("name"))), None)
+        if not alias:
+            continue
+        props = img.get("properties") or {}
+        rows.append(
+            {
+                "alias": alias,
+                "name": alias[5:],
+                "os": str(props.get("os") or "").lower(),
+                "release": str(props.get("release") or ""),
+                "size": int(img.get("size") or 0),
+                "createdAt": img.get("created_at"),
+                "from": str(props.get("user.modc.from") or props.get("description") or ""),
+            }
+        )
+    rows.sort(key=lambda r: r["name"])
+    return json.dumps(rows)
+
+
+def publish_template(run=None, body=None):
+    run = run or default_run
+    body = require_fields(body, {"name", "template"})
+    name = body.get("name")
+    template = body.get("template")
+    valid_name(name)
+    valid_name(template)
+    incus = incus_path()
+    snap = "modc-template-%d" % int(time.time() * 1000)
+    run(incus, ["snapshot", "create", name, snap], timeout=300)
+    try:
+        run(
+            incus,
+            ["publish", "%s/%s" % (name, snap), "--alias", "modc/%s" % template, "user.modc.from=%s" % name],
+            timeout=29 * 60,
+        )
+    finally:
+        try:
+            run(incus, ["snapshot", "delete", name, snap], timeout=120)
+        except HelperError:
+            pass
+    return json.dumps({"ok": True, "alias": "modc/%s" % template})
+
+
+def delete_template(run=None, body=None):
+    run = run or default_run
+    body = require_fields(body, {"template"})
+    template = body.get("template")
+    valid_name(template)
+    run(incus_path(), ["image", "delete", "modc/%s" % template], timeout=120)
+    return json.dumps({"ok": True})
+
+
 def main():
     if len(sys.argv) < 2 or sys.argv[1] not in VERBS:
         sys.stderr.write("Unknown action\n")
@@ -376,7 +990,7 @@ def main():
         sys.stderr.write("Unknown action\n")
         return 2
     body = None
-    if verb in ("launch", "write-config", "ensure-nixos-image", "guest-exec"):
+    if verb in JSON_VERBS:
         raw = sys.stdin.read()
         try:
             body = json.loads(raw) if raw.strip() else {}
@@ -400,6 +1014,38 @@ def main():
             sys.stdout.write(guest_exec(body=body))
         elif verb == "delete":
             sys.stdout.write(delete_container(name=pos[0]))
+        elif verb == "first-setup":
+            sys.stdout.write(first_setup(body=body))
+        elif verb == "config":
+            sys.stdout.write(apply_config(body=body))
+        elif verb == "add-port":
+            sys.stdout.write(add_port(body=body))
+        elif verb == "remove-port":
+            sys.stdout.write(remove_port(body=body))
+        elif verb == "snapshot":
+            sys.stdout.write(snapshot_action(body=body))
+        elif verb == "list-dir":
+            sys.stdout.write(list_dir(body=body))
+        elif verb == "pull-file":
+            sys.stdout.write(pull_file(body=body))
+        elif verb == "push-file":
+            sys.stdout.write(push_file(body=body))
+        elif verb == "backups":
+            sys.stdout.write(list_backups(body=body))
+        elif verb == "backup":
+            sys.stdout.write(create_backup(body=body))
+        elif verb == "restore-backup":
+            sys.stdout.write(restore_backup(body=body))
+        elif verb == "delete-backup":
+            sys.stdout.write(delete_backup(body=body))
+        elif verb == "copy":
+            sys.stdout.write(copy_instance(body=body))
+        elif verb == "publish":
+            sys.stdout.write(publish_template(body=body))
+        elif verb == "delete-template":
+            sys.stdout.write(delete_template(body=body))
+        elif verb == "templates":
+            sys.stdout.write(list_templates(body=body))
         else:
             sys.stdout.write(power_verb(default_run, verb, pos[0]))
     except HelperError as e:

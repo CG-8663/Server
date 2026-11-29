@@ -9,11 +9,16 @@ import {errorText} from './queryNotice'
 import {haptic, useToast} from './ui'
 import {showUnplugged} from './usbPresent'
 
-export function DevicesPanel({guest}: {guest: {kind: 'machine' | 'app'; id: string; name: string}}) {
+export function DevicesPanel({guest}: {guest: {kind: 'machine' | 'app'; id: string; name: string; hostId?: string}}) {
 	const action = useAction()
 	const toast = useToast()
 	const owner = isOwner(useUser().data)
-	const list = useQuery({queryKey: ['usb.list'], queryFn: () => query<UsbList>('usb.list'), refetchInterval: 5000})
+	const remote = guest.kind === 'machine' && typeof guest.hostId === 'string' && /^[0-9a-f]{12}$/.test(guest.hostId)
+	const list = useQuery({
+		queryKey: remote ? ['machines.hostUsb', guest.id] : ['usb.list'],
+		queryFn: () => (remote ? query<UsbList>('machines.hostUsb', {id: guest.id}) : query<UsbList>('usb.list')),
+		refetchInterval: 5000,
+	})
 	const installer = useQuery({queryKey: ['system.installerStatus'], queryFn: () => query<{needed: boolean}>('system.installerStatus'), staleTime: 60_000, retry: false})
 	const devices = list.data?.devices ?? []
 	const noun = guest.kind === 'machine' ? 'machine' : 'app'
@@ -23,11 +28,13 @@ export function DevicesPanel({guest}: {guest: {kind: 'machine' | 'app'; id: stri
 	}
 	const attach = (deviceId: string) => {
 		haptic(8)
-		action.mutate({path: 'usb.attach', input: {deviceId, guest: {kind: guest.kind, id: guest.id}}}, {onSuccess: (r) => done(r, `${guest.name} can use this stick`)})
+		if (remote) action.mutate({path: 'machines.attachUsb', input: {id: guest.id, deviceId}}, {onSuccess: (r) => done(r, `${guest.name} can use this stick`)})
+		else action.mutate({path: 'usb.attach', input: {deviceId, guest: {kind: guest.kind, id: guest.id}}}, {onSuccess: (r) => done(r, `${guest.name} can use this stick`)})
 	}
 	const detach = (deviceId: string) => {
 		haptic(8)
-		action.mutate({path: 'usb.detach', input: {deviceId}}, {onSuccess: (r) => done(r, 'Removed')})
+		if (remote) action.mutate({path: 'machines.detachUsb', input: {id: guest.id, deviceId}}, {onSuccess: (r) => done(r, 'Removed')})
+		else action.mutate({path: 'usb.detach', input: {deviceId}}, {onSuccess: (r) => done(r, 'Removed')})
 	}
 	return (
 		<section className="pf">
@@ -41,7 +48,7 @@ export function DevicesPanel({guest}: {guest: {kind: 'machine' | 'app'; id: stri
 					{errorText(list.error)}
 				</div>
 			)}
-			{list.isSuccess && !devices.length && <p className="muted pf-note">Plug a serial adapter or Zigbee stick into this server.</p>}
+			{list.isSuccess && !devices.length && <p className="muted pf-note">{remote ? 'Plug a serial adapter or Zigbee stick into that computer.' : 'Plug a serial adapter or Zigbee stick into this server.'}</p>}
 			{devices.length > 0 && (
 				<div className="glass group">
 					{devices.map((d) => {

@@ -3700,6 +3700,28 @@ VM_ACTIONS = {
     "vm-ga-status": "ga-status",
     "vm-write-nixos-config": "write-nixos-config",
     "vm-read-nixos-config": "read-nixos-config",
+    "vm-disk-add": "disk-add",
+    "vm-disk-resize": "disk-resize",
+    "vm-disk-delete": "disk-delete",
+    "vm-blank-file": "blank-file",
+    "vm-change-media": "change-media",
+    "vm-managedsave": "managedsave",
+    "vm-managedsave-remove": "managedsave-remove",
+    "vm-snap-create": "snap-create",
+    "vm-snap-apply": "snap-apply",
+    "vm-snap-delete": "snap-delete",
+    "vm-snap-list": "snap-list",
+    "vm-backup": "backup",
+    "vm-backup-list": "backup-list",
+    "vm-backup-read": "backup-read",
+    "vm-backup-delete": "backup-delete",
+    "vm-backup-import": "backup-import",
+    "vm-guest-copy": "guest-copy",
+    "vm-monitor": "monitor",
+    "vm-usb-list": "usb-list",
+    "vm-attach-device": "attach-device",
+    "vm-detach-device": "detach-device",
+    "vm-dumpxml": "dumpxml",
 }
 _VM_POSITIONALS = {
     "status": (),
@@ -3723,8 +3745,30 @@ _VM_POSITIONALS = {
     "ga-status": ("guestId", "pid"),
     "write-nixos-config": ("guestId",),
     "read-nixos-config": ("guestId",),
+    "disk-add": ("guestId", "file", "sizeGb"),
+    "disk-resize": ("guestId", "file", "sizeGb", "target?"),
+    "disk-delete": ("guestId", "file"),
+    "blank-file": ("guestId", "file"),
+    "change-media": ("guestId", "target", "source"),
+    "managedsave": ("guestId",),
+    "managedsave-remove": ("guestId",),
+    "snap-create": ("guestId", "name"),
+    "snap-apply": ("guestId", "name"),
+    "snap-delete": ("guestId", "name"),
+    "snap-list": ("guestId", "file"),
+    "backup": ("guestId", "backupId"),
+    "backup-list": (),
+    "backup-read": ("backupId",),
+    "backup-delete": ("backupId",),
+    "backup-import": ("guestId",),
+    "guest-copy": (),
+    "monitor": ("guestId",),
+    "usb-list": (),
+    "attach-device": ("guestId",),
+    "detach-device": ("guestId",),
+    "dumpxml": ("guestId",),
 }
-_VM_JSON = frozenset(("seed", "define", "ga-exec", "write-nixos-config"))
+_VM_JSON = frozenset(("seed", "define", "ga-exec", "write-nixos-config", "snap-create", "snap-apply", "snap-delete", "backup", "backup-import", "guest-copy", "monitor", "attach-device", "detach-device"))
 _PROGRESS = re.compile(r"^PROGRESS (\d+)$")
 
 
@@ -3775,7 +3819,7 @@ def _take_progress(text, progress):
 
 def _vm_spawn(argv, stdin=None):
     verb = argv[2] if len(argv) > 2 else ""
-    timeout = 30 * 60 if verb in ("fetch", "disk-create") else 2 * 60
+    timeout = 6 * 60 * 60 if verb in ("fetch", "disk-create", "disk-add", "disk-resize", "backup", "guest-copy", "backup-import", "snap-create", "snap-apply", "snap-delete") else 2 * 60
     if isinstance(stdin, bytes):
         stdin = stdin.decode("utf-8")
     r = subprocess.run(argv, input="" if stdin is None else stdin, capture_output=True, text=True, timeout=timeout)
@@ -3834,6 +3878,22 @@ LXC_ACTIONS = {
     "lxc-read-config": "read-config",
     "lxc-ensure-nixos-image": "ensure-nixos-image",
     "lxc-guest-exec": "guest-exec",
+    "lxc-first-setup": "first-setup",
+    "lxc-config": "config",
+    "lxc-add-port": "add-port",
+    "lxc-remove-port": "remove-port",
+    "lxc-snapshot": "snapshot",
+    "lxc-list-dir": "list-dir",
+    "lxc-pull-file": "pull-file",
+    "lxc-push-file": "push-file",
+    "lxc-backups": "backups",
+    "lxc-backup": "backup",
+    "lxc-restore-backup": "restore-backup",
+    "lxc-delete-backup": "delete-backup",
+    "lxc-copy": "copy",
+    "lxc-publish": "publish",
+    "lxc-delete-template": "delete-template",
+    "lxc-templates": "templates",
 }
 _LXC_POSITIONALS = {
     "status": (),
@@ -3848,13 +3908,52 @@ _LXC_POSITIONALS = {
     "read-config": ("name",),
     "ensure-nixos-image": (),
     "guest-exec": (),
+    "first-setup": (),
+    "config": (),
+    "add-port": (),
+    "remove-port": (),
+    "snapshot": (),
+    "list-dir": (),
+    "pull-file": (),
+    "push-file": (),
+    "backups": (),
+    "backup": (),
+    "restore-backup": (),
+    "delete-backup": (),
+    "copy": (),
+    "publish": (),
+    "delete-template": (),
+    "templates": (),
 }
-_LXC_JSON = frozenset(("launch", "write-config", "ensure-nixos-image", "guest-exec"))
+_LXC_JSON = frozenset((
+    "launch",
+    "write-config",
+    "ensure-nixos-image",
+    "guest-exec",
+    "first-setup",
+    "config",
+    "add-port",
+    "remove-port",
+    "snapshot",
+    "list-dir",
+    "pull-file",
+    "push-file",
+    "backups",
+    "backup",
+    "restore-backup",
+    "delete-backup",
+    "copy",
+    "publish",
+    "delete-template",
+    "templates",
+))
+# Export, import, copy, publish and a file push can run as long as a launch.
+_LXC_LONG = frozenset(("launch", "ensure-nixos-image", "guest-exec", "backup", "restore-backup", "copy", "publish", "push-file"))
 
 
 def _lxc_spawn(argv, stdin=None):
     verb = argv[2] if len(argv) > 2 else ""
-    timeout = 30 * 60 if verb in ("launch", "ensure-nixos-image", "guest-exec") else 2 * 60
+    timeout = 30 * 60 if verb in _LXC_LONG else 2 * 60
     if isinstance(stdin, bytes):
         stdin = stdin.decode("utf-8")
     r = subprocess.run(argv, input="" if stdin is None else stdin, capture_output=True, text=True, timeout=timeout)
@@ -3886,9 +3985,9 @@ def lxc_call(name, args, allowed, spawn=None, stdin=None):
             kept["input"] = args.get("input")
         body = json.dumps(kept)
     elif body is None and verb in _LXC_JSON:
-        body = args
-        if not isinstance(body, dict):
-            raise RuntimeError("Unknown action")
+        body = dict(args)
+        # A shell command is never a field of these verbs. Drop it instead of running it.
+        body.pop("command", None)
         body = json.dumps(body)
     argv = [sys.executable, LXC_HELPER, verb, *positionals]
     run = spawn or _lxc_spawn

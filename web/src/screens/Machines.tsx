@@ -528,7 +528,7 @@ function MachineSheet({machine: m, onClose, onConsole, bare}: {machine: Machine;
 		if (id === 'cloudinit') return <CloudInitPanel d={d} />
 		if (id === 'options') return <OptionsPanel d={d} />
 		if (id === 'network') return <PortForwarding machine={m} />
-		if (id === 'usb') return <DevicesPanel guest={{kind: 'machine', id: m.id, name: m.name}} />
+		if (id === 'usb') return <DevicesPanel guest={{kind: 'machine', id: m.id, name: m.name, hostId: m.hostId}} />
 		if (id === 'clips') return <GuestClips machine={m} />
 		if (id === 'snapshots') return <SnapshotsPanel d={d} />
 		if (id === 'history') return <HistoryPanel d={d} />

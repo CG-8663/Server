@@ -437,7 +437,12 @@ function CreateContainer({
 	const [host, setHost] = useState<CreateHost | null>(lockedHost ?? (hosts.length > 1 ? null : hosts[0]))
 	const [everything, setEverything] = useState(false)
 	const library = useQuery({queryKey: ['containers.images', everything], queryFn: () => query<Distro[]>('containers.images', {all: everything}), staleTime: 30 * 60_000, retry: false})
-	const mine = useQuery({queryKey: ['containers.templates'], queryFn: () => query<Template[]>('containers.templates'), retry: false})
+	const mine = useQuery({
+		queryKey: ['containers.templates', host?.id ?? SERVER_FLEET_ID],
+		queryFn: () => query<Template[]>('containers.templates', host && host.id !== SERVER_FLEET_ID ? {hostId: host.id} : undefined),
+		enabled: !!host,
+		retry: false,
+	})
 	const tplFiles = useQuery({
 		queryKey: ['containers.templateFiles'],
 		queryFn: () => query<{files: {path: string; name: string; size: number}[]; downloads: Download[]; imports: {template: string; file: string; error: string | null}[]}>('containers.templateFiles'),
@@ -488,12 +493,8 @@ function CreateContainer({
 					memoryMiB: Number(memory),
 					diskGiB: Number(disk),
 					autostart,
-					...(remote
-						? {}
-						: {
-								rootPassword: password || undefined,
-								sshKey: sshKey.trim() || undefined,
-							}),
+					rootPassword: password || undefined,
+					sshKey: sshKey.trim() || undefined,
 					...(host && host.id !== SERVER_FLEET_ID ? {hostId: host.id} : {}),
 					...(nixosImage && nixosConfig.trim() ? {nixosConfig} : {}),
 				},
@@ -530,7 +531,7 @@ function CreateContainer({
 			{remoteBlocked ? <HostStatusRow host={host} onBack={lockedHost ? onDone : () => setHost(null)} backLabel={lockedHost ? `Back to ${host.name}` : 'Back to hosts'} /> : null}
 			{!remoteBlocked && !image ? (
 				<>
-					{!remote && !!mine.data?.length && (
+					{!!mine.data?.length && (
 						<Group title="Your templates">
 							{mine.data.map((t) => (
 								<Row key={t.alias} icon="save" color={osColor(t.os)} label={t.name} sub={[osLabel(t), t.from && `from ${t.from}`, t.size ? bytes(t.size) : ''].filter(Boolean).join(' · ')} onClick={() => pick(`template:${t.alias}`, t.name, t.os, `${t.name}-1`)} />
@@ -600,16 +601,8 @@ function CreateContainer({
 						on={autostart}
 						onChange={setAutostart}
 					/>
-					{remote ? (
-						<p className="hint" style={{margin: '4px 2px 8px', color: 'var(--muted)', fontSize: 13}}>
-							Sign-in stays with the image. A root password and an SSH key are set when the container runs on this server.
-						</p>
-					) : (
-						<>
-							<TextField id="ct-pw" label="Root password (optional)" type="password" value={password} onChange={setPassword} hint="For signing in on this container or over SSH. It isn’t stored by My Own Data Center." />
-							<TextField id="ct-key" label="SSH public key (optional)" value={sshKey} onChange={setSshKey} placeholder="ssh-ed25519 AAAA… you@laptop" area hint="Added for root. Install an SSH server inside to use it." />
-						</>
-					)}
+					<TextField id="ct-pw" label="Root password (optional)" type="password" value={password} onChange={setPassword} hint={remote ? 'Applied on that computer and not stored.' : 'For signing in on this container or over SSH. It isn’t stored by My Own Data Center.'} />
+					<TextField id="ct-key" label="SSH public key (optional)" value={sshKey} onChange={setSshKey} placeholder="ssh-ed25519 AAAA… you@laptop" area hint={remote ? 'Applied on that computer and not stored. Install an SSH server inside to use it.' : 'Added for root. Install an SSH server inside to use it.'} />
 					{nixosImage ? (
 						<TextField
 							id="ct-nixos-config"
@@ -766,14 +759,15 @@ function Boot({c, busy, run}: {c: Container; busy: boolean; run: (path: string, 
 }
 
 function Backups({c, busy, all}: {c: Container; busy: boolean; all: Container[]}) {
-	const list = useQuery({queryKey: ['containers.backups', c.name], queryFn: () => query<Backup[]>('containers.backups', {name: c.name}), refetchInterval: c.job === 'backing up' ? 3000 : false})
+	const hostId = c.hostId && c.hostId !== SERVER_FLEET_ID ? c.hostId : undefined
+	const list = useQuery({queryKey: ['containers.backups', c.hostId, c.name], queryFn: () => query<Backup[]>('containers.backups', {name: c.name, ...(hostId ? {hostId} : {})}), refetchInterval: c.job === 'backing up' ? 3000 : false})
 	const action = useContainerAction()
 	const confirm = useConfirm()
 	const [restoreAs, setRestoreAs] = useState<string | null>(null)
 	const [as, setAs] = useState('')
 	const taken = all.map((x) => x.name)
 	return (
-		<Group title="Backups" footer="A backup is a single file with the whole container (without its snapshots), kept in My Own Data Center’s data folder on this server.">
+		<Group title="Backups" footer={hostId ? 'A backup is a single file with the whole container (without its snapshots), kept on the computer that hosts this container.' : 'A backup is a single file with the whole container (without its snapshots), kept in My Own Data Center’s data folder on this server.'}>
 			{(list.data ?? []).map((b) => (
 				<div key={b.file}>
 					<Row
@@ -785,7 +779,7 @@ function Backups({c, busy, all}: {c: Container; busy: boolean; all: Container[]}
 								<button type="button" className="btn small" disabled={busy} onClick={() => (setRestoreAs(b.file), setAs(`${c.name}-restored`))}>
 									Restore
 								</button>
-								<button type="button" className="btn small" aria-label="Delete backup" disabled={busy} onClick={async () => (await confirm({title: 'Delete this backup?', body: 'This can’t be undone.', confirm: 'Delete', danger: true, icon: 'alert'})) && action.mutate({path: 'containers.deleteBackup', input: {file: b.file}, done: 'Backup deleted'})}>
+								<button type="button" className="btn small" aria-label="Delete backup" disabled={busy} onClick={async () => (await confirm({title: 'Delete this backup?', body: 'This can’t be undone.', confirm: 'Delete', danger: true, icon: 'alert'})) && action.mutate({path: 'containers.deleteBackup', input: {file: b.file, ...(hostId ? {hostId} : {})}, done: 'Backup deleted'})}>
 									<Icon name="trash" size={14} />
 								</button>
 							</span>
@@ -796,7 +790,7 @@ function Backups({c, busy, all}: {c: Container; busy: boolean; all: Container[]}
 							<div style={{flex: '1 1 120px', minWidth: 0}}>
 								<TextField id="bk-as" label="Restore as a new container named" value={as} onChange={(v) => setAs(v.toLowerCase())} hint={nameProblemOf(as, taken)} />
 							</div>
-							<button type="button" className="btn small" disabled={!!nameProblemOf(as, taken) || action.isPending} onClick={() => action.mutate({path: 'containers.restoreBackup', input: {file: b.file, as}, done: `Restoring as ${as}`}, {onSuccess: () => setRestoreAs(null)})}>
+							<button type="button" className="btn small" disabled={!!nameProblemOf(as, taken) || action.isPending} onClick={() => action.mutate({path: 'containers.restoreBackup', input: {file: b.file, as, ...(hostId ? {hostId} : {})}, done: `Restoring as ${as}`}, {onSuccess: () => setRestoreAs(null)})}>
 								Restore
 							</button>
 						</div>
@@ -804,7 +798,7 @@ function Backups({c, busy, all}: {c: Container; busy: boolean; all: Container[]}
 				</div>
 			))}
 			{!list.isLoading && !list.data?.length && <p className="quiet" style={{padding: '4px 12px'}}>No backups yet.</p>}
-			<Row icon="download" label={c.job === 'backing up' ? 'Backing up…' : 'Back up now'} disabled={busy} onClick={() => action.mutate({path: 'containers.backup', input: {name: c.name}, done: `Backing up ${c.name}`})} />
+			<Row icon="download" label={c.job === 'backing up' ? 'Backing up…' : 'Back up now'} disabled={busy} onClick={() => action.mutate({path: 'containers.backup', input: {name: c.name, ...(hostId ? {hostId} : {})}, done: `Backing up ${c.name}`})} />
 		</Group>
 	)
 }
@@ -816,7 +810,8 @@ function Files({c}: {c: Container}) {
 	const qc = useQueryClient()
 	const input = useRef<HTMLInputElement>(null)
 	const [uploading, setUploading] = useState(false)
-	const dir = useQuery({queryKey: ['containers.files', c.name, path], queryFn: () => query<{path: string; entries: Entry[]}>('containers.files', {name: c.name, path}), enabled: show && c.status === 'running', retry: false})
+	const fileHost = c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {}
+	const dir = useQuery({queryKey: ['containers.files', c.name, path, c.hostId], queryFn: () => query<{path: string; entries: Entry[]}>('containers.files', {name: c.name, path, ...fileHost}), enabled: show && c.status === 'running', retry: false})
 	const join = (name: string) => `${path === '/' ? '' : path}/${name}`
 	const up = () => setPath(path.split('/').slice(0, -1).join('/') || '/')
 	if (c.status !== 'running')
@@ -834,7 +829,7 @@ function Files({c}: {c: Container}) {
 	const upload = async (file: File) => {
 		setUploading(true)
 		try {
-			const r = await fetch(`/api/containers/files/upload?${new URLSearchParams({name: c.name, path: join(file.name)})}`, {method: 'POST', credentials: 'same-origin', headers: {'content-type': 'application/octet-stream'}, body: file})
+			const r = await fetch(`/api/containers/files/upload?${new URLSearchParams({name: c.name, path: join(file.name), ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {})})}`, {method: 'POST', credentials: 'same-origin', headers: {'content-type': 'application/octet-stream'}, body: file})
 			if (!r.ok) {
 				const err = await r.json().catch(() => null)
 				throw new Error(err?.error?.message || err?.error || `Upload failed (${r.status})`)
@@ -849,7 +844,7 @@ function Files({c}: {c: Container}) {
 	}
 	const toServer = async (name: string) => {
 		try {
-			const res = await mutate<{path: string}>('containers.copyToServer', {name: c.name, path: join(name)})
+			const res = await mutate<{path: string}>('containers.copyToServer', {name: c.name, path: join(name), ...fileHost})
 			toast(`Copied to ${res.path.replace(/^\/Home\//, '')}`)
 		} catch (e) {
 			toast(plain(e as Error), true)
@@ -871,7 +866,7 @@ function Files({c}: {c: Container}) {
 						sub={e.size !== null ? bytes(e.size) : e.type}
 						trailing={
 							<span style={{display: 'inline-flex', gap: 6}}>
-								<a className="btn small" aria-label={`Download ${e.name}`} href={`/api/containers/files/download?${new URLSearchParams({name: c.name, path: join(e.name)})}`} download={e.name}>
+								<a className="btn small" aria-label={`Download ${e.name}`} href={`/api/containers/files/download?${new URLSearchParams({name: c.name, path: join(e.name), ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {})})}`} download={e.name}>
 									<Icon name="download" size={14} />
 								</a>
 								<button type="button" className="btn small" aria-label={`Copy ${e.name} to the server’s Downloads`} onClick={() => toServer(e.name)}>
@@ -942,6 +937,8 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 	const pill = containerPill(c)
 	const busy = action.isPending || pill.kind === 'busy' || installing || c.job === 'installing connector'
 	const hostInput = c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {}
+	const remoteHost = !!(c.hostId && c.hostId !== SERVER_FLEET_ID)
+	const hostLabel = remoteHost ? (swarm.data ?? []).find((a) => a.id === c.hostId)?.name || 'that computer' : 'this server'
 	const run = (path: string, done?: string, extra: Record<string, unknown> = {}) => action.mutate({path, input: {name: c.name, ...hostInput, ...extra}, done})
 	const taken = all.map((x) => x.name)
 	const canInstall = owner && c.status === 'running' && !agent && linux && swarm.isFetched
@@ -1126,7 +1123,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 					<Resources key={`${c.cpus}-${c.memory}-${c.disk}-${c.cpuAllowance}-${c.cpuPriority}-${c.swap}`} c={c} busy={busy} run={run} />
 							</div>)},
 							{id: 'network', label: 'Network', body: (
-					<Group title="Open ports" footer="Opens a port on this server to your home network and passes it to the container. Only the ports listed here are reachable from outside the server.">
+					<Group title="Open ports" footer={remoteHost ? `Opens a port on ${hostLabel}, the computer that hosts this container, and passes it through. Only the ports listed here are reachable from outside that computer.` : 'Opens a port on this server to your home network and passes it to the container. Only the ports listed here are reachable from outside the server.'}>
 						{c.ports.map((p) => (
 							<Row
 								key={`${p.protocol}-${p.hostPort}`}
@@ -1154,7 +1151,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 								type="button"
 								className="btn small"
 								disabled={busy || !port.host || !port.inner}
-								onClick={() => action.mutate({path: 'containers.addPort', input: {name: c.name, protocol: port.protocol, hostPort: Number(port.host), containerPort: Number(port.inner)}, done: `Port ${port.host} is open`}, {onSuccess: () => setPort({host: '', inner: '', protocol: port.protocol})})}
+								onClick={() => action.mutate({path: 'containers.addPort', input: {name: c.name, ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {}), protocol: port.protocol, hostPort: Number(port.host), containerPort: Number(port.inner)}, done: `Port ${port.host} is open`}, {onSuccess: () => setPort({host: '', inner: '', protocol: port.protocol})})}
 							>
 								<Icon name="plus" size={14} /> Open
 							</button>
@@ -1192,7 +1189,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 							<div style={{flex: '1 1 120px', minWidth: 0}}>
 								<TextField id="ct-snap" label="New snapshot" value={snap} onChange={(v) => setSnap(v.replace(/[^A-Za-z0-9._-]/g, ''))} placeholder="before-update" />
 							</div>
-							<button type="button" className="btn small" disabled={busy || !snap} onClick={() => action.mutate({path: 'containers.snapshot', input: {name: c.name, snapshot: snap}, done: `Snapshot ${snap} taken`}, {onSuccess: () => setSnap('')})}>
+							<button type="button" className="btn small" disabled={busy || !snap} onClick={() => action.mutate({path: 'containers.snapshot', input: {name: c.name, snapshot: snap, ...hostInput}, done: `Snapshot ${snap} taken`}, {onSuccess: () => setSnap('')})}>
 								<Icon name="camera" size={14} /> Take
 							</button>
 						</div>
@@ -1252,7 +1249,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 							<div style={{flex: '1 1 160px', minWidth: 0}}>
 								<TextField id="ct-pw2" label="Root password" type="password" value={pw} onChange={setPw} placeholder="8 characters or more" />
 							</div>
-							<button type="button" className="btn small" disabled={busy || c.status !== 'running' || pw.length < 8} onClick={() => action.mutate({path: 'containers.setRootPassword', input: {name: c.name, password: pw}, done: 'Root password set'}, {onSuccess: () => setPw('')})}>
+							<button type="button" className="btn small" disabled={busy || c.status !== 'running' || pw.length < 8} onClick={() => action.mutate({path: 'containers.setRootPassword', input: {name: c.name, password: pw, ...hostInput}, done: 'Root password set'}, {onSuccess: () => setPw('')})}>
 								<Icon name="key" size={14} /> Set
 							</button>
 						</div>
@@ -1273,8 +1270,8 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 									onClick={() =>
 										action.mutate(
 											copy === 'clone'
-												? {path: 'containers.clone', input: {name: c.name, as: copyName}, done: `Cloning ${c.name} as ${copyName}`}
-												: {path: 'containers.saveTemplate', input: {name: c.name, template: copyName}, done: `Saving ${c.name} as the template ${copyName}`},
+												? {path: 'containers.clone', input: {name: c.name, as: copyName, ...hostInput}, done: `Cloning ${c.name} as ${copyName}`}
+												: {path: 'containers.saveTemplate', input: {name: c.name, template: copyName, ...hostInput}, done: `Saving ${c.name} as the template ${copyName}`},
 											{onSuccess: () => (copy === 'clone' && onOpen(copyName), setCopy(null))},
 										)
 									}

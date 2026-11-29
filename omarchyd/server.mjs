@@ -1219,7 +1219,7 @@ WantedBy=graphical-session.target
 				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
 				ownerOnly(auth, 'download files from containers')
-				const file = await containers.readFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '')
+				const file = await containers.readFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', url.searchParams.get('hostId'))
 				res.writeHead(200, {
 					'content-type': 'application/octet-stream',
 					'content-length': file.data.length,
@@ -1239,7 +1239,7 @@ WantedBy=graphical-session.target
 					if (size > 100 * 1024 * 1024) return sendJson(res, 413, {error: 'Files larger than 100 MB can’t be uploaded this way'})
 					chunks.push(c)
 				}
-				return sendJson(res, 200, await containers.writeFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', Buffer.concat(chunks)))
+				return sendJson(res, 200, await containers.writeFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', Buffer.concat(chunks), url.searchParams.get('hostId')))
 			}
 			if (url.pathname === '/api/swarm/files/upload' && req.method === 'POST') {
 				const auth = accounts.authenticate(req)

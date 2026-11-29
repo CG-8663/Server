@@ -565,5 +565,8 @@ export type UsbDevice = {
 	node: string | null
 	bound: UsbBound | null
 	needsRestart: boolean
+	bus?: string
+	device?: string
+	present?: boolean
 }
 export type UsbList = {devices: UsbDevice[]}

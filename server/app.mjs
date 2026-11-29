@@ -322,6 +322,9 @@ export const ALLOWED = {
 	'unraid.forgetHost': 'mutation',
 	'machines.clone': 'mutation',
 	'machines.monitor': 'mutation',
+	'machines.hostUsb': 'query',
+	'machines.attachUsb': 'mutation',
+	'machines.detachUsb': 'mutation',
 	'machines.nixosConfig': 'query',
 	'machines.setNixosConfig': 'mutation',
 	'machines.applyNixosConfig': 'mutation',
@@ -1099,9 +1102,13 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const backend = getClient()
 		const name = String(req.query.name ?? '')
 		const path = String(req.query.path ?? '')
+		const hostId = String(req.query.hostId ?? '')
 		if (!CONTAINER_NAME.test(name) || !path.startsWith('/')) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Missing file parameters'}})
+		if (hostId && !/^[0-9a-f]{12}$/.test(hostId)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'That computer isn’t valid.'}})
+		const params = new URLSearchParams({name, path})
+		if (hostId) params.set('hostId', hostId)
 		try {
-			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/download?${new URLSearchParams({name, path})}`, {
+			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/download?${params}`, {
 				headers: {authorization: `Bearer ${await accessTokenFor(req.sid, session)}`},
 				signal: AbortSignal.timeout(180_000),
 			})
@@ -1122,7 +1129,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const backend = getClient()
 		const name = String(req.query.name ?? '')
 		const path = String(req.query.path ?? '')
+		const hostId = String(req.query.hostId ?? '')
 		if (!CONTAINER_NAME.test(name) || !path.startsWith('/')) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Missing file parameters'}})
+		if (hostId && !/^[0-9a-f]{12}$/.test(hostId)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'That computer isn’t valid.'}})
+		const params = new URLSearchParams({name, path})
+		if (hostId) params.set('hostId', hostId)
 		try {
 			let size = 0
 			const chunks = []
@@ -1131,7 +1142,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				if (size > 100 * 1024 * 1024) return res.status(413).json({error: {code: 'BAD_REQUEST', message: 'Files larger than 100 MB can’t be uploaded this way'}})
 				chunks.push(c)
 			}
-			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/upload?${new URLSearchParams({name, path})}`, {
+			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/upload?${params}`, {
 				method: 'POST',
 				headers: {authorization: `Bearer ${await accessTokenFor(req.sid, session)}`, 'content-type': 'application/octet-stream'},
 				body: Buffer.concat(chunks),

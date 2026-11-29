@@ -57,6 +57,77 @@ class LxcGuestExecCall(unittest.TestCase):
         self.assertNotIn("rm", json.dumps(body))
 
 
+class LxcParityVerbs(unittest.TestCase):
+    def test_new_verbs_are_json_and_drop_a_command(self):
+        names = (
+            "lxc-first-setup",
+            "lxc-config",
+            "lxc-add-port",
+            "lxc-remove-port",
+            "lxc-snapshot",
+            "lxc-list-dir",
+            "lxc-pull-file",
+            "lxc-push-file",
+            "lxc-backups",
+            "lxc-backup",
+            "lxc-restore-backup",
+            "lxc-delete-backup",
+            "lxc-copy",
+            "lxc-publish",
+            "lxc-delete-template",
+            "lxc-templates",
+        )
+        for name in names:
+            self.assertIn(name, agent.LXC_ACTIONS)
+            verb = agent.LXC_ACTIONS[name]
+            self.assertIn(verb, agent._LXC_JSON)
+            self.assertEqual(agent._LXC_POSITIONALS[verb], ())
+        seen = {}
+
+        def spawn(argv, stdin=None):
+            seen["argv"] = argv
+            seen["stdin"] = stdin
+            return "", '{"ok": true}'
+
+        agent.lxc_call(
+            "lxc-first-setup",
+            {
+                "name": "web",
+                "password": "correct horse",
+                "sshKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq chris@laptop",
+                "command": "rm -rf /",
+            },
+            {"containers": True},
+            spawn=spawn,
+        )
+        self.assertEqual(seen["argv"][-1], "first-setup")
+        self.assertNotIn("correct horse", " ".join(seen["argv"]))
+        body = json.loads(seen["stdin"])
+        self.assertEqual(body["password"], "correct horse")
+        self.assertNotIn("command", body)
+        self.assertNotIn("rm", json.dumps(body))
+        agent.lxc_call(
+            "lxc-config",
+            {"name": "web", "set": {"limits.cpu": "1"}, "command": "incus delete web"},
+            {"containers": True},
+            spawn=spawn,
+        )
+        config = json.loads(seen["stdin"])
+        self.assertEqual(config["set"]["limits.cpu"], "1")
+        self.assertNotIn("command", config)
+        self.assertNotIn("delete", json.dumps(config))
+
+    def test_long_lxc_verbs_get_thirty_minutes(self):
+        completed = mock.Mock(returncode=0, stdout="{}", stderr="")
+        with mock.patch.object(agent.subprocess, "run", return_value=completed) as run:
+            for verb in ("backup", "restore-backup", "copy", "publish", "push-file"):
+                agent._lxc_spawn(["python", "lxc-helper.py", verb], stdin="{}")
+            agent._lxc_spawn(["python", "lxc-helper.py", "start", "web"], stdin=None)
+            timeouts = [c.kwargs["timeout"] for c in run.call_args_list]
+        self.assertEqual(timeouts[:5], [30 * 60] * 5)
+        self.assertEqual(timeouts[5], 2 * 60)
+
+
 class LxcConsoleShell(unittest.TestCase):
     def test_shell_execs_the_argv_it_was_given(self):
         conn = mock.Mock()
@@ -85,3 +156,7 @@ class LxcConsoleShell(unittest.TestCase):
                 except ProcessLookupError:
                     break
                 time.sleep(0.05)
+
+
+if __name__ == "__main__":
+    unittest.main()
