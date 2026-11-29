@@ -45,3 +45,29 @@ test('the answers seen in a reopened terminal (tmux asking what terminal it is) 
 	assert.equal(isTerminalReply('\x1b[?2026;0$y'), true)
 	assert.equal(isTerminalReply('\x1b[?1;2cls\r'), false, 'typing mixed in is never dropped')
 })
+
+test('select text on a phone: wrapped lines joined back, empty rows at the end dropped, the pressed line kept', async () => {
+	const {selectableLines} = await import('../web/src/terminalPaste.ts')
+	const rows = [
+		{text: 'root@vm:~# echo a-very-long-', wrapped: false},
+		{text: 'line-that-wrapped', wrapped: true},
+		{text: 'a-very-long-line-that-wrapped   ', wrapped: false},
+		{text: 'root@vm:~# ', wrapped: false},
+		{text: '', wrapped: false},
+		{text: '   ', wrapped: false},
+	]
+	assert.deepEqual(selectableLines(rows, 2), {lines: ['root@vm:~# echo a-very-long-line-that-wrapped', 'a-very-long-line-that-wrapped', 'root@vm:~#'], at: 1})
+	assert.equal(selectableLines(rows, 1).at, 0, 'a wrapped row belongs to the line it continues')
+	assert.equal(selectableLines(rows, 5).at, 2, 'a press below the last output lands on the last line')
+	assert.deepEqual(selectableLines([]), {lines: [], at: 0})
+
+	const src = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
+	assert.match(src, /Select text/)
+	assert.match(src, /className="term-select-text"/)
+	const css = await readFile(new URL('../web/src/styles.css', import.meta.url), 'utf8')
+	const rule = css.slice(css.indexOf('.term-select-text {'), css.indexOf('}', css.indexOf('.term-select-text {')))
+	assert.match(rule, /-webkit-user-select: text/, 'selectable on iPhone too')
+	assert.match(rule, /-webkit-touch-callout: default/, 'with the phone’s own Copy bubble')
+	assert.match(css.slice(css.indexOf('.term-select-bar .btn {'), css.indexOf('}', css.indexOf('.term-select-bar .btn {'))), /min-height:\s*44px/)
+	assert.match(css.slice(css.indexOf('.term-press-paste {'), css.indexOf('}', css.indexOf('.term-press-paste {'))), /min-height:\s*44px/)
+})
