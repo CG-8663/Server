@@ -76,6 +76,22 @@ test('a favorite inside a removed computer is dropped and a backup list is not',
 			'/Home/keep.txt',
 			'::computer/112233445566/docs/b.txt',
 		])
+		const listed = createFiles({
+			home,
+			dataDir,
+			enrolledIds: async () => new Set(['112233445566']),
+		})
+		await writeFile(favorites, JSON.stringify([
+			'::computer/aabbccddeeff/docs/a.txt',
+			'::computer/112233445566/docs/b.txt',
+		]))
+		const shown = await listed.procedures['files.favorites'].run()
+		assert.deepEqual(shown.map((row) => row.path), ['::computer/112233445566/docs/b.txt'])
+		assert.deepEqual(JSON.parse(await readFile(favorites, 'utf8')), ['::computer/112233445566/docs/b.txt'])
+		const kept = createFiles({home, dataDir, enrolledIds: async () => { throw new Error('swarm unread') }})
+		await writeFile(favorites, JSON.stringify(['::computer/aabbccddeeff/docs/a.txt']))
+		const still = await kept.procedures['files.favorites'].run()
+		assert.deepEqual(still.map((row) => row.path), ['::computer/aabbccddeeff/docs/a.txt'])
 	} finally {
 		await rm(root, {recursive: true, force: true})
 	}

@@ -1671,6 +1671,12 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		releaseContainers,
 		releaseAbsentGuests,
 		releaseAbsentContainers,
+		// Null while swarm.json is still loading or could not be read, so favorites are left alone.
+		enrolledIds: async () => {
+			await loaded
+			if (damaged) return null
+			return new Set(state.agents.map((agent) => agent.id))
+		},
 		files: fleetFiles,
 		backup,
 		call,
