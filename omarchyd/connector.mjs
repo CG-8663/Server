@@ -662,6 +662,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const t = now()
 		const out = []
 		for (const a of state.agents) {
+			// A guest or container connector belongs to that machine. Its card carries the status.
+			if (guestOf(a) || containerOf(a)) continue
 			const v = view(a)
 			if (!v.online) {
 				if (a.lastSeen && t - a.lastSeen > 120_000) {
@@ -737,7 +739,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
 		state.agents = state.agents.filter((x) => x !== a)
 		await save()
+		history.delete(a.id)
 		await forgetRemote(a.id).catch(() => {})
+		await files?.forgetComputer?.(a.id)?.catch(() => {})
 		const l = live.get(a.id)
 		// Tell it to forget this server and stop; then cut it off either way. Terminals, desktops and
 		// transfers that are open end at once, with the real reason, not after the delay as "went offline".
@@ -1602,11 +1606,71 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		return true
 	}
 
+	// Releases share one chain so two lists cannot each save an older copy of the swarm.
+	let releaseChain = Promise.resolve()
+	const withRelease = (fn) => {
+		const run = releaseChain.then(fn, fn)
+		releaseChain = run.then(() => {}, () => {})
+		return run
+	}
+	function forgetPairings(match) {
+		for (const [key, pairing] of pairings) if (match(pairing)) pairings.delete(key)
+	}
+	async function dropAgents(match) {
+		return withRelease(async () => {
+			await loaded
+			const gone = state.agents.filter(match)
+			for (const agent of gone) {
+				try {
+					await remove({id: agent.id})
+				} catch (error) {
+					if (!(error instanceof RpcError) || error.code !== 'NOT_FOUND') throw error
+				}
+			}
+			return gone.length
+		})
+	}
+	async function releaseGuests(machineId) {
+		const id = guestOf({guestOf: machineId})
+		if (!id) return 0
+		forgetPairings((pairing) => pairing.guestOf === id)
+		return dropAgents((agent) => guestOf(agent) === id)
+	}
+	async function releaseContainers(containerName) {
+		const linked = containerOf({containerOf: containerName})
+		if (!linked) return 0
+		forgetPairings((pairing) => pairing.containerOf === linked)
+		return dropAgents((agent) => containerOf(agent) === linked)
+	}
+	// machineIds is every virtual machine this server still has. Callers pass it only after machines.json loaded.
+	async function releaseAbsentGuests(machineIds) {
+		if (!(machineIds instanceof Set)) return 0
+		forgetPairings((pairing) => pairing.guestOf && !machineIds.has(pairing.guestOf))
+		return dropAgents((agent) => {
+			const linked = guestOf(agent)
+			return linked !== '' && !machineIds.has(linked)
+		})
+	}
+	// names is every container still listed, on this server and on joined computers that answered.
+	// A name that might still exist on a computer we could not ask is not a reason to forget its connector.
+	async function releaseAbsentContainers(names) {
+		if (!(names instanceof Set)) return 0
+		forgetPairings((pairing) => pairing.containerOf && !names.has(pairing.containerOf))
+		return dropAgents((agent) => {
+			const linked = containerOf(agent)
+			return linked !== '' && !names.has(linked)
+		})
+	}
+
 	const fleetFiles = {stat: statFile, list: listFiles, pull: pullFile, push: pushFile, copy: (id, from, to) => transferOn(id, from, to, true), move: (id, from, to) => transferOn(id, from, to, false), remove: removeOn, mkdir: mkdirOn, recents: recentsOn, agents: fileAgents}
 
 	return {
 		caCertificate,
 		prepareAgent,
+		releaseGuests,
+		releaseContainers,
+		releaseAbsentGuests,
+		releaseAbsentContainers,
 		files: fleetFiles,
 		backup,
 		call,

@@ -92,7 +92,13 @@ export function TreeFolder({source, path, name, depth, actions, icon = 'folder',
 	)
 }
 
-export type TreeMachine = {key: string; name: string; kind: 'computer' | 'vm'; agentId?: string; ready: boolean; note: string}
+export type TreeMachine = {key: string; name: string; kind: 'computer' | 'vm' | 'container'; agentId?: string; ready: boolean; note: string}
+
+function machineIcon(kind: TreeMachine['kind']): IconName {
+	if (kind === 'vm') return 'machine'
+	if (kind === 'container') return 'category'
+	return 'devices'
+}
 
 /** The connected computers and the virtual machines on this server, each a tree of its home folder. */
 export function MachineTrees({machines, actions, title = 'Computers and virtual machines'}: {machines: TreeMachine[]; actions: TreeActions; title?: string}) {
@@ -105,12 +111,12 @@ export function MachineTrees({machines, actions, title = 'Computers and virtual 
 			<ul className="ftree glass ftree-root" role="tree">
 				{machines.map((m): ReactNode =>
 					m.ready && m.agentId ? (
-						<TreeFolder key={m.key} source={{kind: 'computer', id: m.agentId}} path="" name={m.name} sub={m.note} depth={0} actions={actions} icon={m.kind === 'vm' ? 'machine' : 'devices'} />
+						<TreeFolder key={m.key} source={{kind: 'computer', id: m.agentId}} path="" name={m.name} sub={m.note} depth={0} actions={actions} icon={machineIcon(m.kind)} />
 					) : (
 						<li key={m.key}>
 							<div className="ftree-row ftree-off" style={{'--depth': 0} as React.CSSProperties}>
 								<span className="ftree-chev" />
-								<Icon name={m.kind === 'vm' ? 'machine' : 'devices'} size={16} />
+								<Icon name={machineIcon(m.kind)} size={16} />
 								<span className="ftree-name">{m.name}</span>
 								<span className="ftree-size">{m.note}</span>
 							</div>

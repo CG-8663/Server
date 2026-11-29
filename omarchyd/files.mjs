@@ -629,6 +629,16 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		if (!rel || rel.split('/').some((part) => !part || part === '.' || part === '..' || part.includes('\\'))) return null
 		return {id, rel}
 	}
+	async function forgetComputer(id) {
+		if (typeof id !== 'string' || !id || id.includes('/') || id.includes('\\')) return
+		const prefix = `::computer/${id}/`
+		await lock('favorites', async () => {
+			const {list, damaged} = await readFavoritesState()
+			if (damaged) return
+			const next = list.filter((p) => p !== `::computer/${id}` && !p.startsWith(prefix))
+			if (next.length !== list.length) await writeAtomic(favoritesFile, JSON.stringify(next))
+		})
+	}
 	async function setFavorite(path, on) {
 		if (typeof path === 'string' && path.startsWith('::')) {
 			if (!computerFavoritePath(path)) throw new RpcError('BAD_REQUEST', 'Choose a file')
@@ -879,6 +889,7 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 	return {
 		describe,
 		inspect,
+		forgetComputer,
 		openRead,
 		saveNew,
 		resolve,

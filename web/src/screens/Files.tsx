@@ -37,6 +37,7 @@ import { SearchField } from "./Apps";
 import { useDesktop } from "../desktop/Desktop";
 import { canQuickTransfer, QuickTransferSheet, type TransferTarget } from "./QuickTransfer";
 import { openTerminalWith } from "../terminalEvent";
+import { containerAgent, isFileComputer } from "../swarm/guestLink";
 import { safeLocal, safeSession } from "../safeStorage";
 import { MachineTrees, TreeChildren, type TreeActions, type TreeMachine } from "../fleet/FileTree";
 import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, readStoredFilesPath, searchMatchNote, selectionAfterQuery, viewerAfterPathChange, type BatchKind } from "./filesRules";
@@ -616,13 +617,20 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const machines = useMachines();
   const swarm = useQuery({
     queryKey: ["swarm.list"],
-    queryFn: () => query<{ id: string; name: string; online: boolean; guestOf?: string; allowed?: { files?: boolean }; on?: { files?: boolean } }[]>("swarm.list"),
+    queryFn: () => query<{ id: string; name: string; online: boolean; guestOf?: string; containerOf?: string; enrolledAt?: number; allowed?: { files?: boolean }; on?: { files?: boolean } }[]>("swarm.list"),
     enabled: owner,
     refetchInterval: 3000,
   });
+  // A deleted virtual machine or container leaves its connector enrolled. That connector is not a computer.
+  const containers = useQuery({
+    queryKey: ["containers.list"],
+    queryFn: () => query<{name: string; status: string; pending?: boolean}[]>("containers.list"),
+    enabled: owner,
+    refetchInterval: 8000,
+  });
   const computerFiles = filePlaces(
     (swarm.data ?? [])
-      .filter((a) => !a.guestOf)
+      .filter((a) => isFileComputer(a))
       .map((a) => ({
       id: a.id,
       name: a.name,
@@ -762,6 +770,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     const agent = swarm.data?.find((a) => a.id === id);
     if (!agent) return "Computer";
     if (agent.guestOf) return machines.data?.find((m) => m.id === agent.guestOf)?.name ?? agent.name;
+    if (agent.containerOf) return agent.containerOf;
     return agent.name;
   };
   const computerName = computerHere ? computerLabel(computerHere.id) : "";
@@ -994,11 +1003,12 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     {key: "server", name: serverName, modified: boot.server?.device || "Entrypoint", icon: "server", onOpen: () => go(SERVER_FILES)},
     ...(owner ? [] : computerFiles.places.map((p) => ({key: `${p.kind}:${p.id}`, name: p.name, icon: p.kind === "guest" ? ("machine" as const) : ("devices" as const), onOpen: () => go(p.path)}))),
   ];
-  // Connected computers and the virtual machines running on this server, each a tree of its files.
+  // Computers, then virtual machines and containers that still exist. A connector left by a deleted one stays out.
   const agentsAll = swarm.data ?? [];
+  const linkedAgents = agentsAll.map((a) => ({...a, enrolledAt: a.enrolledAt ?? 0}));
   const treeMachines: TreeMachine[] = [
     ...agentsAll
-      .filter((a) => !a.guestOf)
+      .filter((a) => isFileComputer(a))
       .map((a) => {
         const filesOn = !!(a.allowed?.files && a.on?.files);
         return {
@@ -1022,6 +1032,20 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           agentId: agent?.id,
           ready: !!agent?.online && filesOn,
           note: !agent ? "Install the connector to browse" : !agent.online ? "Connector offline" : !filesOn ? "Files is off · Machines" : "Virtual machine",
+        };
+      }),
+    ...(containers.data ?? [])
+      .filter((c) => !c.pending && c.status === "running")
+      .map((c) => {
+        const agent = containerAgent(linkedAgents, c.name);
+        const filesOn = !!(agent?.allowed?.files && agent?.on?.files);
+        return {
+          key: `container:${c.name}`,
+          name: c.name,
+          kind: "container" as const,
+          agentId: agent?.id,
+          ready: !!agent?.online && filesOn,
+          note: !agent ? "Install the connector to browse" : !agent.online ? "Connector offline" : !filesOn ? "Files is off · Machines" : "Container",
         };
       }),
   ];

@@ -8,7 +8,7 @@ import {sendTargets} from '../web/src/clips/view.ts'
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8')
 
-test('a connected LXC agent is a Files place, not an App Store target or Machines computer', async () => {
+test('a connected LXC agent is a container in Files, not an App Store target or a computer', async () => {
 	const agent = {
 		id: 'aabbccddeeff',
 		name: 'web',
@@ -24,13 +24,26 @@ test('a connected LXC agent is a Files place, not an App Store target or Machine
 	const {places} = filePlaces([{id: agent.id, name: agent.name, online: true, filesGranted: true}])
 	assert.deepEqual(places, [{id: agent.id, name: 'web', path: `::computer/${agent.id}`, kind: 'computer', browsable: true}])
 
-	const clips = sendTargets({
+	const gone = sendTargets({
 		serverName: 'Den',
-		computers: [{id: agent.id, name: agent.name, online: true, allowed: {files: true}, on: {files: true}}],
+		computers: [{id: agent.id, name: agent.name, online: true, containerOf: 'web', allowed: {files: true}, on: {files: true}}],
 		machines: [],
+		containers: [],
 	})
-	assert.ok(clips.some((t) => t.id === agent.id && t.files))
+	assert.equal(gone.some((t) => t.id === agent.id), false)
+	const running = sendTargets({
+		serverName: 'Den',
+		computers: [{id: agent.id, name: agent.name, online: true, containerOf: 'web', allowed: {files: true}, on: {files: true}}],
+		machines: [],
+		containers: [{name: 'web', status: 'running'}],
+	})
+	assert.ok(running.some((t) => t.id === agent.id && t.name === 'web' && t.files))
 
+	const files = await read('../web/src/screens/Files.tsx')
+	assert.match(files, /isFileComputer/)
+	assert.match(files, /kind: "container"/)
+	const terminals = await read('../web/src/fleet/Terminals.tsx')
+	assert.match(terminals, /!isGuestAgent\(a\) && !isContainerAgent\(a\)/)
 	const machines = await read('../web/src/screens/Machines.tsx')
 	assert.match(machines, /!isGuestAgent\(a\) && !isContainerAgent\(a\)/)
 	const swarm = await read('../web/src/swarm/Swarm.tsx')
