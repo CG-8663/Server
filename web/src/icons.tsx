@@ -290,7 +290,7 @@ const icons = {
 // Drawn here because Tabler has no icon for several terminals at once: the front window with a prompt,
 // two more stacked behind it. `paint` lets the Terminals tile stroke it with a gradient.
 type GlyphProps = {size?: number; stroke?: number; className?: string; style?: React.CSSProperties; paint?: string}
-export const TERMINALS_PATHS = {
+const TERMINALS_PATHS = {
 	back: 'M8.5 5.5V5A2.5 2.5 0 0 1 11 2.5h9A2.5 2.5 0 0 1 22.5 5v7.5A2.5 2.5 0 0 1 20 15h-1',
 	middle: 'M5 8.5V8A2.5 2.5 0 0 1 7.5 5.5h9A2.5 2.5 0 0 1 19 8v7.5A2.5 2.5 0 0 1 16.5 18h-1',
 	front: 'M4 8.5h9a2.5 2.5 0 0 1 2.5 2.5v7.5a2.5 2.5 0 0 1-2.5 2.5H4a2.5 2.5 0 0 1-2.5-2.5V11A2.5 2.5 0 0 1 4 8.5z',
