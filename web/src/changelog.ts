@@ -4,6 +4,14 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.118',
+		date: '2026-11-29',
+		title: 'Apps that stall because one part stopped start that part again',
+		fixed: [
+			'An app could show Running and keep saying it is still starting, because one of its parts had stopped while the rest ran (Immich’s cache, after a restart of the computer). Within a minute, this server now starts the part that stopped. Why: the computer only brings back some kinds of app parts by itself at startup, and the app counted as running if any part was.',
+		],
+	},
+	{
 		version: '0.9.117',
 		date: '2026-11-29',
 		title: 'Cloud Connect: a new setup no longer stops at “Secure gateway ready”',
