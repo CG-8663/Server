@@ -14,7 +14,7 @@
 import {spawn} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {createReadStream, createWriteStream} from 'node:fs'
-import {mkdir, mkdtemp, readdir, rm, stat, writeFile as writeFs} from 'node:fs/promises'
+import {mkdir, mkdtemp, readdir, rm, stat, statfs, writeFile as writeFs} from 'node:fs/promises'
 import {pipeline} from 'node:stream/promises'
 import os from 'node:os'
 import {basename, join} from 'node:path'
@@ -37,7 +37,9 @@ import {
 	writeConfiguration,
 } from './nixos-config.mjs'
 import {RpcError} from './rpc.mjs'
+import {buildMovePreview, connectorEndsCurrent} from './guest-move.mjs'
 import {
+	agentMayContainers,
 	normalizeHostId,
 	parseRemoteContainerList,
 	remoteContainerCall,
@@ -1402,6 +1404,65 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		await writeCacheFragment(root, n, cache)
 		return readConfiguration(root, n)
 	}
+	function containerBytes(row) {
+		const match = /^([0-9.]+)\s*(GiB|MiB|GB|MB)/i.exec(String(row?.disk ?? ''))
+		if (!match) return 0
+		const n = Number(match[1])
+		return /g/i.test(match[2]) ? Math.round(n * 1024 ** 3) : Math.round(n * 1024 ** 2)
+	}
+	async function destinationContainer(hostId) {
+		if (hostId === 'server') {
+			let runtimeOk = false
+			try {
+				runtimeOk = (await status()).available === true
+			} catch {
+				runtimeOk = false
+			}
+			let freeBytes = null
+			if (dataDir) {
+				try {
+					const fs = await statfs(dataDir)
+					freeBytes = fs.bavail * fs.bsize
+				} catch {
+					/* no disk figure */
+				}
+			}
+			return {destOnline: true, grantOk: true, runtimeOk, freeBytes}
+		}
+		const agent = (await listedAgents()).find((a) => a.id === hostId)
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		const grantOk = agentMayContainers(agent)
+		let runtimeOk = false
+		if (agent.online && grantOk && connector?.call) {
+			try {
+				const raw = await remoteContainerCall(connector, hostId, 'lxc-status', {}, 30_000)
+				const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
+				runtimeOk = parsed?.available === true
+			} catch {
+				runtimeOk = false
+			}
+		}
+		return {destOnline: !!agent.online, grantOk, runtimeOk, freeBytes: null}
+	}
+	async function movePreview(input = {}) {
+		const n = name(input.name)
+		const source = await containerHost(n, input.hostId)
+		const dest = normalizeHostId(input.toHostId)
+		if (dest === source) throw new RpcError('BAD_REQUEST', `${n} is already on that computer`)
+		const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === source)
+		const destInfo = await destinationContainer(dest)
+		const ends = connectorEndsCurrent(await listedAgents(), [source, dest])
+		return buildMovePreview({
+			destOnline: destInfo.destOnline,
+			grantOk: destInfo.grantOk,
+			runtimeOk: destInfo.runtimeOk,
+			connectorCurrent: ends.ok,
+			connectorReason: ends.reason,
+			requiredBytes: containerBytes(row),
+			freeBytes: destInfo.freeBytes,
+		})
+	}
+
 	async function applyNixosConfig(input = {}) {
 		const n = name(input.name)
 		if (input.config !== undefined && input.config !== null) await setNixosConfig({name: n, config: input.config, hostId: input.hostId})
@@ -1436,6 +1497,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			'containers.setResources': {kind: 'mutation', run: setResources},
 			'containers.setOptions': {kind: 'mutation', run: setOptions},
 			'containers.clone': {kind: 'mutation', run: clone},
+			'containers.movePreview': {kind: 'query', run: movePreview},
 			'containers.saveTemplate': {kind: 'mutation', run: saveTemplate},
 			'containers.deleteTemplate': {kind: 'mutation', run: deleteTemplate},
 			'containers.backup': {kind: 'mutation', run: backup},

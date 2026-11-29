@@ -33,6 +33,7 @@ import {stoppedMessage} from './exec-error.mjs'
 import {checkLink, fileNameFor, listDownloads, startDownload} from './download.mjs'
 import {nixCacheConfText, readNixCache} from './nix-cache.mjs'
 import {configDir, ensureConfigDir, readConfiguration, validateNixosConfig, writeCacheFragment, writeConfiguration} from './nixos-config.mjs'
+import {buildMovePreview, connectorEndsCurrent, estimateVmBackupBytes} from './guest-move.mjs'
 
 export const CATALOG_URL = 'https://raw.githubusercontent.com/MyOwnDataCenter/app-store/main/machines/catalog.json'
 const BUNDLED_CATALOG = fileURLToPath(new URL('./machine-catalog.json', import.meta.url))
@@ -3306,6 +3307,65 @@ function domainXml(m, kvm, uuid = '') {
 		}
 	}
 
+	const HOST_ID = /^[0-9a-f]{12}$/
+	function guestBytes(m) {
+		const disks = (m.layout?.disks ?? []).filter((d) => d.device === 'disk')
+		if (disks.length) return estimateVmBackupBytes(disks.map((d) => ({sizeBytes: d.sizeBytes ?? (Number(d.sizeGb) || 0) * 1024 ** 3}))) || (Number(m.diskSizeGb) || 0) * 1024 ** 3
+		return (Number(m.diskSizeGb) || 0) * 1024 ** 3
+	}
+	async function destinationVm(hostId) {
+		if (hostId === 'server') {
+			let runtimeOk = true
+			try {
+				await run('virsh', ['--version'])
+			} catch {
+				runtimeOk = false
+			}
+			let freeBytes = null
+			try {
+				const fs = await statfs(dataDir)
+				freeBytes = fs.bavail * fs.bsize
+			} catch {
+				/* no disk figure */
+			}
+			return {destOnline: true, grantOk: true, runtimeOk, freeBytes}
+		}
+		if (!HOST_ID.test(hostId)) throw new RpcError('BAD_REQUEST', 'That computer isn’t valid.')
+		const agent = (await listedAgents()).find((a) => a.id === hostId)
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		const grantOk = !!(agent.allowed?.vms && agent.on?.vms)
+		let runtimeOk = false
+		let freeBytes = null
+		if (agent.online && grantOk && connector?.call) {
+			try {
+				const status = parseVmState(await connector.call(hostId, 'vm-status', {}))
+				runtimeOk = status.libvirt !== false
+				if (status.freeGb != null) freeBytes = Number(status.freeGb) * 1024 ** 3
+			} catch {
+				runtimeOk = false
+			}
+		}
+		return {destOnline: !!agent.online, grantOk, runtimeOk, freeBytes}
+	}
+	async function movePreview(input = {}, ctx) {
+		assertOwner(ctx)
+		const m = find(input.id)
+		const dest = String(input.hostId ?? '').trim()
+		if (!dest) throw new RpcError('BAD_REQUEST', 'Choose a computer')
+		if (dest === hostOf(m)) throw new RpcError('BAD_REQUEST', `${m.name} is already on that computer`)
+		const destInfo = await destinationVm(dest)
+		const ends = connectorEndsCurrent(await listedAgents(), [hostOf(m), dest])
+		return buildMovePreview({
+			destOnline: destInfo.destOnline,
+			grantOk: destInfo.grantOk,
+			runtimeOk: destInfo.runtimeOk,
+			connectorCurrent: ends.ok,
+			connectorReason: ends.reason,
+			requiredBytes: guestBytes(m),
+			freeBytes: destInfo.freeBytes,
+		})
+	}
+
 	return {
 		ready,
 		usage,
@@ -3368,6 +3428,7 @@ function domainXml(m, kvm, uuid = '') {
 			'machines.restoreBackup': {kind: 'mutation', run: restoreBackup},
 			'machines.deleteBackup': {kind: 'mutation', run: deleteBackup},
 			'machines.clone': {kind: 'mutation', run: clone},
+			'machines.movePreview': {kind: 'query', run: movePreview},
 			'machines.monitor': {kind: 'mutation', run: monitor},
 			'machines.hostUsb': {kind: 'query', run: hostUsb},
 			'machines.attachUsb': {kind: 'mutation', run: attachUsb},
