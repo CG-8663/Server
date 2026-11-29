@@ -1,3 +1,4 @@
+import base64
 import importlib.util
 import json
 import os
@@ -380,6 +381,26 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
             self.assertEqual(calls[-1], ["image", "delete", "modc/saved"])
             with self.assertRaises(lxc_helper.HelperError):
                 lxc_helper.copy_instance(run=fake_run, body={"name": "web", "as": "web-2", "command": "rm -rf /"})
+
+
+class LxcBackupTransfer(unittest.TestCase):
+    def test_backup_chunk_round_trip(self):
+        file = "web--20260101T000000Z.tar.gz"
+        with tempfile.TemporaryDirectory() as home:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": home}):
+                folder = os.path.join(home, "omarchy-connector", "container-backups")
+                os.makedirs(folder)
+                with open(os.path.join(folder, file), "wb") as fh:
+                    fh.write(b"abcdef")
+                listed = json.loads(lxc_helper.backup_stat(body={"file": file}))
+                self.assertEqual(listed["size"], 6)
+                chunk = json.loads(lxc_helper.backup_chunk(body={"file": file, "offset": 0, "length": 4}))
+                self.assertEqual(base64.b64decode(chunk["data"]), b"abcd")
+        with tempfile.TemporaryDirectory() as home:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": home}):
+                lxc_helper.backup_put(body={"file": file, "offset": 0, "data": base64.b64encode(b"abcd").decode("ascii")})
+                with open(os.path.join(home, "omarchy-connector", "container-backups", file), "rb") as fh:
+                    self.assertEqual(fh.read(), b"abcd")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,7 @@
 import {spawn} from 'node:child_process'
 import {createHash} from 'node:crypto'
 import {createReadStream, createWriteStream} from 'node:fs'
-import {mkdir, mkdtemp, readdir, rm, stat, statfs, writeFile as writeFs} from 'node:fs/promises'
+import {mkdir, mkdtemp, open, readdir, rm, stat, statfs, writeFile as writeFs} from 'node:fs/promises'
 import {pipeline} from 'node:stream/promises'
 import os from 'node:os'
 import {basename, join} from 'node:path'
@@ -1463,6 +1463,107 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		})
 	}
 
+	const MOVE_CHUNK = 256 * 1024
+	async function containerBackupSize(host, file) {
+		if (host === 'server') return (await stat(join(needBackups(), file))).size
+		const row = remoteJson(await remoteDo(host, 'lxc-backup-stat', {file}, 30_000))
+		return Number(row?.size) || 0
+	}
+	async function readContainerChunk(host, file, offset, length) {
+		if (host === 'server') {
+			const fh = await open(join(needBackups(), file), 'r')
+			try {
+				const buf = Buffer.alloc(length)
+				const {bytesRead} = await fh.read(buf, 0, length, offset)
+				return {data: buf.subarray(0, bytesRead).toString('base64'), bytes: bytesRead}
+			} finally {
+				await fh.close()
+			}
+		}
+		const chunk = remoteJson(await remoteDo(host, 'lxc-backup-chunk', {file, offset, length}, 60_000))
+		return {data: String(chunk?.data ?? ''), bytes: Number(chunk?.bytes) || 0}
+	}
+	async function writeContainerChunk(host, file, offset, data) {
+		if (host === 'server') {
+			const dir = needBackups()
+			await mkdir(dir, {recursive: true, mode: 0o700})
+			const path = join(dir, file)
+			const buf = Buffer.from(String(data ?? ''), 'base64')
+			const fh = await open(path, 'a+')
+			try {
+				await fh.write(buf, 0, buf.length, offset)
+			} finally {
+				await fh.close()
+			}
+			return
+		}
+		await remoteDo(host, 'lxc-backup-put', {file, offset, data}, 60_000)
+	}
+	async function relayContainerBackup(source, dest, file) {
+		const size = await containerBackupSize(source, file)
+		if (!size) throw new RpcError('BAD_GATEWAY', 'That backup has no files')
+		let offset = 0
+		while (offset < size) {
+			const length = Math.min(MOVE_CHUNK, size - offset)
+			const chunk = await readContainerChunk(source, file, offset, length)
+			if (!chunk.bytes) throw new RpcError('BAD_GATEWAY', 'The backup stopped early')
+			await writeContainerChunk(dest, file, offset, chunk.data)
+			offset += chunk.bytes
+		}
+	}
+	async function dropContainerBackup(host, file) {
+		if (host === 'server') {
+			if (backupsDir) await rm(join(backupsDir, file), {force: true}).catch(() => {})
+			return
+		}
+		await remoteDo(host, 'lxc-delete-backup', {file}, 30_000).catch(() => {})
+	}
+	async function move(input = {}) {
+		const mode = String(input.mode ?? '')
+		if (mode === 'live') throw new RpcError('PRECONDITION_FAILED', 'Live move isn’t available yet.')
+		if (mode !== 'offline') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
+		const n = name(input.name)
+		const preview = await movePreview(input)
+		if (!preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this container')
+		const source = await containerHost(n, input.hostId)
+		const dest = normalizeHostId(input.toHostId)
+		const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === source)
+		if (row?.status === 'running') {
+			if (source === 'server') await incus(['stop', n, '--timeout', '60'], {timeout: 90_000})
+			else await remoteDo(source, 'lxc-stop', {name: n}, 120_000)
+		}
+		const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
+		const file = `${n}--${stamp}.tar.gz`
+		let backedUp = false
+		let restored = false
+		try {
+			if (source === 'server') {
+				const dir = needBackups()
+				await mkdir(dir, {recursive: true, mode: 0o700})
+				await incus(['export', n, join(dir, file), '--instance-only'], {timeout: 60 * 60_000})
+			} else {
+				await remoteDo(source, 'lxc-backup', {name: n, file}, 30 * 60_000)
+			}
+			backedUp = true
+			await relayContainerBackup(source, dest, file)
+			if (dest === 'server') await incus(['import', join(needBackups(), file), n], {timeout: 60 * 60_000})
+			else await remoteDo(dest, 'lxc-restore-backup', {file, as: n}, 30 * 60_000)
+			restored = true
+			if (source === 'server') await incus(['delete', n, '--force'])
+			else await remoteDo(source, 'lxc-delete', {name: n}, 120_000)
+			return {name: n, hostId: dest}
+		} catch (error) {
+			if (restored && dest !== 'server') await remoteDo(dest, 'lxc-delete', {name: n}, 120_000).catch(() => {})
+			if (restored && dest === 'server') await incus(['delete', n, '--force']).catch(() => {})
+			throw error instanceof RpcError ? error : new RpcError('BAD_GATEWAY', String(error?.message ?? error).slice(0, 300))
+		} finally {
+			if (backedUp) {
+				await dropContainerBackup(source, file)
+				await dropContainerBackup(dest, file)
+			}
+		}
+	}
+
 	async function applyNixosConfig(input = {}) {
 		const n = name(input.name)
 		if (input.config !== undefined && input.config !== null) await setNixosConfig({name: n, config: input.config, hostId: input.hostId})
@@ -1498,6 +1599,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			'containers.setOptions': {kind: 'mutation', run: setOptions},
 			'containers.clone': {kind: 'mutation', run: clone},
 			'containers.movePreview': {kind: 'query', run: movePreview},
+			'containers.move': {kind: 'mutation', run: move},
 			'containers.saveTemplate': {kind: 'mutation', run: saveTemplate},
 			'containers.deleteTemplate': {kind: 'mutation', run: deleteTemplate},
 			'containers.backup': {kind: 'mutation', run: backup},

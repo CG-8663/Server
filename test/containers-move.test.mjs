@@ -59,3 +59,57 @@ test('movePreview blocks a stale connector on the destination', async () => {
 	assert.equal(preview.offline.ok, false)
 	assert.match(preview.live.reason, /connector/i)
 })
+
+test('offline move keeps the container name and removes it from the source', async () => {
+	const calls = []
+	const blob = Buffer.from('export-bytes')
+	const containers = createContainers({
+		run: async (args) => (args[0] === 'list' ? '[]' : args[0] === 'info' ? JSON.stringify({environment: {server_version: '6.8'}}) : ''),
+		connector: {
+			list: async () => [ready(A), ready(B)],
+			call: async (id, verb, args) => {
+				calls.push({id, verb, args})
+				if (verb === 'lxc-list') return JSON.stringify(id === A ? [WEB] : [])
+				if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
+				if (verb === 'lxc-backup') return JSON.stringify({file: args.file})
+				if (verb === 'lxc-backup-stat') return JSON.stringify({size: blob.length})
+				if (verb === 'lxc-backup-chunk') {
+					const slice = blob.subarray(args.offset, args.offset + args.length)
+					return JSON.stringify({data: slice.toString('base64'), bytes: slice.length})
+				}
+				if (verb === 'lxc-backup-put' || verb === 'lxc-restore-backup' || verb === 'lxc-delete' || verb === 'lxc-delete-backup') return JSON.stringify({ok: true})
+				throw new Error(`unexpected ${verb}`)
+			},
+		},
+	})
+	const result = await containers.procedures['containers.move'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.deepEqual(result, {name: 'web', hostId: B})
+	const restored = calls.find((c) => c.verb === 'lxc-restore-backup')
+	assert.equal(restored.id, B)
+	assert.equal(restored.args.as, 'web')
+	assert.equal(calls.some((c) => c.verb === 'lxc-delete' && c.id === A), true)
+	assert.equal(calls.some((c) => c.verb === 'lxc-delete' && c.id === B), false)
+})
+
+test('a failed container import leaves the source in place', async () => {
+	const calls = []
+	const containers = createContainers({
+		run: async (args) => (args[0] === 'list' ? '[]' : ''),
+		connector: {
+			list: async () => [ready(A), ready(B)],
+			call: async (id, verb, args) => {
+				calls.push({id, verb})
+				if (verb === 'lxc-list') return JSON.stringify(id === A ? [WEB] : [])
+				if (verb === 'lxc-status') return JSON.stringify({available: true})
+				if (verb === 'lxc-backup') return JSON.stringify({file: args.file})
+				if (verb === 'lxc-backup-stat') return JSON.stringify({size: 4})
+				if (verb === 'lxc-backup-chunk') return JSON.stringify({data: Buffer.from('expo').toString('base64'), bytes: 4})
+				if (verb === 'lxc-backup-put' || verb === 'lxc-delete-backup') return JSON.stringify({ok: true})
+				if (verb === 'lxc-restore-backup') throw new Error('import failed')
+				throw new Error(`unexpected ${verb}`)
+			},
+		},
+	})
+	await assert.rejects(() => containers.procedures['containers.move'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'}), /import failed/)
+	assert.equal(calls.some((c) => c.verb === 'lxc-delete'), false)
+})
