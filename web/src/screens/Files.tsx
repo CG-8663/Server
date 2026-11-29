@@ -27,7 +27,7 @@ import { useBootstrap, useDisk, useMachines, useUser } from "../data";
 import { isOwner } from "../isOwner";
 import { ComputerFolder } from "../fleet/ComputerFolder";
 import { FittingCrumbs } from "../fleet/FittingCrumbs";
-import { computerPlacePath, filePlaces, filesParent, parseComputerPlace, parseGuestPlace, scopeRoot, SERVER_FILES, withinScope, type FilesScope } from "../fleet/filePlaces";
+import { computerPlacePath, filePlaces, filesParent, parseComputerPlace, parseGuestPlace, SERVER_FILES, withinScope, type FilesScope } from "../fleet/filePlaces";
 import { fileClipInput } from "../clips/view";
 import { NuEntries, type NuItem } from "../fleet/NuEntries";
 import { queryProblem, useBrowserOnline } from "../connection";
@@ -38,7 +38,7 @@ import { useDesktop } from "../desktop/Desktop";
 import { canQuickTransfer, QuickTransferSheet, type TransferTarget } from "./QuickTransfer";
 import { openTerminalWith } from "../terminalEvent";
 import { safeLocal, safeSession } from "../safeStorage";
-import { MachineTrees, TreeChildren, type TreeActions, type TreeMachine } from "../fleet/FileTree";
+import { FileRoots, PlaceList, TreeChildren, type FileRoot, type TreeActions, type TreeMachine, type TreeSource } from "../fleet/FileTree";
 import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, readStoredFilesPath, searchMatchNote, selectionAfterQuery, viewerAfterPathChange, type BatchKind } from "./filesRules";
 import { canSubmitNamePrompt, collectUploadDirs, type DirectoryHandleLike, emptyFolderUploadHint, type FavoriteItem, favoritePath, fileKindLabel, filesSearching, filterUnsyncedPhotos, photosAlreadyThere, folderPickerRoots, handleFileDragEnter, handleFileDragOver, handleFileDrop, isServedFilePlace, pickDirectoryFromWindow, readDirectoryHandle, readDroppedEntries, reduceUploadMkdir, sharePasswordAction, sharePasswordLabel, shouldActivateRowOnKey, showFolderEmpty, UPLOAD_REFRESH_KEYS, uploadRelBlocked, type UploadBatch, type UploadMkdirState } from "../filesHelpers";
 
@@ -508,7 +508,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const disk = useDisk();
   const storageId = windowId ?? (scope ? `machine:${scope.kind === "computer" ? scope.id : "server"}` : undefined);
   const [nav, setNav] = useState(() => {
-    const start = withinScope(scope, readStoredFilesPath(storageId, initialPath ?? (scope ? scopeRoot(scope) : undefined), (key) => safeSession.get(key)));
+    const start = withinScope(scope, readStoredFilesPath(storageId, initialPath ?? (scope ? null : undefined), (key) => safeSession.get(key)));
     return {entries: [start] as (string | null)[], index: 0};
   });
   const path = nav.entries[nav.index] ?? null;
@@ -935,7 +935,11 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const serverName = "Host server";
   const heading =
     path === null
-      ? "Files"
+      ? scope?.kind === "computer"
+        ? scope.name
+        : scope?.kind === "server"
+          ? serverName
+          : "Files"
       : guestHere
         ? guestName
         : computerHere
@@ -971,9 +975,13 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       crumbs.push({name: titleOf(p), path: p});
     }
   };
-  if (scope?.kind === "computer") pushComputer(scope.id, scope.name, computerHere?.id === scope.id ? computerHere.rel : "");
-  else if (scope?.kind === "server") pushServer(path);
-  else {
+  if (scope?.kind === "computer") {
+    if (path == null) crumbs.push({name: scope.name, path: null});
+    else pushComputer(scope.id, scope.name, computerHere?.id === scope.id ? computerHere.rel : "");
+  } else if (scope?.kind === "server") {
+    if (path == null) crumbs.push({name: serverName, path: null});
+    else pushServer(path);
+  } else {
     crumbs.push({name: "Files", path: null});
     if (path && guestHere) crumbs.push({name: guestName, path});
     else if (path && computerHere) pushComputer(computerHere.id, computerName, computerHere.rel);
@@ -990,10 +998,6 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     safeLocal.set("omarchy-server:files-grid", next ? "1" : "0");
     setGrid(next);
   };
-  const rootItems: NuItem[] = [
-    {key: "server", name: serverName, modified: boot.server?.device || "Entrypoint", icon: "server", onOpen: () => go(SERVER_FILES)},
-    ...(owner ? [] : computerFiles.places.map((p) => ({key: `${p.kind}:${p.id}`, name: p.name, icon: p.kind === "guest" ? ("machine" as const) : ("devices" as const), onOpen: () => go(p.path)}))),
-  ];
   // Connected computers and the virtual machines running on this server, each a tree of its files.
   const agentsAll = swarm.data ?? [];
   const treeMachines: TreeMachine[] = [
@@ -1025,6 +1029,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
         };
       }),
   ];
+  const treePlace = (source: TreeSource, rel: string) => (source.kind === "server" ? rel : computerPlacePath(source.id, rel));
   const treeActions: TreeActions = {
     onOpenFolder: (source, p) => {
       if (source.kind === "server") return go(p);
@@ -1036,7 +1041,94 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       const next = computerPlacePath(source.id, node.path.split("/").slice(0, -1).join("/"));
       if (next) go(next);
     },
+    onCopy: (source, node) => {
+      const place = treePlace(source, node.path);
+      if (!place) return;
+      setPicker({mode: "copy", paths: [place]});
+      rememberClip([place]);
+    },
+    onCut: (source, node) => {
+      const place = treePlace(source, node.path);
+      if (!place) return;
+      setPicker({mode: "move", paths: [place]});
+      rememberClip([place], true);
+    },
+    onDelete: (source, node) => {
+      if (source.kind === "server") {
+        if (node.entry) void trashItems([node.entry.path]);
+        return;
+      }
+      const remote = node.path.startsWith("/") ? node.path : `/Home/${node.path}`;
+      void (async () => {
+        const ok = await confirm({
+          title: `Move “${node.name}” to Trash?`,
+          body: "You can restore them from Trash later.",
+          confirm: "Move to Trash",
+          danger: true,
+          icon: "trash",
+        });
+        if (!ok) return;
+        try {
+          await mutate("swarm.files.trash", {id: source.id, path: remote});
+          toast("Moved to Trash");
+        } catch (e) {
+          toast(nice((e as Error).message), true);
+        } finally {
+          qc.invalidateQueries({queryKey: ["swarm.files.list", source.id]});
+        }
+      })();
+    },
+    onMore: (_source, node) => {
+      if (node.entry) setOpen(node.entry);
+    },
   };
+  const servedPlaces = places.filter((p) => isServedFilePlace(p.path)).map((p) => ({key: p.path, name: p.label, path: p.path, icon: p.icon}));
+  const serverRoot: FileRoot = {
+    key: "server",
+    name: serverName,
+    note: boot.server?.device || "This server",
+    icon: "server",
+    ready: true,
+    startOpen: scope?.kind === "server",
+    onOpen: () => go(SERVER_FILES),
+    places: servedPlaces,
+  };
+  const machineRoots: FileRoot[] = treeMachines.map((m) => ({
+    key: m.key,
+    name: m.name,
+    note: m.note,
+    icon: m.kind === "vm" ? "machine" : "devices",
+    ready: !!(m.ready && m.agentId),
+    onOpen: () => {
+      if (!m.agentId) return;
+      const next = computerPlacePath(m.agentId);
+      if (next) go(next);
+    },
+    tree: m.agentId ? {source: {kind: "computer", id: m.agentId}, path: ""} : undefined,
+  }));
+  const scopedComputer = scope?.kind === "computer" ? treeMachines.find((m) => m.agentId === scope.id) : undefined;
+  const fileRoots: FileRoot[] =
+    scope?.kind === "computer"
+      ? [
+          {
+            key: scope.id,
+            name: scope.name,
+            note: scopedComputer?.note,
+            icon: scopedComputer?.kind === "vm" ? "machine" : "devices",
+            ready: true,
+            startOpen: true,
+            onOpen: () => {
+              const next = computerPlacePath(scope.id);
+              if (next) go(next);
+            },
+            tree: {source: {kind: "computer", id: scope.id}, path: ""},
+          },
+        ]
+      : scope?.kind === "server"
+        ? [serverRoot]
+        : owner
+          ? [serverRoot, ...machineRoots]
+          : [serverRoot];
   const placeLabel = (filePath: string) => {
     const computer = parseComputerPlace(filePath);
     if (computer) return computerLabel(computer.id);
@@ -1166,6 +1258,16 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           onLong={onRowLong}
           onMenu={onRowMenu}
           onEnter={onRowEnter}
+          expanded={openFolders.has(f.path)}
+          onCopy={(file) => {
+            setPicker({mode: "copy", paths: [file.path]});
+            rememberClip([file.path]);
+          }}
+          onCut={(file) => {
+            setPicker({mode: "move", paths: [file.path]});
+            rememberClip([file.path], true);
+          }}
+          onDelete={(file) => void trashItems([file.path])}
         />
         {openFolders.has(f.path) && <TreeChildren source={{ kind: "server" }} path={f.path} depth={1} actions={treeActions} />}
       </div>
@@ -1186,6 +1288,15 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       onFavorite={(f) => toggleFavorite(f.path)}
       onLong={onRowLong}
       onMenu={onRowMenu}
+      onCopy={(file) => {
+        setPicker({mode: "copy", paths: [file.path]});
+        rememberClip([file.path]);
+      }}
+      onCut={(file) => {
+        setPicker({mode: "move", paths: [file.path]});
+        rememberClip([file.path], true);
+      }}
+      onDelete={(file) => void trashItems([file.path])}
     />
   );
 
@@ -1362,17 +1473,16 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       <Shelf title="Recent" empty={recentQuery.isLoading ? "Loading…" : "No recent files."} rows={recentRows} />
       {machineRoot && (
         <>
-          <NuEntries items={rootItems} grid={grid} />
+          <FileRoots roots={fileRoots} actions={treeActions} />
           <div className="nu-status">
-            {rootItems.length} item{rootItems.length === 1 ? "" : "s"}
+            {fileRoots.length} item{fileRoots.length === 1 ? "" : "s"}
           </div>
-          {owner && <MachineTrees machines={treeMachines} actions={treeActions} />}
         </>
       )}
 
       {serverPlacesView && (
         <>
-          <NuEntries items={placeItems} grid={grid} />
+          {grid ? <NuEntries items={placeItems} grid={grid} /> : <PlaceList places={servedPlaces} actions={treeActions} />}
           {disk.data && (
             <Card className="storage-card">
               <CardHead
@@ -1409,7 +1519,6 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
               ))}
             </Card>
           )}
-          {owner && <MachineTrees machines={treeMachines} actions={treeActions} />}
           {(shares.data?.length ?? 0) > 0 && (
             <section>
               <div className="section-head">
@@ -1499,6 +1608,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
               .then(() => qc.invalidateQueries({ queryKey: ["clips.list"] }))
               .catch((err: Error) => toast(err.message, true));
           }}
+          actions={treeActions}
         />
       )}
 
@@ -1904,8 +2014,16 @@ const FileRow = memo(function FileRow({
   onLong,
   onMenu,
   onEnter,
+  expanded,
+  onCopy,
+  onCut,
+  onDelete,
 }: {
   onEnter?: (f: FileEntry) => void;
+  expanded?: boolean;
+  onCopy?: (f: FileEntry) => void;
+  onCut?: (f: FileEntry) => void;
+  onDelete?: (f: FileEntry) => void;
   f: FileEntry;
   grid: boolean;
   selected: boolean;
@@ -1928,6 +2046,8 @@ const FileRow = memo(function FileRow({
       : "Folder"
     : `${bytes(f.size)} · ${ago(f.modified)}`;
   const canFavorite = !selecting && !inTrash && !f.path.startsWith("/Trash/") && (f.operations.includes("favorite") || favorite);
+  const showActs = !selecting && !inTrash && !f.path.startsWith("/Trash/");
+  const canAct = (op: FileEntry["operations"][number]) => f.operations.includes(op);
   const favoriteBtn = canFavorite ? (
     <button
       type="button"
@@ -1983,8 +2103,22 @@ const FileRow = memo(function FileRow({
       {...press(f)}
     >
       {selecting && <Icon name={selected ? "checked" : "unchecked"} size={24} className={`check${selected ? " on" : ""}`} />}
+      {onEnter && (
+        <button
+          type="button"
+          className="file-tree-chev"
+          aria-expanded={!!expanded}
+          aria-label={expanded ? `Collapse ${f.name}` : `Expand ${f.name}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            activate(f);
+          }}
+        >
+          <Icon name="chevron" size={16} />
+        </button>
+      )}
       <FileIcon f={f} />
-      {onEnter && <Icon name="chevron" size={16} className="file-tree-chev" />}
       <span className="main">
         <b>
           {f.name}
@@ -1993,63 +2127,94 @@ const FileRow = memo(function FileRow({
         </b>
         <span>{showParent ? parentOf(f.path) : sub}</span>
       </span>
-      {!selecting && !inTrash && !f.path.startsWith("/Trash/") && offersDownload([{ directory: isDir(f) }]) && offersFile(f) && (
-        <button
-          className="icon-btn row-dl"
-          style={{ alignSelf: "center" }}
-          aria-label={`Download ${f.name}`}
-          title="Download"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDownload(f);
-          }}
-        >
-          <Icon name="download" size={18} />
-        </button>
-      )}
-      {!selecting && !inTrash && !f.path.startsWith("/Trash/") && (f.operations.includes("favorite") || favorite) && (
-        <button
-          className="icon-btn"
-          style={{ alignSelf: "center", background: "transparent" }}
-          aria-pressed={favorite}
-          aria-label={favorite ? `Unfavorite ${f.name}` : `Favorite ${f.name}`}
-          title={favorite ? "Unfavorite" : "Favorite"}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            onFavorite(f);
-          }}
-        >
-          <Icon name={favorite ? "star-filled" : "star"} size={18} />
-        </button>
-      )}
-      {!selecting && (
-        <button
-          className="icon-btn"
-          style={{ alignSelf: "center", background: "transparent" }}
-          aria-label={`More for ${f.name}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onMore(f);
-          }}
-        >
-          <Icon name="dots" size={18} />
-        </button>
-      )}
-      {onEnter && (
-        <button
-          className="icon-btn"
-          style={{ alignSelf: "center", background: "transparent" }}
-          aria-label={`Go into ${f.name}`}
-          title="Go into folder"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            onEnter(f);
-          }}
-        >
-          <Icon name="back" size={18} style={{ transform: "rotate(180deg)" }} />
-        </button>
+      {showActs ? (
+        <span className="file-acts">
+          <button
+            type="button"
+            className="ftree-go"
+            aria-label={`Open ${f.name}`}
+            title="Open"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              (onEnter ?? activate)(f);
+            }}
+          >
+            <Icon name="open" size={16} />
+          </button>
+          {!isDir(f) && canAct("copy") && onCopy && (
+            <button
+              type="button"
+              className="ftree-go"
+              aria-label={`Copy ${f.name}`}
+              title="Copy"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCopy(f);
+              }}
+            >
+              <Icon name="copy" size={16} />
+            </button>
+          )}
+          {!isDir(f) && canAct("move") && onCut && (
+            <button
+              type="button"
+              className="ftree-go later"
+              aria-label={`Cut ${f.name}`}
+              title="Cut"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCut(f);
+              }}
+            >
+              <Icon name="cut" size={16} />
+            </button>
+          )}
+          {!isDir(f) && canAct("trash") && onDelete && (
+            <button
+              type="button"
+              className="ftree-go later"
+              aria-label={`Delete ${f.name}`}
+              title="Delete"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onDelete(f);
+              }}
+            >
+              <Icon name="trash" size={16} />
+            </button>
+          )}
+          <button
+            type="button"
+            className="ftree-go"
+            aria-label={`More for ${f.name}`}
+            title="More"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onMore(f);
+            }}
+          >
+            <Icon name="dots" size={16} />
+          </button>
+        </span>
+      ) : (
+        !selecting && (
+          <button
+            className="icon-btn"
+            style={{ alignSelf: "center", background: "transparent" }}
+            aria-label={`More for ${f.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onMore(f);
+            }}
+          >
+            <Icon name="dots" size={18} />
+          </button>
+        )
       )}
     </div>
   );

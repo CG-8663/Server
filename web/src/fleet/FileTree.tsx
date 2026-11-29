@@ -2,7 +2,7 @@
 // a folder on this server, a connected computer's home folder, or a virtual machine's (through
 // its connector). Each level is listed only when it's opened.
 import {useQuery} from '@tanstack/react-query'
-import {useState, type ReactNode} from 'react'
+import {useState} from 'react'
 
 import {query, type FileEntry, type Listing} from '../api'
 import {Icon, type IconName} from '../icons'
@@ -29,11 +29,42 @@ function useChildren(source: TreeSource, path: string) {
 	})
 }
 
+export type TreeNodeRef = {path: string; name: string; entry?: FileEntry}
+
 export type TreeActions = {
 	/** Go into a folder in the main view (with uploads, selection and the rest). */
 	onOpenFolder: (source: TreeSource, path: string) => void
 	/** Open a file. Server files come with their entry. */
-	onOpenFile: (source: TreeSource, node: {path: string; entry?: FileEntry}) => void
+	onOpenFile: (source: TreeSource, node: TreeNodeRef) => void
+	onCopy?: (source: TreeSource, node: TreeNodeRef) => void
+	onCut?: (source: TreeSource, node: TreeNodeRef) => void
+	onDelete?: (source: TreeSource, node: TreeNodeRef) => void
+	onMore?: (source: TreeSource, node: TreeNodeRef) => void
+}
+
+function fileGlyph(name: string): IconName {
+	const ext = name.split('.').pop()?.toLowerCase() ?? ''
+	if (['txt', 'md', 'log', 'json'].includes(ext)) return 'file-text'
+	if (['csv', 'ods', 'xls', 'xlsx'].includes(ext)) return 'sheet'
+	if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic'].includes(ext)) return 'image'
+	if (ext === 'pdf') return 'pdf'
+	if (['zip', 'gz', 'tgz', '7z', 'rar'].includes(ext)) return 'zip'
+	return 'file'
+}
+
+function Act({label, title, icon, later, onClick}: {label: string; title: string; icon: IconName; later?: boolean; onClick: () => void}) {
+	return (
+		<button
+			type="button"
+			className={`ftree-go${later ? ' later' : ''}`}
+			aria-label={label}
+			title={title}
+			onPointerDown={(e) => e.stopPropagation()}
+			onClick={(e) => (e.stopPropagation(), haptic(5), onClick())}
+		>
+			<Icon name={icon} size={16} />
+		</button>
+	)
 }
 
 /** What's inside `path`, folders first, each folder opening in place. */
@@ -49,14 +80,7 @@ export function TreeChildren({source, path, depth, actions}: {source: TreeSource
 				n.dir ? (
 					<TreeFolder key={n.path} source={source} path={n.path} name={n.name} depth={depth} actions={actions} />
 				) : (
-					<li key={n.path}>
-						<button type="button" className="ftree-row" style={{'--depth': depth} as React.CSSProperties} onClick={() => (haptic(5), actions.onOpenFile(source, {path: n.path, entry: n.entry}))}>
-							<span className="ftree-chev" />
-							<Icon name="file" size={16} />
-							<span className="ftree-name">{n.name}</span>
-							{n.size != null && <span className="ftree-size">{bytes(n.size)}</span>}
-						</button>
-					</li>
+					<TreeFile key={n.path} source={source} path={n.path} name={n.name} size={n.size} depth={depth} entry={n.entry} actions={actions} />
 				),
 			)}
 			{children.data?.more && (
@@ -71,53 +95,131 @@ export function TreeChildren({source, path, depth, actions}: {source: TreeSource
 	)
 }
 
-/** One folder: tap to open it in place; the arrow on the right goes into it. */
+/** One file: icon, name, size, then Open, Copy, Cut, Delete, and More. */
+export function TreeFile({source, path, name, size, depth, entry, actions}: {source: TreeSource; path: string; name: string; size?: number; depth: number; entry?: FileEntry; actions: TreeActions}) {
+	const node = {path, name, entry}
+	return (
+		<li>
+			<div className="ftree-row" style={{'--depth': depth} as React.CSSProperties}>
+				<span className="ftree-chev" />
+				<Icon name={fileGlyph(name)} size={16} />
+				<span className="ftree-name">{name}</span>
+				{size != null && <span className="ftree-size">{bytes(size)}</span>}
+				<span className="ftree-acts">
+					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFile(source, node)} />
+					{actions.onCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, node)} />}
+					{actions.onCut && <Act label={`Cut ${name}`} title="Cut" icon="cut" later onClick={() => actions.onCut?.(source, node)} />}
+					{actions.onDelete && <Act label={`Delete ${name}`} title="Delete" icon="trash" later onClick={() => actions.onDelete?.(source, node)} />}
+					{actions.onMore && entry && <Act label={`More for ${name}`} title="More" icon="dots" onClick={() => actions.onMore?.(source, node)} />}
+				</span>
+			</div>
+		</li>
+	)
+}
+
+/** One folder: the triangle opens it in place; Open goes into it. */
 export function TreeFolder({source, path, name, depth, actions, icon = 'folder', sub, open: startOpen = false}: {source: TreeSource; path: string; name: string; depth: number; actions: TreeActions; icon?: IconName; sub?: string; open?: boolean}) {
 	const [open, setOpen] = useState(startOpen)
+	const glyph = open && icon === 'folder' ? 'folder-open' : icon
 	return (
 		<li>
 			<div className={`ftree-row ftree-folder${open ? ' open' : ''}`} style={{'--depth': depth} as React.CSSProperties}>
 				<button type="button" className="ftree-toggle" aria-expanded={open} onClick={() => (haptic(5), setOpen(!open))}>
 					<Icon name="chevron" size={14} className="ftree-chev" />
-					<Icon name={icon} size={16} />
+					<Icon name={glyph} size={16} />
 					<span className="ftree-name">{name}</span>
 					{sub && <span className="ftree-size">{sub}</span>}
 				</button>
-				<button type="button" className="ftree-go" aria-label={`Open ${name}`} title="Open folder" onClick={() => (haptic(5), actions.onOpenFolder(source, path))}>
-					<Icon name="back" size={14} style={{transform: 'rotate(180deg)'}} />
-				</button>
+				<span className="ftree-acts">
+					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFolder(source, path)} />
+				</span>
 			</div>
 			{open && <TreeChildren source={source} path={path} depth={depth + 1} actions={actions} />}
 		</li>
 	)
 }
 
-export type TreeMachine = {key: string; name: string; kind: 'computer' | 'vm'; agentId?: string; ready: boolean; note: string}
+export type PlaceRow = {key: string; name: string; path: string; icon: IconName}
 
-/** The connected computers and the virtual machines on this server, each a tree of its home folder. */
-export function MachineTrees({machines, actions, title = 'Computers and virtual machines'}: {machines: TreeMachine[]; actions: TreeActions; title?: string}) {
-	if (!machines.length) return null
+/** This server's places. A real folder expands in place; Open shows it on its own. */
+export function PlaceList({places, actions, plain = false, depth = 0}: {places: PlaceRow[]; actions: TreeActions; plain?: boolean; depth?: number}) {
 	return (
-		<section className="ftree-section">
-			<div className="section-head">
-				<h2>{title}</h2>
-			</div>
-			<ul className="ftree glass ftree-root" role="tree">
-				{machines.map((m): ReactNode =>
-					m.ready && m.agentId ? (
-						<TreeFolder key={m.key} source={{kind: 'computer', id: m.agentId}} path="" name={m.name} sub={m.note} depth={0} actions={actions} icon={m.kind === 'vm' ? 'machine' : 'devices'} />
-					) : (
-						<li key={m.key}>
-							<div className="ftree-row ftree-off" style={{'--depth': 0} as React.CSSProperties}>
-								<span className="ftree-chev" />
-								<Icon name={m.kind === 'vm' ? 'machine' : 'devices'} size={16} />
-								<span className="ftree-name">{m.name}</span>
-								<span className="ftree-size">{m.note}</span>
-							</div>
-						</li>
-					),
-				)}
-			</ul>
-		</section>
+		<ul className={plain ? 'ftree' : 'ftree glass ftree-root'} role="group">
+			{places.map((p) =>
+				p.path.startsWith('::') ? (
+					<li key={p.key}>
+						<div className="ftree-row ftree-folder" style={{'--depth': depth} as React.CSSProperties}>
+							<span className="ftree-chev" />
+							<Icon name={p.icon} size={16} />
+							<span className="ftree-name">{p.name}</span>
+							<span className="ftree-acts">
+								<Act label={`Open ${p.name}`} title="Open" icon="open" onClick={() => actions.onOpenFolder({kind: 'server'}, p.path)} />
+							</span>
+						</div>
+					</li>
+				) : (
+					<TreeFolder key={p.key} source={{kind: 'server'}} path={p.path} name={p.name} depth={depth} actions={actions} icon={p.icon} />
+				),
+			)}
+		</ul>
 	)
 }
+
+export type FileRoot = {
+	key: string
+	name: string
+	note?: string
+	icon: IconName
+	ready: boolean
+	onOpen: () => void
+	startOpen?: boolean
+	tree?: {source: TreeSource; path: string}
+	places?: PlaceRow[]
+}
+
+function RootRow({root, actions}: {root: FileRoot; actions: TreeActions}) {
+	const [open, setOpen] = useState(!!root.startOpen)
+	if (!root.ready || (!root.tree && !root.places)) {
+		return (
+			<li>
+				<div className="ftree-row ftree-off">
+					<span className="ftree-chev" />
+					<Icon name={root.icon} size={16} />
+					<span className="ftree-name">{root.name}</span>
+					{root.note && <span className="ftree-size">{root.note}</span>}
+				</div>
+			</li>
+		)
+	}
+	return (
+		<li>
+			<div className={`ftree-row ftree-folder${open ? ' open' : ''}`}>
+				<button type="button" className="ftree-toggle" aria-expanded={open} onClick={() => (haptic(5), setOpen(!open))}>
+					<Icon name="chevron" size={14} className="ftree-chev" />
+					<Icon name={root.icon} size={16} />
+					<span className="ftree-name">{root.name}</span>
+					{root.note && <span className="ftree-size">{root.note}</span>}
+				</button>
+				<span className="ftree-acts">
+					<Act label={`Open ${root.name}`} title="Open" icon="open" onClick={root.onOpen} />
+				</span>
+			</div>
+			{open && root.places && <PlaceList places={root.places} actions={actions} plain depth={1} />}
+			{open && root.tree && <TreeChildren source={root.tree.source} path={root.tree.path} depth={1} actions={actions} />}
+		</li>
+	)
+}
+
+/** One list. The Files home includes every machine. A machine card includes only its own. */
+export function FileRoots({roots, actions}: {roots: FileRoot[]; actions: TreeActions}) {
+	if (!roots.length) return null
+	return (
+		<ul className="ftree glass ftree-root" role="tree">
+			{roots.map((root) => (
+				<RootRow key={root.key} root={root} actions={actions} />
+			))}
+		</ul>
+	)
+}
+
+export type TreeMachine = {key: string; name: string; kind: 'computer' | 'vm'; agentId?: string; ready: boolean; note: string}

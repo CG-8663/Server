@@ -95,17 +95,18 @@ export function scopeRoot(scope: FilesScope): string | null {
 	return computerPlacePath(scope.id)
 }
 
-/** Keep navigation inside one machine. A path outside that machine becomes its root. */
+/**
+ * Keep navigation inside one machine.
+ * Null is that machine on its own. A path on another machine returns there.
+ */
 export function withinScope(scope: FilesScope | undefined, path: string | null): string | null {
-	if (!scope) return path
-	const root = scopeRoot(scope)
-	if (!root) return path
+	if (!scope || path == null) return path
 	if (scope.kind === 'server') {
-		if (path == null || parseComputerPlace(path) || parseGuestPlace(path)) return root
+		if (parseComputerPlace(path) || parseGuestPlace(path)) return null
 		return path
 	}
-	const here = path ? parseComputerPlace(path) : null
-	if (!here || here.id !== scope.id) return root
+	const here = parseComputerPlace(path)
+	if (!here || here.id !== scope.id) return null
 	return path
 }
 

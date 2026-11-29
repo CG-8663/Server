@@ -1,6 +1,7 @@
 import {useQuery} from '@tanstack/react-query'
 
 import {query} from '../api'
+import {TreeFile, TreeFolder, type TreeActions} from './FileTree'
 import {NuEntries, type NuItem} from './NuEntries'
 import {Icon} from '../icons'
 import {bytes, haptic} from '../ui'
@@ -13,7 +14,7 @@ function modifiedLabel(mtime: number | null): string {
 }
 
 // A joined computer's home folder. Listing uses the connector. This is not the server file browser.
-export function ComputerFolder({id, rel, grid, onOpen, favoriteOf, onToggleFavorite, onMove, onCopy}: {id: string; rel: string; grid: boolean; onOpen: (rel: string) => void; favoriteOf?: (rel: string) => boolean; onToggleFavorite?: (rel: string) => void; onMove?: (rel: string) => void; onCopy?: (rel: string) => void}) {
+export function ComputerFolder({id, rel, grid, onOpen, favoriteOf, onToggleFavorite, onMove, onCopy, actions}: {id: string; rel: string; grid: boolean; onOpen: (rel: string) => void; favoriteOf?: (rel: string) => boolean; onToggleFavorite?: (rel: string) => void; onMove?: (rel: string) => void; onCopy?: (rel: string) => void; actions?: TreeActions}) {
 	const listing = useQuery({
 		queryKey: ['swarm.files.list', id, rel],
 		queryFn: () => query<{path: string; entries: Entry[]; truncated?: boolean}>('swarm.files.list', {id, path: rel}),
@@ -45,12 +46,24 @@ export function ComputerFolder({id, rel, grid, onOpen, favoriteOf, onToggleFavor
 			],
 		}
 	})
+	const source = {kind: 'computer' as const, id}
 	return (
 		<>
-			{items.length === 0 ? (
+			{entries.length === 0 ? (
 				<div className="glass empty">
 					<b>Empty folder</b>
 				</div>
+			) : !grid && actions ? (
+				<ul className="ftree glass ftree-root" role="tree">
+					{entries.map((entry) => {
+						const next = rel ? `${rel}/${entry.name}` : entry.name
+						return entry.dir ? (
+							<TreeFolder key={next} source={source} path={next} name={entry.name} depth={0} actions={actions} />
+						) : (
+							<TreeFile key={next} source={source} path={next} name={entry.name} size={entry.size} depth={0} actions={actions} />
+						)
+					})}
+				</ul>
 			) : (
 				<NuEntries items={items} grid={grid} />
 			)}
