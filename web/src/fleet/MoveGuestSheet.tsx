@@ -4,7 +4,7 @@ import {useMutation, useQuery} from '@tanstack/react-query'
 import {mutate, query} from '../api'
 import {useSwarm} from '../swarm/Swarm'
 import {isContainerAgent, isGuestAgent} from '../swarm/guestLink'
-import {Sheet, useToast} from '../ui'
+import {Sheet, useConfirm, useToast} from '../ui'
 import {canStartMove, initialMoveMode, moveDestinations, type MoveHost, type MovePreview} from './moveGuest'
 
 type Common = {open: boolean; onClose: () => void; currentHostId: string; name: string}
@@ -13,6 +13,7 @@ type Props = Common & ({kind: 'vm'; id: string} | {kind: 'container'})
 export function MoveGuestSheet(props: Props) {
 	const swarm = useSwarm()
 	const toast = useToast()
+	const confirm = useConfirm()
 	const [hostId, setHostId] = useState<string | null>(null)
 	const [mode, setMode] = useState<'live' | 'offline'>('offline')
 	const grant = props.kind === 'vm' ? 'vms' : 'containers'
@@ -83,7 +84,17 @@ export function MoveGuestSheet(props: Props) {
 					<p key={warning} className="muted">{warning}</p>
 				))}
 				{preview.error && <p className="error" role="alert">{(preview.error as Error).message}</p>}
-				<button type="button" className="btn primary block" disabled={!ready} onClick={() => move.mutate()}>
+				<button type="button" className="btn primary block" disabled={!ready} onClick={async () => {
+					const dest = destinations.find((h) => h.id === hostId)?.name || 'the other computer'
+					const ok = await confirm({
+						title: `Move ${props.name}?`,
+						body: `${props.name} will run on ${dest}. It is removed from this computer once the copy there is ready.`,
+						confirm: 'Move',
+						danger: true,
+						icon: 'share',
+					})
+					if (ok) move.mutate()
+				}}>
 					{move.isPending ? 'Moving…' : 'Move to…'}
 				</button>
 			</div>
