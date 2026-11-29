@@ -1037,8 +1037,21 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
         }
       })();
     },
-    onMore: (_source, node) => {
-      if (node.entry) setOpen(node.entry);
+    onMore: (source, node) => {
+      if (node.entry) {
+        setOpen(node.entry);
+        return;
+      }
+      const place = treePlace(source, node.path);
+      if (!place) return;
+      const computer = source.kind === "computer" && !!node.path;
+      setOpen({
+        name: node.name,
+        path: place,
+        type: "directory",
+        modified: 0,
+        operations: computer ? ["writable", "trash", "copy", "favorite"] : ["writable"],
+      });
     },
     paste: {
       clipboard: !!latestClip,
@@ -1201,7 +1214,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     setSelected((s) => new Set(s).add(f.path));
   };
   const showParent = searching;
-  // In the list view the triangle opens a folder in place. Open puts that folder on its own page or in a new window.
+  // In the list view the triangle opens a folder in place. Open puts that folder in the sheet, or in a new window on the desktop.
   const treeRows = !grid && !selecting && !searching && !inTrash && !!path && !path.startsWith("::");
   const renderRow = (f: FileEntry) =>
     treeRows && isDir(f) ? (
@@ -1812,7 +1825,6 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           canShare={owner}
           onClose={() => setOpen(null)}
           onSelect={() => (setOpen(null), rowApi.current.long(open))}
-          onOpenFolder={() => (setOpen(null), openFolder(open.path, open.name))}
           onDownload={() => download([open.path])}
           onRename={() => setPrompt({ kind: "rename", entry: open })}
           onMove={() => setPicker({ mode: "move", paths: [open.path] })}
@@ -1834,7 +1846,32 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           quickTransfer={deskMode && canQuickTransfer(open.path)}
           onQrShare={() => (setOpen(null), setTransfer({ kind: "download", path: open.path, name: open.name, size: open.size }))}
           onQrUpload={() => (setOpen(null), setTransfer({ kind: "upload", path: open.path, name: open.name }))}
-          onTrash={() => trashItems([open.path])}
+          onTrash={() => {
+            const computer = parseComputerPlace(open.path);
+            if (!computer) {
+              void trashItems([open.path]);
+              return;
+            }
+            void (async () => {
+              const ok = await confirm({
+                title: `Move “${open.name}” to Trash?`,
+                body: "You can restore them from Trash later.",
+                confirm: "Move to Trash",
+                danger: true,
+                icon: "trash",
+              });
+              if (!ok) return;
+              try {
+                await mutate("swarm.files.trash", {id: computer.id, path: computer.rel ? `/Home/${computer.rel}` : "/Home"});
+                toast("Moved to Trash");
+                setOpen(null);
+              } catch (e) {
+                toast(nice((e as Error).message), true);
+              } finally {
+                qc.invalidateQueries({queryKey: ["swarm.files.list", computer.id]});
+              }
+            })();
+          }}
           onRestore={() => restore([open.path])}
           onDelete={() => deleteForever([open.path])}
         />
@@ -1949,33 +1986,12 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
         />
       )}
       {slides.map((slide, i) => (
-        <FolderSlide
-          key={slide.id}
-          path={slide.path}
-          name={slide.name}
-          windowId={slide.id}
-          onClose={() => setSlides((cur) => cur.slice(0, i))}
-        />
+        <Sheet key={slide.id} open tall onClose={() => setSlides((cur) => cur.slice(0, i))} label={slide.name}>
+          <SheetHeader title={slide.name} onClose={() => setSlides((cur) => cur.slice(0, i))} />
+          <Files initialPath={slide.path} windowId={slide.id} />
+        </Sheet>
       ))}
     </div>
-  );
-}
-
-function FolderSlide({path, name, windowId, onClose}: {path: string; name: string; windowId: string; onClose: () => void}) {
-  const root = usePortalRoot();
-  return createPortal(
-    <div className="folder-slide" role="dialog" aria-label={name}>
-      <div className="folder-slide-col">
-        <div className="page-head" style={{margin: "6px 0 10px"}}>
-          <button type="button" className="round-btn" aria-label="Back" onClick={onClose}>
-            <Icon name="back" size={20} />
-          </button>
-          <h1 className="title">{name}</h1>
-        </div>
-        <Files initialPath={path} windowId={windowId} />
-      </div>
-    </div>,
-    root,
   );
 }
 
@@ -2286,7 +2302,6 @@ function ItemSheet(p: {
   canShare?: boolean;
   onClose: () => void;
   onSelect: () => void;
-  onOpenFolder: () => void;
   onView?: () => void;
   onDownload: () => void;
   onRename: () => void;
@@ -2476,12 +2491,8 @@ function ItemSheet(p: {
           </button>
         </div>
       )}
-      {isDir(f) && !p.inTrash && (
+      {isDir(f) && !p.inTrash && (p.onPaste || p.onPasteBook) && (
         <div className="primary-row">
-          <button className="btn primary" onClick={p.onOpenFolder}>
-            <Icon name="folder" size={20} />
-            Open folder
-          </button>
           {p.clipboard && p.onPaste && (
             <button className="btn" onClick={p.onPaste}>
               <Icon name="clipboard" size={20} />
