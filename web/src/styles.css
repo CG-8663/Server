@@ -12554,6 +12554,9 @@ input.temp-unit-box.fallback:checked {
 .term-select-bar .btn {
 	min-height: 44px;
 }
+.nixos-apply {
+	min-height: 44px;
+}
 .term-select-text {
 	flex: 1;
 	overflow: auto;
