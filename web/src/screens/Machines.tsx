@@ -14,7 +14,7 @@ import {DevicesPanel} from '../usb'
 import {Icon} from '../icons'
 import {osLook} from '../osLook'
 import {hostedVms} from '../fleet/hostedVms'
-import {computerFleetInput, containerFleetInput, fleetList, guestFleetInput, SERVER_FLEET_ID} from '../fleet/list'
+import {computerFleetInput, containerFleetId, containerFleetInput, fleetList, guestFleetInput, SERVER_FLEET_ID} from '../fleet/list'
 import type {ManagerFilter} from '../fleet/machineManagerLogic'
 import {OPEN_FLEET, takePendingFleet, type FleetOpen} from '../fleet/openMember'
 import {openStore} from '../fleet/openStore'
@@ -210,9 +210,11 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 				guests: list.map((m) => guestFleetInput({id: m.id, name: m.name, state: m.state, hostId: m.hostId, connector: !!guestAgent(agents, m.id)})),
 				containers: containerRows.map((c) =>
 					containerFleetInput({
-						id: c.name,
+						id: containerFleetId(c),
 						name: c.name,
 						state: containerState(c),
+						hostId: c.hostId,
+						hostName: c.hostId && c.hostId !== SERVER_FLEET_ID ? agents.find((a) => a.id === c.hostId)?.name : undefined,
 						connector: !!containerAgent(agents, c.name),
 					}),
 				),
@@ -220,7 +222,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 		[serverName, agents, list, containerRows],
 	)
 	const selected = list.find((m) => m.id === selectedId) ?? null
-	const selectedContainer = containerRows.find((c) => c.name === containerId) ?? null
+	const selectedContainer = containerRows.find((c) => containerFleetId(c) === containerId) ?? null
 	const consoleAgent = consoleId?.startsWith('agent-') ? agents.find((a) => `agent-${a.id}` === consoleId) : undefined
 	const consoleMachine =
 		consoleId === 'desktop' ? SERVER_DESKTOP : consoleAgent ? {id: `agent-${consoleAgent.id}`, name: consoleAgent.name, state: 'running' as const} : (list.find((m) => m.id === consoleId) ?? null)
@@ -296,7 +298,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 		: computerId
 			? `computer:${computerId}`
 			: selectedContainer
-				? `container:${selectedContainer.name}`
+				? `container:${containerFleetId(selectedContainer)}`
 				: selected
 					? `guest:${selected.id}`
 					: null
@@ -444,10 +446,14 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 									/>
 								) : selectedContainer ? (
 									<ContainerDetail
-										key={selectedContainer.name}
+										key={containerFleetId(selectedContainer)}
 										c={selectedContainer}
 										all={containerRows}
-										onBack={() => openMember('server', SERVER_FLEET_ID)}
+										onBack={() => {
+											const hostId = selectedContainer.hostId
+											if (hostId && hostId !== SERVER_FLEET_ID) openMember('computer', hostId)
+											else openMember('server', SERVER_FLEET_ID)
+										}}
 										onOpen={(name) => setContainerId(name)}
 									/>
 								) : (

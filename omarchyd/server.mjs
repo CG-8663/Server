@@ -44,8 +44,8 @@ import {createSampler} from './stats.mjs'
 import {createOsInfo} from './os-info.mjs'
 import {WebSocketServer} from 'ws'
 import {viewerBackpressure} from './backpressure.mjs'
-import {readNixCache, writeNixCache} from './nix-cache.mjs'
-import {writeCacheFragment} from './nixos-config.mjs'
+import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
+import {isNixosOs, writeCacheFragment} from './nixos-config.mjs'
 
 export const OMARCHYD_VERSION = '0.9.114'
 // Written by install.sh when the owner turns on unattended boot: the disk then unlocks itself at boot.
@@ -113,6 +113,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		connector: {
 			pair: (input) => connector.procedures['swarm.pair'].run(input),
 			list: () => connector.procedures['swarm.list'].run(),
+			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
 			caCertificate: () => connector.caCertificate(),
 		},
 		...containerOptions,
@@ -517,6 +518,48 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 					}
 				} catch (e) {
 					if (e?.code !== 'ENOENT') throw e
+				}
+				const cacheConf = nixCacheConfText(state)
+				// Push the fragment onto NixOS guests that keep their share on another computer.
+				try {
+					const agents = await connector.list()
+					for (const agent of agents) {
+						if (!agent?.online || !agent.allowed?.containers || !agent.on?.containers) continue
+						let rows = []
+						try {
+							const out = await connector.call(agent.id, 'lxc-list', {}, 30_000)
+							rows = typeof out === 'string' ? JSON.parse(out) : out
+						} catch {
+							continue
+						}
+						if (!Array.isArray(rows)) continue
+						for (const c of rows) {
+							if (!c || c.type !== 'container') continue
+							const cfg = c.config ?? {}
+							const nixos = cfg['user.modc.nixos'] === true || cfg['user.modc.nixos'] === 'true' || isNixosOs(cfg['image.os'])
+							if (!nixos || !c.name) continue
+							try {
+								await connector.call(agent.id, 'lxc-write-config', {name: c.name, cacheConf}, 60_000)
+							} catch (e) {
+								console.error('[omarchyd] nix.setCache remote container', agent.id, c.name, e?.message ?? e)
+							}
+						}
+					}
+				} catch (e) {
+					console.error('[omarchyd] nix.setCache remote containers', e?.message ?? e)
+				}
+				try {
+					const listed = await machines.procedures['machines.list'].run()
+					for (const m of listed) {
+						if (!m?.nixos || !m.hostId || m.hostId === 'server') continue
+						try {
+							await connector.call(m.hostId, 'vm-write-nixos-config', {guestId: m.id, cacheConf}, 60_000)
+						} catch (e) {
+							console.error('[omarchyd] nix.setCache remote VM', m.hostId, m.id, e?.message ?? e)
+						}
+					}
+				} catch (e) {
+					console.error('[omarchyd] nix.setCache remote VMs', e?.message ?? e)
 				}
 				return state
 			},
