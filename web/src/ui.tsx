@@ -8,7 +8,7 @@ import {detectDesktop, LAYOUT_POINTER} from './layout'
 export {detectDesktop}
 import {fieldAria, useDialogFocus} from './focus'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from './roving'
-import {Icon, type IconName} from './icons'
+import {Icon, TERMINALS_PATHS, type IconName} from './icons'
 import {versionTagProps, type VersionInfo} from './runningSince'
 import {solidOf, useDeskConfig} from './desktop/config'
 import {wallpaperBlocked} from './desktop/wallpaperGate'
@@ -1122,6 +1122,28 @@ export function TerminalIcon({size = 56}: {size?: number}) {
 		<span className="app-icon terminal-icon sys-ico" style={{width: size, height: size, '--tone': 'var(--green)'} as CSSProperties}>
 			<svg width={size * 0.5} height={size * 0.5} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
 				<path d="M5 7l5 5-5 5M12 18h7" />
+			</svg>
+		</span>
+	)
+}
+
+// Terminals (every terminal on this server and its machines) gets its own tile: a stack of terminal
+// windows, outlined green to cyan, so it reads differently from the single Terminal next to it.
+export function TerminalsIcon({size = 56}: {size?: number}) {
+	const id = `tg${useId().replace(/[^a-zA-Z0-9]/g, '')}`
+	return (
+		<span className="app-icon terminals-icon sys-ico" style={{width: size, height: size, '--tone': 'var(--green)'} as CSSProperties}>
+			<svg width={size * 0.62} height={size * 0.62} viewBox="0 0 24 24" fill="none" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+				<defs>
+					<linearGradient id={id} x1="0" y1="1" x2="1" y2="0">
+						<stop offset="0" stopColor="#4ade80" />
+						<stop offset="1" stopColor="#22d3ee" />
+					</linearGradient>
+				</defs>
+				<path d={TERMINALS_PATHS.back} stroke="#22d3ee" opacity={0.7} />
+				<path d={TERMINALS_PATHS.middle} stroke="#2dd4bf" opacity={0.85} />
+				<path d={TERMINALS_PATHS.front} stroke={`url(#${id})`} fill="rgba(0,0,0,.35)" />
+				<path d={TERMINALS_PATHS.prompt} stroke="#4ade80" />
 			</svg>
 		</span>
 	)
