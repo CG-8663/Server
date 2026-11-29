@@ -3,7 +3,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-import { mutate, type FileEntry } from "../../api";
+import { mutate, query, type FileEntry } from "../../api";
+import { parseComputerPlace } from "../../fleet/filePlaces";
 import { useDialogFocus } from "../../focus";
 import { Icon, type IconName } from "../../icons";
 import { bytes, haptic, useConfirm, usePortalRoot, useToast } from "../../ui";
@@ -13,6 +14,30 @@ import { panDeltaForKey } from "./panKeys";
 
 const enc = encodeURIComponent;
 const viewUrl = (path: string) => `/api/files/view?path=${enc(path)}`;
+
+function decodeBase64(data: string): Uint8Array {
+  const bin = atob(data);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+// A joined computer's file is not on this server. The connector sends the bytes.
+async function loadFileBytes(f: FileEntry, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const computer = parseComputerPlace(f.path);
+  if (computer) {
+    const res = await query<{ data?: string }>("swarm.files.read", { id: computer.id, path: computer.rel });
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (!res.data) throw new Error("That file has nothing to show");
+    const raw = decodeBase64(res.data);
+    const copy = new ArrayBuffer(raw.byteLength);
+    new Uint8Array(copy).set(raw);
+    return copy;
+  }
+  const r = await fetch(viewUrl(f.path), { credentials: "same-origin", signal });
+  if (!r.ok) throw new Error(r.status === 404 ? "The file isn’t there any more" : `Couldn’t open the file (${r.status})`);
+  return r.arrayBuffer();
+}
 const ext = (name: string) => (name.includes(".") ? name.slice(name.lastIndexOf(".") + 1).toLowerCase() : "");
 
 // ---- what opens how ----------------------------------------------------------------------------
@@ -135,11 +160,22 @@ export type ViewerProps = {
   files: FileEntry[];
   index: number;
   onClose: () => void;
-  onInfo: (f: FileEntry) => void;
   onDownload: (f: FileEntry) => void;
   onChanged: () => void;
   onFavorite?: (f: FileEntry) => void;
   isFavorite?: (f: FileEntry) => boolean;
+  /** Put the whole file in the clip book. */
+  onCopyFile?: (f: FileEntry) => void;
+  /** Put the highlighted text in the clip book. */
+  onCopyText?: (text: string) => void;
+  /** Put a dragged picture region in the clip book. */
+  onClipRegion?: (blob: Blob) => void;
+  onRename?: (f: FileEntry) => void;
+  onMove?: (f: FileEntry) => void;
+  onShare?: (f: FileEntry) => void;
+  onQrShare?: (f: FileEntry) => void;
+  onSelect?: (f: FileEntry) => void;
+  onTrash?: (f: FileEntry) => void;
 };
 type Tools = { node: ReactNode; ownsArrows?: boolean; dirty?: boolean };
 
@@ -174,6 +210,26 @@ export function FileViewer(p: ViewerProps) {
     if (await askDiscard()) p.onClose();
   };
   const dialogRef = useRef<HTMLDivElement>(null);
+  const [picked, setPicked] = useState("");
+  useEffect(() => {
+    const onSelection = () => {
+      const root = dialogRef.current;
+      if (!root) return setPicked("");
+      const active = document.activeElement;
+      if ((active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) && root.contains(active)) {
+        const text = active.value.slice(active.selectionStart ?? 0, active.selectionEnd ?? 0);
+        setPicked(text.trim() ? text : "");
+        return;
+      }
+      const sel = document.getSelection();
+      const text = sel?.toString() ?? "";
+      const node = sel?.anchorNode;
+      if (!text.trim() || !node || !root.contains(node)) return setPicked("");
+      setPicked(text);
+    };
+    document.addEventListener("selectionchange", onSelection);
+    return () => document.removeEventListener("selectionchange", onSelection);
+  }, []);
   const isTop = useDialogFocus(!!f, dialogRef, () => void close(), {
     canEscape: (e) => !(e.target as HTMLElement | null)?.closest("input, textarea, [contenteditable=true]"),
   });
@@ -239,16 +295,72 @@ export function FileViewer(p: ViewerProps) {
             <Icon name={p.isFavorite?.(f) ? "star-filled" : "star"} size={20} />
           </button>
         )}
-        <button className="icon-btn" onClick={() => p.onDownload(f)} aria-label="Download" title="Download">
-          <Icon name="download" size={20} />
-        </button>
-        <button className="icon-btn" onClick={() => p.onInfo(f)} aria-label="Details and actions" title="Details">
-          <Icon name="dots" size={20} />
-        </button>
+        {!f.path.startsWith("::") && (
+          <button className="icon-btn" onClick={() => p.onDownload(f)} aria-label="Download" title="Download">
+            <Icon name="download" size={20} />
+          </button>
+        )}
       </header>
       <div className={`fv-body fv-${kind}`} key={f.path}>
-        <Body f={f} kind={kind} setTools={setTools} setZoomed={setZoomed} onDownload={() => p.onDownload(f)} onChanged={p.onChanged} />
+        <Body f={f} kind={kind} setTools={setTools} setZoomed={setZoomed} onDownload={() => p.onDownload(f)} onChanged={p.onChanged} onClipRegion={p.onClipRegion} />
       </div>
+      <footer className="fv-actions">
+        <p className="fv-meta">
+          {f.size != null ? bytes(f.size) : "–"}
+          {f.modified ? ` · ${new Date(f.modified).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}` : ""}
+          {` · ${f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) || f.path : f.path}`}
+        </p>
+        <div className="fv-action-row">
+          {p.onCopyFile && (
+            <button type="button" className="btn small" onClick={() => p.onCopyFile?.(f)}>
+              <Icon name="copy" size={16} />
+              Copy
+            </button>
+          )}
+          {p.onCopyText && picked.trim() && (
+            <button type="button" className="btn small" onClick={() => p.onCopyText?.(picked)}>
+              <Icon name="file-text" size={16} />
+              Copy text
+            </button>
+          )}
+          {p.onRename && (f.operations.includes("rename") || f.path.startsWith("::computer/")) && (
+            <button type="button" className="btn small" onClick={() => p.onRename?.(f)}>
+              <Icon name="pencil" size={16} />
+              Rename
+            </button>
+          )}
+          {p.onMove && (f.operations.includes("move") || f.path.startsWith("::computer/")) && (
+            <button type="button" className="btn small" onClick={() => p.onMove?.(f)}>
+              <Icon name="move" size={16} />
+              Move
+            </button>
+          )}
+          {p.onShare && !f.path.startsWith("::") && (f.operations as readonly string[]).includes("download") && (
+            <button type="button" className="btn small" onClick={() => p.onShare?.(f)}>
+              <Icon name="share" size={16} />
+              Share
+            </button>
+          )}
+          {p.onQrShare && /^\/(Home|External)(\/|$)/.test(f.path) && (
+            <button type="button" className="btn small" onClick={() => p.onQrShare?.(f)}>
+              <Icon name="share" size={16} />
+              Share via QR code
+            </button>
+          )}
+          {p.onSelect && f.operations.length > 0 && (
+            <button type="button" className="btn small" onClick={() => p.onSelect?.(f)}>
+              <Icon name="checked" size={16} />
+              Select
+            </button>
+          )}
+          {p.onTrash && (f.operations.includes("trash") || f.path.startsWith("::computer/")) && (
+            <button type="button" className="btn small danger" onClick={() => p.onTrash?.(f)}>
+              <Icon name="trash" size={16} />
+              Move to Trash
+            </button>
+          )}
+        </div>
+      </footer>
       {has.prev && (
         <button className="fv-nav prev" onClick={() => void step(-1)} aria-label="Previous file" title="Previous (←)">
           <Icon name="back" size={26} />
@@ -271,8 +383,12 @@ type BodyProps = {
   setZoomed: (z: boolean) => void;
   onDownload: () => void;
   onChanged: () => void;
+  onClipRegion?: (blob: Blob) => void;
 };
 function Body(b: BodyProps) {
+  if (b.f.path.startsWith("::computer/") && !["image", "text", "markdown"].includes(b.kind)) {
+    return <InfoCard {...b} reason="This kind of file opens on that computer. Here you can copy it." />;
+  }
   switch (b.kind) {
     case "image": return <ImageView {...b} />;
     case "video": return <VideoView {...b} />;
@@ -345,10 +461,12 @@ function InfoCard({ f, kind, onDownload, onChanged, reason }: BodyProps & { reas
             {busy ? "Extracting…" : "Extract here"}
           </button>
         )}
-        <button className={`btn${canExtract ? "" : " primary"}`} onClick={onDownload}>
-          <Icon name="download" size={19} />
-          Download
-        </button>
+        {!f.path.startsWith("::") && (
+          <button className={`btn${canExtract ? "" : " primary"}`} onClick={onDownload}>
+            <Icon name="download" size={19} />
+            Download
+          </button>
+        )}
       </div>
     </div>
   );
@@ -359,10 +477,15 @@ const Failed = (b: BodyProps & { error: string }) => <InfoCard {...b} reason={b.
 function ImageView(b: BodyProps) {
   const { f, setZoomed, setTools } = b;
   const needsRendition = RENDERED_EXT.has(ext(f.name)) && ext(f.name) !== "svg";
-  const [src, setSrc] = useState<string | null>(needsRendition ? null : viewUrl(f.path));
+  const computer = !!parseComputerPlace(f.path);
+  const [src, setSrc] = useState<string | null>(computer || needsRendition ? null : viewUrl(f.path));
   const [failed, setFailed] = useState(false);
   const [z, setZ] = useState({ s: 1, x: 0, y: 0 });
+  const [clip, setClip] = useState(false);
+  const [region, setRegion] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const box = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const clipStart = useRef<{ x: number; y: number } | null>(null);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const gesture = useRef<{ d: number; s: number; x: number; y: number; cx: number; cy: number } | null>(null);
   const lastTap = useRef(0);
@@ -378,8 +501,24 @@ function ImageView(b: BodyProps) {
     setFailed(true);
   };
   useEffect(() => {
-    if (needsRendition) void rendition();
-  }, []);
+    if (!computer) {
+      if (needsRendition) void rendition();
+      return;
+    }
+    let url = "";
+    let live = true;
+    loadFileBytes(f)
+      .then((buf) => {
+        if (!live) return;
+        url = URL.createObjectURL(new Blob([buf]));
+        setSrc(url);
+      })
+      .catch(() => live && setFailed(true));
+    return () => {
+      live = false;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [f.path, f.modified]);
   const set = (s: number, x: number, y: number) => {
     const ns = Math.min(8, Math.max(1, s));
     const el = box.current;
@@ -403,22 +542,63 @@ function ImageView(b: BodyProps) {
   setRef.current = set;
   const zoomAtRef = useRef(zoomAt);
   zoomAtRef.current = zoomAt;
+  const clipRef = useRef(clip);
+  clipRef.current = clip;
+  const regionReady = !!region && region.width >= 8 && region.height >= 8;
+  const copyRegion = () => {
+    const img = imgRef.current;
+    if (!img || !region || !img.naturalWidth || !img.clientWidth || !b.onClipRegion) return;
+    const scaleX = img.naturalWidth / img.clientWidth;
+    const scaleY = img.naturalHeight / img.clientHeight;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(region.width * scaleX));
+    canvas.height = Math.max(1, Math.round(region.height * scaleY));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(img, region.left * scaleX, region.top * scaleY, region.width * scaleX, region.height * scaleY, 0, 0, canvas.width, canvas.height);
+    canvas.toBlob((blob) => {
+      if (blob) b.onClipRegion?.(blob);
+    }, "image/png");
+  };
   useEffect(() => {
     setTools({
       node: (
         <>
-          <button className="icon-btn" aria-label="Zoom out" title="Zoom out" onClick={() => set(z.s / 1.5, z.x / 1.5, z.y / 1.5)} disabled={z.s <= 1}>
-            <Icon name="zoom-out" size={20} />
-          </button>
-          <button className="icon-btn" aria-label="Zoom in" title="Zoom in" onClick={() => set(z.s * 1.5, z.x * 1.5, z.y * 1.5)}>
-            <Icon name="zoom-in" size={20} />
-          </button>
+          {!clip && (
+            <>
+              <button className="icon-btn" aria-label="Zoom out" title="Zoom out" onClick={() => set(z.s / 1.5, z.x / 1.5, z.y / 1.5)} disabled={z.s <= 1}>
+                <Icon name="zoom-out" size={20} />
+              </button>
+              <button className="icon-btn" aria-label="Zoom in" title="Zoom in" onClick={() => set(z.s * 1.5, z.x * 1.5, z.y * 1.5)}>
+                <Icon name="zoom-in" size={20} />
+              </button>
+            </>
+          )}
+          {b.onClipRegion && (
+            <button
+              type="button"
+              className={`btn small${clip ? " primary" : ""}`}
+              aria-pressed={clip}
+              onClick={() => {
+                setClip((on) => !on);
+                set(1, 0, 0);
+                setRegion(null);
+              }}
+            >
+              Clip region
+            </button>
+          )}
+          {clip && regionReady && (
+            <button type="button" className="btn small primary" onClick={copyRegion}>
+              Copy region
+            </button>
+          )}
         </>
       ),
       // A zoomed photo owns the arrow keys (they pan it); at 100% they still switch files.
-      ownsArrows: z.s > 1,
+      ownsArrows: !clip && z.s > 1,
     });
-  }, [z.s, z.x, z.y]);
+  }, [z.s, z.x, z.y, clip, region, regionReady]);
   const panning = z.s > 1;
   useEffect(() => {
     if (!panning) return;
@@ -437,6 +617,7 @@ function ImageView(b: BodyProps) {
     const el = box.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
+      if (clipRef.current) return;
       const cur = zRef.current;
       if (!e.ctrlKey && !e.metaKey && cur.s === 1) return;
       e.preventDefault();
@@ -446,15 +627,19 @@ function ImageView(b: BodyProps) {
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
   }, [src, failed]);
-  if (failed) return <Failed {...b} error="This picture can’t be shown in the browser. Download it to open it on your device." />;
+  if (failed) return <Failed {...b} error={computer ? "This picture can’t be shown here." : "This picture can’t be shown in the browser. Download it to open it on your device."} />;
   if (!src) return <Loading />;
   return (
     <div
       ref={box}
       className="fv-stage"
       style={{ touchAction: z.s > 1 ? "none" : "pan-y" }}
-      onDoubleClick={(e) => (z.s > 1 ? set(1, 0, 0) : zoomAt(2.5, e.clientX, e.clientY))}
+      onDoubleClick={(e) => {
+        if (clip) return;
+        z.s > 1 ? set(1, 0, 0) : zoomAt(2.5, e.clientX, e.clientY);
+      }}
       onPointerDown={(e) => {
+        if (clip) return;
         pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (e.pointerType === "touch" && pointers.current.size === 1) {
           const now = Date.now();
@@ -500,13 +685,41 @@ function ImageView(b: BodyProps) {
         gesture.current = null;
       }}
     >
-      <img
-        src={src}
-        alt={f.name}
-        draggable={false}
-        style={{ transform: `translate(${z.x}px, ${z.y}px) scale(${z.s})` }}
-        onError={() => (src.startsWith("/api/files/view") ? void rendition() : setFailed(true))}
-      />
+      <span
+        className="fv-clip"
+        onPointerDown={(e) => {
+          if (!clip || !imgRef.current) return;
+          const rect = imgRef.current.getBoundingClientRect();
+          const at = { x: Math.min(rect.width, Math.max(0, e.clientX - rect.left)), y: Math.min(rect.height, Math.max(0, e.clientY - rect.top)) };
+          clipStart.current = at;
+          setRegion({ left: at.x, top: at.y, width: 0, height: 0 });
+          e.stopPropagation();
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          const origin = clipStart.current;
+          if (!clip || !origin || !imgRef.current) return;
+          const rect = imgRef.current.getBoundingClientRect();
+          const at = { x: Math.min(rect.width, Math.max(0, e.clientX - rect.left)), y: Math.min(rect.height, Math.max(0, e.clientY - rect.top)) };
+          setRegion({ left: Math.min(origin.x, at.x), top: Math.min(origin.y, at.y), width: Math.abs(at.x - origin.x), height: Math.abs(at.y - origin.y) });
+          e.stopPropagation();
+        }}
+        onPointerUp={(e) => {
+          clipStart.current = null;
+          setRegion((current) => (current && current.width >= 8 && current.height >= 8 ? current : null));
+          e.stopPropagation();
+        }}
+      >
+        <img
+          ref={imgRef}
+          src={src}
+          alt={f.name}
+          draggable={false}
+          style={clip ? undefined : { transform: `translate(${z.x}px, ${z.y}px) scale(${z.s})` }}
+          onError={() => (src.startsWith("/api/files/view") ? void rendition() : setFailed(true))}
+        />
+        {clip && region && <span className="fv-region" style={{ left: region.left, top: region.top, width: region.width, height: region.height }} />}
+      </span>
     </div>
   );
 }
@@ -661,8 +874,7 @@ function useText(f: FileEntry, reload: number) {
     if ((f.size ?? 0) > MAX_TEXT_VIEW) return set({ error: `Too large to show here (${bytes(f.size)}). Download it instead.` });
     const ac = new AbortController();
     set({});
-    fetch(viewUrl(f.path), { credentials: "same-origin", signal: ac.signal })
-      .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`Couldn’t open the file (${r.status})`))))
+    loadFileBytes(f, ac.signal)
       .then((buf) => {
         const bytes = new Uint8Array(buf);
         const head = bytes.subarray(0, 4096);
@@ -693,7 +905,7 @@ function TextView(b: BodyProps) {
   const [html, setHtml] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const plain = text?.replace(/\r\n/g, "\n");
-  const editable = f.operations.includes("rename") && (f.size ?? 0) <= MAX_TEXT_EDIT && textEditable !== false;
+  const editable = !f.path.startsWith("::") && f.operations.includes("rename") && (f.size ?? 0) <= MAX_TEXT_EDIT && textEditable !== false;
   const dirty = mode === "edit" && draft !== plain;
   useEffect(() => {
     if (isMd && text != null && mode === "view") renderMarkdown(text).then(setHtml, () => setHtml(null));
@@ -912,7 +1124,7 @@ function CsvView(b: BodyProps) {
     });
   }, [text]);
   const dirty = editing && rows !== orig;
-  const editable = b.f.operations.includes("rename") && (b.f.size ?? 0) <= MAX_TEXT_EDIT && textEditable !== false;
+  const editable = !b.f.path.startsWith("::") && b.f.operations.includes("rename") && (b.f.size ?? 0) <= MAX_TEXT_EDIT && textEditable !== false;
   const save = async () => {
     if (!rows) return;
     setSaving(true);

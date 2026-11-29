@@ -16,6 +16,6 @@ test('arrow keys move the picture opposite to the way the view moves', () => {
 test('the photo view takes over the arrow keys only while zoomed in', () => {
 	const src = readFileSync(new URL('../web/src/screens/viewer/FileViewer.tsx', import.meta.url), 'utf8')
 	const image = src.slice(src.indexOf('function ImageView'), src.indexOf('function VideoView'))
-	assert.match(image, /ownsArrows: z\.s > 1/)
+	assert.match(image, /ownsArrows: !clip && z\.s > 1/)
 	assert.match(image, /panDeltaForKey\(e\.key\)/)
 })

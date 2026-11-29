@@ -93,7 +93,7 @@ describe('files screen: #189 Enter key on row action buttons', () => {
 
 	test('Files.tsx guards row onKeyDown with shouldActivateRowOnKey', async () => {
 		const src = await filesSource()
-		assert.equal(src.match(/if \(!shouldActivateRowOnKey\(e\)\) return;\s*e\.preventDefault\(\);\s*activate\(f\);/g)?.length, 2, 'both the tile and the row stop the page scrolling on Space')
+		assert.equal(src.match(/if \(!shouldActivateRowOnKey\(e\)\) return;\s*e\.preventDefault\(\);\s*activate\(f\);/g)?.length, 1, 'the row stops the page scrolling on Space')
 	})
 })
 
@@ -439,10 +439,10 @@ describe('files screen: folder empty state, upload errors, and unserved roots', 
 })
 
 describe('files screen: #515 multi-select is reachable without a long press and exposes its state', () => {
-	test('the item sheet has a Select action and selected rows and tiles carry aria-pressed', async () => {
+	test('the item sheet has a Select action and a selected row carries aria-pressed', async () => {
 		const src = await filesSource()
 		assert.match(src, /id: "select",\s*label: "Select"/)
 		assert.match(src, /onSelect=\{\(\) => \(setOpen\(null\), rowApi\.current\.long\(open\)\)\}/)
-		assert.equal(src.match(/aria-pressed=\{selecting \? selected : undefined\}/g)?.length, 2)
+		assert.equal(src.match(/aria-pressed=\{selecting \? selected : undefined\}/g)?.length, 1)
 	})
 })

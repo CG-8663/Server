@@ -39,7 +39,8 @@ import { canQuickTransfer, QuickTransferSheet, type TransferTarget } from "./Qui
 import { openTerminalWith } from "../terminalEvent";
 import { safeSession } from "../safeStorage";
 import { FileRoots, PlaceList, TreeChildren, type FileRoot, type TreeActions, type TreeMachine, type TreeSource } from "../fleet/FileTree";
-import { FileReadView } from "./FileReadView";
+import { clipImage, clipText } from "../clips";
+import { FileViewer } from "./viewer/FileViewer";
 import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, readStoredFilesPath, searchMatchNote, selectionAfterQuery, type BatchKind } from "./filesRules";
 import { canSubmitNamePrompt, collectUploadDirs, type DirectoryHandleLike, emptyFolderUploadHint, type FavoriteItem, favoritePath, fileKindLabel, filesSearching, filterUnsyncedPhotos, photosAlreadyThere, folderPickerRoots, handleFileDragEnter, handleFileDragOver, handleFileDrop, isServedFilePlace, pickDirectoryFromWindow, readDirectoryHandle, readDroppedEntries, reduceUploadMkdir, sharePasswordAction, sharePasswordLabel, shouldActivateRowOnKey, showFolderEmpty, UPLOAD_REFRESH_KEYS, uploadRelBlocked, type UploadBatch, type UploadMkdirState } from "../filesHelpers";
 
@@ -1765,7 +1766,75 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
       )}
 
 
-      {preview && <FileReadView f={preview} onClose={() => setPreview(null)} onCopyFile={() => rememberClip([preview.path])} />}
+      {preview && (
+        <FileViewer
+          files={items.some((file) => !isDir(file) && file.path === preview.path) ? items.filter((file) => !isDir(file)) : [preview]}
+          index={Math.max(0, items.filter((file) => !isDir(file)).findIndex((file) => file.path === preview.path))}
+          onClose={() => setPreview(null)}
+          onDownload={(file) => download([file.path])}
+          onChanged={() => {
+            qc.invalidateQueries({ queryKey: ["files.list"] });
+            qc.invalidateQueries({ queryKey: ["swarm.files.list"] });
+          }}
+          onFavorite={(file) => toggleFavorite(file.path)}
+          isFavorite={(file) => favSet.has(file.path)}
+          onCopyFile={(file) => rememberClip([file.path])}
+          onCopyText={(text) => {
+            void clipText(text, "desktop")
+              .then(() => {
+                qc.invalidateQueries({ queryKey: ["clips.list"] });
+                toast("Added to the clip book");
+              })
+              .catch((e: Error) => toast(e.message, true));
+          }}
+          onClipRegion={(blob) => {
+            void clipImage(blob)
+              .then(() => {
+                qc.invalidateQueries({ queryKey: ["clips.list"] });
+                toast("Added to the clip book");
+              })
+              .catch((e: Error) => toast(e.message, true));
+          }}
+          onRename={(file) => setPrompt({ kind: "rename", entry: file })}
+          onMove={(file) => {
+            setPicker({ mode: "move", paths: [file.path] });
+            rememberClip([file.path], true);
+          }}
+          onShare={(file) => {
+            void (async () => {
+              try {
+                if (!file.path.startsWith("::") && navigator.canShare && (file.size ?? 0) < 200e6) {
+                  const blob = await fetch(downloadUrl([file.path]), { credentials: "same-origin" }).then((r) => {
+                    if (!r.ok) throw new Error("Couldn’t load the file");
+                    return r.blob();
+                  });
+                  const shared = new File([blob], file.name, { type: file.type === "directory" ? "application/zip" : file.type });
+                  if (navigator.canShare({ files: [shared] })) {
+                    await navigator.share({ files: [shared], title: file.name });
+                    return;
+                  }
+                }
+                download([file.path]);
+              } catch (e) {
+                if ((e as Error).name !== "AbortError") toast((e as Error).message, true);
+              }
+            })();
+          }}
+          onQrShare={
+            deskMode
+              ? (file) => {
+                  if (!canQuickTransfer(file.path)) return;
+                  setTransfer({ kind: "download", path: file.path, name: file.name, size: file.size });
+                }
+              : undefined
+          }
+          onSelect={(file) => {
+            setPreview(null);
+            setSelected((current) => new Set(current).add(file.path));
+          }}
+          onTrash={(file) => trashEntry(file)}
+        />
+      )}
       <ClipPasteSheet open={pasteBook} onClose={() => setPasteBook(false)} onPaste={(id) => void pasteClip(id)} />
 
       {open && (

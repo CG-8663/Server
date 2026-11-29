@@ -49,7 +49,7 @@ describe('files screen listing helpers', () => {
 		assert.equal(cleared.value, '')
 		store.set(cleared.key, cleared.value)
 		assert.equal(readStoredFilesPath('win-a', '/Home/Documents', read), null)
-		assert.match(deskSrc, /<Files windowId=\{win\.id\} initialPath=\{win\.payload\?\.path\} \/>/)
+		assert.match(deskSrc, /<Files windowId=\{win\.id\} initialPath=\{win\.payload\?\.path\} pinned=\{win\.payload\?\.pinned === true\} \/>/)
 		assert.match(filesSrc, /const storageId = windowId \?\?/)
 		assert.match(filesSrc, /readStoredFilesPath\(storageId/)
 		assert.equal(filesSrc.includes('sessionStorage.getItem("omarchy-server:files-path")'), false)
@@ -65,7 +65,7 @@ describe('files screen listing helpers', () => {
 		assert.equal(page.truncated, true)
 		assert.equal(searchMatchNote(10, true), 'Showing the first 10 matches')
 		assert.equal(searchMatchNote(10, false), null)
-		assert.match(filesSrc, /useListing\(path, sort, listLimit\)/)
+		assert.match(filesSrc, /useListing\(path, "name", listLimit\)/)
 		assert.match(filesSrc, /Show more \(/)
 		assert.match(filesSrc, /No recent files yet/)
 		assert.match(filesSrc, /queryKey: \["files\.search"\]/)
@@ -124,7 +124,7 @@ describe('files screen listing helpers', () => {
 
 	test('photo wheel is not passive and zoom buttons see the current pan', () => {
 		assert.match(viewerSrc, /addEventListener\("wheel", onWheel, \{ passive: false \}\)/)
-		assert.match(viewerSrc, /\}, \[z\.s, z\.x, z\.y\]\)/)
+		assert.match(viewerSrc, /\}, \[z\.s, z\.x, z\.y, clip, region, regionReady\]\)/)
 		assert.equal(viewerSrc.includes('onWheel={(e) =>'), false)
 	})
 
