@@ -42,3 +42,16 @@ export function togglePin(pins: readonly DashboardPin[], pin: DashboardPin): Das
 	if (pins.some((row) => pinKey(row) === key)) return pins.filter((row) => pinKey(row) !== key)
 	return [...pins, {kind: pin.kind, id: pin.id, computer: pin.computer}]
 }
+
+export function removePin(pins: readonly DashboardPin[], pin: DashboardPin): DashboardPin[] {
+	const key = pinKey(pin)
+	return pins.filter((row) => pinKey(row) !== key)
+}
+
+/** A moved container keeps its pin, aimed at the computer it runs on now. An unpinned container stays unpinned. */
+export function replacePin(pins: readonly DashboardPin[], from: DashboardPin, to: DashboardPin): DashboardPin[] {
+	if (!hasPin(pins, from) || pinKey(from) === pinKey(to)) return pins as DashboardPin[]
+	const without = removePin(pins, from)
+	if (hasPin(without, to)) return without
+	return [...without, {kind: to.kind, id: to.id, computer: to.computer}]
+}

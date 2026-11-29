@@ -15,6 +15,7 @@ VERBS = frozenset((
     "list",
     "launch",
     "start",
+    "pause",
     "stop",
     "restart",
     "force-stop",
@@ -33,6 +34,10 @@ VERBS = frozenset((
     "push-file",
     "backups",
     "backup",
+    "backup-stat",
+    "backup-chunk",
+    "backup-put",
+    "migrate-probe",
     "restore-backup",
     "delete-backup",
     "copy",
@@ -45,6 +50,7 @@ ARITY = {
     "list": (0, 0),
     "launch": (0, 0),
     "start": (1, 1),
+    "pause": (1, 1),
     "stop": (1, 1),
     "restart": (1, 1),
     "force-stop": (1, 1),
@@ -63,6 +69,10 @@ ARITY = {
     "push-file": (0, 0),
     "backups": (0, 0),
     "backup": (0, 0),
+    "backup-stat": (0, 0),
+    "backup-chunk": (0, 0),
+    "backup-put": (0, 0),
+    "migrate-probe": (0, 0),
     "restore-backup": (0, 0),
     "delete-backup": (0, 0),
     "copy": (0, 0),
@@ -85,6 +95,9 @@ JSON_VERBS = frozenset((
     "push-file",
     "backups",
     "backup",
+    "backup-stat",
+    "backup-chunk",
+    "backup-put",
     "restore-backup",
     "delete-backup",
     "copy",
@@ -890,6 +903,64 @@ def restore_backup(run=None, body=None):
     return json.dumps({"name": as_name})
 
 
+CHUNK_MAX = 256 * 1024
+
+
+def backup_stat(run=None, body=None):
+    body = require_fields(body, {"file"})
+    src = backup_file_path(body.get("file"))
+    if not os.path.isfile(src):
+        raise HelperError("No such backup")
+    return json.dumps({"file": body.get("file"), "size": os.path.getsize(src)})
+
+
+def backup_chunk(run=None, body=None):
+    body = require_fields(body, {"file", "offset", "length"})
+    offset = body.get("offset")
+    length = body.get("length")
+    if type(offset) is not int or offset < 0 or type(length) is not int or length < 1 or length > CHUNK_MAX:
+        raise HelperError("No such backup")
+    src = backup_file_path(body.get("file"))
+    if not os.path.isfile(src):
+        raise HelperError("No such backup")
+    size = os.path.getsize(src)
+    with open(src, "rb") as fh:
+        fh.seek(offset)
+        raw = fh.read(length)
+    return json.dumps({"data": base64.b64encode(raw).decode("ascii"), "bytes": len(raw), "eof": offset + len(raw) >= size})
+
+
+def backup_put(run=None, body=None):
+    body = require_fields(body, {"file", "offset", "data"})
+    offset = body.get("offset")
+    if type(offset) is not int or offset < 0:
+        raise HelperError("No such backup")
+    raw_b64 = body.get("data")
+    if not isinstance(raw_b64, str):
+        raise HelperError("No such backup")
+    try:
+        raw = base64.b64decode(raw_b64, validate=True) if raw_b64 else b""
+    except (ValueError, TypeError):
+        raise HelperError("No such backup")
+    if len(raw) > CHUNK_MAX:
+        raise HelperError("No such backup")
+    dest = backup_file_path(body.get("file"))
+    flags = os.O_WRONLY | os.O_CREAT
+    fd = os.open(dest, flags, 0o600)
+    try:
+        os.lseek(fd, offset, os.SEEK_SET)
+        os.write(fd, raw)
+    finally:
+        os.close(fd)
+    return json.dumps({"ok": True})
+
+
+def migrate_probe():
+    # Live pauses the container, copies it through the connector, and starts it
+    # on the destination. The two Incus servers are not remotes of each other.
+    return json.dumps({"ok": True})
+
+
 def delete_backup(run=None, body=None):
     body = require_fields(body, {"file"})
     src = backup_file_path(body.get("file"))
@@ -1034,6 +1105,14 @@ def main():
             sys.stdout.write(list_backups(body=body))
         elif verb == "backup":
             sys.stdout.write(create_backup(body=body))
+        elif verb == "backup-stat":
+            sys.stdout.write(backup_stat(body=body))
+        elif verb == "backup-chunk":
+            sys.stdout.write(backup_chunk(body=body))
+        elif verb == "backup-put":
+            sys.stdout.write(backup_put(body=body))
+        elif verb == "migrate-probe":
+            sys.stdout.write(migrate_probe())
         elif verb == "restore-backup":
             sys.stdout.write(restore_backup(body=body))
         elif verb == "delete-backup":

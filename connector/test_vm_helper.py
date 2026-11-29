@@ -1,3 +1,4 @@
+import base64
 import importlib.util
 import json
 import os
@@ -484,6 +485,29 @@ class RemoteGuestFiles(unittest.TestCase):
             self.assertEqual(listed[0]["sourceId"], "abcd1234")
             handle("backup-delete", ["101-box-20260101-000000"], run=run, data_dir=d, uid=1000)
             self.assertFalse(os.path.exists(backup))
+
+    def test_backup_chunk_round_trip(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = os.path.join(d, "vms", "backups", "move-abcd1234")
+            os.makedirs(folder)
+            with open(os.path.join(folder, "disk0.qcow2"), "wb") as fh:
+                fh.write(b"abcdef")
+            listed = json.loads(handle("backup-files", ["move-abcd1234"], data_dir=d, uid=1000))
+            self.assertEqual(listed["files"], [{"name": "disk0.qcow2", "size": 6}])
+            chunk = json.loads(handle("backup-chunk", ["move-abcd1234"], stdin=json.dumps({"name": "disk0.qcow2", "offset": 0, "length": 4}), data_dir=d, uid=1000))
+            self.assertEqual(base64.b64decode(chunk["data"]), b"abcd")
+            self.assertEqual(chunk["bytes"], 4)
+            self.assertFalse(chunk["eof"])
+        with tempfile.TemporaryDirectory() as dest:
+            handle("backup-put", ["move-abcd1234"], stdin=json.dumps({"name": "disk0.qcow2", "offset": 0, "data": base64.b64encode(b"abcd").decode("ascii")}), data_dir=dest, uid=1000)
+            with open(os.path.join(dest, "vms", "backups", "move-abcd1234", "disk0.qcow2"), "rb") as fh:
+                self.assertEqual(fh.read(), b"abcd")
+
+
+class MigrateProbe(unittest.TestCase):
+    def test_migrate_probe_allows_a_paused_copy(self):
+        report = json.loads(handle("migrate-probe", [], uid=1000))
+        self.assertIs(report["ok"], True)
 
 
 if __name__ == "__main__":

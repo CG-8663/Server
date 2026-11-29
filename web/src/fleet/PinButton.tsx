@@ -2,7 +2,7 @@ import {useEffect, useState} from 'react'
 
 import {Icon} from '../icons'
 import {haptic} from '../ui'
-import {hasPin, loadPins, PINS_KEY, togglePin, type DashboardPin} from './pins'
+import {hasPin, loadPins, PINS_KEY, removePin, replacePin, togglePin, type DashboardPin} from './pins'
 
 const EVENT = 'omarchy-pins'
 
@@ -25,8 +25,7 @@ export function usePins() {
 			window.removeEventListener('storage', refresh)
 		}
 	}, [])
-	const toggle = (pin: DashboardPin) => {
-		const next = togglePin(pins, pin)
+	const write = (next: DashboardPin[]) => {
 		try {
 			localStorage.setItem(PINS_KEY, JSON.stringify(next))
 		} catch {
@@ -35,7 +34,13 @@ export function usePins() {
 		setPins(next)
 		window.dispatchEvent(new Event(EVENT))
 	}
-	return {pins, toggle, has: (pin: DashboardPin) => hasPin(pins, pin)}
+	const toggle = (pin: DashboardPin) => write(togglePin(pins, pin))
+	const remove = (pin: DashboardPin) => write(removePin(pins, pin))
+	const replace = (from: DashboardPin, to: DashboardPin) => {
+		const next = replacePin(pins, from, to)
+		if (next !== pins) write(next)
+	}
+	return {pins, toggle, remove, replace, has: (pin: DashboardPin) => hasPin(pins, pin)}
 }
 
 export function PinButton({pin, name}: {pin: DashboardPin; name: string; mini?: boolean}) {

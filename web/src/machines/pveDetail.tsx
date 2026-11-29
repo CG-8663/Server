@@ -4,6 +4,7 @@ import {useEffect, useRef, useState} from 'react'
 import {useDesktop} from '../desktop/Desktop'
 import {GuestLive} from '../fleet/GuestLive'
 import {SERVER_FLEET_ID} from '../fleet/list'
+import {MoveGuestSheet} from '../fleet/MoveGuestSheet'
 import {PinButton} from '../fleet/PinButton'
 import {SheetGroup} from '../fleet/sheetGroup'
 import {openStore} from '../fleet/openStore'
@@ -27,6 +28,7 @@ export function VmView({m, physicalName, hostname, panel, setPanel, onGone, onBa
 	const power = usePowerActions({id: m.id, name: m.name, state: m.state, protected: m.protected})!
 	const desk = useDesktop()
 	const [menu, setMenu] = useState<'shutdown' | 'more' | null>(null)
+	const [moving, setMoving] = useState(false)
 	const [storage, setStorage] = useState<{agentId: string; name: string} | null>(null)
 	const menuRef = useRef<HTMLDivElement>(null)
 	useEffect(() => {
@@ -93,6 +95,7 @@ export function VmView({m, physicalName, hostname, panel, setPanel, onGone, onBa
 						{menu === 'more' && (
 							<div className="pve-menu right" role="menu">
 								{item('copy', 'Clone', power.clone, !power.canStart || m.state === 'error')}
+								{item('share', 'Move to…', () => setMoving(true), busy)}
 								{item('save', 'Backup now', () => setPanel('backups'))}
 								{item('trash', 'Remove', () => power.remove(onGone), busy, true)}
 							</div>
@@ -101,6 +104,7 @@ export function VmView({m, physicalName, hostname, panel, setPanel, onGone, onBa
 				</div>
 			}
 		>
+			<MoveGuestSheet open={moving} onClose={() => setMoving(false)} kind="vm" id={m.id} name={m.name} currentHostId={m.hostId || 'server'} />
 			{!d ? (
 						<div className="win-empty">{details.error ? (details.error as Error).message : <span className="spinner" />}</div>
 					) : storage ? (
