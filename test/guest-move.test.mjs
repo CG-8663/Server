@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {buildMovePreview, classifySpace, estimateVmBackupBytes, requireConnectorCurrent} from '../omarchyd/guest-move.mjs'
+import {buildMovePreview, classifySpace, combineLiveCapabilities, estimateVmBackupBytes, requireConnectorCurrent, SESSION_LIVE_REASON} from '../omarchyd/guest-move.mjs'
 
 test('live refuses when free space is short', () => {
 	const result = classifySpace({requiredBytes: 100, freeBytes: 50, mode: 'live'})
@@ -68,4 +68,38 @@ test('short space warns on Offline and keeps Live off', () => {
 	assert.match(preview.offline.warnings.join(' '), /space/i)
 	assert.equal(preview.live.ok, false)
 	assert.match(preview.live.reason, /space/i)
+})
+
+test('Live is on when both hosts can migrate and the destination has room', () => {
+	const preview = buildMovePreview({
+		destOnline: true,
+		grantOk: true,
+		connectorCurrent: true,
+		requiredBytes: 10,
+		freeBytes: 100,
+		liveCapable: {ok: true, needsRamMb: 1024},
+	})
+	assert.equal(preview.live.ok, true)
+	assert.equal(preview.live.reason, undefined)
+	assert.equal(preview.offline.ok, true)
+})
+
+test('a host that cannot live-migrate explains why', () => {
+	const preview = buildMovePreview({
+		destOnline: true,
+		grantOk: true,
+		connectorCurrent: true,
+		requiredBytes: 10,
+		freeBytes: 100,
+		liveCapable: {ok: false, reason: SESSION_LIVE_REASON},
+	})
+	assert.equal(preview.live.ok, false)
+	assert.match(preview.live.reason, /disks/)
+	assert.match(preview.live.reason, /network/)
+})
+
+test('one host that cannot migrate blocks Live', () => {
+	const combined = combineLiveCapabilities([{ok: true, needsRamMb: 512}, {ok: false, reason: SESSION_LIVE_REASON}])
+	assert.equal(combined.ok, false)
+	assert.equal(combined.reason, SESSION_LIVE_REASON)
 })

@@ -23,7 +23,7 @@ VERBS = frozenset([
     "managedsave", "managedsave-remove",
     "snap-create", "snap-apply", "snap-delete", "snap-list",
     "backup", "backup-list", "backup-read", "backup-delete", "backup-import",
-    "backup-files", "backup-chunk", "backup-put",
+    "backup-files", "backup-chunk", "backup-put", "migrate-probe",
     "guest-copy", "monitor", "usb-list", "attach-device", "detach-device", "dumpxml",
 ])
 ARITY = {
@@ -67,6 +67,7 @@ ARITY = {
     "backup-files": (1, 1),
     "backup-chunk": (1, 1),
     "backup-put": (1, 1),
+    "migrate-probe": (0, 0),
     "guest-copy": (0, 0),
     "monitor": (1, 1),
     "usb-list": (0, 0),
@@ -2052,6 +2053,20 @@ def do_attach_device(args, stdin, run, data_dir, detach=False):
     return "ok"
 
 
+def do_migrate_probe():
+    # qemu:///session does not listen for an incoming migration. Disks are
+    # local qcow2 files, and the NIC is passt, which does not migrate.
+    # A later path would need a reachable libvirt URI on both computers,
+    # a migratable NIC, and either shared storage or:
+    #   virsh migrate --live --copy-storage-all --persistent --undefinesource
+    #     --p2p <domain> qemu+tls://<dest>/system
+    # These hosts do not run that, so Live stays off.
+    return json.dumps({
+        "ok": False,
+        "reason": "Live move isn’t available. These virtual machines keep their disks on the computer they run on, and their network doesn’t move with them.",
+    })
+
+
 def do_dumpxml(args, run):
     guest_id = parse_guest_id(args[0])
     return virsh(run, "dumpxml", domain(guest_id))
@@ -2158,6 +2173,8 @@ def handle(verb, args, stdin=None, run=None, fetch=None, data_dir=None, kvm_path
         return do_attach_device(args, stdin, run, data_dir, detach=True)
     if verb == "dumpxml":
         return do_dumpxml(args, run)
+    if verb == "migrate-probe":
+        return do_migrate_probe()
     raise HelperError("Unknown action")
 
 

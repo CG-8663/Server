@@ -36,8 +36,30 @@ export function estimateVmBackupBytes(disks = []) {
 
 export const LIVE_UNAVAILABLE = 'Live move isn’t available yet.'
 
+/** What the owner sees while guests stay on qemu:///session with passt and local disks. */
+export const SESSION_LIVE_REASON = 'Live move isn’t available. These virtual machines keep their disks on the computer they run on, and their network doesn’t move with them.'
+
+/** What the owner sees while Incus instances are local and not remotes of each other. */
+export const INCUS_LIVE_REASON = 'Live move isn’t available. These containers aren’t set up to move to another computer while they’re running.'
+
+export function sessionLiveCapability() {
+	return {ok: false, reason: SESSION_LIVE_REASON}
+}
+
+export function incusLiveCapability() {
+	return {ok: false, reason: INCUS_LIVE_REASON}
+}
+
+/** Live needs every end to agree. The first refusal is the reason the owner sees. */
+export function combineLiveCapabilities(ends = []) {
+	const blocked = ends.find((end) => !end?.ok)
+	if (blocked) return {ok: false, reason: blocked.reason || LIVE_UNAVAILABLE}
+	const needsRamMb = ends.reduce((max, end) => Math.max(max, Number(end?.needsRamMb) || 0), 0)
+	return needsRamMb ? {ok: true, needsRamMb} : {ok: true}
+}
+
 /** Assemble the preview the Move sheet reads. Grant, runtime, and a stale connector block Offline. Short space only warns. */
-export function buildMovePreview({destOnline, grantOk, runtimeOk = true, connectorCurrent, connectorReason, requiredBytes = 0, freeBytes = null}) {
+export function buildMovePreview({destOnline, grantOk, runtimeOk = true, connectorCurrent, connectorReason, requiredBytes = 0, freeBytes = null, liveCapable = null}) {
 	const space = freeBytes == null ? {ok: true, hard: false} : classifySpace({requiredBytes, freeBytes, mode: 'offline'})
 	const liveSpace = freeBytes == null ? {ok: true, hard: false} : classifySpace({requiredBytes, freeBytes, mode: 'live'})
 	const warnings = []
@@ -47,19 +69,22 @@ export function buildMovePreview({destOnline, grantOk, runtimeOk = true, connect
 	if (!connectorCurrent) warnings.push(connectorReason || STALE)
 	if (space.reason) warnings.push(space.reason)
 	const blocked = !destOnline || !grantOk || !runtimeOk || !connectorCurrent
+	let liveOk = false
 	let liveReason = LIVE_UNAVAILABLE
 	if (!destOnline) liveReason = warnings[0]
 	else if (!grantOk) liveReason = warnings.find((w) => /allowed/.test(w))
 	else if (!connectorCurrent) liveReason = connectorReason || STALE
 	else if (!runtimeOk) liveReason = warnings.find((w) => /ready/.test(w))
 	else if (liveSpace.hard) liveReason = liveSpace.reason
+	else if (liveCapable?.ok) liveOk = true
+	else if (liveCapable?.reason) liveReason = liveCapable.reason
 	return {
 		destOnline: !!destOnline,
 		grantOk: !!grantOk,
 		connectorCurrent: !!connectorCurrent,
 		bytes: requiredBytes,
 		freeBytes,
-		live: {ok: false, reason: liveReason},
+		live: liveOk ? {ok: true} : {ok: false, reason: liveReason},
 		offline: {ok: !blocked, warnings},
 	}
 }

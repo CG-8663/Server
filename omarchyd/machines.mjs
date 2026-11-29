@@ -33,7 +33,7 @@ import {stoppedMessage} from './exec-error.mjs'
 import {checkLink, fileNameFor, listDownloads, startDownload} from './download.mjs'
 import {nixCacheConfText, readNixCache} from './nix-cache.mjs'
 import {configDir, ensureConfigDir, readConfiguration, validateNixosConfig, writeCacheFragment, writeConfiguration} from './nixos-config.mjs'
-import {buildMovePreview, connectorEndsCurrent, estimateVmBackupBytes} from './guest-move.mjs'
+import {buildMovePreview, combineLiveCapabilities, connectorEndsCurrent, estimateVmBackupBytes, sessionLiveCapability} from './guest-move.mjs'
 
 export const CATALOG_URL = 'https://raw.githubusercontent.com/MyOwnDataCenter/app-store/main/machines/catalog.json'
 const BUNDLED_CATALOG = fileURLToPath(new URL('./machine-catalog.json', import.meta.url))
@@ -3347,6 +3347,16 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		return {destOnline: !!agent.online, grantOk, runtimeOk, freeBytes}
 	}
+	async function liveProbeVm(hostId) {
+		if (hostId === 'server') return sessionLiveCapability()
+		try {
+			const body = readJson(await remoteCall(hostId, 'vm-migrate-probe', {}), null)
+			if (body?.ok === true) return {ok: true, needsRamMb: body.needsRamMb}
+			return {ok: false, reason: typeof body?.reason === 'string' ? body.reason : sessionLiveCapability().reason}
+		} catch {
+			return sessionLiveCapability()
+		}
+	}
 	async function movePreview(input = {}, ctx) {
 		assertOwner(ctx)
 		const m = find(input.id)
@@ -3355,6 +3365,10 @@ function domainXml(m, kvm, uuid = '') {
 		if (dest === hostOf(m)) throw new RpcError('BAD_REQUEST', `${m.name} is already on that computer`)
 		const destInfo = await destinationVm(dest)
 		const ends = connectorEndsCurrent(await listedAgents(), [hostOf(m), dest])
+		let liveCapable = null
+		if (destInfo.destOnline && destInfo.grantOk && destInfo.runtimeOk && ends.ok) {
+			liveCapable = combineLiveCapabilities(await Promise.all([liveProbeVm(hostOf(m)), liveProbeVm(dest)]))
+		}
 		return buildMovePreview({
 			destOnline: destInfo.destOnline,
 			grantOk: destInfo.grantOk,
@@ -3363,6 +3377,7 @@ function domainXml(m, kvm, uuid = '') {
 			connectorReason: ends.reason,
 			requiredBytes: guestBytes(m),
 			freeBytes: destInfo.freeBytes,
+			liveCapable,
 		})
 	}
 
@@ -3484,10 +3499,11 @@ function domainXml(m, kvm, uuid = '') {
 		assertOwner(ctx)
 		const m = find(input.id)
 		const mode = String(input.mode ?? '')
-		if (mode === 'live') throw new RpcError('PRECONDITION_FAILED', 'Live move isn’t available yet.')
-		if (mode !== 'offline') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
+		if (mode !== 'offline' && mode !== 'live') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
 		const dest = String(input.hostId ?? '').trim()
-		const preview = await movePreview({id: m.id, hostId: dest, mode: 'offline'}, ctx)
+		const preview = await movePreview({id: m.id, hostId: dest, mode}, ctx)
+		// Probe already refused qemu:///session. Do not copy disks or flip hostId.
+		if (mode === 'live') throw new RpcError('PRECONDITION_FAILED', preview.live.reason || 'Live move isn’t available yet.')
 		if (!preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this machine')
 		writable(m)
 		await requireStopped(m, 'move it')
