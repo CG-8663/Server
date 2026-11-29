@@ -26,6 +26,7 @@ import {phoneSettingsGearAction} from './settingsChrome'
 import {ScreenErrorBoundary} from './screenBoundary'
 import {inAppBackTarget, markInAppHistory, readInAppHistoryFlag} from './inAppHistory'
 import {ThemeModeButton} from './theme/ThemeModeButton'
+import {WallInk} from './theme/WallInk'
 import {Backdrop, Sheet, SheetHeader, haptic, layoutAsked, scrollPhoneToTop, useLayout, usePrefs, type Prefs} from './ui'
 import {WhatsNewOnUpdate} from './WhatsNew'
 import {WelcomeForUser} from './Welcome'
@@ -163,6 +164,7 @@ export function App() {
 	return (
 		<>
 			<Backdrop wallpaper={wallpaper} prefs={prefs} signedIn={!!boot.data?.session} />
+			<WallInk />
 			{content}
 		</>
 	)

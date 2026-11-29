@@ -20,6 +20,8 @@ A window frame belongs to the shell. The screen inside the frame is the same com
 
 A sentence the person reads sits on a card. The card is the class `glass` and the colour `--card`. Buttons, chips, fields, and hovers use `--glass`. The picture behind the page is the backdrop. It is not a card. Hiding the picture is not a way to make text readable.
 
+A title, a section heading, a subtitle, and a short line drawn on that picture keep the theme text colour while that colour is clear on the picture behind the line. Clarity is the perceptual contrast, so a darker card colour is not taken just because a luminance ratio ranks it higher, as happens with a linen colour on a medium blue. An even split of the picture stays with the theme colour. When about six tenths of the picture behind the line would be clearer in the card colour, the line eases to the card colour, and eases back when the picture behind it is readable again. When the same line crosses both a light and a dark part of the picture, a soft blur eases in behind that line and fades out at its edges. The picture stays visible. The colour follows the picture as the page scrolls. Any other short line drawn on the picture takes the class `on-wall`.
+
 On the phone, a list that is the body of a screen is one card. That list takes `screen-list` as well as `glass`. In a desktop window the same list is flat, because the window already has a fill. A section inside a page stays a `Group` in both layouts.
 
 A setting uses `Row`. A machine uses the machine list. A file uses the file list. A store app uses the store list. Those are the rows for those jobs. A new list class for the same job is a defect.

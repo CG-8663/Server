@@ -515,6 +515,28 @@ img {
 }
 
 /* ---- Typography ----------------------------------------------------------- */
+/* Phone lines on the picture (titles, section headings, .on-wall) take the card colour when the picture behind them is too close. A line on both a light and a dark patch eases in a soft blur. See WallInk. */
+[data-wall-blur] {
+	position: relative;
+	isolation: isolate;
+	text-shadow: 0 0 28px rgb(var(--wall-wash, 0 0 0) / calc(var(--wall-blur-o, 0) * 0.35));
+}
+[data-wall-blur]::before {
+	content: '';
+	position: absolute;
+	z-index: -1;
+	inset: -0.9em -1.2em;
+	background: rgb(var(--wall-wash, 0 0 0) / 0.14);
+	opacity: var(--wall-blur-o, 0);
+	backdrop-filter: blur(var(--wall-blur, 0px));
+	-webkit-backdrop-filter: blur(var(--wall-blur, 0px));
+	pointer-events: none;
+	/* The plate fades out on every side so it does not draw a hard edge around the words. */
+	mask-image: linear-gradient(to right, transparent, #000 26%, #000 74%, transparent), linear-gradient(to bottom, transparent, #000 34%, #000 66%, transparent);
+	mask-composite: intersect;
+	-webkit-mask-image: linear-gradient(to right, transparent, #000 26%, #000 74%, transparent), linear-gradient(to bottom, transparent, #000 34%, #000 66%, transparent);
+	-webkit-mask-composite: source-in;
+}
 .hero {
 	margin: 10px 4px 22px;
 }
