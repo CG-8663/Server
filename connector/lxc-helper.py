@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 
-VERBS = frozenset(("status", "list", "launch", "start", "stop", "restart", "force-stop", "delete", "write-config", "read-config", "ensure-nixos-image"))
+VERBS = frozenset(("status", "list", "launch", "start", "stop", "restart", "force-stop", "delete", "write-config", "read-config", "ensure-nixos-image", "guest-exec"))
 ARITY = {
     "status": (0, 0),
     "list": (0, 0),
@@ -21,7 +21,16 @@ ARITY = {
     "write-config": (0, 0),
     "read-config": (1, 1),
     "ensure-nixos-image": (0, 0),
+    "guest-exec": (0, 0),
 }
+GUEST_EXEC_PATHS = frozenset((
+    "bash",
+    "loginctl",
+    "runuser",
+    "/bin/sh",
+    "/bin/bash",
+    "/run/current-system/sw/bin/bash",
+))
 NIXOS_GUEST_MOUNT = "/modc/nixos-config"
 NIXOS_CONFIG_MAX = 512 * 1024
 MODC_NIXOS_ALIAS = "modc/nixos"
@@ -324,6 +333,31 @@ def power_verb(run, verb, name):
     return json.dumps({"ok": True})
 
 
+def guest_exec(run=None, body=None):
+    """incus exec of one allowlisted program. The caller names the program; this is not a shell."""
+    run = run or default_run
+    if not isinstance(body, dict) or set(body) - {"name", "path", "args", "input"}:
+        raise HelperError("Unknown action")
+    name = body.get("name")
+    valid_name(name)
+    path = body.get("path")
+    if path not in GUEST_EXEC_PATHS:
+        raise HelperError("Unknown action")
+    args = body.get("args") or []
+    if not isinstance(args, list) or len(args) > 32:
+        raise HelperError("Unknown action")
+    clean = []
+    for arg in args:
+        if not isinstance(arg, str) or "\0" in arg or len(arg) > 200_000:
+            raise HelperError("Unknown action")
+        clean.append(arg)
+    raw = body.get("input", None)
+    if raw is not None and (not isinstance(raw, str) or "\0" in raw or len(raw) > 1_000_000):
+        raise HelperError("Unknown action")
+    run(incus_path(), ["exec", name, "--", path, *clean], input=raw, timeout=600)
+    return json.dumps({"ok": True})
+
+
 def delete_container(run=None, name=None):
     run = run or default_run
     valid_name(name)
@@ -342,7 +376,7 @@ def main():
         sys.stderr.write("Unknown action\n")
         return 2
     body = None
-    if verb in ("launch", "write-config", "ensure-nixos-image"):
+    if verb in ("launch", "write-config", "ensure-nixos-image", "guest-exec"):
         raw = sys.stdin.read()
         try:
             body = json.loads(raw) if raw.strip() else {}
@@ -362,6 +396,8 @@ def main():
             sys.stdout.write(write_nixos_config(body=body))
         elif verb == "read-config":
             sys.stdout.write(read_nixos_config(name=pos[0]))
+        elif verb == "guest-exec":
+            sys.stdout.write(guest_exec(body=body))
         elif verb == "delete":
             sys.stdout.write(delete_container(name=pos[0]))
         else:

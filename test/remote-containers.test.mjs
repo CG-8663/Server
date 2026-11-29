@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 
 import {createContainers} from '../omarchyd/containers.mjs'
-import {readLxcStatus, remoteHostStatus} from '../omarchyd/remote-containers.mjs'
+import {readLxcStatus, remoteHostStatus, remoteSetupCommand, reachableSetupOrigin} from '../omarchyd/remote-containers.mjs'
 
 const DEB_IMG = {
 	type: 'container',
@@ -13,6 +13,27 @@ const DEB_IMG = {
 	aliases: [{name: 'debian/12'}],
 	properties: {os: 'Debian', release: '12', variant: 'default', architecture: 'amd64'},
 }
+
+test('a joined computer downloads machines-add-lxc from this server', () => {
+	assert.equal(remoteSetupCommand(''), 'machines-add-lxc')
+	assert.equal(remoteSetupCommand('not a url'), 'machines-add-lxc')
+	assert.equal(
+		remoteSetupCommand('http://192.168.84.81:7780'),
+		"curl -fsSLk --max-time 120 'http://192.168.84.81:7780/api/setup/machines-add-lxc' | bash",
+	)
+	assert.equal(
+		reachableSetupOrigin(
+			{
+				'incusbr-1000': [{address: '10.30.150.1', family: 'IPv4', internal: false}],
+				enp5s0: [{address: '192.168.84.81', family: 'IPv4', internal: false}],
+				tailscale0: [{address: '100.102.248.24', family: 'IPv4', internal: false}],
+				lo: [{address: '127.0.0.1', family: 'IPv4', internal: true}],
+			},
+			7780,
+		),
+		'http://192.168.84.81:7780',
+	)
+})
 
 test('readLxcStatus maps unavailable Incus with setup command', () => {
 	const s = readLxcStatus({available: false, reason: 'Incus isn’t installed', setupCommand: 'machines-add-lxc'})
@@ -40,6 +61,24 @@ test('containers.hostStatus on a remote computer surfaces setup when Incus is mi
 	assert.equal(s.hostName, 'Kitchen')
 	assert.equal(s.setupCommand, 'machines-add-lxc')
 	assert.deepEqual(calls.map((c) => c.name), ['lxc-status'])
+})
+
+test('containers.hostStatus on a joined computer downloads the setup script from this server', async () => {
+	const hostId = 'abcdabcdabcd'
+	const mod = createContainers({
+		run: async () => '',
+		setupOrigin: 'http://192.168.84.81:7780',
+		connector: {
+			list: async () => [{id: hostId, name: 'Jules', online: true, allowed: {containers: true}, on: {containers: true}}],
+			call: async (_id, name) => {
+				if (name === 'lxc-status') return JSON.stringify({available: false, reason: 'Incus isn’t installed on this computer yet.', setupCommand: 'machines-add-lxc'})
+				throw new Error('unexpected')
+			},
+		},
+	})
+	const s = await mod.procedures['containers.hostStatus'].run({hostId})
+	assert.equal(s.hostName, 'Jules')
+	assert.equal(s.setupCommand, "curl -fsSLk --max-time 120 'http://192.168.84.81:7780/api/setup/machines-add-lxc' | bash")
 })
 
 test('create on a remote host refuses when Incus is unavailable', async () => {
@@ -115,6 +154,38 @@ test('creating a container is allowed to outlast the short web timeout', async (
 	const slow = src.match(/export const SLOW = new Set\(\[([\s\S]*?)\]\)/)
 	assert.ok(slow, 'SLOW set')
 	assert.match(slow[1], /'containers\.create'/)
+})
+
+test('list still returns a joined computer’s containers when this server has no Incus', async () => {
+	const hostId = 'abcdabcdabcd'
+	const missing = Object.assign(new Error('spawn incus ENOENT'), {code: 'ENOENT'})
+	const mod = createContainers({
+		run: async () => {
+			throw missing
+		},
+		connector: {
+			list: async () => [{id: hostId, name: 'Jules', online: true, allowed: {containers: true}, on: {containers: true}}],
+			call: async (_id, name) => {
+				if (name === 'lxc-list')
+					return JSON.stringify([
+						{
+							name: 'edge',
+							type: 'container',
+							status: 'Running',
+							config: {'image.os': 'Debian', 'image.release': '12'},
+							devices: {},
+							state: {network: {}},
+						},
+					])
+				return '[]'
+			},
+		},
+	})
+	const rows = await mod.procedures['containers.list'].run()
+	assert.deepEqual(
+		rows.map((r) => [r.name, r.hostId]),
+		[['edge', hostId]],
+	)
 })
 
 test('list merges local and remote containers with hostId', async () => {

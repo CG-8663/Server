@@ -3,8 +3,10 @@
 export type TerminalClose = {state: 'closed' | 'lost' | 'error'; message: string}
 export type TerminalLiveState = 'connecting' | 'connected' | TerminalClose['state']
 
-export function terminalCloseOutcome({opened, shellEnded, onComputer}: {opened: boolean; shellEnded: boolean; onComputer: boolean}): TerminalClose {
+export function terminalCloseOutcome({opened, shellEnded, onComputer, reason, code}: {opened: boolean; shellEnded: boolean; onComputer: boolean; reason?: string; code?: number}): TerminalClose {
 	if (shellEnded) return {state: 'closed', message: 'The shell has ended.'}
+	const why = String(reason ?? '').trim()
+	if (why && (!opened || code === 1011)) return {state: 'error', message: why}
 	if (!opened) return {state: 'error', message: 'Couldn’t open the terminal. Check that it is running, then try again.'}
 	return {state: 'lost', message: onComputer ? 'Your shell is still running on that computer. Reconnect to pick up where you left off.' : 'Your shell is still running on the server. Reconnect to pick up where you left off.'}
 }

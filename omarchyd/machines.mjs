@@ -23,7 +23,7 @@ import {pipeline} from 'node:stream/promises'
 import {fileURLToPath} from 'node:url'
 
 import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fetch-error.mjs'
-import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestOwnAddresses, guestReachableUrl} from './guest-install.mjs'
+import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec} from './guest-install.mjs'
 import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchyConfiguration, omarchyCredentials, windowsAnswerFile} from './machine-media.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
@@ -60,8 +60,9 @@ const NIXOS_CONFIG_SHARE_TARGET = 'modc-nixos-config'
 /** Sentinel for vm-helper: resolve to that host’s nixos-configs/<guestId>. */
 const NIXOS_CONFIG_FS_SOURCE = 'nixos-config'
 export function nixosConfigFilesystemXml(sourceDir) {
+	// libvirt’s filesystem driver type for a 9p share is path. The schema rejects virtio-9p.
 	return `<filesystem type='mount' accessmode='passthrough'>
-  <driver type='virtio-9p' wrpolicy='immediate'/>
+  <driver type='path' wrpolicy='immediate'/>
   <source dir='${xml(sourceDir)}'/>
   <target dir='${NIXOS_CONFIG_SHARE_TARGET}'/>
   <readonly/>
@@ -1222,6 +1223,7 @@ function domainXml(m, kvm, uuid = '') {
 			else busy.set(m.id, entry)
 			setTimeout(() => busy.get(m.id) === entry && busy.delete(m.id), pending === 'stopping' ? 0 : 1500)
 		}
+		if (pending === 'starting' || pending === 'restarting') maybeResumeGuestConnector(m)
 		return true
 	}
 	const lifecycle = (verb, pending) => async (input, ctx) => {
@@ -1295,6 +1297,7 @@ function domainXml(m, kvm, uuid = '') {
 			else busy.set(m.id, entry)
 			setTimeout(() => busy.get(m.id) === entry && busy.delete(m.id), pending === 'stopping' ? 0 : 1500)
 		}
+		if (pending === 'starting' || pending === 'restarting') maybeResumeGuestConnector(m)
 		return true
 	}
 
@@ -1508,6 +1511,18 @@ function domainXml(m, kvm, uuid = '') {
 		if (!result?.exited) throw new RpcError('PRECONDITION_FAILED', `${m.name} didn’t finish the connector installer`)
 		return result
 	}
+	function guestAlreadyEnrolled(listed, id) {
+		return (Array.isArray(listed) ? listed : []).some((a) => a?.guestOf === id)
+	}
+	// NixOS images do not run cloud-init, so this wait is what creates the account and installs
+	// the connector. A restart drops the in-memory wait; starting the machine continues it.
+	function maybeResumeGuestConnector(m) {
+		if (!m || !isNixosGuest(m.osId, m.nixos)) return
+		const user = String(m.cloudInit?.username ?? '').trim()
+		if (!user || connectorKind(m.osId) === 'unsupported') return
+		if ((m.tasks ?? []).some((row) => row.type === 'connector' && row.status === 'running')) return
+		waitForGuestConnector(m.id, user)
+	}
 	function waitForGuestConnector(id, username) {
 		const m = machines.find((row) => row.id === id)
 		if (!m) return
@@ -1515,6 +1530,8 @@ function domainXml(m, kvm, uuid = '') {
 		const deadline = Date.now() + connectorAgentWaitMs
 		const gap = Math.min(2_000, Math.max(20, Math.floor(connectorAgentWaitMs / 8) || 20))
 		const runWait = async () => {
+			const listed = await connector?.list?.().catch(() => [])
+			if (guestAlreadyEnrolled(listed, id)) return
 			const t = beginTask(m, 'connector')
 			await save().catch(() => {})
 			let lastError = null
@@ -1528,8 +1545,8 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			try {
 				while (Date.now() < deadline) {
-					const listed = await connector?.list?.().catch(() => [])
-					if ((Array.isArray(listed) ? listed : []).some((a) => a?.guestOf === id)) {
+					const again = await connector?.list?.().catch(() => [])
+					if (guestAlreadyEnrolled(again, id)) {
 						enrolled = true
 						return
 					}
@@ -1547,7 +1564,8 @@ function domainXml(m, kvm, uuid = '') {
 					const user = String(username ?? m.cloudInit?.username ?? '').trim()
 					if (connectorKind(m.osId) === 'linux' && user) {
 						try {
-							const ready = await guestExecExit(agent, m, guestConnectorReadyCommand({username: user}))
+							const readyCmd = isNixosGuest(m.osId, m.nixos) ? nixosGuestBootstrap({username: user}) : guestConnectorReadyCommand({username: user})
+							const ready = await guestExecExit(agent, m, readyCmd)
 							if (ready.exitcode !== 0) {
 								if (!await pause()) return
 								continue
@@ -1607,9 +1625,14 @@ function domainXml(m, kvm, uuid = '') {
 		const username = String(input?.username ?? m.cloudInit?.username ?? '').trim()
 		if (os === 'linux' && !username) throw new RpcError('PRECONDITION_FAILED', 'Give the guest account to install as.')
 		const tick = Math.min(1_000, Math.max(25, Math.floor(connectorEnrollTimeoutMs / 4)))
+		const nixos = isNixosGuest(m.osId, m.nixos)
+		if (os === 'linux' && nixos) {
+			const boot = await guestExecExit(agent, m, nixosGuestBootstrap({username}))
+			if (boot.exitcode !== 0) throw new RpcError('PRECONDITION_FAILED', `${m.name} couldn’t prepare the NixOS account for the connector.`)
+		}
 		if (os === 'linux') {
 			for (const cmd of guestConnectorPrep({username, osId: m.osId})) {
-				const prepared = await guestExecExit(agent, m, cmd)
+				const prepared = await guestExecExit(agent, m, nixos ? nixosGuestExec(cmd) : cmd)
 				if (prepared.exitcode !== 0) throw new RpcError('PRECONDITION_FAILED', `${m.name} couldn’t prepare the connector installer.`)
 			}
 		}
@@ -1626,7 +1649,8 @@ function domainXml(m, kvm, uuid = '') {
 		const url = guestReachableUrl({addresses: pair.addresses, port: pair.port, exclude, gateway})
 		if (!url) throw new RpcError('PRECONDITION_FAILED', 'This server has no address the guest can reach.')
 		const caPem = /^https:\/\//i.test(String(pair.source ?? '')) ? undefined : await connector.caCertificate()
-		const result = await guestExecExit(agent, m, guestConnectorExec({os, osId: m.osId, username, source: pair.source, server: url, ca: pair.ca, token: pair.token, allow: connectorAllowList(os, abilities), caPem}))
+		const enroll = guestConnectorExec({os, osId: m.osId, username, source: pair.source, server: url, ca: pair.ca, token: pair.token, allow: connectorAllowList(os, abilities), caPem})
+		const result = await guestExecExit(agent, m, nixos ? nixosGuestExec(enroll) : enroll)
 		if (result.exitcode !== 0) throw new RpcError('PRECONDITION_FAILED', `${m.name} couldn’t install the connector.`)
 		const poll = async () => {
 			const joinUntil = Date.now() + connectorEnrollTimeoutMs

@@ -282,7 +282,7 @@ export function execIncus(bin, args, {timeout = 60_000, input, binary = false, o
  * @param {{pair?: Function, list?: Function, call?: Function, caCertificate?: Function}} [o.connector] local swarm for connector install and remote Incus
  * @param {string} [o.dataDir] MODC data dir (NixOS config shares live under `{dataDir}/nixos-configs/`)
  */
-export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch} = {}) {
+export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, setupOrigin = ''} = {}) {
 	// Containers that don't exist yet (being created, cloned or restored), and work on existing ones
 	// (backing up, saving as a template, first-time setup). A failure stays visible for 10 minutes.
 	const pending = new Map() // name -> {what, from?, error?, at}
@@ -337,7 +337,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function hostStatus(input = {}) {
 		const hostId = normalizeHostId(input.hostId)
 		if (hostId === 'server') return status()
-		return remoteHostStatus({connector, agents: await listedAgents(), hostId})
+		return remoteHostStatus({connector, agents: await listedAgents(), hostId, setupOrigin})
 	}
 
 	async function status() {
@@ -404,14 +404,23 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 
 	async function list() {
-		const rows = await localList()
+		// This server's own Incus can be missing. A joined computer's containers still list.
+		let rows
+		try {
+			rows = await localList()
+		} catch (error) {
+			if (!connector?.call) throw error
+			rows = []
+		}
 		if (!connector?.call) return rows.sort((a, b) => a.name.localeCompare(b.name))
 		for (const agent of await listedAgents()) {
 			if (!agent.online) continue
 			try {
 				const remoteRaw = await remoteContainerCall(connector, agent.id, 'lxc-list', {}, 30_000)
-				for (const c of parseRemoteContainerList(remoteRaw))
-					rows.push({...containerFrom(c), hostId: agent.id, job: null, error: null})
+				for (const c of parseRemoteContainerList(remoteRaw)) {
+					const j = jobs.get(String(c?.name ?? ''))
+					rows.push({...containerFrom(c), hostId: agent.id, job: j && !j.error ? j.what : null, error: j?.error ?? null})
+				}
 			} catch {
 				/* skip unreachable hosts */
 			}
@@ -582,7 +591,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const agents = await listedAgents()
 			await remoteAgent(hostId)
 			if ((await list()).some((c) => c.name === n)) throw new RpcError('CONFLICT', `There’s already a container named ${n}`)
-			const remote = await remoteHostStatus({connector, agents, hostId})
+			const remote = await remoteHostStatus({connector, agents, hostId, setupOrigin})
 			if (!remote.available) {
 				const who = remote.hostName || 'That computer'
 				throw new RpcError('PRECONDITION_FAILED', `${who} needs Incus set up first. ${remote.reason} Run ${remote.setupCommand ?? setupCommand()} on ${who}.`)
@@ -1105,11 +1114,15 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return startDownload({url, dir, name: fileName, jobs: downloads, now})
 	}
 
-	/** A root shell inside a running container, for the terminal. */
-	/** The container's own console (its login prompt, like Proxmox's), or a root shell inside it. */
+	/** This server's console or root shell. A container on another computer is opened there, not here. */
 	async function shellFor(n, mode = 'shell') {
-		const c = (await list()).find((x) => x.name === name(n))
-		if (!c) throw new RpcError('NOT_FOUND', 'No such container')
+		const wanted = name(n)
+		const rows = (await list()).filter((x) => x.name === wanted)
+		const c = rows.find((x) => !x.hostId || x.hostId === 'server')
+		if (!c) {
+			if (rows.some((x) => x.hostId && x.hostId !== 'server')) throw new RpcError('PRECONDITION_FAILED', `${wanted} is on another computer. Open its console from that computer.`)
+			throw new RpcError('NOT_FOUND', 'No such container')
+		}
 		if (c.status !== 'running') throw new RpcError('PRECONDITION_FAILED', `${c.name} isn’t running`)
 		if (mode === 'console') return {command: ['incus', 'console', c.name]}
 		return {command: ['incus', 'exec', c.name, '--env', 'TERM=xterm-256color', '--', 'su', '-l']}
@@ -1129,8 +1142,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function installConnector(input = {}) {
 		if (!connector?.pair || !connector?.list) throw new RpcError('PRECONDITION_FAILED', 'The local swarm isn’t ready yet.')
 		const n = name(input.name)
-		await requireServerContainer(n, input.hostId)
-		const c = (await list()).find((x) => x.name === n && (x.hostId || 'server') === 'server')
+		const hostId = await containerHost(n, input.hostId)
+		const c = (await list()).find((x) => x.name === n && (x.hostId || 'server') === hostId)
 		if (!c) throw new RpcError('NOT_FOUND', 'No such container')
 		if (c.status !== 'running') throw new RpcError('PRECONDITION_FAILED', 'Start the container first.')
 		const os = connectorKind(c.os)
@@ -1138,12 +1151,32 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const username = String(input?.username ?? '').trim()
 		if (!username) throw new RpcError('PRECONDITION_FAILED', 'Give the container account to install as.')
 		notBusy(n)
+		let execRun = run
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			if (typeof connector.prepareAgent === 'function') await connector.prepareAgent(hostId)
+			// The browser names the container. The connector runs incus exec of the installer's own argv.
+			execRun = async (args, opts = {}) => {
+				if (args[0] !== 'exec' || args[2] !== '--' || args[1] !== n || typeof args[3] !== 'string') {
+					const error = new Error('Unknown action')
+					error.code = 1
+					throw error
+				}
+				await remoteContainerCall(connector, hostId, 'lxc-guest-exec', {
+					name: n,
+					path: args[3],
+					args: args.slice(4),
+					...(opts.input !== undefined ? {input: opts.input} : {}),
+				}, Math.max(Number(opts.timeout) || 0, 10 * 60_000))
+				return ''
+			}
+		}
 		background(jobs, n, 'installing connector', () =>
 			installLxcConnector({
 				name: n,
 				username,
 				osId: c.os,
-				run,
+				run: execRun,
 				pair: (body) => connector.pair(body),
 				listAgents: () => connector.list(),
 				caCertificate: () => connector.caCertificate(),

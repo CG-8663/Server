@@ -449,7 +449,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 										key={selectedContainer.name}
 										c={selectedContainer}
 										all={containerRows}
-										onBack={() => openMember('server', SERVER_FLEET_ID)}
+										onBack={() => (selectedContainer.hostId && selectedContainer.hostId !== SERVER_FLEET_ID ? openMember('computer', selectedContainer.hostId) : openMember('server', SERVER_FLEET_ID))}
 										onOpen={(name) => setContainerId(name)}
 									/>
 								) : (

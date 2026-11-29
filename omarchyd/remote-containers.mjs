@@ -1,8 +1,33 @@
 // Swarm verbs for Incus on joined computers (lxc-* on the connector).
 
+import {guestReachableUrl} from './guest-install.mjs'
 import {RpcError} from './rpc.mjs'
 
 export const REMOTE_CONTAINER_SETUP = 'machines-add-lxc'
+const BRIDGE_IFACE = /^(docker|podman|veth|virbr|br-|cni|incus|lxc|lxbr|lo)/
+const SETUP_ORIGIN = /^https?:\/\/(?:\[[0-9a-f:.]+\]|[A-Za-z0-9._-]+)(?::[0-9]{1,5})?$/i
+
+/** An address on this server that a joined computer can open. Incus bridges and loopback are not it. */
+export function reachableSetupOrigin(ifaces, port = 7780) {
+	const rows = []
+	for (const [name, list] of Object.entries(ifaces ?? {})) {
+		if (BRIDGE_IFACE.test(name)) continue
+		for (const row of list ?? []) {
+			if (!row || row.internal || row.family !== 'IPv4' || !row.address) continue
+			const tailscale = name.startsWith('tailscale') || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(row.address)
+			rows.push({address: row.address, tailscale})
+		}
+	}
+	const https = guestReachableUrl({addresses: rows, port})
+	return https ? https.replace(/^https:/, 'http:') : ''
+}
+
+/** machines-add-lxc lives on this server. A joined computer downloads that copy and runs it. */
+export function remoteSetupCommand(origin) {
+	const base = String(origin ?? '').replace(/\/+$/, '')
+	if (!SETUP_ORIGIN.test(base)) return REMOTE_CONTAINER_SETUP
+	return `curl -fsSLk --max-time 120 '${base}/api/setup/machines-add-lxc' | bash`
+}
 
 const HOST_ID = /^[0-9a-f]{12}$/
 
@@ -47,7 +72,7 @@ export function requireContainersGrant(agent) {
 	if (!agentMayContainers(agent)) throw new RpcError('FORBIDDEN', `Pair ${hostName} again with System containers switched on.`)
 }
 
-export async function remoteHostStatus({connector, agents, hostId, requireOnline = true}) {
+export async function remoteHostStatus({connector, agents, hostId, requireOnline = true, setupOrigin = ''}) {
 	const agent = (agents ?? []).find((a) => a.id === hostId)
 	if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
 	const hostName = agent.name || 'that computer'
@@ -62,5 +87,10 @@ export async function remoteHostStatus({connector, agents, hostId, requireOnline
 		}
 	}
 	const raw = await remoteContainerCall(connector, hostId, 'lxc-status', {}, 30_000)
-	return {...readLxcStatus(raw), containersAllowed: true, hostName}
+	const status = {...readLxcStatus(raw), containersAllowed: true, hostName}
+	if (!status.available) {
+		const origin = typeof setupOrigin === 'function' ? setupOrigin() : setupOrigin
+		status.setupCommand = remoteSetupCommand(origin)
+	}
+	return status
 }

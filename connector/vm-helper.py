@@ -840,9 +840,10 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
         if not source:
             continue
         readonly = "" if fs.get("readonly") is False else "<readonly/>"
+        # libvirt’s filesystem driver type for a 9p share is path. The schema rejects virtio-9p.
         fs_xml.append(
             "<filesystem type='mount' accessmode='passthrough'>"
-            "<driver type='virtio-9p' wrpolicy='immediate'/>"
+            "<driver type='path' wrpolicy='immediate'/>"
             "<source dir='%s'/>"
             "<target dir='%s'/>"
             "%s"

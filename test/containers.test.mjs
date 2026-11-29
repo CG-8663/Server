@@ -182,6 +182,22 @@ test('the terminal opens a root shell only in a running container', async () => 
 	await assert.rejects(ct.shellFor('../etc'), /lowercase/)
 })
 
+test('a container that exists only on another computer is not opened with this server’s incus', async () => {
+	const f = fakeIncus({list: []})
+	const connector = {
+		async list() {
+			return [{id: 'a97bfffb5c03', name: 'jules', online: true, allowed: {containers: true}, on: {containers: true}}]
+		},
+		async call(_id, action) {
+			if (action === 'lxc-list') return [{name: 'modc-probe', type: 'container', status: 'Running'}]
+			return []
+		},
+	}
+	const ct = createContainers({run: f.run, connector})
+	await assert.rejects(ct.shellFor('modc-probe', 'console'), /another computer/)
+	assert.equal(f.calls.some((args) => args[0] === 'console' || args[0] === 'exec'), false)
+})
+
 test('omarchyd: members can list containers; Incus mutations stay owner-only', async () => {
 	const {mkdtemp, readFile, rm, writeFile} = await import('node:fs/promises')
 	const os = await import('node:os')

@@ -194,7 +194,8 @@ class NixosShare(unittest.TestCase):
             handle("define", [guest], stdin=json.dumps(spec), run=run, data_dir=d, uid=1000, uname="x86_64", kvm_path=os.path.join(d, "no-kvm"))
             with open(os.path.join(d, "vms", guest, "domain.xml"), encoding="utf-8") as xml_file:
                 xml = xml_file.read()
-            self.assertIn("virtio-9p", xml)
+            self.assertIn("<driver type='path' wrpolicy='immediate'/>", xml)
+            self.assertNotIn("virtio-9p", xml)
             self.assertIn("modc-nixos-config", xml)
             self.assertIn(share, xml)
             with self.assertRaises(HelperError) as bad:
@@ -255,7 +256,8 @@ class NixosShare(unittest.TestCase):
             handle("define", [guest], stdin=json.dumps(spec), run=run, data_dir=d, uid=1000, uname="x86_64", kvm_path=os.path.join(d, "no-kvm"))
             with open(os.path.join(d, "vms", guest, "domain.xml"), encoding="utf-8") as xml_file:
                 xml = xml_file.read()
-            self.assertIn("virtio-9p", xml)
+            self.assertIn("<driver type='path' wrpolicy='immediate'/>", xml)
+            self.assertNotIn("virtio-9p", xml)
             self.assertIn("modc-nixos-config", xml)
             self.assertIn(share, xml)
             with self.assertRaises(HelperError) as bad:

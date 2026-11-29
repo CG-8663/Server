@@ -103,6 +103,10 @@ export function connectorKind(osId = '') {
 	return 'linux'
 }
 
+export function isNixosGuest(osId = '', nixos = false) {
+	return nixos === true || /nixos/i.test(String(osId))
+}
+
 export function connectorCloudInit(img = {}) {
 	const alpine = isAlpine(img.osId, img.familyId)
 	const fedora = isFedora(img.osId, img.familyId)
@@ -157,6 +161,45 @@ export function connectorAllowList(os, abilities = {}) {
 }
 
 const sh = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`
+
+// The NixOS image has no cloud-init and no /bin/bash. qemu-ga can run /bin/sh, and the
+// system profile is on PATH only after this export. The password hash stays in the guest.
+export function nixosGuestBootstrap({username} = {}) {
+	const raw = String(username ?? '').trim()
+	if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(raw) || raw === 'root') return {path: '/bin/sh', args: ['-lc', 'exit 1']}
+	const script = [
+		'export PATH="/run/current-system/sw/bin:$PATH"',
+		'user=' + sh(raw),
+		'if ! id "$user" >/dev/null 2>&1; then',
+		'  useradd -m -s "$(command -v bash)" -G wheel "$user" || useradd -m -s "$(command -v bash)" "$user" || exit 1',
+		'fi',
+		'home=$(getent passwd "$user" | cut -d: -f6)',
+		'if [ -n "$home" ]; then',
+		'  mkdir -p "$home/.config/environment.d"',
+		'  printf \'%s\\n\' "PATH=$home/.nix-profile/bin:/run/current-system/sw/bin:/usr/bin:/bin" > "$home/.config/environment.d/99-modc-path.conf"',
+		'  chown -R "$user" "$home/.config" || true',
+		'fi',
+		'runuser -u "$user" -- bash -lc \'command -v python3 >/dev/null 2>&1 || nix-env -iA nixos.python3\' || exit 1',
+		'mp=$(mktemp -d)',
+		'if mount -o ro /dev/disk/by-label/cidata "$mp" 2>/dev/null; then',
+		'  hash=$(awk -v u="$user" \'$0 ~ ("- name: " u) {f=1} f && $1=="passwd:" {gsub(/[\\047"]/,"",$2); print $2; exit}\' "$mp/user-data")',
+		'  umount "$mp" 2>/dev/null || true',
+		'  if [ -n "$hash" ]; then printf \'%s:%s\\n\' "$user" "$hash" | chpasswd -e >/dev/null 2>&1 || true; unset hash; fi',
+		'fi',
+		'rm -rf "$mp"',
+		'id "$user" >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1',
+	].join('\n')
+	return {path: '/bin/sh', args: ['-lc', script]}
+}
+
+// Later guest commands (loginctl, runuser, bash) are not at /bin on NixOS. Wrap them once.
+export function nixosGuestExec(cmd) {
+	if (!cmd || typeof cmd !== 'object' || cmd.path === '/bin/sh') return cmd
+	const argv = [cmd.path, ...(Array.isArray(cmd.args) ? cmd.args : [])].map((part) => sh(part)).join(' ')
+	const wrapped = {path: '/bin/sh', args: ['-lc', 'export PATH="/run/current-system/sw/bin:$PATH"; ' + argv]}
+	if (cmd.input !== undefined) wrapped.input = cmd.input
+	return wrapped
+}
 
 function installParts({source, server, ca, token, allow}) {
 	const given = String(source ?? '').trim().replace(/\/+$/, '')

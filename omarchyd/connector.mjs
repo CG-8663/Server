@@ -77,8 +77,22 @@ function switchedOff(name, ability) {
 					? 'Virtual machines'
 					: ability === 'containers'
 						? 'System containers'
-						: 'The desktop'
+						: ability === 'manage'
+							? 'Manage'
+							: 'The desktop'
 	return `${what} isn’t switched on for ${name}`
+}
+// A named task follows the ability that owns it. Change permissions is the connection itself.
+const TASK_ABILITY = {update: 'manage', 'screen-share': 'desktop', permissions: null}
+function channelAbility(channel) {
+	if (!channel) return null
+	if (channel.kind === 'pty') return 'terminal'
+	if (channel.kind === 'setup') return 'containers'
+	if (channel.kind === 'lxc') return 'containers'
+	if (channel.kind === 'task') return Object.prototype.hasOwnProperty.call(TASK_ABILITY, channel.task) ? TASK_ABILITY[channel.task] : null
+	if (channel.kind === 'vnc') return channel.guest ? 'vms' : 'desktop'
+	if (channel.kind === 'file') return 'files'
+	return null
 }
 function closeLiveChannel(l, ch, reason) {
 	const channel = l.channels.get(ch)
@@ -161,8 +175,34 @@ const FILE_LABEL = {'agent.py': 'Connector', 'vm-helper.py': 'Virtual machine he
 const shortSha = (sha) => (sha ? String(sha).slice(0, 7) : 'not installed')
 
 export function connectorScriptName(pathname) {
-	const m = /^\/connector\/([a-z0-9.-]+\.py)$/.exec(String(pathname ?? ''))
+	const raw = String(pathname ?? '')
+	if (raw === '/connector/machines-add-lxc') return 'machines-add-lxc'
+	if (raw === '/connector/install.sh') return 'install.sh'
+	const m = /^\/connector\/([a-z0-9.-]+\.py)$/.exec(raw)
 	return m && CONNECTOR_SCRIPT_NAMES.has(m[1]) ? m[1] : ''
+}
+
+const CONNECTOR_TASKS = new Set(['update', 'screen-share', 'permissions'])
+const LXC_NAME = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
+
+/** A joined computer's container setup, a named task, or that computer's container console. */
+export function terminalUpgradePlan(params) {
+	const agentId = String(params?.get?.('agentId') ?? '')
+	const idOk = /^[0-9a-f]{12}$/.test(agentId)
+	if (params?.get?.('setup') === '1') return idOk ? {kind: 'setup', agentId} : {kind: 'pty', agentId: ''}
+	const task = String(params?.get?.('task') ?? '')
+	if (task) {
+		if (!idOk || !CONNECTOR_TASKS.has(task)) return {kind: 'refuse', agentId}
+		return {kind: 'task', task, agentId}
+	}
+	const containerId = String(params?.get?.('containerId') ?? '')
+	if (containerId) {
+		if (!idOk) return {kind: 'refuse', agentId}
+		const mode = String(params?.get?.('containerMode') ?? 'shell')
+		if (!LXC_NAME.test(containerId) || (mode !== 'console' && mode !== 'shell')) return {kind: 'refuse', agentId}
+		return {kind: 'lxc', agentId, name: containerId, mode}
+	}
+	return {kind: 'pty', agentId}
 }
 
 export function describeConnectorUpdate(files) {
@@ -294,8 +334,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	let damaged = false
 	const bundledCache = new Map()
 	let bundledShas = {agentSha: '', helperSha: '', vmSha: '', lxcSha: ''}
-	async function readBundledFile(name) {
-		const path = join(connectorDir, name)
+	async function readBundledFile(name, path = join(connectorDir, name)) {
 		try {
 			const st = await stat(path)
 			const prev = bundledCache.get(name)
@@ -314,6 +353,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		return bundledShas
 	}
 	async function readConnectorFile(name) {
+		if (name === 'machines-add-lxc') return readBundledFile(name, join(connectorDir, '..', 'bin', name))
+		if (name === 'install.sh') return readBundledFile(name)
 		if (!CONNECTOR_SCRIPT_NAMES.has(name)) return null
 		return readBundledFile(name)
 	}
@@ -380,6 +421,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	})()
 	const save = () => (damaged ? Promise.reject(new RpcError('PRECONDITION_FAILED', 'swarm.json is damaged and was left unchanged.')) : writeAtomic(file, JSON.stringify(state, null, '\t'), {mode: 0o600}))
 	const pairings = new Map() // sha(token) -> {abilities, expires, guestOf?}
+	// The raw pairing for a permissions task. It stays until it expires so a closed socket can open again.
+	const pendingReauth = new Map()
 	const live = new Map() // agentId -> {ws, metrics, info, channels: Map, nextCh, calls: Map, nextCall}
 	const history = new Map() // agentId -> {fine: Point[], coarse: Point[]}
 	const wss = new WebSocketServer({noServer: true, maxPayload: 16 * 1024 * 1024})
@@ -516,8 +559,46 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const abilities = Object.fromEntries(ABILITIES.map((k) => [k, input?.[k] === true]))
 		const token = randomBytes(24).toString('base64url')
 		for (const [k, p] of pairings) if (p.expires < now()) pairings.delete(k)
-		pairings.set(sha(token), {abilities, expires: now() + PAIR_TTL, agentId: a.id})
-		return {token, ca: await caFingerprint(), expiresAt: now() + PAIR_TTL, abilities, source: connectorFileSource, port: webPort, addresses: serverAddresses(), agentId: a.id, name: a.name}
+		const expires = now() + PAIR_TTL
+		pairings.set(sha(token), {abilities, expires, agentId: a.id})
+		const ca = await caFingerprint()
+		const allow = ABILITIES.filter((k) => abilities[k]).join(',')
+		pendingReauth.set(a.id, {token, ca, allow, expires})
+		return {token, ca, expiresAt: expires, abilities, source: connectorFileSource, port: webPort, addresses: serverAddresses(), agentId: a.id, name: a.name}
+	}
+	function connectorBehind(a) {
+		const agentHave = a.info?.agentSha || ''
+		const agentWant = bundledShas.agentSha || ''
+		const lxcHave = a.info?.lxcHelperSha || ''
+		const lxcWant = bundledShas.lxcSha || ''
+		return Boolean((agentHave && agentWant && agentHave !== agentWant) || (lxcHave && lxcWant && lxcHave !== lxcWant))
+	}
+	// One update, then wait for the new hello. A missing checksum is not "stale": tests and a
+	// connector that has not reported yet keep working. Manage has to be on to replace the files.
+	async function prepareAgent(id) {
+		await loaded
+		await refreshBundledShas()
+		const a = find(String(id ?? ''))
+		if (!a) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!connectorBehind(a)) return {ok: true, updated: false}
+		if (!may(a, 'manage')) throw new RpcError('PRECONDITION_FAILED', `Update the connector on ${a.name}, then try again.`)
+		if (!live.has(a.id)) throw new RpcError('PRECONDITION_FAILED', `${a.name} is offline right now`)
+		const before = live.get(a.id)?.helloGen ?? 0
+		try {
+			await updateConnector({id: a.id})
+		} catch {
+			throw new RpcError('PRECONDITION_FAILED', `Update the connector on ${a.name}, then try again.`)
+		}
+		const want = bundledShas.agentSha
+		const until = Date.now() + 45_000
+		while (Date.now() < until) {
+			const liveA = find(a.id)
+			const l2 = live.get(a.id)
+			const shaOk = !want || liveA?.info?.agentSha === want
+			if (l2 && (l2.helloGen ?? 0) > before && l2.ws.readyState === l2.ws.OPEN && shaOk) return {ok: true, updated: true}
+			await new Promise((r) => setTimeout(r, 50))
+		}
+		throw new RpcError('PRECONDITION_FAILED', `Update the connector on ${a.name}, then try again.`)
 	}
 	async function updateConnector(input = {}) {
 		await loaded
@@ -703,7 +784,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const l = live.get(a.id)
 		if (l) {
 			for (const [ch, channel] of [...l.channels]) {
-				const ability = channel.kind === 'pty' ? 'terminal' : channel.kind === 'vnc' ? (channel.guest ? 'vms' : 'desktop') : channel.kind === 'file' ? 'files' : null
+				const ability = channelAbility(channel)
 				if (ability && !may(a, ability)) closeLiveChannel(l, ch, switchedOff(a.name, ability))
 			}
 			if (!may(a, 'terminal') && l.ws.readyState === l.ws.OPEN) {
@@ -871,7 +952,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			}
 			a.nicSession = (a.nicSession ?? 0) + 1
 			a.nicTick = now()
-			const l = {ws, metrics: a.metrics ?? null, lastActivity: now(), channels: new Map(), nextCh: 0, calls: new Map(), nextCall: 0, reportedNics: null}
+			const l = {ws, metrics: a.metrics ?? null, lastActivity: now(), channels: new Map(), nextCh: 0, calls: new Map(), nextCall: 0, reportedNics: null, helloGen: 0}
 			live.set(a.id, l)
 			let ponged = true
 			ws.on('pong', () => {
@@ -911,6 +992,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 						return
 					}
 					if (msg.op === 'hello') {
+						l.helloGen = (l.helloGen ?? 0) + 1
 						a.info = cleanInfo(msg.info)
 						l.reportedNics = reportedMacs(msg.info)
 						if (!l.reportedNics.length) l.reportedNics = a.info?.macs ?? []
@@ -947,7 +1029,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 							return
 						}
 						l.channels.delete(Number(msg.ch))
-						closeSocket(ch.ws, msg.code === 1011 ? 1011 : 1000, msg.reason)
+						// A connector from before container consoles answers kind lxc as if it were an unknown ability.
+						const reason = ch.kind === 'lxc' && /allow the that/i.test(String(msg.reason ?? '')) ? `Update the connector on ${a.name}, then open the console again.` : msg.reason
+						closeSocket(ch.ws, msg.code === 1011 ? 1011 : 1000, reason)
 					} else if (msg.op === 'progress') {
 						// A long call (a backup) saying how far it's got. A report for a call that
 						// already finished must not become the next call's progress.
@@ -990,6 +1074,116 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	function openChannel(agentId, kind, browserWs, opts = {}) {
 		const a = find(agentId)
 		const l = live.get(agentId)
+		// Container setup is its own terminal: the connector runs machines-add-lxc, and keystrokes
+		// reach that script only. It follows System containers, including when Terminal is off.
+		if (kind === 'setup') {
+			const why = !a ? 'Unknown computer' : !l ? 'That computer is offline' : !may(a, 'containers') ? switchedOff(a.name, 'containers') : ''
+			if (why) return closeSocket(browserWs, 1011, why)
+			const ch = ++l.nextCh
+			l.channels.set(ch, {ws: browserWs, kind: 'setup'})
+			l.ws.send(JSON.stringify({op: 'open', ch, kind: 'setup'}))
+			const head = Buffer.alloc(4)
+			head.writeUInt32BE(ch)
+			browserWs.on('message', (d, isBinary) => {
+				if (l.ws.readyState !== l.ws.OPEN || isBinary) return
+				const text = Buffer.from(d)
+				if (!text.length || text.length > 1024) return
+				l.ws.send(Buffer.concat([head, text]), {binary: true})
+			})
+			const end = () => {
+				if (!l.channels.delete(ch)) return
+				if (l.ws.readyState === l.ws.OPEN) l.ws.send(JSON.stringify({op: 'close', ch}))
+			}
+			browserWs.on('close', end)
+			browserWs.on('error', end)
+			return
+		}
+		// A named task: the connector runs one fixed script. Keystrokes reach that script only,
+		// and only while sudo is asking. The browser does not choose the command.
+		if (kind === 'task') {
+			const task = String(opts.task ?? '')
+			if (!Object.prototype.hasOwnProperty.call(TASK_ABILITY, task)) return closeSocket(browserWs, 1011, 'That isn’t a task this server runs')
+			const ability = TASK_ABILITY[task]
+			const why = !a ? 'Unknown computer' : !l ? 'That computer is offline' : ability && !may(a, ability) ? switchedOff(a.name, ability) : ''
+			if (why) return closeSocket(browserWs, 1011, why)
+			const openMsg = {op: 'open', ch: 0, kind: 'task', task}
+			if (task === 'permissions') {
+				const pending = pendingReauth.get(a.id)
+				if (!pending || pending.expires < now()) {
+					pendingReauth.delete(a.id)
+					return closeSocket(browserWs, 1011, 'Change permissions again so this computer can update')
+				}
+				openMsg.token = pending.token
+				openMsg.ca = pending.ca
+				openMsg.allow = pending.allow
+			}
+			const ch = ++l.nextCh
+			openMsg.ch = ch
+			l.channels.set(ch, {ws: browserWs, kind: 'task', task})
+			l.ws.send(JSON.stringify(openMsg))
+			const head = Buffer.alloc(4)
+			head.writeUInt32BE(ch)
+			browserWs.on('message', (d, isBinary) => {
+				if (l.ws.readyState !== l.ws.OPEN || isBinary) return
+				const text = Buffer.from(d)
+				if (!text.length || text.length > 1024) return
+				l.ws.send(Buffer.concat([head, text]), {binary: true})
+			})
+			const end = () => {
+				if (!l.channels.delete(ch)) return
+				if (l.ws.readyState === l.ws.OPEN) l.ws.send(JSON.stringify({op: 'close', ch}))
+			}
+			browserWs.on('close', end)
+			browserWs.on('error', end)
+			return
+		}
+		// A container console on this computer: incus console or a root shell, under System containers.
+		// The browser names the container. It does not send the command.
+		if (kind === 'lxc') {
+			const name = String(opts.name ?? '')
+			const mode = opts.mode === 'console' ? 'console' : opts.mode === 'shell' ? 'shell' : ''
+			if (!LXC_NAME.test(name) || !mode) return closeSocket(browserWs, 1011, 'That container isn’t valid')
+			const why = !a ? 'Unknown computer' : !l ? 'That computer is offline' : !may(a, 'containers') ? switchedOff(a.name, 'containers') : ''
+			if (why) return closeSocket(browserWs, 1011, why)
+			const attach = (liveAgent) => {
+				const ch = ++liveAgent.nextCh
+				liveAgent.channels.set(ch, {ws: browserWs, kind: 'lxc'})
+				liveAgent.ws.send(JSON.stringify({op: 'open', ch, kind: 'lxc', name, mode, cols: opts.cols, rows: opts.rows}))
+				const head = Buffer.alloc(4)
+				head.writeUInt32BE(ch)
+				browserWs.on('message', (d, isBinary) => {
+					if (liveAgent.ws.readyState !== liveAgent.ws.OPEN) return
+					if (isBinary) {
+						const size = parseResize(d, true)
+						if (size) liveAgent.ws.send(JSON.stringify({op: 'resize', ch, cols: size.cols, rows: size.rows}))
+						return
+					}
+					const text = Buffer.from(d)
+					if (!text.length) return
+					liveAgent.ws.send(Buffer.concat([head, text]), {binary: true})
+				})
+				const end = () => {
+					if (!liveAgent.channels.delete(ch)) return
+					if (liveAgent.ws.readyState === liveAgent.ws.OPEN) liveAgent.ws.send(JSON.stringify({op: 'close', ch}))
+				}
+				browserWs.on('close', end)
+				browserWs.on('error', end)
+			}
+			// An older connector does not know this channel. Update it once, then open. No general shell.
+			void (async () => {
+				try {
+					await prepareAgent(a.id)
+				} catch {
+					return closeSocket(browserWs, 1011, `Update the connector on ${a.name}, then open the console again.`)
+				}
+				const liveAgent = live.get(a.id)
+				const current = find(a.id)
+				if (!liveAgent || !current || browserWs.readyState !== browserWs.OPEN) return
+				if (!may(current, 'containers')) return closeSocket(browserWs, 1011, switchedOff(current.name, 'containers'))
+				attach(liveAgent)
+			})()
+			return
+		}
 		// Only a terminal or a desktop is a browser socket. A file channel is opened by the server
 		// itself (files.pull / files.push). Treating "file" as a desktop would let a browser read it.
 		// A guest console is VNC on that VM (ability vms). VNC without guest is still the desktop.
@@ -1411,6 +1605,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 
 	return {
 		caCertificate,
+		prepareAgent,
 		files: fleetFiles,
 		backup,
 		call,

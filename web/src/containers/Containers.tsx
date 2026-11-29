@@ -9,6 +9,8 @@ import {useUser} from '../data'
 import {isOwner} from '../isOwner'
 import {Icon} from '../icons'
 import {openTerminalWith} from '../terminalEvent'
+import {containerSetupUrl} from './setupTask'
+import {ConnectorTask} from '../swarm/ConnectorTask'
 import {AddFile, type Download} from '../AddFile'
 import {SERVER_FLEET_ID} from '../fleet/list'
 import {MachineActions} from '../fleet/machineActions'
@@ -25,7 +27,7 @@ const MachineFiles = lazy(() => import('../screens/Files').then((m) => ({default
 
 const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
 
-export type ContainerStatus = {available: true; version: string | null} | {available: false; reason: string; setupCommand: string}
+export type ContainerStatus = {available: true; version: string | null} | {available: false; reason: string; setupCommand: string; containersAllowed?: boolean}
 export type Container = {
 	name: string
 	status: string
@@ -186,6 +188,42 @@ export function ContainersPanel({serverName}: {serverName: string}) {
 	)
 }
 
+/** LXC containers on one joined computer: the same list, page, and creator as this server, locked to that computer. */
+export function HostContainers({hostId, hostName, canCreate}: {hostId: string; hostName: string; canCreate: boolean}) {
+	const list = useContainers(true)
+	const [open, setOpen] = useState<string | null>(null)
+	const [creating, setCreating] = useState(false)
+	const rows = (list.data ?? []).filter((c) => c.hostId === hostId)
+	if (list.isLoading && !list.data) return <div className="skeleton" style={{height: 80, borderRadius: 16}} />
+	if (list.isError) return <p className="quiet">{(list.error as Error).message}</p>
+	if (creating)
+		return (
+			<CreateContainer
+				lockedHost={{id: hostId, name: hostName}}
+				onDone={() => setCreating(false)}
+				existing={(list.data ?? []).map((c) => c.name)}
+				backLabel={hostName}
+				serverName={hostName}
+			/>
+		)
+	const current = open ? (rows.find((c) => c.name === open) ?? null) : null
+	return (
+		<>
+			{rows.length === 0 ? (
+				<p className="quiet">No containers on {hostName}.</p>
+			) : (
+				rows.map((c) => <ContainerRow key={c.name} c={c} onOpen={() => setOpen(c.name)} />)
+			)}
+			{current && <ContainerSheet c={current} all={list.data ?? rows} onClose={() => setOpen(null)} onOpen={setOpen} />}
+			{canCreate && (
+				<button type="button" className="btn small" style={{margin: '8px 12px 12px'}} onClick={() => (haptic(6), setCreating(true))}>
+					<Icon name="plus" size={15} /> New container
+				</button>
+			)}
+		</>
+	)
+}
+
 /** "Add → Container" on the Machines page: setup first if it's needed, then the library. */
 export function NewContainerSheet({onClose}: {onClose: () => void}) {
 	const status = useContainerStatus()
@@ -224,8 +262,36 @@ export function ContainerSheet({c, all, onClose, onOpen}: {c: Container; all: Co
 	)
 }
 
-function SetUp({status, onCheck, checking}: {status: Extract<ContainerStatus, {available: false}>; onCheck: () => void; checking: boolean}) {
+function RemoteContainerSetup({computer, status, onCheck, checking}: {computer: {id: string; name: string}; status: Extract<ContainerStatus, {available: false}>; onCheck: () => void; checking: boolean}) {
+	const granted = status.containersAllowed !== false
+	return (
+		<div className="glass" style={{padding: 16, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
+			<b>Set up LXC containers</b>
+			<span className="quiet">{status.reason}</span>
+			{granted ? (
+				<ConnectorTask
+					name={computer.name}
+					url={containerSetupUrl(computer.id)}
+					intro={`${computer.name} downloads the setup from this server and runs it. When it asks, type your password here. It goes only to that command, and it is not saved.`}
+					action="Set up"
+					runningLabel="Setting up"
+					icon="server"
+					stale={`Update the connector on ${computer.name}, then try Set up again.`}
+					onDone={onCheck}
+				/>
+			) : null}
+			<div style={{display: 'flex', gap: 8, flexWrap: 'wrap'}}>
+				<button type="button" className="btn small" disabled={checking} onClick={onCheck}>
+					{checking ? <span className="spinner" /> : <Icon name="restart" size={15} />} Check again
+				</button>
+			</div>
+		</div>
+	)
+}
+
+function SetUp({status, onCheck, checking, computer}: {status: Extract<ContainerStatus, {available: false}>; onCheck: () => void; checking: boolean; computer?: {id: string; name: string}}) {
 	const toast = useToast()
+	if (computer) return <RemoteContainerSetup computer={computer} status={status} onCheck={onCheck} checking={checking} />
 	return (
 		<div className="glass" style={{padding: 16, display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
 			<b>Set up LXC containers</b>
@@ -303,14 +369,21 @@ function SwitchRow({label, sub, on, onChange, disabled}: {label: string; sub?: R
 
 type CreateHost = {id: string; name: string}
 
+function useHostContainerStatus(hostId: string | undefined, enabled: boolean) {
+	const remote = !!hostId && hostId !== SERVER_FLEET_ID
+	return useQuery({
+		queryKey: ['containers.hostStatus', hostId],
+		queryFn: () => query<ContainerStatus>('containers.hostStatus', remote ? {hostId} : undefined),
+		enabled: enabled && remote,
+		staleTime: 0,
+		// Same as this server's setup panel: keep asking until machines-add-lxc finishes on that computer.
+		refetchInterval: (q) => (q.state.data && !q.state.data.available ? 5000 : false),
+	})
+}
+
 function HostPick({host, online, onPick}: {host: CreateHost; online: boolean; onPick: () => void}) {
 	const remote = host.id !== SERVER_FLEET_ID
-	const status = useQuery({
-		queryKey: ['containers.hostStatus', host.id],
-		queryFn: () => query<ContainerStatus>('containers.hostStatus', remote ? {hostId: host.id} : undefined),
-		enabled: remote && online,
-		staleTime: 60_000,
-	})
+	const status = useHostContainerStatus(host.id, online)
 	const unavailable = remote && status.data && !status.data.available
 	const setupReason = status.data && !status.data.available ? status.data.reason : ''
 	const sub = !online ? 'Offline right now' : unavailable ? setupReason : remote ? 'Joined computer' : 'This server'
@@ -319,28 +392,23 @@ function HostPick({host, online, onPick}: {host: CreateHost; online: boolean; on
 			icon="machine"
 			label={host.name}
 			sub={sub}
-			onClick={() => online && !unavailable && (haptic(6), onPick())}
+			onClick={() => online && (haptic(6), onPick())}
 			trailing={!online || unavailable ? <span className="quiet">Unavailable</span> : undefined}
 		/>
 	)
 }
 
-function HostStatusRow({host, onBack}: {host: CreateHost; onBack: () => void}) {
+function HostStatusRow({host, onBack, backLabel = 'Back to hosts'}: {host: CreateHost; onBack: () => void; backLabel?: string}) {
 	const remote = host.id !== SERVER_FLEET_ID
-	const status = useQuery({
-		queryKey: ['containers.hostStatus', host.id],
-		queryFn: () => query<ContainerStatus>('containers.hostStatus', remote ? {hostId: host.id} : undefined),
-		enabled: remote,
-		staleTime: 60_000,
-	})
+	const status = useHostContainerStatus(host.id, true)
 	if (!remote) return null
 	if (status.isLoading) return <div className="skeleton" style={{height: 56, borderRadius: 12}} />
 	if (status.isError) return <p className="quiet">{(status.error as Error).message}</p>
 	if (status.data && !status.data.available)
 		return (
 			<>
-				<Row icon="back" label={`Back to hosts`} onClick={onBack} />
-				<SetUp status={status.data} onCheck={() => status.refetch()} checking={status.isFetching} />
+				<Row icon="back" label={backLabel} onClick={onBack} />
+				<SetUp status={status.data} onCheck={() => status.refetch()} checking={status.isFetching} computer={host} />
 			</>
 		)
 	return null
@@ -351,19 +419,22 @@ function CreateContainer({
 	existing,
 	backLabel = 'LXC containers',
 	serverName = 'This server',
+	lockedHost,
 }: {
 	onDone: () => void
 	existing: string[]
 	backLabel?: string
 	serverName?: string
+	/** Skip the host picker. Creation stays on this computer. */
+	lockedHost?: CreateHost
 }) {
 	const swarm = useSwarm()
 	const computers = (swarm.data ?? []).filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
 	const hosts = useMemo<CreateHost[]>(
-		() => [{id: SERVER_FLEET_ID, name: serverName}, ...computers.map((a) => ({id: a.id, name: a.name}))],
-		[computers, serverName],
+		() => (lockedHost ? [lockedHost] : [{id: SERVER_FLEET_ID, name: serverName}, ...computers.map((a) => ({id: a.id, name: a.name}))]),
+		[lockedHost, computers, serverName],
 	)
-	const [host, setHost] = useState<CreateHost | null>(hosts.length > 1 ? null : hosts[0])
+	const [host, setHost] = useState<CreateHost | null>(lockedHost ?? (hosts.length > 1 ? null : hosts[0]))
 	const [everything, setEverything] = useState(false)
 	const library = useQuery({queryKey: ['containers.images', everything], queryFn: () => query<Distro[]>('containers.images', {all: everything}), staleTime: 30 * 60_000, retry: false})
 	const mine = useQuery({queryKey: ['containers.templates'], queryFn: () => query<Template[]>('containers.templates'), retry: false})
@@ -405,12 +476,7 @@ function CreateContainer({
 	const nameProblem = nameProblemOf(name, existing)
 	const pick = (id: string, label: string, os: string, suggested: string) => (haptic(6), setImage({id, label, os}), setName(name || suggested))
 	const remote = host?.id !== SERVER_FLEET_ID
-	const hostReady = useQuery({
-		queryKey: ['containers.hostStatus', host?.id ?? SERVER_FLEET_ID],
-		queryFn: () => query<ContainerStatus>('containers.hostStatus', remote ? {hostId: host!.id} : undefined),
-		enabled: !!host && remote,
-		staleTime: 60_000,
-	})
+	const hostReady = useHostContainerStatus(host?.id, !!host)
 	const create = () =>
 		action.mutate(
 			{
@@ -456,12 +522,12 @@ function CreateContainer({
 	return (
 		<div className="ct-col" style={{display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
 			<div style={{display: 'flex', alignItems: 'center', gap: 8}}>
-				<button type="button" className="btn small" onClick={hosts.length > 1 ? () => setHost(null) : onDone}>
-					<Icon name={hosts.length > 1 ? 'back' : backLabel === 'Close' ? 'close' : 'back'} size={15} /> {hosts.length > 1 ? 'Hosts' : backLabel}
+				<button type="button" className="btn small" onClick={lockedHost || hosts.length <= 1 ? onDone : () => setHost(null)}>
+					<Icon name={!lockedHost && hosts.length > 1 ? 'back' : backLabel === 'Close' ? 'close' : 'back'} size={15} /> {!lockedHost && hosts.length > 1 ? 'Hosts' : backLabel}
 				</button>
-				<b>New LXC container{hosts.length > 1 ? ` on ${host.name}` : ''}</b>
+				<b>New LXC container{lockedHost || hosts.length > 1 ? ` on ${host.name}` : ''}</b>
 			</div>
-			{remoteBlocked ? <HostStatusRow host={host} onBack={() => setHost(null)} /> : null}
+			{remoteBlocked ? <HostStatusRow host={host} onBack={lockedHost ? onDone : () => setHost(null)} backLabel={lockedHost ? `Back to ${host.name}` : 'Back to hosts'} /> : null}
 			{!remoteBlocked && !image ? (
 				<>
 					{!remote && !!mine.data?.length && (
@@ -569,7 +635,8 @@ function CreateContainer({
 }
 
 /** The container's console inside its page, the way a VM's screen sits in its page. */
-function EmbeddedConsole({name, onFull}: {name: string; onFull: () => void}) {
+function EmbeddedConsole({name, hostId, onFull}: {name: string; hostId?: string; onFull: () => void}) {
+	const agentId = hostId && hostId !== SERVER_FLEET_ID ? hostId : undefined
 	const [el, setEl] = useState<HTMLDivElement | null>(null)
 	const [on, setOn] = useState(true)
 	return (
@@ -584,7 +651,7 @@ function EmbeddedConsole({name, onFull}: {name: string; onFull: () => void}) {
 					<PortalRoot.Provider value={el}>
 						<Suspense fallback={null}>
 							{/* Enter brings up the login prompt. */}
-							<TerminalScreen embedded container={{name, mode: 'console'}} input={'\r'} onClose={() => setOn(false)} />
+							<TerminalScreen embedded container={{name, mode: 'console', ...(agentId ? {agentId} : {})}} input={'\r'} onClose={() => setOn(false)} />
 						</Suspense>
 					</PortalRoot.Provider>
 				)}
@@ -893,7 +960,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 		haptic(6)
 		setInstalling(true)
 		setAskUser(false)
-		void mutate<{status: string; message?: string}>('containers.installConnector', {name: c.name, username})
+		void mutate<{status: string; message?: string}>('containers.installConnector', {name: c.name, ...hostInput, username})
 			.then((out) => {
 				if (out.status === 'unsupported') {
 					toast(out.message ?? 'This operating system can’t run the connector.', true)
@@ -910,7 +977,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 	const terminal = term ? (
 		<Suspense fallback={null}>
 			{/* The console starts at the container's login prompt; Enter brings the prompt up. */}
-			<TerminalScreen container={{name: c.name, mode: 'console'}} overSheet input={'\r'} onClose={() => setTerm(null)} />
+			<TerminalScreen container={{name: c.name, mode: 'console', ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {agentId: c.hostId} : {})}} overSheet input={'\r'} onClose={() => setTerm(null)} />
 		</Suspense>
 	) : null
 
@@ -1020,7 +1087,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 					)}
 
 					{c.status === 'running' ? (
-						<EmbeddedConsole name={c.name} onFull={() => setTerm('console')} />
+						<EmbeddedConsole name={c.name} hostId={c.hostId} onFull={() => setTerm('console')} />
 					) : (
 						<div className="glass" style={{padding: 16, minWidth: 0}}>
 							<span className="quiet">Start {c.name} to open Terminal.</span>

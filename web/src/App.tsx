@@ -7,7 +7,7 @@ import {bootstrapPollInterval, useServerReachable} from './connection'
 import {AppSheet} from './AppSheet'
 import {AppViewer} from './AppViewer'
 import {VIEW_APP} from './openApp'
-import {OPEN_TERMINAL} from './terminalEvent'
+import {OPEN_TERMINAL, terminalRequest} from './terminalEvent'
 import {OPEN_FLEET} from './fleet/openMember'
 import {OPEN_STORE, type StoreBinding} from './fleet/openStore'
 import {BootstrapContext, useAction, useApps, useNotifications, useUpdates, useUser} from './data'
@@ -182,7 +182,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 	const [bellOpen, setBellOpen] = useState(false)
 	// Remount Settings when the chrome gear resets a nested page to main.
 	const [settingsEpoch, setSettingsEpoch] = useState(0)
-	const [terminal, setTerminal] = useState<{app?: {id: string; name?: string; icon?: string}; input?: string} | null>(null)
+	const [terminal, setTerminal] = useState<{app?: {id: string; name?: string; icon?: string}; input?: string; agent?: {id: string; name: string}} | null>(null)
 	const [assistantOpen, setAssistantOpen] = useState(() => !!reopenAssistant)
 	const turn = useAssistantTurn()
 	const keepAssistant = assistantOpen || turn.streaming
@@ -193,14 +193,17 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 	// omarchyd only gives the owner a shell.
 	const openTerminal = !owner
 		? undefined
-		: (app?: {id: string; name?: string; icon?: string}, input?: string) => {
+		: (app?: {id: string; name?: string; icon?: string}, input?: string, agent?: {id: string; name: string}) => {
 				haptic(8)
 				setAppId(null)
-				setTerminal({app, input})
+				setTerminal({app, input, agent})
 			}
 	// "Open Terminal" buttons elsewhere (e.g. a one-time fix for network shares).
 	useEffect(() => {
-		const onOpen = (e: Event) => openTerminal?.(undefined, (e as CustomEvent<string>).detail)
+		const onOpen = (e: Event) => {
+			const req = terminalRequest((e as CustomEvent<Parameters<typeof terminalRequest>[0]>).detail)
+			openTerminal?.(undefined, req.input, req.agent)
+		}
 		window.addEventListener(OPEN_TERMINAL, onOpen)
 		return () => window.removeEventListener(OPEN_TERMINAL, onOpen)
 	})
@@ -395,7 +398,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 			{terminal && (
 				<ScreenErrorBoundary>
 				<Suspense fallback={<ScreenFallback />}>
-					<TerminalScreen app={terminal.app} input={terminal.input} onClose={() => setTerminal(null)} />
+					<TerminalScreen app={terminal.app} agent={terminal.agent} input={terminal.input} onClose={() => setTerminal(null)} />
 				</Suspense>
 				</ScreenErrorBoundary>
 			)}

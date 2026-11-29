@@ -21,12 +21,13 @@ import {installTargetId} from './install-target.mjs'
 import {fileUrl, localGitDir} from './local-source.mjs'
 import {createMachines} from './machines.mjs'
 import {createContainers} from './containers.mjs'
+import {reachableSetupOrigin} from './remote-containers.mjs'
 import {createOmarchyTheme} from './omarchy-theme.mjs'
 import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createClips} from './clips.mjs'
 import {createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
-import {closeReason, connectorScriptName, createConnector} from './connector.mjs'
+import {closeReason, connectorScriptName, createConnector, terminalUpgradePlan} from './connector.mjs'
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
 import {createTerminalSessions, createTmux} from './terminal.mjs'
@@ -115,6 +116,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
 			caCertificate: () => connector.caCertificate(),
 		},
+		setupOrigin: () => reachableSetupOrigin(os.networkInterfaces(), webPort),
 		...containerOptions,
 	})
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
@@ -1155,7 +1157,8 @@ WantedBy=graphical-session.target
 				if (!agent) return sendJson(res, 401, {error: 'unauthorized'})
 				const file = await connector.readConnectorFile(scriptName)
 				if (!file) return sendJson(res, 404, {error: 'not found'})
-				res.writeHead(200, {'content-type': 'text/x-python; charset=utf-8', 'content-length': file.bytes.length, 'x-connector-sha256': file.sha256, 'cache-control': 'no-store'})
+				const type = scriptName.endsWith('.py') ? 'text/x-python; charset=utf-8' : 'text/plain; charset=utf-8'
+				res.writeHead(200, {'content-type': type, 'content-length': file.bytes.length, 'x-connector-sha256': file.sha256, 'cache-control': 'no-store'})
 				return res.end(file.bytes)
 			}
 			// A connector trading its one-time pairing code for its own id and key.
@@ -1497,6 +1500,9 @@ WantedBy=graphical-session.target
 				const agentId = url.searchParams.get('agentId')
 				if (agentId) {
 					if (!/^[0-9a-f]{12}$/.test(agentId)) return refuse('400 Bad Request')
+					const plan = terminalUpgradePlan(url.searchParams)
+					if (plan.kind === 'refuse') return refuse('400 Bad Request')
+					if (plan.kind === 'setup' || plan.kind === 'task' || plan.kind === 'lxc') return wss.handleUpgrade(req, socket, head, (ws) => connector.openChannel(agentId, plan.kind, ws, {task: plan.task, name: plan.name, mode: plan.mode, cols, rows}))
 					const sessionParam = url.searchParams.get('session') ?? ''
 					const session = /^[A-Za-z0-9._-]{1,40}$/.test(sessionParam) ? sessionParam : 'main'
 					const fresh = url.searchParams.get('fresh') === '1'

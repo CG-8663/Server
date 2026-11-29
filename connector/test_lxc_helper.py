@@ -11,6 +11,32 @@ lxc_helper = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lxc_helper)
 
 
+class LxcGuestExec(unittest.TestCase):
+    def test_guest_exec_runs_an_allowlisted_path_inside_the_container(self):
+        calls = []
+
+        def fake_run(cmd, args, input=None, timeout=120):
+            calls.append((cmd, args, input, timeout))
+            return ""
+
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            out = json.loads(
+                lxc_helper.guest_exec(
+                    run=fake_run,
+                    body={"name": "web", "path": "bash", "args": ["-lc", "id joseph"], "input": "pem"},
+                )
+            )
+        self.assertTrue(out["ok"])
+        self.assertEqual(calls[0][1][:5], ["exec", "web", "--", "bash", "-lc"])
+        self.assertEqual(calls[0][2], "pem")
+        self.assertGreaterEqual(calls[0][3], 600)
+        with self.assertRaises(lxc_helper.HelperError):
+            lxc_helper.guest_exec(run=fake_run, body={"name": "web", "path": "/bin/rm", "args": ["-rf", "/"]})
+        with self.assertRaises(lxc_helper.HelperError):
+            lxc_helper.guest_exec(run=fake_run, body={"name": "../etc", "path": "bash", "args": ["-lc", "id"]})
+        self.assertEqual(len(calls), 1)
+
+
 class LxcHelperNixos(unittest.TestCase):
     def test_write_config_creates_share(self):
         calls = []

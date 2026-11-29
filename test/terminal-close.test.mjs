@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
+import {relayCloseCode} from '../server/app.mjs'
 import {terminalCloseOutcome, terminalStatusLabel} from '../web/src/terminalClose.ts'
 
 test('a connection that never opened is an error, not a running shell', () => {
@@ -19,6 +20,23 @@ test('a dropped connection says the shell is still running, on the right machine
 
 test('a shell that ended is closed', () => {
 	assert.deepEqual(terminalCloseOutcome({opened: true, shellEnded: true, onComputer: false}), {state: 'closed', message: 'The shell has ended.'})
+})
+
+test('the web proxy keeps a 1011 close so the page can show why the console failed', () => {
+	assert.equal(relayCloseCode(1011), 1011)
+	assert.equal(relayCloseCode(1000), 1000)
+	assert.equal(relayCloseCode(1008), 1000)
+	assert.equal(relayCloseCode(4000), 4000)
+})
+
+test('a refused console says why, including when the connector is too old', () => {
+	const stale = terminalCloseOutcome({opened: true, shellEnded: false, onComputer: true, code: 1011, reason: 'Update the connector on jules, then open the console again.'})
+	assert.equal(stale.state, 'error')
+	assert.match(stale.message, /Update the connector on jules/)
+	const offline = terminalCloseOutcome({opened: false, shellEnded: false, onComputer: true, code: 1011, reason: 'That computer is offline'})
+	assert.equal(offline.state, 'error')
+	assert.match(offline.message, /offline/)
+	assert.match(terminalCloseOutcome({opened: true, shellEnded: false, onComputer: true, code: 1000, reason: 'The computer went offline'}).message, /still running/)
 })
 
 test('status labels cover connecting through failed', () => {

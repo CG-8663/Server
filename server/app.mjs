@@ -26,6 +26,11 @@ import {hashId, newSessionId} from './store.mjs'
 import {createQuickTransfer, cleanUploadName, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 
 export const VERSION = '0.9.108'
+
+/** Close codes the browser may see. 1011 carries why a console was refused. */
+export function relayCloseCode(code) {
+	return typeof code === 'number' && (code === 1000 || code === 1011 || (code >= 3000 && code <= 4999)) ? code : 1000
+}
 const COOKIE = 'omarchy_server_sid'
 const SESSION_MAX_AGE_S = 60 * 60 * 24 * 365
 const REFRESH_MARGIN_MS = 2 * 60 * 1000
@@ -570,6 +575,14 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const body = await readFile(join(connectorDir, req.params.name), 'utf8').catch(() => null)
 		if (body == null) return res.status(404).type('text/plain').send('Not found')
 		res.set({'content-type': type, 'cache-control': 'no-store'}).send(body)
+	})
+	// machines-add-lxc is installed on this server only. A joined computer downloads this copy.
+	const setupScript = staticDir ? join(staticDir, '..', 'bin', 'machines-add-lxc') : ''
+	app.get('/api/setup/machines-add-lxc', async (_req, res) => {
+		if (!setupScript) return res.status(404).type('text/plain').send('Not found')
+		const body = await readFile(setupScript, 'utf8').catch(() => null)
+		if (body == null || !body.startsWith('#!')) return res.status(404).type('text/plain').send('Not found')
+		res.set({'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store'}).send(body)
 	})
 	// "Always use the secure address" (Settings → Security): page loads over http:// go to https://.
 	// The certificate download above stays reachable either way.
@@ -2552,7 +2565,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 					target.pathname = '/terminal'
 					const session = url.searchParams.get('session') ?? ''
 					if (session && !/^[A-Za-z0-9._-]{1,40}$/.test(session)) return refuse('400 Bad Request')
-					params = {...(appId ? {appId} : {}), ...(agentId ? {agentId} : {}), ...(containerId ? {containerId, containerMode} : {}), ...(session ? {session} : {}), cols: String(cols), rows: String(rows), ...(url.searchParams.get('fresh') === '1' ? {fresh: '1'} : {})}
+					const taskName = url.searchParams.get('task') ?? ''
+					if (taskName && (!agentId || !/^(update|screen-share|permissions)$/.test(taskName))) return refuse('400 Bad Request')
+					params = {...(appId ? {appId} : {}), ...(agentId ? {agentId} : {}), ...(containerId ? {containerId, containerMode} : {}), ...(session ? {session} : {}), cols: String(cols), rows: String(rows), ...(url.searchParams.get('fresh') === '1' ? {fresh: '1'} : {}), ...(url.searchParams.get('setup') === '1' && agentId ? {setup: '1'} : {}), ...(taskName ? {task: taskName} : {})}
 				}
 				const needsOwner = route === 'terminal' || route === 'hyprland' || params.machineId === 'desktop' || /^agent-[0-9a-f]{12}$/.test(params.machineId ?? '')
 				if (needsOwner) {
@@ -2606,7 +2621,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 								clearTimeout(proxyKeyTimer)
 								proxyKeyTimer = null
 							}
-							const safe = typeof code === 'number' && (code === 1000 || (code >= 3000 && code <= 4999)) ? code : 1000
+							const safe = relayCloseCode(code)
 							for (const ws of [client, upstream]) if (ws.readyState === WebSocket.OPEN) ws.close(safe, reason)
 						}
 						unregisterActive = registerSessionStream(sidKey, () => closeBoth(1008, 'Signed out'))
