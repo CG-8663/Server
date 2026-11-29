@@ -141,7 +141,7 @@ test('ports: 1024 and up, never this server’s own, never twice; added as an In
 })
 
 test('Incus errors come back in plain words, and a slow shutdown offers Force stop', async () => {
-	const f = fakeIncus({fail: (a) => a[0] === 'stop' && a.includes('--timeout')})
+	const f = fakeIncus({list: [{name: 'web', type: 'container', status: 'Running'}], fail: (a) => a[0] === 'stop' && a.includes('--timeout')})
 	const p = createContainers({run: f.run}).procedures
 	await assert.rejects(p['containers.stop'].run({name: 'web'}), /STOP_TIMED_OUT: web didn’t shut down.*Not allowed by project restrictions/)
 	await p['containers.forceStop'].run({name: 'web'})
