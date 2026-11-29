@@ -130,7 +130,10 @@ export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 
 				computers: (swarm.data ?? [])
 					.filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
 					.map((a) => computerFleetInput({id: a.id, name: a.name, online: a.online, allowed: a.allowed, on: a.on, libvirt: a.libvirt === true})),
-				guests: (machines.data ?? []).map((m) => guestFleetInput({id: m.id, name: m.name, state: m.state, hostId: m.hostId, connector: !!guestAgent(swarm.data ?? [], m.id)})),
+				guests: (machines.data ?? []).map((m) => {
+					const agent = guestAgent(swarm.data ?? [], m.id)
+					return guestFleetInput({id: m.id, name: m.name, state: m.state, hostId: m.hostId, connector: !!agent, backup: !!(agent?.allowed.backup && agent.on.backup)})
+				}),
 				containers: containerRows.map((c) =>
 					containerFleetInput({
 						id: c.name,

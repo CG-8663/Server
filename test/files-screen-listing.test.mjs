@@ -55,10 +55,10 @@ describe('files screen listing helpers', () => {
 		assert.equal(filesSrc.includes('sessionStorage.getItem("omarchy-server:files-path")'), false)
 	})
 
-	test('a long folder page asks for another 300 and search says when it is cut', () => {
-		assert.equal(FILES_LIST_PAGE, 300)
-		assert.equal(filesListMoreLeft(5000, 300), 4700)
-		assert.equal(filesListMoreLeft(300, 300), 0)
+	test('a long folder page asks for another 1000 and search says when it is cut', () => {
+		assert.equal(FILES_LIST_PAGE, 1000)
+		assert.equal(filesListMoreLeft(5000, 1000), 4000)
+		assert.equal(filesListMoreLeft(1000, 1000), 0)
 		assert.equal(asFileSearch([{path: '/Home/a'}]).truncated, false)
 		const page = asFileSearch({files: [{path: '/Home/a'}], truncated: true})
 		assert.equal(page.files.length, 1)
@@ -91,7 +91,7 @@ describe('files screen listing helpers', () => {
 		assert.equal(moved.files[0].path, '/Home/Away/a.jpg')
 		assert.equal(moved.index, 1)
 		assert.equal(viewerAfterPathChange({files: [{path: '/Home/a.jpg', name: 'a.jpg'}], index: 0}, '/Home/a.jpg', null), null)
-		assert.match(filesSrc, /viewerAfterPathChange/)
+		assert.match(filesSrc, /setPreview\(\(current\) => \(current\?\.path === p \? null : current\)\)/)
 	})
 
 	test('copy falls back to a toast when clipboard.writeText is missing', async () => {

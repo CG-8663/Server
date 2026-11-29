@@ -129,7 +129,7 @@ describe('files screen rules', () => {
 		assert.equal(batchToast(2, 2, 'restore'), 'Restored 2 of 4')
 	})
 
-	test('download is offered for one file, not a folder or a multi-selection', async () => {
+	test('download is offered for a file, a folder, and a multi-selection', async () => {
 		const {actionsForItems, offersDownload} = await import('../web/src/screens/filesRules.ts')
 		const actions = [
 			{id: 'download-zip', label: 'Download zip'},
@@ -138,12 +138,12 @@ describe('files screen rules', () => {
 			{id: 'trash', label: 'Trash'},
 		]
 		const ids = (items) => actionsForItems(actions, items).map((a) => a.id)
-		assert.deepEqual(ids([{directory: true}]), ['share-out', 'trash'])
-		assert.deepEqual(ids([{directory: false}, {directory: false}]), ['share-out', 'trash'])
-		assert.deepEqual(ids([{directory: false}, {directory: true}]), ['share-out', 'trash'])
+		assert.deepEqual(ids([{directory: true}]), ['download-zip', 'download', 'share-out', 'trash'])
+		assert.deepEqual(ids([{directory: false}, {directory: false}]), ['download-zip', 'download', 'share-out', 'trash'])
 		assert.ok(ids([{directory: false}]).includes('download'))
-		assert.equal(offersDownload([{directory: true}]), false)
-		assert.equal(offersDownload([{directory: false}, {directory: false}]), false)
+		assert.equal(offersDownload([{directory: true}]), true)
+		assert.equal(offersDownload([{directory: false}, {directory: false}]), true)
 		assert.equal(offersDownload([{directory: false}]), true)
+		assert.equal(offersDownload([]), false)
 	})
 })

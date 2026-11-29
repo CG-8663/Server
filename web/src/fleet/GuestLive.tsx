@@ -17,6 +17,7 @@ import {openStore} from './openStore'
 const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
 const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
 const MachineFiles = lazy(() => import('../screens/Files').then((m) => ({default: m.Files})))
+const ComputerBackups = lazy(() => import('../backups').then((m) => ({default: m.ComputerBackups})))
 
 const pct = (u?: {total: number; used: number}) => (u && u.total ? Math.round((100 * u.used) / u.total) : null)
 
@@ -38,6 +39,7 @@ export function GuestLive({machine, onOpenStore, onOpenDesktop, onOpenStorage, o
 	const agent = guestAgent(swarm.data ?? [], machine.id)
 	const toast = useToast()
 	const [install, setInstall] = useState(false)
+	const [folderBackups, setFolderBackups] = useState(false)
 	const [busy, setBusy] = useState(false)
 	const [taskId, setTaskId] = useState<string | null>(null)
 	const [askPassword, setAskPassword] = useState(false)
@@ -112,6 +114,13 @@ export function GuestLive({machine, onOpenStore, onOpenDesktop, onOpenStorage, o
 	}
 	const hostScreen = !!onOpenDesktop && machine.state === 'running'
 	const connectorDesktop = live && !!agent && agentMay(agent, 'desktop') && agent.info?.desktop?.ok !== false
+	if (folderBackups && agent) {
+		return (
+			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
+				<ComputerBackups id={agent.id} name={machine.name} onClose={() => setFolderBackups(false)} />
+			</Suspense>
+		)
+	}
 	return (
 		<>
 			<MachineActions terminal={live && !!agent && agentMay(agent, 'terminal')} desktop={hostScreen || connectorDesktop} onTerminal={() => openTerminal()} onDesktop={() => (onOpenDesktop && machine.state === 'running' ? onOpenDesktop() : desk && agent ? desk.openConsole(`agent-${agent.id}`, machine.name) : setDesktop(true))} pin={pin} />
@@ -152,7 +161,13 @@ export function GuestLive({machine, onOpenStore, onOpenDesktop, onOpenStorage, o
 					<Row icon="store" color="var(--accent)" label="App Store" sub={`Installs on ${machine.name}`} onClick={() => (haptic(6), onOpenStore ? onOpenStore() : openStore({id: machine.id, kind: 'guest', name: machine.name}))} />
 				) : undefined,
 				storage: <Row icon="disk" color="var(--teal)" label="Storage" sub={storageSub} onClick={() => (haptic(8), canStorage && agent ? onOpenStorage({agentId: agent.id, name: machine.name}) : setStorageNote(true))} />,
-				backups: onBackups ? <Row icon="history" color="var(--green)" label="Backups" sub="Back up this virtual machine" onClick={() => (haptic(8), onBackups())} /> : undefined,
+				backups:
+					onBackups || (agent && agentMay(agent, 'backup')) ? (
+						<>
+							{onBackups ? <Row icon="history" color="var(--green)" label="Backups" sub="Back up this virtual machine’s disks" onClick={() => (haptic(8), onBackups())} /> : null}
+							{agent && agentMay(agent, 'backup') ? <Row icon="history" color="var(--green)" label="Folder backups" sub="Folders on this virtual machine, on a schedule" onClick={() => (haptic(8), setFolderBackups(true))} /> : null}
+						</>
+					) : undefined,
 				manage: agent ? <ConnectorControls a={agent} onTerminal={openTerminal} /> : undefined,
 			})}
 			{storageNote && (

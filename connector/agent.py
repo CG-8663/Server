@@ -2623,8 +2623,24 @@ def files_stat(args, home=None, config=None, data=None):
     return {"name": name, "size": st.st_size if stat.S_ISREG(st.st_mode) else 0, "mtime": int(st.st_mtime * 1000), "dir": stat.S_ISDIR(st.st_mode)}
 
 
+# One page of a folder. The next page starts at "next" when truncated is true.
+LIST_PAGE = 1000
+
+
+def _list_offset(args):
+    raw = (args or {}).get("offset") or 0
+    try:
+        offset = int(raw)
+    except (TypeError, ValueError):
+        offset = 0
+    if offset < 0:
+        offset = 0
+    return offset
+
+
 def clip_files_list(args, home=None, config=None, data=None):
     rel = (args or {}).get("path") or ""
+    offset = _list_offset(args)
     home_r, config_r, data_r = _roots(home, config, data)
     fd, _st, real, _name = resolve_home(rel, "dir", home, config, data)
     _close_fd(fd)
@@ -2633,10 +2649,8 @@ def clip_files_list(args, home=None, config=None, data=None):
         names = sorted(os.listdir(real), key=str.lower)
     except OSError as e:
         raise RuntimeError("That folder isn’t in your home folder") from e
+    seen = 0
     for name in names:
-        if len(entries) >= 200:
-            truncated = True
-            break
         if not _PART.match(name):
             continue
         full = os.path.join(real, name)
@@ -2647,9 +2661,19 @@ def clip_files_list(args, home=None, config=None, data=None):
             continue
         if not _under(target, home_r) or _blocked(target, config_r, data_r):
             continue
+        if seen < offset:
+            seen += 1
+            continue
+        if len(entries) >= LIST_PAGE:
+            truncated = True
+            break
         entries.append({"name": name, "size": s.st_size if stat.S_ISREG(s.st_mode) else 0, "mtime": int(s.st_mtime * 1000), "dir": stat.S_ISDIR(s.st_mode)})
+        seen += 1
     shown = rel.strip().strip("/")
-    return {"path": shown, "entries": entries, "truncated": truncated}
+    out = {"path": shown, "entries": entries, "truncated": truncated, "offset": offset}
+    if truncated:
+        out["next"] = seen
+    return out
 
 
 def prepare_write(rel, size, home=None, config=None, data=None):
@@ -4764,7 +4788,13 @@ def swarm_files_list(args, home=None):
         except OSError:
             continue
     items.sort(key=lambda x: (not x["isDir"], x["name"].lower()))
-    return {"path": norm, "items": items[:1000]}
+    offset = _list_offset(args)
+    page = items[offset : offset + LIST_PAGE]
+    truncated = offset + len(page) < len(items)
+    out = {"path": norm, "items": page, "truncated": truncated, "offset": offset}
+    if truncated:
+        out["next"] = offset + len(page)
+    return out
 
 
 def virtual_files_mkdir(args, home=None):

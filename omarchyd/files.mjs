@@ -2,6 +2,7 @@
 // (~/.local/share/Trash) that Omarchy's own file manager uses, so browser and desktop agree.
 // Every path is resolved and checked to stay inside those folders, symlinks included.
 import {constants as fsc, createReadStream, createWriteStream} from 'node:fs'
+import JSZip from 'jszip'
 import {Readable} from 'node:stream'
 import {cp, link, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile} from 'node:fs/promises'
 import {basename, dirname, extname, join, resolve as pathResolve, sep} from 'node:path'
@@ -644,9 +645,94 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 	}
 
 	// ---- HTTP: view, download, upload -------------------------------------------------------
+	const ZIP_FILES = 5000
+	const ZIP_BYTES = 2 * 1024 * 1024 * 1024
+	function zipLeaf(name, used) {
+		if (!used.has(name)) {
+			used.add(name)
+			return name
+		}
+		const dot = name.lastIndexOf('.')
+		const stem = dot > 0 ? name.slice(0, dot) : name
+		const ext = dot > 0 ? name.slice(dot) : ''
+		for (let n = 2; n < 1000; n++) {
+			const candidate = `${stem} (${n})${ext}`
+			if (!used.has(candidate)) {
+				used.add(candidate)
+				return candidate
+			}
+		}
+		throw new RpcError('CONFLICT', 'Too many items share that name')
+	}
+	function spendZip(budget, size) {
+		budget.files += 1
+		budget.bytes += size
+		if (budget.files > ZIP_FILES || budget.bytes > ZIP_BYTES) {
+			const error = new Error('That download is too large')
+			error.status = 413
+			throw error
+		}
+	}
+	async function addZipFile(zip, real, name, size, budget) {
+		spendZip(budget, size)
+		zip.file(name, createReadStream(real))
+	}
+	async function addZipDir(zip, virtual, prefix, budget) {
+		const {real} = await resolve(virtual)
+		const names = (await readdir(real)).filter((name) => visible(name))
+		if (!names.length && prefix) zip.folder(prefix)
+		for (const name of names) {
+			const child = `${virtual.replace(/\/+$/, '')}/${name}`
+			const {real: childReal} = await resolve(child)
+			const st = await stat(childReal).catch(() => null)
+			if (!st) continue
+			const inside = prefix ? `${prefix}/${name}` : name
+			if (st.isDirectory()) await addZipDir(zip, child, inside, budget)
+			else if (st.isFile()) await addZipFile(zip, childReal, inside, st.size, budget)
+		}
+	}
+	async function serveZip(res, paths) {
+		const zip = new JSZip()
+		const budget = {files: 0, bytes: 0}
+		let downloadName = 'files.zip'
+		try {
+			if (paths.length === 1) {
+				const {real} = await resolve(paths[0])
+				const st = await stat(real)
+				if (!st.isDirectory()) return false
+				downloadName = `${basename(paths[0]) || 'folder'}.zip`
+				await addZipDir(zip, paths[0], basename(paths[0]) || 'folder', budget)
+			} else {
+				const used = new Set()
+				for (const virtual of paths) {
+					const {real} = await resolve(virtual)
+					const st = await stat(real).catch(() => null)
+					if (!st) return endPlain(res, 404, 'Not found')
+					const leaf = zipLeaf(basename(virtual) || 'file', used)
+					if (st.isDirectory()) await addZipDir(zip, virtual, leaf, budget)
+					else if (st.isFile()) await addZipFile(zip, real, leaf, st.size, budget)
+					else return endPlain(res, 400, 'That isn’t a regular file')
+				}
+			}
+		} catch (error) {
+			if (res.headersSent) return
+			if (error?.status === 413) return endPlain(res, 413, 'That download is too large')
+			if (error instanceof RpcError && error.code === 'NOT_FOUND') return endPlain(res, 404, 'Not found')
+			return endPlain(res, 404, 'Not found')
+		}
+		res.writeHead(200, {
+			'content-type': 'application/zip',
+			'content-disposition': contentDisposition(downloadName, false),
+			'x-content-type-options': 'nosniff',
+		})
+		const stream = zip.generateNodeStream({type: 'nodebuffer', streamFiles: true, compression: 'DEFLATE'})
+		return pipeline(stream, res).catch(() => res.destroy())
+	}
 	async function serveFile(req, res, url, kind) {
 		const paths = url.searchParams.getAll('path')
-		if (paths.length !== 1) return endPlain(res, 501, 'Downloading several items or a folder isn’t supported yet')
+		if (paths.length === 0) return endPlain(res, 404, 'Not found')
+		if (kind === 'download' && paths.length > 1) return serveZip(res, paths)
+		if (paths.length !== 1) return endPlain(res, 400, 'Open one file at a time')
 		let real
 		try {
 			;({real} = await resolve(paths[0]))
@@ -655,7 +741,10 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		}
 		const st = await stat(real).catch(() => null)
 		if (!st) return endPlain(res, 404, 'Not found')
-		if (st.isDirectory()) return endPlain(res, 501, 'Downloading a folder isn’t supported yet')
+		if (st.isDirectory()) {
+			if (kind !== 'download') return endPlain(res, 400, 'That isn’t a regular file')
+			return serveZip(res, paths)
+		}
 		if (!st.isFile()) return endPlain(res, 400, 'That isn’t a regular file')
 		const name = basename(real)
 		const type = typeFor(name)

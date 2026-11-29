@@ -2,7 +2,7 @@
 // a folder on this server, a connected computer's home folder, or a virtual machine's (through
 // its connector). Each level is listed only when it's opened.
 import {useQuery} from '@tanstack/react-query'
-import {useState} from 'react'
+import {useEffect, useState} from 'react'
 
 import {query, type FileEntry, type Listing} from '../api'
 import {PasteMenu} from '../clips/PasteMenu'
@@ -15,18 +15,25 @@ type Node = {name: string; path: string; dir: boolean; size?: number; entry?: Fi
 
 const join = (rel: string, name: string) => (rel ? `${rel}/${name}` : name)
 
-function useChildren(source: TreeSource, path: string) {
+const PAGE = 1000
+
+function useChildren(source: TreeSource, path: string, limit: number) {
 	return useQuery({
-		queryKey: source.kind === 'server' ? ['files.list', path, 'name', 0] : ['swarm.files.list', source.id, path],
-		queryFn: async (): Promise<{nodes: Node[]; more: boolean}> => {
+		queryKey: source.kind === 'server' ? ['files.list', path, 'name', limit] : ['swarm.files.list', source.id, path, 0],
+		queryFn: async (): Promise<{nodes: Node[]; more: boolean; next: number | null}> => {
 			if (source.kind === 'server') {
-				const listing = await query<Listing>('files.list', {path, sortBy: 'name', sortOrder: 'ascending'})
-				return {nodes: listing.files.map((f) => ({name: f.name, path: f.path, dir: f.type === 'directory', size: f.size, entry: f})), more: !!listing.hasMore}
+				const listing = await query<Listing>('files.list', {path, sortBy: 'name', sortOrder: 'ascending', limit})
+				return {nodes: listing.files.map((f) => ({name: f.name, path: f.path, dir: f.type === 'directory', size: f.size, entry: f})), more: !!listing.hasMore, next: null}
 			}
-			const listing = await query<{entries: {name: string; size: number; dir: boolean}[]; truncated?: boolean}>('swarm.files.list', {id: source.id, path})
-			return {nodes: listing.entries.map((e) => ({name: e.name, path: join(path, e.name), dir: e.dir, size: e.size})), more: !!listing.truncated}
+			const listing = await query<{entries: {name: string; size: number; dir: boolean}[]; truncated?: boolean; next?: number}>('swarm.files.list', {id: source.id, path})
+			return {
+				nodes: listing.entries.map((e) => ({name: e.name, path: join(path, e.name), dir: e.dir, size: e.size})),
+				more: !!listing.truncated && typeof listing.next === 'number',
+				next: typeof listing.next === 'number' ? listing.next : null,
+			}
 		},
 		staleTime: 10_000,
+		placeholderData: (previous) => previous,
 	})
 }
 
@@ -76,11 +83,39 @@ function Act({label, title, icon, later, onClick}: {label: string; title: string
 
 /** What's inside `path`, folders first, each folder opening in place. */
 export function TreeChildren({source, path, depth, actions}: {source: TreeSource; path: string; depth: number; actions: TreeActions}) {
-	const children = useChildren(source, path)
+	const [limit, setLimit] = useState(PAGE)
+	const [rest, setRest] = useState<Node[]>([])
+	const [cursor, setCursor] = useState<number | null>(null)
+	const [paging, setPaging] = useState(false)
+	const [pageError, setPageError] = useState<string | null>(null)
+	const place = source.kind === 'computer' ? source.id : 'server'
+	const children = useChildren(source, path, limit)
+	useEffect(() => {
+		setRest([])
+		setCursor(null)
+		setPageError(null)
+	}, [path, place])
 	if (children.isLoading) return <div className="ftree-note" style={{'--depth': depth} as React.CSSProperties}>Loading…</div>
 	if (children.error) return <div className="ftree-note error-text" style={{'--depth': depth} as React.CSSProperties}>{(children.error as Error).message}</div>
-	const nodes = [...(children.data?.nodes ?? [])].sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, {numeric: true}))
-	if (!nodes.length) return <div className="ftree-note" style={{'--depth': depth} as React.CSSProperties}>Empty folder</div>
+	const nodes = [...(children.data?.nodes ?? []), ...rest].sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, {numeric: true}))
+	const next = rest.length ? cursor : (children.data?.next ?? null)
+	const more = source.kind === 'server' ? !!children.data?.more : next != null
+	const showMore = async () => {
+		if (source.kind === 'server') return setLimit((n) => n + PAGE)
+		if (next == null || paging) return
+		setPaging(true)
+		setPageError(null)
+		try {
+			const listing = await query<{entries: {name: string; size: number; dir: boolean}[]; truncated?: boolean; next?: number}>('swarm.files.list', {id: source.id, path, offset: next})
+			setRest((rows) => [...rows, ...listing.entries.map((e) => ({name: e.name, path: join(path, e.name), dir: e.dir, size: e.size}))])
+			setCursor(listing.truncated && typeof listing.next === 'number' ? listing.next : null)
+		} catch (error) {
+			setPageError((error as Error).message)
+		} finally {
+			setPaging(false)
+		}
+	}
+	if (!nodes.length && !more) return <div className="ftree-note" style={{'--depth': depth} as React.CSSProperties}>Empty folder</div>
 	return (
 		<ul className="ftree" role="group">
 			{nodes.map((n) =>
@@ -90,11 +125,16 @@ export function TreeChildren({source, path, depth, actions}: {source: TreeSource
 					<TreeFile key={n.path} source={source} path={n.path} name={n.name} size={n.size} depth={depth} entry={n.entry} actions={actions} />
 				),
 			)}
-			{children.data?.more && (
+			{pageError && (
 				<li>
-					<button type="button" className="ftree-row ftree-more" style={{'--depth': depth} as React.CSSProperties} onClick={() => actions.onOpenFolder(source, path)}>
+					<div className="ftree-note error-text" style={{'--depth': depth} as React.CSSProperties}>{pageError}</div>
+				</li>
+			)}
+			{more && (
+				<li>
+					<button type="button" className="ftree-row ftree-more" style={{'--depth': depth} as React.CSSProperties} disabled={paging} onClick={() => void showMore()}>
 						<span className="ftree-chev" />
-						Show all in this folder
+						{paging ? 'Loading…' : 'Show more'}
 					</button>
 				</li>
 			)}

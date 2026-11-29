@@ -1394,13 +1394,15 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (!row) throw new RpcError('BAD_GATEWAY', 'That computer’s answer wasn’t a file')
 		return row
 	}
-	async function listFiles(id, path) {
+	async function listFiles(id, path, offset = 0) {
 		const rel = safeHomePath(path ?? '', {empty: true})
 		if (rel == null) throw new RpcError('BAD_REQUEST', 'Use a path inside that computer’s home folder')
+		const start = Number.isSafeInteger(offset) && offset > 0 ? offset : 0
 		const {a} = await requireFilesAgent(id)
-		const data = await call(a.id, 'files-list', {path: rel})
-		const entries = Array.isArray(data?.entries) ? data.entries.slice(0, 200).map(cleanFileRow).filter(Boolean) : []
-		return {path: rel, entries, truncated: data?.truncated === true}
+		const data = await call(a.id, 'files-list', start ? {path: rel, offset: start} : {path: rel})
+		const entries = Array.isArray(data?.entries) ? data.entries.slice(0, 1000).map(cleanFileRow).filter(Boolean) : []
+		const next = Number.isSafeInteger(data?.next) && data.next > start ? data.next : null
+		return {path: rel, entries, truncated: data?.truncated === true, ...(next != null ? {next} : {})}
 	}
 	async function pullFile(id, path, writeChunk) {
 		const rel = safeHomePath(path)
@@ -1862,12 +1864,14 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				kind: 'query',
 				run: async (input) => {
 					const path = input?.path ?? ''
+					const raw = Number(input?.offset)
+					const start = Number.isSafeInteger(raw) && raw > 0 ? Math.floor(raw) : 0
 					// A leading slash is the Home and Pools browser. Anything else is a path inside that computer's home folder.
 					if (typeof path === 'string' && path.startsWith('/')) {
 						const a = await requireAbility(input, 'files', 'File access')
-						return call(a.id, 'files-list', {path}, 30_000)
+						return call(a.id, 'files-list', start ? {path, offset: start} : {path}, 30_000)
 					}
-					return listFiles(input?.id, path)
+					return listFiles(input?.id, path, start)
 				},
 			},
 			'swarm.files.mkdir': {

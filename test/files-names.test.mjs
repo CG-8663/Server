@@ -8,6 +8,8 @@ import {join} from 'node:path'
 import {promisify} from 'node:util'
 import {after, before, describe, test} from 'node:test'
 
+import JSZip from 'jszip'
+
 import {createFiles} from '../omarchyd/files.mjs'
 import {RpcError} from '../omarchyd/rpc.mjs'
 
@@ -93,6 +95,32 @@ describe('files: special files and names', () => {
 			assert.equal(await ok.text(), 'plain-bytes')
 		} finally {
 			await close(server2)
+		}
+	})
+
+	test('a folder and several files download as a zip', async () => {
+		await mkdir(join(home, 'Pack'), {recursive: true})
+		await writeFile(join(home, 'Pack', 'a.txt'), 'aaa')
+		await mkdir(join(home, 'Pack', 'inner'), {recursive: true})
+		await writeFile(join(home, 'Pack', 'inner', 'b.txt'), 'bbb')
+		await writeFile(join(home, 'Documents', 'one.txt'), 'one')
+		await writeFile(join(home, 'Documents', 'two.txt'), 'two')
+		const server = serve('download')
+		const port = await listen(server)
+		try {
+			const folder = await fetch(`http://127.0.0.1:${port}/?path=${encodeURIComponent('/Home/Pack')}`)
+			assert.equal(folder.status, 200)
+			assert.match(folder.headers.get('content-type') ?? '', /zip/)
+			const packed = await JSZip.loadAsync(await folder.arrayBuffer())
+			assert.equal(await packed.file('Pack/a.txt').async('string'), 'aaa')
+			assert.equal(await packed.file('Pack/inner/b.txt').async('string'), 'bbb')
+			const both = await fetch(`http://127.0.0.1:${port}/?${['/Home/Documents/one.txt', '/Home/Documents/two.txt'].map((p) => `path=${encodeURIComponent(p)}`).join('&')}`)
+			assert.equal(both.status, 200)
+			const many = await JSZip.loadAsync(await both.arrayBuffer())
+			assert.equal(await many.file('one.txt').async('string'), 'one')
+			assert.equal(await many.file('two.txt').async('string'), 'two')
+		} finally {
+			await close(server)
 		}
 	})
 

@@ -86,7 +86,44 @@ async function boot({limits, homeInside = false} = {}) {
 		},
 		async list(id, path) {
 			calls.push({op: 'list', id, path})
-			return {path: path ?? '', entries: [{name: 'docs', size: 0, mtime: 1, dir: true}], truncated: false}
+			const prefix = path ? `${String(path).replace(/\/+$/, '')}/` : ''
+			const entries = []
+			for (const [k, row] of stored) {
+				const [sid, rel] = k.split('\0')
+				if (sid !== id || !rel.startsWith(prefix)) continue
+				const rest = rel.slice(prefix.length)
+				if (!rest || rest.includes('/')) continue
+				entries.push({name: row.name || rest, size: row.size ?? 0, mtime: row.mtime ?? 0, dir: !!row.dir})
+			}
+			return {path: path ?? '', entries, truncated: false}
+		},
+		async mkdir(id, path) {
+			calls.push({op: 'mkdir', id, path})
+			stored.set(key(id, path), {name: path.split('/').at(-1), size: 0, mtime: 1, dir: true, body: Buffer.alloc(0)})
+			return true
+		},
+		async copy(id, from, to) {
+			calls.push({op: 'copy', id, from, to})
+			const src = stored.get(key(id, from))
+			if (!src) throw new RpcError('NOT_FOUND', 'That file isn’t in your home folder')
+			const dest = to ? `${String(to).replace(/\/+$/, '')}/${src.name}` : src.name
+			const pairs = []
+			for (const [k, row] of stored) {
+				const [sid, rel] = k.split('\0')
+				if (sid !== id || (rel !== from && !rel.startsWith(`${from}/`))) continue
+				pairs.push([dest + rel.slice(from.length), row])
+			}
+			for (const [rel, row] of pairs) stored.set(key(id, rel), {...row, name: rel.split('/').at(-1), body: row.body ? Buffer.from(row.body) : Buffer.alloc(0)})
+			return {path: dest}
+		},
+		async move(id, from, to) {
+			calls.push({op: 'move', id, from, to})
+			const placed = await fleet.copy(id, from, to)
+			for (const k of [...stored.keys()]) {
+				const [sid, rel] = k.split('\0')
+				if (sid === id && (rel === from || rel.startsWith(`${from}/`))) stored.delete(k)
+			}
+			return placed
 		},
 		async pull(id, path, writeChunk) {
 			calls.push({op: 'pull', id, path})
@@ -97,7 +134,10 @@ async function boot({limits, homeInside = false} = {}) {
 		},
 		async remove(id, path) {
 			calls.push({op: 'remove', id, path})
-			stored.delete(key(id, path))
+			for (const k of [...stored.keys()]) {
+				const [sid, rel] = k.split('\0')
+				if (sid === id && (rel === path || rel.startsWith(`${path}/`))) stored.delete(k)
+			}
 			return true
 		},
 		async push(id, path, size, readChunk) {
@@ -586,7 +626,7 @@ test('clips are listed newest first, with missing and offline kept apart', async
 	}
 })
 
-test('two paths are one clip, a cut moves only after paste, and a folder stays on this server', async () => {
+test('two paths are one clip, a cut moves only after paste, and a folder copies onto a computer', async () => {
 	const b = await boot()
 	try {
 		await writeFile(join(b.home, 'Documents', 'a.txt'), 'aaa')
@@ -610,7 +650,11 @@ test('two paths are one clip, a cut moves only after paste, and a folder stays o
 		const docs = await b.clips.procedures['clips.addFile'].run({scope: 'server', path: '/Home/Documents'}, b.ctx(owner))
 		await b.clips.procedures['clips.paste'].run({id: docs.id, dest: {folder: '/Home/Inbox'}}, b.ctx(owner))
 		assert.equal(await stat(join(b.home, 'Inbox', 'Documents')).then((info) => info.isDirectory(), () => false), true)
-		await assert.rejects(() => b.clips.procedures['clips.paste'].run({id: docs.id, dest: {computer: 'computer0001', folder: 'inbox'}}, b.ctx(owner)), /folder/)
+		const placed = await b.clips.procedures['clips.paste'].run({id: docs.id, dest: {computer: 'computer0001', folder: 'inbox'}}, b.ctx(owner))
+		assert.equal(placed.path, 'inbox/Documents')
+		assert.equal(b.stored.get(b.key('computer0001', 'inbox/Documents')).dir, true)
+		assert.equal(b.stored.get(b.key('computer0001', 'inbox/Documents/a.txt')).body.toString(), 'aaa')
+		assert.equal(b.stored.get(b.key('computer0001', 'inbox/Documents/b.txt')).body.toString(), 'bbb')
 		let written = ''
 		b.readers.writeClipboard = async (text) => {
 			written = text
@@ -677,8 +721,17 @@ test('several paths send the first file, and a cut waits until every copy has la
 		const missing = (await b.clips.procedures['clips.list'].run(null, b.ctx(owner))).clips.find((clip) => clip.id === remote.id)
 		assert.equal(missing.availability, 'missing')
 		b.stored.set(b.key('computer0001', 'docs/Pack'), {name: 'Pack', size: 0, mtime: 1, dir: true, body: Buffer.alloc(0)})
+		b.stored.set(b.key('computer0001', 'docs/Pack/note.txt'), {name: 'note.txt', size: 2, mtime: 1, dir: false, body: Buffer.from('hi')})
 		const folder = await b.clips.procedures['clips.addFile'].run({scope: 'swarm', id: 'computer0001', path: 'docs/Pack'}, b.ctx(owner))
-		await assert.rejects(() => b.clips.procedures['clips.paste'].run({id: folder.id, dest: {folder: '/Home'}}, b.ctx(owner)), /whole folder from another computer/)
+		const brought = await b.clips.procedures['clips.paste'].run({id: folder.id, dest: {folder: '/Home'}}, b.ctx(owner))
+		assert.equal(brought.path, '/Home/Pack')
+		assert.equal(await readFile(join(b.home, 'Pack', 'note.txt'), 'utf8'), 'hi')
+		const beside = await b.clips.procedures['clips.paste'].run({id: folder.id, dest: {computer: 'computer0001', folder: 'elsewhere'}}, b.ctx(owner))
+		assert.equal(beside.path, 'elsewhere/Pack')
+		assert.equal(b.stored.get(b.key('computer0001', 'elsewhere/Pack/note.txt')).body.toString(), 'hi')
+		const hopped = await b.clips.procedures['clips.paste'].run({id: folder.id, dest: {computer: 'computer0002', folder: 'inbox'}}, b.ctx(owner))
+		assert.equal(hopped.path, 'inbox/Pack')
+		assert.equal(b.stored.get(b.key('computer0002', 'inbox/Pack/note.txt')).body.toString(), 'hi')
 
 		await writeFile(join(b.home, 'Documents', 'c.txt'), 'ccc')
 		await writeFile(join(b.home, 'Documents', 'd.txt'), 'ddd')

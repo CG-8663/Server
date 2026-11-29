@@ -21,9 +21,9 @@ export function batchToast(succeeded: number, failed: number, kind: BatchKind): 
   return succeeded === 1 ? "Restored" : `${succeeded} items restored`;
 }
 
-// Download is one regular file. A folder or several paths would be a zip, which is not served.
+// One file downloads as itself. A folder, or more than one item, downloads as a zip.
 export function offersDownload(items: readonly { directory: boolean }[]): boolean {
-  return items.length === 1 && items[0].directory === false;
+  return items.length > 0;
 }
 
 export function actionsForItems<T extends { id: string }>(
@@ -68,7 +68,7 @@ export function nice(msg: string): string {
 }
 
 export const PHONE_FILES_PATH_KEY = "omarchy-server:files-path";
-export const FILES_LIST_PAGE = 300;
+export const FILES_LIST_PAGE = 1000;
 
 export function filesPathStorageKey(windowId?: string | null): string {
   return windowId ? `${PHONE_FILES_PATH_KEY}:${windowId}` : PHONE_FILES_PATH_KEY;

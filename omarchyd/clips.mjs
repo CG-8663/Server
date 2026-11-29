@@ -28,6 +28,8 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 const FULL = 'The clip book is full. Remove a clip first.'
 const DAMAGED = 'The clip book is damaged and was left unchanged.'
 const STILL = 'That file is still on that computer.'
+const TOO_WIDE = 'That folder has more files than can be copied at once.'
+const TOO_DEEP = 'That folder is nested too deeply to copy.'
 const CHANGED = 'That file changed, so it was left where it is.'
 const OWNER = 'Only the server’s owner can use files on another computer'
 
@@ -627,6 +629,180 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 			return true
 		}
 	}
+	function singleFolder(clip) {
+		return clip?.kind === 'file' && clip.ref?.dir === true && !Array.isArray(clip.ref.items)
+	}
+	function leafName(path) {
+		return String(path ?? '').split('/').filter(Boolean).at(-1) || 'folder'
+	}
+	function nests(source, destFolder) {
+		const from = String(source ?? '').replace(/^\/+|\/+$/g, '')
+		const dest = String(destFolder ?? '').replace(/^\/+|\/+$/g, '')
+		if (!from) return false
+		return dest === from || dest.startsWith(`${from}/`)
+	}
+	async function freeComputerName(id, folder, name) {
+		const open = async (leaf) => {
+			try {
+				await fleet.stat(id, joinComputer(folder, leaf))
+				return false
+			} catch (error) {
+				if (error?.code === 'NOT_FOUND' || /isn’t in your home folder|isn't in your home folder/i.test(error?.message ?? '')) return true
+				throw error
+			}
+		}
+		if (await open(name)) return name
+		for (let n = 2; n < 100; n++) {
+			const candidate = `${name} ${n}`
+			if (await open(candidate)) return candidate
+		}
+		throw new RpcError('CONFLICT', 'That name is already there')
+	}
+	async function uniqueServerDir(parent, name) {
+		const root = String(parent).replace(/\/+$/, '')
+		for (let n = 1; n < 100; n++) {
+			const leaf = n === 1 ? name : `${name} ${n}`
+			const path = `${root}/${leaf}`
+			try {
+				await files.procedures['files.createDirectory'].run({path})
+				return path
+			} catch (error) {
+				if (error?.code !== 'CONFLICT') throw error
+			}
+		}
+		throw new RpcError('CONFLICT', 'That name is already there')
+	}
+	function spend(budget) {
+		budget.n += 1
+		if (budget.n > 5000) throw new RpcError('PRECONDITION_FAILED', TOO_WIDE)
+	}
+	async function copyServerDir(computer, parent, virtualPath, preferredName, depth, budget) {
+		if (depth > 40) throw new RpcError('PRECONDITION_FAILED', TOO_DEEP)
+		spend(budget)
+		const name = preferredName || (await files.inspect(virtualPath)).name
+		const dest = joinComputer(parent, await freeComputerName(computer, parent, name))
+		if (typeof fleet.mkdir !== 'function') throw new RpcError('PRECONDITION_FAILED', 'That computer can’t make a folder.')
+		await fleet.mkdir(computer, dest)
+		try {
+			const listing = await files.procedures['files.list'].run({path: virtualPath})
+			if (listing?.hasMore) throw new RpcError('PRECONDITION_FAILED', TOO_WIDE)
+			for (const entry of listing?.files ?? []) {
+				if (entry.type === 'directory') await copyServerDir(computer, dest, entry.path, entry.name, depth + 1, budget)
+				else {
+					spend(budget)
+					const opened = await files.openRead(entry.path)
+					try {
+						await fleet.push(computer, joinComputer(dest, entry.name), opened.size, chunker(opened.stream))
+					} finally {
+						opened.stream.destroy()
+					}
+				}
+			}
+			return dest
+		} catch (error) {
+			if (typeof fleet.remove === 'function') await fleet.remove(computer, dest).catch(() => {})
+			throw error
+		}
+	}
+	async function computerEntries(id, source) {
+		const entries = []
+		let offset = 0
+		for (;;) {
+			const listing = await fleet.list(id, source, offset)
+			entries.push(...(listing?.entries ?? []))
+			const next = Number.isSafeInteger(listing?.next) ? listing.next : null
+			if (!listing?.truncated) return entries
+			if (next == null || next <= offset || entries.length > 5000) throw new RpcError('PRECONDITION_FAILED', TOO_WIDE)
+			offset = next
+		}
+	}
+	async function copySwarmDir(fromId, source, computer, parent, preferredName, depth, budget) {
+		if (fromId === computer && nests(source, parent)) throw new RpcError('BAD_REQUEST', 'That folder is inside itself')
+		if (depth > 40) throw new RpcError('PRECONDITION_FAILED', TOO_DEEP)
+		spend(budget)
+		const info = await fleet.stat(fromId, source)
+		if (!info?.dir) throw new RpcError('CONFLICT', CHANGED)
+		const listing = {entries: await computerEntries(fromId, source)}
+		const dest = joinComputer(parent, await freeComputerName(computer, parent, preferredName || info.name || leafName(source)))
+		if (typeof fleet.mkdir !== 'function') throw new RpcError('PRECONDITION_FAILED', 'That computer can’t make a folder.')
+		await fleet.mkdir(computer, dest)
+		try {
+			for (const entry of listing?.entries ?? []) {
+				if (!entry?.name || entry.name.startsWith('.')) continue
+				const child = source ? `${source}/${entry.name}` : entry.name
+				if (entry.dir) await copySwarmDir(fromId, child, computer, dest, entry.name, depth + 1, budget)
+				else {
+					spend(budget)
+					const file = await fleet.stat(fromId, child)
+					const tmp = await pullToTemp({id: fromId, path: child, size: file.size, mtime: file.mtime})
+					const stream = createReadStream(tmp)
+					try {
+						await fleet.push(computer, joinComputer(dest, entry.name), file.size, chunker(stream))
+					} finally {
+						stream.destroy()
+						await rm(tmp, {force: true}).catch(() => {})
+					}
+				}
+			}
+			return dest
+		} catch (error) {
+			if (typeof fleet.remove === 'function') await fleet.remove(computer, dest).catch(() => {})
+			throw error
+		}
+	}
+	async function copySwarmDirToServer(id, source, serverDir, preferredName, depth, budget) {
+		if (depth > 40) throw new RpcError('PRECONDITION_FAILED', TOO_DEEP)
+		spend(budget)
+		const info = await fleet.stat(id, source)
+		if (!info?.dir) throw new RpcError('CONFLICT', CHANGED)
+		const listing = {entries: await computerEntries(id, source)}
+		const dest = await uniqueServerDir(serverDir, preferredName || info.name || leafName(source))
+		try {
+			for (const entry of listing?.entries ?? []) {
+				if (!entry?.name || entry.name.startsWith('.')) continue
+				const child = source ? `${source}/${entry.name}` : entry.name
+				if (entry.dir) await copySwarmDirToServer(id, child, dest, entry.name, depth + 1, budget)
+				else {
+					spend(budget)
+					const file = await fleet.stat(id, child)
+					const tmp = await pullToTemp({id, path: child, size: file.size, mtime: file.mtime})
+					try {
+						await files.saveNew(dest, entry.name, createReadStream(tmp), 'keep-both')
+					} finally {
+						await rm(tmp, {force: true}).catch(() => {})
+					}
+				}
+			}
+			return dest
+		} catch (error) {
+			await files.trash?.({path: dest}).catch(() => {})
+			throw error
+		}
+	}
+	async function pasteFolderOntoComputer(who, clip, computer, destFolder) {
+		requireOwner(who)
+		const ref = clip.ref
+		if (ref.scope === 'machine') throw new RpcError('PRECONDITION_FAILED', STILL)
+		if (ref.scope === 'server') {
+			await freshServer(ref)
+			const path = await copyServerDir(computer, destFolder, ref.path, null, 0, {n: 0})
+			return {path, kept: clip.cut ? await dropCutSource(clip) : false}
+		}
+		if (ref.scope === 'swarm') {
+			await freshSwarm(ref)
+			if (ref.id === computer && typeof fleet.copy === 'function') {
+				if (nests(ref.path, destFolder)) throw new RpcError('BAD_REQUEST', 'That folder is inside itself')
+				const op = clip.cut && typeof fleet.move === 'function' ? fleet.move : fleet.copy
+				const placed = await op(computer, ref.path, destFolder)
+				const path = typeof placed?.path === 'string' ? placed.path : joinComputer(destFolder, leafName(ref.path))
+				const kept = op === fleet.copy && clip.cut ? await dropCutSource(clip) : false
+				return {path, kept}
+			}
+			const path = await copySwarmDir(ref.id, ref.path, computer, destFolder, null, 0, {n: 0})
+			return {path, kept: clip.cut ? await dropCutSource(clip) : false}
+		}
+		throw new RpcError('PRECONDITION_FAILED', STILL)
+	}
 	async function intoFolder(who, clip, folder) {
 		if (typeof folder !== 'string' || !folder.startsWith('/')) throw new RpcError('BAD_REQUEST', 'Choose a folder')
 		if (clip.kind === 'file' && clip.ref.scope === 'machine') throw new RpcError('PRECONDITION_FAILED', STILL)
@@ -641,6 +817,11 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 		}
 		if (clip.kind === 'file' && clip.ref.scope === 'swarm') {
 			requireOwner(who)
+			if (singleFolder(clip)) {
+				await freshSwarm(clip.ref)
+				const path = await copySwarmDirToServer(clip.ref.id, clip.ref.path, folder, null, 0, {n: 0})
+				return {path, kept: clip.cut ? await dropCutSource(clip) : false}
+			}
 			if (clip.ref.dir || clip.ref.items?.some((item) => item.dir)) throw new RpcError('PRECONDITION_FAILED', FOLDER_FROM_COMPUTER)
 			await freshSwarm(clip.ref)
 			const tmp = await pullToTemp(clip.ref)
@@ -664,7 +845,7 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 	}
 	async function ontoComputer(who, clip, computer, path) {
 		requireOwner(who)
-		if (clip.kind === 'file' && (clip.ref.dir || clip.ref.items?.some((item) => item.dir))) {
+		if (clip.kind === 'file' && !singleFolder(clip) && (clip.ref.dir || clip.ref.items?.some((item) => item.dir))) {
 			throw new RpcError('PRECONDITION_FAILED', FOLDER_TO_COMPUTER)
 		}
 		if (clip.kind === 'file' && clip.ref.scope === 'machine') throw new RpcError('PRECONDITION_FAILED', STILL)
@@ -730,7 +911,10 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 			await readers.writeClipboard(text)
 			return {text}
 		}
-		if (typeof dest?.computer === 'string' && typeof dest?.folder === 'string') return ontoComputer(who, clip, dest.computer, joinComputer(dest.folder, clip.name))
+		if (typeof dest?.computer === 'string' && typeof dest?.folder === 'string') {
+			if (singleFolder(clip)) return pasteFolderOntoComputer(who, clip, dest.computer, dest.folder)
+			return ontoComputer(who, clip, dest.computer, joinComputer(dest.folder, clip.name))
+		}
 		if (typeof dest?.folder === 'string') return intoFolder(who, clip, dest.folder)
 		if (typeof dest?.computer === 'string') return ontoComputer(who, clip, dest.computer, dest.path)
 		throw new RpcError('BAD_REQUEST', 'Choose where to paste it')

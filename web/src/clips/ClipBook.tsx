@@ -14,7 +14,6 @@ import {Field, InWindow, Row, Sheet, SheetHeader, haptic, useConfirm, usePortalR
 import {
 	batchPlan,
 	clipIsFolder,
-	FOLDER_TO_COMPUTER,
 	clipWord,
 	copyPlan,
 	displayMachine,
@@ -428,7 +427,6 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 
 	const openClip = open && clips.some((clip) => clip.id === open.id) ? clips.find((clip) => clip.id === open.id) ?? open : open
 	const openRow = openClip ? asRow(openClip) : null
-	const folderClip = openClip ? clipIsFolder(openClip) : false
 	const detailPlan = openRow ? batchPlan([openRow], targets) : null
 	const sending = send ? clips.filter((clip) => send.ids.includes(clip.id)).sort((a, b) => b.at - a.at) : []
 	const sendPlan = sending.length ? batchPlan(sending.map(asRow), targets) : null
@@ -641,9 +639,6 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 						</div>
 						{detailPlan?.problem === CLIPBOARD_LIMIT && <p className="footer-note">Copy puts this on the device clipboard. This machine can’t take text on its own clipboard yet.</p>}
 						{detailPlan?.problem && detailPlan.problem !== CLIPBOARD_LIMIT && openRow.availability === 'available' && <p className="footer-note">{detailPlan.problem}</p>}
-						{folderClip && openRow.availability === 'available' && !detailPlan?.problem && (here ? here.scope !== 'server' : true) && (
-							<p className="footer-note">{FOLDER_TO_COMPUTER}</p>
-						)}
 						<div className="stack" style={{marginTop: 8}}>
 							<button className="btn block danger" disabled={busy} onClick={() => remove(openClip)}>
 								Delete

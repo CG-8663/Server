@@ -208,7 +208,10 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 				computers: agents
 					.filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
 					.map((a) => computerFleetInput({id: a.id, name: a.name, online: a.online, allowed: a.allowed, on: a.on, libvirt: a.libvirt === true})),
-				guests: list.map((m) => guestFleetInput({id: m.id, name: m.name, state: m.state, hostId: m.hostId, connector: !!guestAgent(agents, m.id)})),
+				guests: list.map((m) => {
+					const agent = guestAgent(agents, m.id)
+					return guestFleetInput({id: m.id, name: m.name, state: m.state, hostId: m.hostId, connector: !!agent, backup: !!(agent?.allowed.backup && agent.on.backup)})
+				}),
 				containers: containerRows.map((c) =>
 					containerFleetInput({
 						id: c.name,

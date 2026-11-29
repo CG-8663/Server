@@ -55,6 +55,15 @@ test('the fleet list is online names, then offline names', () => {
 	assert.match(fleetAbility(haos, 'apps').reason, /connector on HA OS/)
 	assert.equal(fleetAbility(haos, 'storage').granted, false)
 	assert.equal(fleetAbility(members.find((m) => m.id === 'ubuntu'), 'apps').granted, true)
+	assert.equal(fleetAbility(members.find((m) => m.id === 'ubuntu'), 'backups').granted, false)
+	assert.match(fleetAbility(members.find((m) => m.id === 'ubuntu'), 'backups').reason, /hasn’t granted Backups/)
+	assert.match(fleetAbility(members.find((m) => m.id === 'haos'), 'backups').reason, /Install the connector/)
+	const backed = fleetList({
+		server: {name: 'Den'},
+		computers: [],
+		guests: [guestFleetInput({id: 'box', name: 'Box', state: 'running', connector: true, backup: true})],
+	})
+	assert.equal(fleetAbility(backed.find((m) => m.id === 'box'), 'backups').granted, true)
 	assert.equal(fleetAbility(members[0], 'apps').granted, true)
 })
 
