@@ -88,7 +88,7 @@ export function createRemoteGate({fetchConfig, verifier = createAccessVerifier()
 		refresh,
 		state,
 		isOpen: () => open(),
-		// MODC Connect is on for this server (pre-alpha switch, or paired). Not known yet: treated as on.
+		// MODC Connect is on for this server (pre-release switch, or paired). Not known yet: treated as on.
 		connectOn: () => (config ? config.connect !== false : true),
 		onClose(fn) {
 			closers.add(fn)

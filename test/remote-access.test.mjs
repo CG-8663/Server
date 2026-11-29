@@ -262,7 +262,7 @@ test('an update-hold file keeps a development build from being replaced', async 
 	}
 })
 
-// Pre-alpha: with MODC Connect off on this server (never ticked, never paired), a Cloudflare tunnel or
+// Pre-release: with MODC Connect off on this server (never ticked, never paired), a Cloudflare tunnel or
 // reverse proxy of the owner's own works as it did before Connect existed. Ticked, the gate applies.
 test('MODC Connect off: the owner’s own tunnel or proxy is not gated; on: it is', async () => {
 	const off = await stack({config: () => ({enabled: false, verified: false, blocked: false, syncedAt: null, connect: false})})

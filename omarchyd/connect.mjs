@@ -93,7 +93,7 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 	if (!/^https:\/\//.test(base)) throw new Error('MODC Connect needs an https address')
 	const dir = join(dataDir, 'connect')
 	const file = join(dir, 'connect.json')
-	// Pre-alpha: MODC Connect is shown and can be paired only after the owner ticks "Test MODC Connect"
+	// Pre-release: MODC Connect is shown and can be paired only after the owner ticks "Pre-release Cloud Connect"
 	// (Settings → Software update). This file says they did. A server that is already paired, or is
 	// pairing, counts as ticked, so an update never cuts off a pairing, address or tunnel.
 	const prealphaFile = join(dir, 'prealpha')
@@ -404,7 +404,7 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 
 	async function pair(input) {
 		await ready
-		if (!enabled()) throw new RpcError('PRECONDITION_FAILED', 'MODC Connect is in pre-alpha testing. Turn on Test MODC Connect in Settings → Software update first.')
+		if (!enabled()) throw new RpcError('PRECONDITION_FAILED', 'MODC Connect is a pre-release. Turn on Pre-release Cloud Connect in Settings → Software update first.')
 		return serial(async () => {
 			if (state.device?.credential) throw new RpcError('CONFLICT', 'This server is already connected. Disconnect it first to pair it again.')
 			// A code still waiting: show the same one (codes are limited to five per network per 10 minutes).
@@ -482,7 +482,7 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		return full()
 	}
 
-	// The pre-alpha switch. Turning it off is refused while this server is paired or pairing: disconnect
+	// The pre-release switch. Turning it off is refused while this server is paired or pairing: disconnect
 	// first, so switching it off never leaves a tunnel running that nobody can see.
 	const prealphaStatus = () => ({on: enabled(), locked: engaged()})
 	async function setPrealpha(input) {
@@ -491,7 +491,7 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		return serial(async () => {
 			if (!on && engaged()) throw new RpcError('CONFLICT', 'This server is paired with myowndatacenter.com. Disconnect it in Settings → MODC Connect first.')
 			await mkdir(dir, {recursive: true, mode: 0o700})
-			if (on) await writeFile(prealphaFile, 'MODC Connect pre-alpha testing is on for this server.\n', {mode: 0o600})
+			if (on) await writeFile(prealphaFile, 'Pre-release Cloud Connect is on for this server.\n', {mode: 0o600})
 			else await rm(prealphaFile, {force: true})
 			prealpha = on
 			return prealphaStatus()

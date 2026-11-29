@@ -400,12 +400,12 @@ test('through omarchyd: owner only, never a secret in an answer, and the server 
 		const denied = await call('mutation', 'connect.pair', {name: 'x'}, member)
 		assert.equal(denied.status, 403)
 		assert.equal((await call('query', 'connect.status', undefined, member)).status, 403)
-		// Pre-alpha: off until the owner ticks it, and only the owner can.
+		// Pre-release: off until the owner ticks it, and only the owner can.
 		assert.deepEqual(JSON.parse((await call('query', 'connect.prealpha', undefined, owner)).text).result.data, {on: false, locked: false})
 		assert.equal((await call('mutation', 'connect.setPrealpha', {on: true}, member)).status, 403)
 		const notYet = await call('mutation', 'connect.pair', {name: 'Home server'}, owner)
 		assert.notEqual(notYet.status, 200)
-		assert.match(notYet.text, /pre-alpha/)
+		assert.match(notYet.text, /pre-release/)
 		assert.equal(site.calls.length, 0)
 		assert.equal((await call('mutation', 'connect.setPrealpha', {on: true}, owner)).status, 200)
 		const paired = await call('mutation', 'connect.pair', {name: 'Home server'}, owner)
@@ -426,14 +426,14 @@ test('through omarchyd: owner only, never a secret in an answer, and the server 
 	}
 })
 
-test('pre-alpha: off by default, remembered across restarts, and a paired server counts as on', async () => {
+test('pre-release Cloud Connect: off by default, remembered across restarts, and a paired server counts as on', async () => {
 	const t = await setup()
 	try {
 		const off = t.make({prealpha: false})
 		await off.ready
 		assert.equal(await off.enabled(), false)
 		assert.deepEqual(off.procedures['connect.prealpha'].run && (await off.procedures['connect.prealpha'].run()), {on: false, locked: false})
-		await assert.rejects(off.pair({name: 'Home'}), /pre-alpha/)
+		await assert.rejects(off.pair({name: 'Home'}), /pre-release/)
 		assert.equal(t.site.calls.length, 0, 'nothing reaches the website while it is off')
 		assert.equal(off.remoteGate().connect, false)
 		// Ticked: saved owner-only, and still on after a restart.

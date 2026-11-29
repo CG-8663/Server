@@ -124,7 +124,7 @@ export function Settings({
 
 	const twoFactor = useQ<boolean>('user.is2faEnabled')
 	const oidc = useQ<{clientCount: number}>('oidc.status', undefined, {enabled: owner})
-	// MODC Connect is pre-alpha: shown only after the owner ticks "Test MODC Connect" (a paired server counts as ticked).
+	// MODC Connect is a pre-release: shown only after the owner turns on "Pre-release Cloud Connect" (a paired server counts as ticked).
 	const prealpha = useQ<{on: boolean; locked: boolean}>('connect.prealpha', undefined, {enabled: owner})
 	const connectShown = owner && prealpha.data?.on === true
 	const connect = useConnectStatus(connectShown && page === 'main')
@@ -408,13 +408,13 @@ export function Settings({
 					<Row
 						icon="link"
 						color="var(--accent)"
-						label="Test MODC Connect (pre-alpha)"
+						label="Pre-release Cloud Connect"
 						sub={prealpha.data?.locked ? 'On while this server is paired. Disconnect it in Settings → MODC Connect to turn this off.' : 'Shows MODC Connect in Settings. An early test: it can change or break.'}
 						trailing={
 							<Switch
 								on={!!prealpha.data?.on}
 								disabled={!prealpha.data || prealpha.data.locked || save.isPending}
-								label="Test MODC Connect (pre-alpha)"
+								label="Pre-release Cloud Connect"
 								onChange={(v) => save.mutate({path: 'connect.setPrealpha', input: {on: v}, done: v ? 'MODC Connect is in Settings' : 'MODC Connect is hidden', refresh: ['connect.prealpha', 'connect.status']})}
 							/>
 						}

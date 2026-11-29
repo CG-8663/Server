@@ -6,9 +6,9 @@ export const CHANGELOG: Release[] = [
 	{
 		version: '0.9.110',
 		date: '2026-11-28',
-		title: 'MODC Connect for pre-alpha testers, and a Terminals icon of its own',
+		title: 'Pre-release Cloud Connect, and a Terminals icon of its own',
 		added: [
-			'Settings → Software update has a Test MODC Connect (pre-alpha) box. It is off unless you tick it. Ticked, Settings shows MODC Connect. Why: Connect is still being tested, so it stays out of the way until you choose to try it.',
+			'Settings → Software update has a Pre-release Cloud Connect switch. It is off unless you turn it on. On, Settings shows MODC Connect. Why: Connect is still being tested, so it stays out of the way until you choose to try it.',
 			'With Connect on, pair this server with your account on myowndatacenter.com and choose its address. The website sets up a private tunnel; nothing on your network has to be opened. Settings → MODC Connect shows whether remote access is on, and can turn it off from here at any time.',
 			'A server that was already paired keeps Connect on after this update, with its pairing, address and tunnel as they were.',
 			'Terminals has its own icon, a stack of terminal windows, so it no longer looks like Terminal.',

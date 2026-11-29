@@ -578,7 +578,7 @@ export function normalizeAppHosts(input) {
 }
 
 export function createApp({store, staticDir, connectorDir = staticDir ? join(staticDir, '..', 'connector') : '', fetchImpl = fetch, secureCookies = false, tls = null, relayPortBase = Number(process.env.TOUCH_APP_PORT_BASE ?? 7800), relayHost = process.env.HOST ?? '0.0.0.0', remoteGate = null, ssoCheckMs = 15_000}) {
-	// Pre-alpha: while MODC Connect is off on this server (the owner hasn't ticked "Test MODC Connect"),
+	// Pre-release: while MODC Connect is off on this server (the owner hasn't ticked "Pre-release Cloud Connect"),
 	// proxy headers are read exactly as before Connect existed, so a reverse proxy or a Cloudflare tunnel
 	// of the owner's own keeps working. Only the remote-ingress listener (7781, for MODC's cloudflared)
 	// is always gated. Until omarchyd has said whether Connect is on, the strict rules apply.
