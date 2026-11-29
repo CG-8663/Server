@@ -7,7 +7,7 @@ import {hostedVms} from '../web/src/fleet/hostedVms.ts'
 import {computerParent, computerPlacePath, filePlaces, filesParent, guestPlacePath, parseComputerPlace, parseGuestPlace, scopeRoot, SERVER_FILES, withinScope} from '../web/src/fleet/filePlaces.ts'
 import {fittingCrumbCount} from '../web/src/fleet/fittingCrumbs.ts'
 import {groupApps} from '../web/src/fleet/groupApps.ts'
-import {computerFleetInput, containerFleetInput, fleetAbility, fleetList, guestFleetInput, SERVER_FLEET_ID} from '../web/src/fleet/list.ts'
+import {computerFleetInput, containerFleetId, containerFleetInput, fleetAbility, fleetList, guestFleetInput, SERVER_FLEET_ID} from '../web/src/fleet/list.ts'
 import {hasPin, loadPins, togglePin} from '../web/src/fleet/pins.ts'
 
 test('the fleet list is online names, then offline names', () => {
@@ -56,6 +56,25 @@ test('the fleet list is online names, then offline names', () => {
 	assert.equal(fleetAbility(haos, 'storage').granted, false)
 	assert.equal(fleetAbility(members.find((m) => m.id === 'ubuntu'), 'apps').granted, true)
 	assert.equal(fleetAbility(members[0], 'apps').granted, true)
+})
+
+test('containerFleetId keeps two containers with the same name apart', () => {
+	assert.equal(containerFleetId({name: 'web'}), 'web')
+	assert.equal(containerFleetId({name: 'web', hostId: 'server'}), 'web')
+	assert.equal(containerFleetId({name: 'web', hostId: SERVER_FLEET_ID}), 'web')
+	assert.equal(containerFleetId({name: 'web', hostId: 'abc123abc123'}), 'abc123abc123:web')
+	const members = fleetList({
+		server: {name: 'Den'},
+		computers: [computerFleetInput({id: 'abc123abc123', name: 'Kitchen', online: true})],
+		guests: [],
+		containers: [
+			containerFleetInput({id: containerFleetId({name: 'web', hostId: 'server'}), name: 'web', state: 'running', hostId: 'server'}),
+			containerFleetInput({id: containerFleetId({name: 'web', hostId: 'abc123abc123'}), name: 'web', state: 'running', hostId: 'abc123abc123', hostName: 'Kitchen'}),
+		],
+	})
+	const containers = members.filter((m) => m.kind === 'container')
+	assert.deepEqual(containers.map((m) => m.id).sort(), ['abc123abc123:web', 'web'])
+	assert.equal(containers.find((m) => m.id === 'abc123abc123:web')?.hostId, 'abc123abc123')
 })
 
 test('fleetList keeps a container hostId when it runs on a joined computer', () => {

@@ -13,7 +13,7 @@ import {FilterBar} from '../FilterBar'
 import {StatusPill, haptic, useConfirm} from '../ui'
 import {MACHINES_FILTER_TIP, type TutorialId} from '../tutorials'
 import {PinButton} from './PinButton'
-import {SERVER_FLEET_ID, type FleetMember} from './list'
+import {containerFleetId, SERVER_FLEET_ID, type FleetMember} from './list'
 import {containerPill, containerState, NewContainerSheet, osColor, type Container, useContainerAction} from '../containers/Containers'
 import {
 	filterLabel,
@@ -511,7 +511,8 @@ function ContainerFleetRow({
 	const state = containerState(c)
 	const reach = reachLabel('container', c.status === 'running', state)
 	const busy = action.isPending || containerPill(c).kind === 'busy'
-	const run = (path: string, done: string) => action.mutate({path, input: {name: c.name}, done})
+	const run = (path: string, done: string) =>
+		action.mutate({path, input: {name: c.name, ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {})}, done})
 	if (lines) return <LineButton name={c.name} icon="category" iconBg={osColor(c.os)} reach={reach} selected={selected} onSelect={onManage} />
 	return (
 		<RowFrame open={open} name={c.name} icon="category" iconBg={osColor(c.os)} reach={reach} health={healthPill(health)} onToggle={onToggle}>
@@ -651,7 +652,7 @@ export function MachineManager({
 		}
 	}, [addOpen])
 	const machineById = new Map(machines.map((m) => [m.id, m]))
-	const containerById = new Map(containers.map((c) => [c.name, c]))
+	const containerById = new Map(containers.map((c) => [containerFleetId(c), c]))
 	const agentById = new Map(agents.filter((a) => !isGuestAgent(a) && !isContainerAgent(a)).map((a) => [a.id, a]))
 	const listed: (FleetMember & {offline: boolean; online: boolean; health: ManagerHealth})[] = []
 	for (const member of members) {

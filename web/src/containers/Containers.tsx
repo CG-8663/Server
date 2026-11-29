@@ -10,7 +10,7 @@ import {isOwner} from '../isOwner'
 import {Icon} from '../icons'
 import {openTerminalWith} from '../terminalEvent'
 import {AddFile, type Download} from '../AddFile'
-import {SERVER_FLEET_ID} from '../fleet/list'
+import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'
 import {MachineActions} from '../fleet/machineActions'
 import {MachineTabs} from '../fleet/MachineTabs'
 import {PinButton} from '../fleet/PinButton'
@@ -165,7 +165,7 @@ export function ContainersPanel({serverName}: {serverName: string}) {
 	if (status.data && !status.data.available) return <SetUp status={status.data} onCheck={() => status.refetch()} checking={status.isFetching} />
 	if (status.isError) return <p className="quiet">{(status.error as Error).message}</p>
 
-	const rows = list.data ?? []
+	const rows = (list.data ?? []).filter((c) => !c.hostId || c.hostId === SERVER_FLEET_ID)
 	const current = open ? rows.find((c) => c.name === open) : null
 	if (creating) return <CreateContainer onDone={() => setCreating(false)} existing={rows.map((c) => c.name)} serverName={serverName} />
 	return (
@@ -1011,7 +1011,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 							desktop={false}
 							onTerminal={() => setAgentTerm(true)}
 							onDesktop={() => {}}
-							pin={<PinButton pin={{kind: 'machine', id: c.name, computer: SERVER_FLEET_ID}} name={c.name} />}
+							pin={<PinButton pin={{kind: 'machine', id: containerFleetId(c), computer: c.hostId && c.hostId !== SERVER_FLEET_ID ? c.hostId : SERVER_FLEET_ID}} name={c.name} />}
 						/>
 					)}
 
@@ -1135,7 +1135,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 					agent && agent.online && agentMay(agent, 'files') ? (
 						<div className="ct-col" style={{display: 'grid', gap: 12, minWidth: 0}}>
 							<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-								<MachineFiles scope={{kind: 'computer', id: agent.id, name: c.name}} windowId={`container:${c.name}`} />
+								<MachineFiles scope={{kind: 'computer', id: agent.id, name: c.name}} windowId={`container:${containerFleetId(c)}`} />
 							</Suspense>
 							<p className="quiet">Host files (Incus) stay available below while the connector is online.</p>
 							<Files c={c} />
