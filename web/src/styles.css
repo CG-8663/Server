@@ -10724,7 +10724,7 @@ html[data-shape='square'] .lp-art-round .lp-dock { border-radius: 6px !important
 	background: var(--glass-2);
 }
 .ftree-folder {
-	padding: 0 4px 0 calc(var(--depth, 0) * 18px);
+	padding: 0 8px 0 calc(var(--depth, 0) * 18px);
 }
 .ftree-toggle {
 	flex: 1;
@@ -10782,6 +10782,35 @@ html[data-shape='square'] .lp-art-round .lp-dock { border-radius: 6px !important
 .ftree-go:focus-visible {
 	background: var(--glass);
 	color: var(--fg);
+}
+.paste-fly {
+	position: fixed;
+	z-index: 70;
+	min-width: 168px;
+	padding: 6px;
+	border-radius: 12px;
+	background: var(--sheet);
+	border: 1px solid var(--line);
+	box-shadow: var(--shadow);
+	display: flex;
+	flex-direction: column;
+	gap: 2px;
+}
+.paste-fly button {
+	min-height: 36px;
+	padding: 8px 10px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	font-size: 14.5px;
+	text-align: left;
+	cursor: pointer;
+}
+.paste-fly button:hover,
+.paste-fly button:focus-visible {
+	background: var(--glass);
 }
 .ftree-off {
 	cursor: default;

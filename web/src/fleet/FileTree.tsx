@@ -5,6 +5,7 @@ import {useQuery} from '@tanstack/react-query'
 import {useState} from 'react'
 
 import {query, type FileEntry, type Listing} from '../api'
+import {PasteMenu} from '../clips/PasteMenu'
 import {Icon, type IconName} from '../icons'
 import {bytes, haptic} from '../ui'
 
@@ -40,6 +41,12 @@ export type TreeActions = {
 	onCut?: (source: TreeSource, node: TreeNodeRef) => void
 	onDelete?: (source: TreeSource, node: TreeNodeRef) => void
 	onMore?: (source: TreeSource, node: TreeNodeRef) => void
+	/** Paste into a folder. Clipboard is offered only when the newest clip is a file or folder. */
+	paste?: {
+		clipboard: boolean
+		onClipboard: (source: TreeSource, path: string) => void
+		onClipBook: (source: TreeSource, path: string) => void
+	}
 }
 
 function fileGlyph(name: string): IconName {
@@ -95,7 +102,7 @@ export function TreeChildren({source, path, depth, actions}: {source: TreeSource
 	)
 }
 
-/** One file: icon, name, size, then Open, Copy, Cut, Delete, and More. */
+/** One file: icon, name, size, then Copy, Cut, Delete, More, and Open last so the Open buttons line up. */
 export function TreeFile({source, path, name, size, depth, entry, actions}: {source: TreeSource; path: string; name: string; size?: number; depth: number; entry?: FileEntry; actions: TreeActions}) {
 	const node = {path, name, entry}
 	return (
@@ -106,11 +113,11 @@ export function TreeFile({source, path, name, size, depth, entry, actions}: {sou
 				<span className="ftree-name">{name}</span>
 				{size != null && <span className="ftree-size">{bytes(size)}</span>}
 				<span className="ftree-acts">
-					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFile(source, {...node, size})} />
 					{actions.onCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, node)} />}
 					{actions.onCut && <Act label={`Cut ${name}`} title="Cut" icon="cut" later onClick={() => actions.onCut?.(source, node)} />}
 					{actions.onDelete && <Act label={`Delete ${name}`} title="Delete" icon="trash" later onClick={() => actions.onDelete?.(source, node)} />}
 					{actions.onMore && entry && <Act label={`More for ${name}`} title="More" icon="dots" onClick={() => actions.onMore?.(source, node)} />}
+					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFile(source, {...node, size})} />
 				</span>
 			</div>
 		</li>
@@ -131,8 +138,16 @@ export function TreeFolder({source, path, name, depth, actions, icon = 'folder',
 					{sub && <span className="ftree-size">{sub}</span>}
 				</button>
 				<span className="ftree-acts">
-					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFolder(source, path)} />
 					{actions.onCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, {path, name})} />}
+					{actions.paste && (
+						<PasteMenu
+							name={name}
+							clipboard={actions.paste.clipboard}
+							onClipboard={() => actions.paste?.onClipboard(source, path)}
+							onClipBook={() => actions.paste?.onClipBook(source, path)}
+						/>
+					)}
+					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFolder(source, path)} />
 				</span>
 			</div>
 			{open && <TreeChildren source={source} path={path} depth={depth + 1} actions={actions} />}

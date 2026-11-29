@@ -27,6 +27,7 @@ import { ComputerFolder } from "../fleet/ComputerFolder";
 import { FittingCrumbs } from "../fleet/FittingCrumbs";
 import { computerPlacePath, filePlaces, filesParent, parseComputerPlace, parseGuestPlace, SERVER_FILES, withinScope, type FilesScope } from "../fleet/filePlaces";
 import { ClipPasteSheet } from "../clips/ClipPasteSheet";
+import { PasteMenu } from "../clips/PasteMenu";
 import { fileClipInput, latestFileClip } from "../clips/view";
 import { NuEntries, type NuItem } from "../fleet/NuEntries";
 import { queryProblem, useBrowserOnline } from "../connection";
@@ -44,6 +45,11 @@ import { canSubmitNamePrompt, collectUploadDirs, type DirectoryHandleLike, empty
 
 // ---- helpers --------------------------------------------------------------------
 const isDir = (f: FileEntry) => f.type === "directory";
+type PasteDest = {kind: "here"} | {kind: "server"; folder: string} | {kind: "computer"; id: string; folder: string};
+function pasteDestFor(source: TreeSource, folder: string): PasteDest {
+  if (source.kind === "computer") return {kind: "computer", id: source.id, folder};
+  return {kind: "server", folder};
+}
 function folderOf(filePath: string): string {
   const i = filePath.lastIndexOf("/");
   if (i <= 0) return "/Home";
@@ -520,6 +526,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   // The full-window viewer: the files you can step through, and where you started.
   const [preview, setPreview] = useState<FileEntry | null>(null);
   const [pasteBook, setPasteBook] = useState(false);
+  const [pasteDest, setPasteDest] = useState<PasteDest>({kind: "here"});
   const [picker, setPicker] = useState<{
     mode: "move" | "copy";
     paths: string[];
@@ -1085,6 +1092,17 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     onMore: (_source, node) => {
       if (node.entry) setOpen(node.entry);
     },
+    paste: {
+      clipboard: !!latestClip,
+      onClipboard: (source, folder) => {
+        if (!latestClip) return;
+        void pasteClip(latestClip.id, pasteDestFor(source, folder));
+      },
+      onClipBook: (source, folder) => {
+        setPasteDest(pasteDestFor(source, folder));
+        setPasteBook(true);
+      },
+    },
   };
   const servedPlaces = places.filter((p) => isServedFilePlace(p.path)).map((p) => ({key: p.path, name: p.label, path: p.path, icon: p.icon}));
   const serverRoot: FileRoot = {
@@ -1269,6 +1287,12 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
             rememberClip([file.path], true);
           }}
           onDelete={(file) => void trashItems([file.path])}
+          clipboard={!!latestClip}
+          onPasteClipboard={(file) => latestClip && void pasteClip(latestClip.id, {kind: "server", folder: file.path})}
+          onPasteBook={(file) => {
+            setPasteDest({kind: "server", folder: file.path});
+            setPasteBook(true);
+          }}
         />
         {openFolders.has(f.path) && <TreeChildren source={{ kind: "server" }} path={f.path} depth={1} actions={treeActions} />}
       </div>
@@ -1295,6 +1319,12 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
         rememberClip([file.path], true);
       }}
       onDelete={(file) => void trashItems([file.path])}
+      clipboard={!!latestClip}
+      onPasteClipboard={(file) => latestClip && void pasteClip(latestClip.id, {kind: "server", folder: file.path})}
+      onPasteBook={(file) => {
+        setPasteDest({kind: "server", folder: file.path});
+        setPasteBook(true);
+      }}
     />
   );
 
@@ -1337,10 +1367,12 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       .catch((err: Error) => toast(err.message, true));
     return true;
   };
-  const pasteClip = async (id: string) => {
+  const pasteClip = async (id: string, dest: PasteDest = pasteDest) => {
     setPasteBook(false);
     try {
-      if (computerHere) await mutate("clips.paste", {id, dest: {computer: computerHere.id, folder: computerHere.rel}});
+      if (dest.kind === "computer") await mutate("clips.paste", {id, dest: {computer: dest.id, folder: dest.folder}});
+      else if (dest.kind === "server") await mutate("clips.paste", {id, dest: {folder: dest.folder}});
+      else if (computerHere) await mutate("clips.paste", {id, dest: {computer: computerHere.id, folder: computerHere.rel}});
       else if (path?.startsWith("/")) await mutate("clips.paste", {id, dest: {folder: path}});
       else return;
       toast("Pasted");
@@ -1433,12 +1465,18 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       {(folderOpen || (canUpload && !searching && !selecting)) && (
         <div className="files-actions">
           {folderOpen && latestClip && (
-            <button className="btn" onClick={() => void pasteClip(latestClip.id)}>
+            <button className="btn" onClick={() => void pasteClip(latestClip.id, {kind: "here"})}>
               Paste
             </button>
           )}
           {folderOpen && (
-            <button className="btn" onClick={() => setPasteBook(true)}>
+            <button
+              className="btn"
+              onClick={() => {
+                setPasteDest({kind: "here"});
+                setPasteBook(true);
+              }}
+            >
               Paste from Clip Book
             </button>
           )}
@@ -1834,6 +1872,13 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           onRename={() => setPrompt({ kind: "rename", entry: open })}
           onMove={() => setPicker({ mode: "move", paths: [open.path] })}
           onCopy={() => rememberClip([open.path])}
+          clipboard={!!latestClip}
+          onPaste={() => latestClip && void pasteClip(latestClip.id, {kind: "server", folder: open.path})}
+          onPasteBook={() => {
+            setPasteDest({kind: "server", folder: open.path});
+            setOpen(null);
+            setPasteBook(true);
+          }}
           onFavorite={() => toggleFavorite(open.path)}
           onShare={() => toggleShare(open)}
           onShareInfo={(s) => (setOpen(null), setShareFor({ path: s.path, name: s.name }))}
@@ -2013,12 +2058,18 @@ const FileRow = memo(function FileRow({
   onCopy,
   onCut,
   onDelete,
+  clipboard,
+  onPasteClipboard,
+  onPasteBook,
 }: {
   onEnter?: (f: FileEntry) => void;
   expanded?: boolean;
   onCopy?: (f: FileEntry) => void;
   onCut?: (f: FileEntry) => void;
   onDelete?: (f: FileEntry) => void;
+  clipboard?: boolean;
+  onPasteClipboard?: (f: FileEntry) => void;
+  onPasteBook?: (f: FileEntry) => void;
   f: FileEntry;
   grid: boolean;
   selected: boolean;
@@ -2124,19 +2175,6 @@ const FileRow = memo(function FileRow({
       </span>
       {showActs ? (
         <span className="file-acts">
-          <button
-            type="button"
-            className="ftree-go"
-            aria-label={`Open ${f.name}`}
-            title="Open"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              (onEnter ?? activate)(f);
-            }}
-          >
-            <Icon name="open" size={16} />
-          </button>
           {(isDir(f) || canAct("copy")) && onCopy && (
             <button
               type="button"
@@ -2182,6 +2220,14 @@ const FileRow = memo(function FileRow({
               <Icon name="trash" size={16} />
             </button>
           )}
+          {isDir(f) && onPasteBook && (
+            <PasteMenu
+              name={f.name}
+              clipboard={!!clipboard && !!onPasteClipboard}
+              onClipboard={() => onPasteClipboard?.(f)}
+              onClipBook={() => onPasteBook(f)}
+            />
+          )}
           <button
             type="button"
             className="ftree-go"
@@ -2194,6 +2240,19 @@ const FileRow = memo(function FileRow({
             }}
           >
             <Icon name="dots" size={16} />
+          </button>
+          <button
+            type="button"
+            className="ftree-go"
+            aria-label={`Open ${f.name}`}
+            title="Open"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              (onEnter ?? activate)(f);
+            }}
+          >
+            <Icon name="open" size={16} />
           </button>
         </span>
       ) : (
@@ -2230,6 +2289,9 @@ function ItemSheet(p: {
   onRename: () => void;
   onMove: () => void;
   onCopy: () => void;
+  clipboard?: boolean;
+  onPaste?: () => void;
+  onPasteBook?: () => void;
   onFavorite: () => void;
   onShare: () => void;
   onShareInfo: (s: SmbShare) => void;
@@ -2409,6 +2471,18 @@ function ItemSheet(p: {
             <Icon name="folder" size={20} />
             Open folder
           </button>
+          {p.clipboard && p.onPaste && (
+            <button className="btn" onClick={p.onPaste}>
+              <Icon name="clipboard" size={20} />
+              Paste
+            </button>
+          )}
+          {p.onPasteBook && (
+            <button className="btn" onClick={p.onPasteBook}>
+              <Icon name="clipboard" size={20} />
+              Paste from Clip Book
+            </button>
+          )}
         </div>
       )}
       {p.canShare && p.shared && (
