@@ -4,6 +4,14 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.111',
+		date: '2026-11-28',
+		title: 'The Terminals icon follows your theme',
+		fixed: [
+			'The Terminals icon now changes with every theme, the same way Terminal does. Why: it had fixed green and cyan colors, so it stood apart from Terminal and the rest of the icons.',
+		],
+	},
+	{
 		version: '0.9.110',
 		date: '2026-11-28',
 		title: 'Pre-release Cloud Connect, and a Terminals icon of its own',
