@@ -4,6 +4,15 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.115',
+		date: '2026-11-29',
+		title: 'A system container on a joined computer',
+		added: [
+			'A system container can run on a joined computer, the same way it runs on this server. Start, shut down, and Terminal follow that computer. Only the owner can create or change one, and the computer has to be paired with System containers. Why: the computer in the room can host a Linux system without a virtual machine.',
+			'Two containers with the same name stay two machines. The list, the pin, and Start keep the computer with the container. Why: a name can be used once on each computer.',
+		],
+	},
+	{
 		version: '0.9.114',
 		date: '2026-11-29',
 		title: 'Cloud Connect: a home router can’t stall remote access',
