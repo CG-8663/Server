@@ -13,6 +13,9 @@ export const CHANGELOG: Release[] = [
 			'A server that was already paired keeps Connect on after this update, with its pairing, address and tunnel as they were.',
 			'Terminals has its own icon, a stack of terminal windows, so it no longer looks like Terminal.',
 		],
+		fixed: [
+			'machines-add-lxc could stop at the end with “this account still can’t reach it”, even though Incus worked a moment later. Why: the first time your account talks to Incus, Incus builds your own space for containers, and the script asked only once. It now keeps asking for up to a minute, and shows Incus’s own answer if it never replies.',
+		],
 	},
 	{
 		version: '0.9.109',
