@@ -42,3 +42,8 @@ export function togglePin(pins: readonly DashboardPin[], pin: DashboardPin): Das
 	if (pins.some((row) => pinKey(row) === key)) return pins.filter((row) => pinKey(row) !== key)
 	return [...pins, {kind: pin.kind, id: pin.id, computer: pin.computer}]
 }
+
+export function removePin(pins: readonly DashboardPin[], pin: DashboardPin): DashboardPin[] {
+	const key = pinKey(pin)
+	return pins.filter((row) => pinKey(row) !== key)
+}
