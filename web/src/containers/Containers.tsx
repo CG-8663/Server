@@ -939,7 +939,8 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 	const pill = containerPill(c)
 	const busy = action.isPending || pill.kind === 'busy' || installing || c.job === 'installing connector'
 	const hostInput = c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {}
-	const dropPin = () => pins.remove({kind: 'machine', id: c.name, computer: SERVER_FLEET_ID})
+	const pin = {kind: 'machine' as const, id: containerFleetId(c), computer: c.hostId && c.hostId !== SERVER_FLEET_ID ? c.hostId : SERVER_FLEET_ID}
+	const dropPin = () => pins.remove(pin)
 	const remoteHost = !!(c.hostId && c.hostId !== SERVER_FLEET_ID)
 	const hostLabel = remoteHost ? (swarm.data ?? []).find((a) => a.id === c.hostId)?.name || 'that computer' : 'this server'
 	const run = (path: string, done?: string, extra: Record<string, unknown> = {}) => action.mutate({path, input: {name: c.name, ...hostInput, ...extra}, done})
@@ -1080,7 +1081,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 							desktop={false}
 							onTerminal={() => setAgentTerm('')}
 							onDesktop={() => {}}
-							pin={<PinButton pin={{kind: 'machine', id: containerFleetId(c), computer: c.hostId && c.hostId !== SERVER_FLEET_ID ? c.hostId : SERVER_FLEET_ID}} name={c.name} />}
+							pin={<PinButton pin={pin} name={c.name} />}
 						/>
 					)}
 					{agent && (

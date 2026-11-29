@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {removePin} from '../web/src/fleet/pins.ts'
+import {removePin, replacePin} from '../web/src/fleet/pins.ts'
 
 const pinButton = readFileSync(new URL('../web/src/fleet/PinButton.tsx', import.meta.url), 'utf8')
 const panels = readFileSync(new URL('../web/src/machines/panels.tsx', import.meta.url), 'utf8')
@@ -35,5 +35,13 @@ test('deleting a machine drops its dashboard pin after uninstall succeeds', () =
 
 test('deleting a container drops its dashboard pin after delete succeeds', () => {
 	assert.match(containers, /containers\.delete/)
-	assert.match(containers, /remove\(\{kind: 'machine', id: c\.name, computer: SERVER_FLEET_ID\}\)/)
+	assert.match(containers, /id: containerFleetId\(c\)/)
+	assert.match(containers, /pins\.remove\(pin\)/)
+})
+
+test('a moved container keeps its pin on the computer it runs on now', () => {
+	const from = {kind: 'machine', id: 'abcdabcdabcd:web', computer: 'abcdabcdabcd'}
+	const to = {kind: 'machine', id: 'web', computer: 'server'}
+	assert.deepEqual(replacePin([from, {kind: 'vm', id: 'abc', computer: 'server'}], from, to), [pins[0], to])
+	assert.equal(replacePin(pins, from, to), pins)
 })

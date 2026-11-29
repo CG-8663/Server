@@ -34,6 +34,8 @@ test('Move to… is on machines and containers and prefers Offline when Live is 
 	assert.match(sheet, /useConfirm/)
 	assert.match(sheet, /danger: true/)
 	assert.match(sheet, /removed from this computer/)
+	assert.match(sheet, /pins\.replace/)
+	assert.match(sheet, /containerFleetId/)
 	assert.match(sheet, /initialMoveMode/)
 	assert.match(sheet, /Live/)
 	assert.match(sheet, /Offline/)

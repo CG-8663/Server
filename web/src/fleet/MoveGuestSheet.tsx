@@ -5,7 +5,9 @@ import {mutate, query} from '../api'
 import {useSwarm} from '../swarm/Swarm'
 import {isContainerAgent, isGuestAgent} from '../swarm/guestLink'
 import {Sheet, useConfirm, useToast} from '../ui'
+import {containerFleetId, SERVER_FLEET_ID} from './list'
 import {canStartMove, initialMoveMode, moveDestinations, type MoveHost, type MovePreview} from './moveGuest'
+import {usePins} from './PinButton'
 
 type Common = {open: boolean; onClose: () => void; currentHostId: string; name: string}
 type Props = Common & ({kind: 'vm'; id: string} | {kind: 'container'})
@@ -14,6 +16,7 @@ export function MoveGuestSheet(props: Props) {
 	const swarm = useSwarm()
 	const toast = useToast()
 	const confirm = useConfirm()
+	const pins = usePins()
 	const [hostId, setHostId] = useState<string | null>(null)
 	const [mode, setMode] = useState<'live' | 'offline'>('offline')
 	const grant = props.kind === 'vm' ? 'vms' : 'containers'
@@ -49,6 +52,14 @@ export function MoveGuestSheet(props: Props) {
 			return mutate('containers.move', {name: props.name, ...(props.currentHostId && props.currentHostId !== 'server' ? {hostId: props.currentHostId} : {}), toHostId: hostId, mode})
 		},
 		onSuccess: () => {
+			if (props.kind === 'container' && hostId) {
+				const fromHost = props.currentHostId || SERVER_FLEET_ID
+				const computer = (id: string) => (id && id !== SERVER_FLEET_ID ? id : SERVER_FLEET_ID)
+				pins.replace(
+					{kind: 'machine', id: containerFleetId({name: props.name, hostId: fromHost}), computer: computer(fromHost)},
+					{kind: 'machine', id: containerFleetId({name: props.name, hostId}), computer: computer(hostId)},
+				)
+			}
 			toast(`${props.name} is moving`)
 			props.onClose()
 		},
