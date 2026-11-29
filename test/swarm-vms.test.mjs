@@ -173,11 +173,11 @@ test('an interrupted remote install is an error and is not resumed', async () =>
 
 const box = {id: 'abcd1234', name: 'Box', hostId: 'abc123abc123', osId: 'debian-12', cores: 1, memoryGb: 1, memoryMb: 1024, diskSizeGb: 8, mac: '52:54:00:11:22:33', cloudInit: {username: 'chris', hostname: 'box'}, layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: [{id: 'disk0', file: 'disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2'}, {id: 'seed', role: 'seed', file: 'seed.iso', device: 'cdrom', bus: 'sata', format: 'raw'}]}, options: {agent: true}, boot: ['disk0'], portForwards: []}
 
-async function readyWithBox(calls, {offline = false, state = 'running', freeGb = 40, answer} = {}) {
+async function readyWithBox(calls, {offline = false, state = 'running', freeGb = 40, answer, machine = box} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'swarm-box-'))
 	const data = join(root, 'data')
 	await mkdir(join(data, 'machines'), {recursive: true})
-	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({machines: [box]}))
+	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({machines: [machine]}))
 	const machines = createMachines({
 		dataDir: data,
 		catalogUrl: fileURLToPath(new URL('../omarchyd/machine-catalog.json', import.meta.url)),
@@ -236,6 +236,39 @@ test('remote power, options, cloud-init, and uninstall use the host; a snapshot 
 	assert.equal(calls[0].name, 'vm-undefine')
 	const left = await machines.procedures['machines.list'].run()
 	assert.equal(left.some((m) => m.id === 'abcd1234'), false)
+})
+
+test('restarting Alpine continues the connector wait and keeps the catalog shell', async () => {
+	const calls = []
+	const alpine = {...box, name: 'Alpine', osId: 'alpine-3.24.1-amd64'}
+	const {machines} = await readyWithBox(calls, {machine: alpine})
+	const auth = {auth: {role: 'owner'}}
+	await machines.procedures['machines.restart'].run({id: 'abcd1234'}, auth)
+	await waitUntil(async () => calls.some((c) => c.name === 'vm-ga-ping'))
+	assert.equal(calls.some((c) => c.name === 'vm-ga-ping' && c.args?.guestId === 'abcd1234'), true)
+	const tasks = await machines.procedures['machines.tasks'].run()
+	assert.equal(tasks.some((t) => t.machineId === 'abcd1234' && t.type === 'connector' && t.status === 'running'), true)
+	calls.length = 0
+	await machines.procedures['machines.updateCloudInit'].run({id: 'abcd1234', username: 'chris', hostname: 'box', sshKeys: []}, auth)
+	const userData = calls.find((c) => c.name === 'vm-seed')?.args?.files?.['user-data'] ?? ''
+	assert.match(userData, /shell: \/bin\/ash/)
+	assert.match(userData, /qemu-guest-agent-openrc/)
+	assert.match(userData, /'sudo'/)
+	const addAt = userData.indexOf('apk add')
+	const startAt = userData.indexOf('rc-service qemu-guest-agent start')
+	assert.ok(addAt >= 0 && startAt > addAt)
+	assert.doesNotMatch(userData, /loginctl/)
+	assert.doesNotMatch(userData, /systemctl/)
+})
+
+test('restarting Debian does not start a connector wait', async () => {
+	const calls = []
+	const {machines} = await readyWithBox(calls)
+	await machines.procedures['machines.restart'].run({id: 'abcd1234'}, {auth: {role: 'owner'}})
+	await new Promise((r) => setTimeout(r, 80))
+	assert.equal(calls.some((c) => c.name === 'vm-ga-ping'), false)
+	const tasks = await machines.procedures['machines.tasks'].run()
+	assert.equal(tasks.some((t) => t.type === 'connector'), false)
 })
 
 test('remote list reads virsh state from the host and keeps the row when the host is offline', async () => {

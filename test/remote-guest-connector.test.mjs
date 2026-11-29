@@ -144,6 +144,7 @@ test('a NixOS guest is bootstrapped on /bin/sh before the connector enrolls', as
 		assert.equal(execs.every((c) => c.args.path === '/bin/sh'), true)
 		const enroll = execs.map((c) => c.args.args.join('\n')).find((text) => text.includes('--user-enroll-only'))
 		assert.match(enroll, /\/run\/current-system\/sw\/bin/)
+		assert.match(enroll, /\$HOME\/\.nix-profile\/bin/)
 		assert.equal(JSON.stringify(calls).includes(SECRET), false)
 	} finally {
 		await rm(root, {recursive: true, force: true})

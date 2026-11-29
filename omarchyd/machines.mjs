@@ -23,7 +23,7 @@ import {pipeline} from 'node:stream/promises'
 import {fileURLToPath} from 'node:url'
 
 import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fetch-error.mjs'
-import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec} from './guest-install.mjs'
+import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from './guest-install.mjs'
 import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchyConfiguration, omarchyCredentials, windowsAnswerFile} from './machine-media.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
@@ -1604,10 +1604,11 @@ function domainXml(m, kvm, uuid = '') {
 	function guestAlreadyEnrolled(listed, id) {
 		return (Array.isArray(listed) ? listed : []).some((a) => a?.guestOf === id)
 	}
-	// NixOS images do not run cloud-init, so this wait is what creates the account and installs
-	// the connector. A restart drops the in-memory wait; starting the machine continues it.
+	// NixOS has no cloud-init, so this wait creates the account. Alpine's cloud image starts
+	// qemu-ga only after the seed's install command, and a restart of this server drops the
+	// in-memory wait. Starting either continues it. Debian and Ubuntu are left alone.
 	function maybeResumeGuestConnector(m) {
-		if (!m || !isNixosGuest(m.osId, m.nixos)) return
+		if (!m || (!isNixosGuest(m.osId, m.nixos) && !/alpine/i.test(String(m.osId ?? '')))) return
 		const user = String(m.cloudInit?.username ?? '').trim()
 		if (!user || connectorKind(m.osId) === 'unsupported') return
 		if ((m.tasks ?? []).some((row) => row.type === 'connector' && row.status === 'running')) return
@@ -1657,6 +1658,11 @@ function domainXml(m, kvm, uuid = '') {
 							const readyCmd = isNixosGuest(m.osId, m.nixos) ? nixosGuestBootstrap({username: user}) : guestConnectorReadyCommand({username: user})
 							const ready = await guestExecExit(agent, m, readyCmd)
 							if (ready.exitcode !== 0) {
+								// The live ISO's agent is up, and the installed system will not have one
+								// unless this unit is on the target before the installer reboots.
+								if (/omarchy/i.test(String(m.osId ?? ''))) {
+									try { await guestExecExit(agent, m, omarchyGuestAgentSeedCommand()) } catch {}
+								}
 								if (!await pause()) return
 								continue
 							}
@@ -1733,13 +1739,24 @@ function domainXml(m, kvm, uuid = '') {
 		try {
 			exclude = guestOwnAddresses(await agent.interfaces?.() ?? [])
 		} catch {}
-		try {
-			gateway = guestDefaultGateway(await agent.routes?.() ?? [])
-		} catch {}
+		// qemu-ga 9.1 on the NixOS image dies with a general protection fault on this call.
+		if (!nixos) {
+			try {
+				gateway = guestDefaultGateway(await agent.routes?.() ?? [])
+			} catch {}
+		}
+		if (!gateway) {
+			try {
+				const cmd = {path: 'bash', args: ['-lc', 'ip -4 route show default']}
+				const route = await guestExecExit(agent, m, nixos ? nixosGuestExec(cmd) : cmd)
+				if (route.exitcode === 0) gateway = guestGatewayFromIpRoute(route.out)
+			} catch {}
+		}
 		const url = guestReachableUrl({addresses: pair.addresses, port: pair.port, exclude, gateway})
+		const dial = guestDialAddress({addresses: pair.addresses, port: pair.port, exclude, gateway})
 		if (!url) throw new RpcError('PRECONDITION_FAILED', 'This server has no address the guest can reach.')
 		const caPem = /^https:\/\//i.test(String(pair.source ?? '')) ? undefined : await connector.caCertificate()
-		const enroll = guestConnectorExec({os, osId: m.osId, username, source: pair.source, server: url, ca: pair.ca, token: pair.token, allow: connectorAllowList(os, abilities), caPem})
+		const enroll = guestConnectorExec({os, osId: m.osId, username, source: pair.source, server: url, ca: pair.ca, token: pair.token, allow: connectorAllowList(os, abilities), caPem, dial})
 		const result = await guestExecExit(agent, m, nixos ? nixosGuestExec(enroll) : enroll)
 		if (result.exitcode !== 0) throw new RpcError('PRECONDITION_FAILED', `${m.name} couldn’t install the connector.`)
 		const poll = async () => {
@@ -2493,10 +2510,16 @@ function domainXml(m, kvm, uuid = '') {
 		const password = input.password ? String(input.password) : ''
 		if (password && (password.length > 256 || /[\x00-\x1f\x7f]/.test(password))) throw new RpcError('BAD_REQUEST', 'That password can’t be used')
 		const img = (await images().catch(() => [])).find((i) => i.id === m.osId)
+		const guestCloud = connectorCloudInit({
+			...(img ?? {}),
+			osId: m.osId,
+			username,
+			cloudInit: {adminGroup: img?.adminGroup, ...(img?.cloudInit ?? {})},
+		})
 		return task(m, 'cloud-init', null, async () => {
 			const hash = password ? await hashPassword(password) : null
 			if (hostOf(m) !== 'server') {
-				const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, cloudInit: connectorCloudInit({familyId: img?.familyId, cloudInit: {adminGroup: img?.adminGroup}})})
+				const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, cloudInit: guestCloud})
 				await remoteCall(hostOf(m), 'vm-seed', {guestId: m.id, name: 'seed', label: 'cidata', files: {'user-data': userData, 'meta-data': cloudMetaData(hostname)}})
 				seedDisk.file = 'seed.iso'
 				m.cloudInit = {username, hostname, sshKeys}
@@ -2505,7 +2528,7 @@ function domainXml(m, kvm, uuid = '') {
 				await save()
 				return true
 			}
-			const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, cloudInit: connectorCloudInit({familyId: img?.familyId, cloudInit: {adminGroup: img?.adminGroup}})})
+			const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, cloudInit: guestCloud})
 			const iso = await mediaIso(m, 'seed', 'cidata', {'user-data': userData, 'meta-data': cloudMetaData(hostname)})
 			seedDisk.file = iso
 			m.cloudInit = {username, hostname, sshKeys}

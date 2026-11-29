@@ -100,6 +100,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			list: () => connector.procedures['swarm.list'].run(),
 			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
 			progress: (id) => connector.progress(id),
+			caCertificate: () => connector.caCertificate(),
 		},
 		...machineOptions,
 	})
