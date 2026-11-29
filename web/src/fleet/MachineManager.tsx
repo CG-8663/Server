@@ -511,7 +511,7 @@ function ContainerFleetRow({
 	const state = containerState(c)
 	const reach = reachLabel('container', c.status === 'running', state)
 	const busy = action.isPending || containerPill(c).kind === 'busy'
-	const run = (path: string, done: string) => action.mutate({path, input: {name: c.name}, done})
+	const run = (path: string, done: string) => action.mutate({path, input: {name: c.name, ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {})}, done})
 	if (lines) return <LineButton name={c.name} icon="category" iconBg={osColor(c.os)} reach={reach} selected={selected} onSelect={onManage} />
 	return (
 		<RowFrame open={open} name={c.name} icon="category" iconBg={osColor(c.os)} reach={reach} health={healthPill(health)} onToggle={onToggle}>

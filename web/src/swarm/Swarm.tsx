@@ -17,6 +17,8 @@ import {osLook} from '../osLook'
 import {extraDisks, type SwarmBattery} from './gauges'
 import {isContainerAgent, isGuestAgent, linuxConnectorOs} from './guestLink'
 import {connectorInstallCommand, connectorInstallCommandWindows} from './installCommand'
+import {ConnectorTask} from './ConnectorTask'
+import {connectorTaskUrl} from '../containers/setupTask'
 import {newlyJoined} from './join'
 import {loadPluginNames} from './pluginNames'
 import {MachineSeen} from '../fleet/MachineSeen'
@@ -41,8 +43,9 @@ import {Row, Sheet, SheetHeader, StatChip, StatusPill, Switch, bytes, duration, 
 const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
 const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
 const MachineFiles = lazy(() => import('../screens/Files').then((m) => ({default: m.Files})))
+const HostContainers = lazy(() => import('../containers/Containers').then((m) => ({default: m.HostContainers})))
 
-type Abilities = {terminal: boolean; desktop: boolean; manage: boolean; storage: boolean; backup: boolean; services: boolean; files: boolean; vms: boolean}
+type Abilities = {terminal: boolean; desktop: boolean; manage: boolean; storage: boolean; backup: boolean; services: boolean; files: boolean; vms: boolean; containers: boolean}
 export type Ability = keyof Abilities
 export type Agent = {
 	id: string
@@ -58,6 +61,12 @@ export type Agent = {
 	containerOf?: string
 	updateAvailable?: boolean
 	helperUpdateAvailable?: boolean
+	/** Installed checksum versus the copy this server would install, for each file this computer may run. */
+	connectorUpdate?: {
+		current: boolean
+		summary: string
+		files: {name: string; label: string; installed: string; available: string; current: boolean}[]
+	}
 	info: {
 		hostname?: string
 		os?: string
@@ -113,6 +122,7 @@ export const ABILITY: Record<Ability, {label: string; icon: IconName; what: stri
 	services: {label: 'Services', icon: 'server', what: 'Inspect logs and start, stop, or restart user systemd services and containers'},
 	files: {label: 'Files', icon: 'folder', what: 'Read and write the home folder of the person who installed the connector. The connector’s own keys stay off limits.'},
 	vms: {label: 'Virtual machines', icon: 'machine', what: 'Create and run virtual machines on this computer'},
+	containers: {label: 'System containers', icon: 'server', what: 'Create and run system containers (Incus) on this computer'},
 }
 export const agentMay = (a: Agent, k: Ability) => !!(a.allowed[k] && a.on[k])
 const may = agentMay
@@ -347,31 +357,55 @@ export function ConnectorControls({a, onTerminal, power = true}: {a: Agent; onTe
 	const confirm = useConfirm()
 	const [plugins, setPlugins] = useState(false)
 	const [reauth, setReauth] = useState(false)
+	const [osUpdate, setOsUpdate] = useState(0)
 	const manage = agentMay(a, 'manage') && a.online
 	const m = a.metrics
 	return (
 		<>
 			{agentMay(a, 'manage') && (
 				<SheetGroup title="Manage">
-					{a.updateAvailable && (
+					{a.online && (
 						<Row
 							icon="update"
 							color="var(--accent)"
 							label="Update connector"
-							sub={a.helperUpdateAvailable ? 'Updates the connector and reconnects. Run Change permissions later to update the storage helper too.' : 'Updates the connector on this computer and reconnects automatically'}
+							sub={a.connectorUpdate?.summary || 'Downloads the connector again and reconnects.'}
 							onClick={manage && !act.isPending ? () => act.mutate({path: 'swarm.updateConnector', input: {id: a.id}, done: `Updating connector on ${a.name}…`}) : undefined}
 							disabled={!a.online || act.isPending}
 						/>
 					)}
 					{a.info?.updateCommand && (
-						<Row
-							icon="update"
-							color="#2fbf71"
-							label="Update"
-							sub={m?.updates ? `${m.updates} waiting · opens a terminal with ${a.info.updateCommand}` : `Opens a terminal with ${a.info.updateCommand} ready (you press Enter)`}
-							onClick={agentMay(a, 'terminal') && a.online ? () => onTerminal(a.info!.updateCommand!) : undefined}
-							disabled={!a.online}
-						/>
+						<>
+							<Row
+								icon="update"
+								color="#2fbf71"
+								label="Update"
+								sub={
+									a.info?.osId === 'windows'
+										? m?.updates
+											? `${m.updates} waiting · opens a terminal with ${a.info.updateCommand}`
+											: `Opens a terminal with ${a.info.updateCommand} ready (you press Enter)`
+										: m?.updates
+											? `${m.updates} waiting. Runs on ${a.name}. If it asks for a password, type it here.`
+											: `Runs on ${a.name}. If it asks for a password, type it here.`
+								}
+								onClick={!a.online ? undefined : a.info?.osId === 'windows' ? (agentMay(a, 'terminal') ? () => onTerminal(a.info!.updateCommand!) : undefined) : () => setOsUpdate((n) => n + 1)}
+								disabled={!a.online}
+							/>
+							{osUpdate > 0 && a.info?.osId !== 'windows' ? (
+								<div style={{padding: '4px 12px 12px'}}>
+									<ConnectorTask
+										key={osUpdate}
+										name={a.name}
+										url={connectorTaskUrl(a.id, 'update')}
+										intro={`${a.name} runs its update. When it asks, type your password here. It goes only to that command, and it is not saved.`}
+										action="Update"
+										runningLabel="Updating"
+										autoStart
+									/>
+								</div>
+							) : null}
+						</>
 					)}
 					{a.info?.omarchy && (
 						<>
@@ -580,6 +614,19 @@ function AgentSheet({
 									</button>
 								)}
 							</>
+						),
+					},
+				]
+			: []),
+		...(may(a, 'containers')
+			? [
+					{
+						id: 'containers',
+						label: 'LXC containers',
+						body: (
+							<Suspense fallback={<div className="skeleton" style={{height: 80, borderRadius: 16}} />}>
+								<HostContainers hostId={a.id} hostName={a.name} canCreate={may(a, 'containers') && a.online} />
+							</Suspense>
 						),
 					},
 				]
@@ -822,6 +869,7 @@ function sectionIcon(id: string): IconName {
 	if (id === 'services') return 'server'
 	if (id === 'storage') return 'disk'
 	if (id === 'machines') return 'machine'
+	if (id === 'containers') return 'category'
 	if (id === 'backups') return 'save'
 	return 'settings'
 }
@@ -914,8 +962,8 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 	// a terminal, and a desktop. Backups stay off: a guest does not back up through this yet.
 	const [allow, setAllow] = useState<Abilities>(
 		guest
-			? {terminal: true, desktop: true, manage: true, storage: false, backup: false, services: false, files: true, vms: false}
-			: {terminal: true, desktop: true, manage: true, storage: false, backup: true, services: false, files: false, vms: false},
+			? {terminal: true, desktop: true, manage: true, storage: false, backup: false, services: false, files: true, vms: false, containers: false}
+			: {terminal: true, desktop: true, manage: true, storage: false, backup: true, services: false, files: false, vms: false, containers: false},
 	)
 	const [pairing, setPairing] = useState<Pairing | null>(null)
 	// One set of permissions for any computer: the same one-time code works from Linux, a Mac or
@@ -923,7 +971,7 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 	const [os, setOs] = useState<'unix' | 'windows'>(() => (/Windows/.test(navigator.userAgent) ? 'windows' : 'unix'))
 	const windows = guest ? false : os === 'windows'
 	const guestLinux = !guest || linuxConnectorOs(guest.osId ?? '')
-	const shown = (Object.keys(ABILITY) as Ability[]).filter((k) => !guest || k !== 'vms')
+	const shown = (Object.keys(ABILITY) as Ability[]).filter((k) => !guest || (k !== 'vms' && k !== 'containers'))
 	const asked = allow
 	const [host, setHost] = useState('')
 	const [copied, setCopied] = useState('')
@@ -931,7 +979,7 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 	const toast = useToast()
 	const swarm = useSwarm()
 	const pair = useMutation({
-		mutationFn: () => mutate<Pairing>('swarm.pair', guest ? {...allow, vms: false, machineId: guest.id} : asked),
+		mutationFn: () => mutate<Pairing>('swarm.pair', guest ? {...allow, vms: false, containers: false, machineId: guest.id} : asked),
 		onSuccess: (p) => {
 			setPairing(p)
 			const here = location.hostname
@@ -1445,23 +1493,39 @@ export function desktopFix(a: Agent): {why: string; install?: string} | null {
 }
 function DesktopHelp({a, onTerminal}: {a: Agent; onTerminal: (input?: string) => void}) {
 	const [reauth, setReauth] = useState(false)
+	const [share, setShare] = useState(0)
 	const fix = desktopFix(a)
 	if (!fix) return null
 	return (
-		<div className="desk-help" role="status">
-			<Icon name="window" size={18} />
-			<span>{fix.why}</span>
-			{!a.allowed.desktop ? (
-				<button type="button" className="btn small" onClick={() => (haptic(6), setReauth(true))}>
-					Allow the desktop
-				</button>
-			) : fix.install && a.allowed.terminal ? (
-				<button type="button" className="btn small" title={fix.install} onClick={() => (haptic(6), onTerminal(fix.install))}>
-					Install screen sharing
-				</button>
+		<>
+			<div className="desk-help" role="status">
+				<Icon name="window" size={18} />
+				<span>{fix.why}</span>
+				{!a.allowed.desktop ? (
+					<button type="button" className="btn small" onClick={() => (haptic(6), setReauth(true))}>
+						Allow the desktop
+					</button>
+				) : fix.install ? (
+					<button type="button" className="btn small" title={fix.install} onClick={() => (haptic(6), setShare((n) => n + 1))}>
+						Install screen sharing
+					</button>
+				) : null}
+			</div>
+			{share > 0 && fix.install ? (
+				<ConnectorTask
+					key={share}
+					card
+					name={a.name}
+					url={connectorTaskUrl(a.id, 'screen-share')}
+					intro={`${a.name} installs screen sharing. When it asks, type your password here. It goes only to that command, and it is not saved.`}
+					action="Install screen sharing"
+					runningLabel="Installing"
+					icon="window"
+					autoStart
+				/>
 			) : null}
 			{reauth && <ReauthorizeComputer a={a} onTerminal={onTerminal} onClose={() => setReauth(false)} />}
-		</div>
+		</>
 	)
 }
 
@@ -1478,7 +1542,8 @@ function ReauthorizeComputer({a, onClose, onTerminal}: {a: Agent; onClose: () =>
 	const liveAgent = swarm.data?.find((x) => x.id === a.id) ?? a
 	// Its connector is online with a terminal: run the update there instead of asking for a copy and paste.
 	// The terminal is already a shell as that user, so this reaches no further than the user could by typing.
-	const direct = Boolean(onTerminal && liveAgent.online && agentMay(liveAgent, 'terminal'))
+	const windows = a.info?.osId === 'windows'
+	const direct = liveAgent.online && !windows
 	const [ran, setRan] = useState(false)
 	const reauth = useMutation({
 		mutationFn: () => mutate<Pairing>('swarm.reauthorize', {id: a.id, ...allow}),
@@ -1488,13 +1553,15 @@ function ReauthorizeComputer({a, onClose, onTerminal}: {a: Agent; onClose: () =>
 			const local = here === 'localhost' || here === '127.0.0.1' || here === '::1'
 			const h = local ? (p.addresses[0]?.address ?? here) : here
 			setHost(h)
-			if (direct && onTerminal) {
-				const server = `https://${h.includes(':') && !h.startsWith('[') ? `[${h}]` : h}:${p.port}`
-				const make = a.info?.osId === 'windows' ? connectorInstallCommandWindows : connectorInstallCommand
-				const cmd = make({source: p.source, server, ca: p.ca, token: p.token, allow: list}).command
+			if (direct) {
 				setRan(true)
-				// Ctrl+U clears anything half-typed at a Unix prompt (PowerShell has no such key); Enter runs it.
-				onTerminal(`${a.info?.osId === 'windows' ? '' : '\x15'}${cmd}\r`)
+				return
+			}
+			if (windows && onTerminal && agentMay(liveAgent, 'terminal')) {
+				const server = `https://${h.includes(':') && !h.startsWith('[') ? `[${h}]` : h}:${p.port}`
+				const cmd = connectorInstallCommandWindows({source: p.source, server, ca: p.ca, token: p.token, allow: list}).command
+				setRan(true)
+				onTerminal(`${cmd}\r`)
 			}
 		},
 		onError: (e) => toast((e as Error).message, true),
@@ -1531,7 +1598,7 @@ function ReauthorizeComputer({a, onClose, onTerminal}: {a: Agent; onClose: () =>
 				<>
 					<p className="muted" style={{fontSize: 14, margin: '0 4px 12px'}}>
 						{direct
-							? `Choose the abilities this server may use on ${a.name}. Its connector updates its permissions in place, rotates its key and reconnects; a terminal on ${a.name} opens to show it working.`
+							? `Choose the abilities this server may use on ${a.name}. Its connector runs the update here. If it asks for a password, type it on this page.`
 							: `Choose the abilities this server may use on ${a.name}. Running the command on that computer updates its permissions in place and rotates its key.`}
 					</p>
 					<div className="glass group wrap-sub" style={{'--inset': '62px'} as CSSProperties}>
@@ -1554,11 +1621,28 @@ function ReauthorizeComputer({a, onClose, onTerminal}: {a: Agent; onClose: () =>
 						Done
 					</button>
 				</div>
+			) : ran && direct ? (
+				<>
+					<ConnectorTask
+						card
+						name={a.name}
+						url={connectorTaskUrl(a.id, 'permissions')}
+						intro={`${a.name} updates its permissions. When it asks, type your password here. It goes only to that command, and it is not saved. It reconnects when the change is in.`}
+						action="Update permissions"
+						runningLabel="Updating"
+						icon="key"
+						autoStart
+						ignoreClose={/went offline/i}
+					/>
+					<button className="btn small" onClick={() => setRan(false)}>
+						Show the command instead
+					</button>
+				</>
 			) : ran ? (
 				<div className="glass empty">
 					<span className="spinner" />
 					<b>Updating {a.name}</b>
-					<span>Its connector is running the update in the terminal that just opened. If it asks for a password, type it there. It reconnects by itself, and this changes to Permissions updated.</span>
+					<span>Its connector is running the update in the terminal on {a.name}. If it asks for a password, type it there. It reconnects by itself, and this changes to Permissions updated.</span>
 					<button className="btn small" onClick={() => setRan(false)}>
 						Show the command instead
 					</button>

@@ -77,12 +77,39 @@ test('the server hands the guest the connector files without a sign-in', async (
 	}
 })
 
+test('a joined computer can download machines-add-lxc without signing in', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'lxc-setup-'))
+	const staticDir = join(dir, 'dist')
+	await mkdir(join(dir, 'bin'), {recursive: true})
+	await mkdir(staticDir)
+	await writeFile(join(dir, 'bin', 'machines-add-lxc'), '#!/usr/bin/env bash\necho setup-lxc\n')
+	const store = await createStore(dir)
+	const app = createApp({store, staticDir, connectorDir: join(dir, 'connector'), relayHost: '127.0.0.1'})
+	const server = await new Promise((resolve) => {
+		const listening = createServer(app)
+		listening.listen(0, '127.0.0.1', () => resolve(listening))
+	})
+	try {
+		const base = `http://127.0.0.1:${server.address().port}`
+		const script = await fetch(`${base}/api/setup/machines-add-lxc`)
+		assert.equal(script.status, 200)
+		assert.match(script.headers.get('content-type') ?? '', /text\/plain/)
+		assert.match(await script.text(), /setup-lxc/)
+		assert.equal(script.headers.get('cache-control'), 'no-store')
+	} finally {
+		server.close()
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
 test('the installer fetches connector files from this server with its own certificate', async () => {
 	const script = await readFile(new URL('../connector/install.sh', import.meta.url), 'utf8')
 	assert.match(script, /\*\/api\/connector\)/)
 	assert.match(script, /--cacert "\$CONF\/server-ca\.crt"/)
 	assert.match(script, /fetch_connector "\$\(connector_url agent\.py\)"/)
 	assert.match(script, /fetch_connector "\$\(connector_url helper\.py\)"/)
+	assert.match(script, /fetch_connector "\$\(connector_url vm-helper\.py\)"/)
+	assert.match(script, /fetch_connector "\$\(connector_url lxc-helper\.py\)"/)
 })
 
 test('Windows: a PowerShell command from GitHub, or from this server with the certificate pinned by the installer', async () => {

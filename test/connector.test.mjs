@@ -136,7 +136,7 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		const p = await pair({terminal: true, desktop: true, manage: true})
 		assert.match(p.token, /^[A-Za-z0-9_-]{32}$/)
 		assert.match(p.ca, /^[0-9a-f]{64}$/)
-		assert.equal(p.source, 'https://raw.githubusercontent.com/MyOwnDataCenter/server')
+		assert.equal(p.source, '')
 		assert.equal(p.port, webPort)
 		assert.ok(Array.isArray(p.addresses))
 		assert.ok(p.expiresAt > Date.now() + 14 * 60_000)
@@ -145,6 +145,13 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 	test('pairing can allow storage', async () => {
 		const p = await pair({terminal: false, desktop: false, manage: false, storage: true})
 		assert.equal(p.abilities.storage, true)
+	})
+
+	test('pairing can allow system containers', async () => {
+		const on = await pair({terminal: false, desktop: false, manage: false, containers: true})
+		assert.equal(on.abilities.containers, true)
+		const off = await pair({terminal: true})
+		assert.equal(off.abilities.containers, false)
 	})
 
 	test('pairing can allow virtual machines', async () => {
@@ -162,11 +169,11 @@ describe('local swarm', {skip: !hasPython && 'python3 is needed'}, () => {
 		assert.equal(name, os.hostname())
 		const cfg = JSON.parse(await readFile(join(agentHome, '.config/omarchy-connector/config.json'), 'utf8'))
 		assert.equal((await stat(join(agentHome, '.config/omarchy-connector/config.json'))).mode & 0o777, 0o600)
-		assert.deepEqual(cfg.abilities, {terminal: true, desktop: false, manage: true, storage: false, backup: false, services: false, files: false, vms: false})
+		assert.deepEqual(cfg.abilities, {terminal: true, desktop: false, manage: true, storage: false, backup: false, services: false, files: false, vms: false, containers: false})
 		// The same code again: refused.
 		await assert.rejects(runAgent(['enroll', server(), p.token, 'terminal']), /isn’t valid any more|already used|expired/)
 		const [a] = await q('swarm.list')
-		assert.deepEqual(a.allowed, {terminal: true, desktop: false, manage: true, storage: false, backup: false, services: false, files: false, vms: false})
+		assert.deepEqual(a.allowed, {terminal: true, desktop: false, manage: true, storage: false, backup: false, services: false, files: false, vms: false, containers: false})
 		assert.equal(a.online, false)
 	})
 

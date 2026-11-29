@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {connectorCloudInit, connectorInstallCommand, connectorKind, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestOwnAddresses, guestReachableUrl} from '../omarchyd/guest-install.mjs'
+import {connectorCloudInit, connectorInstallCommand, connectorKind, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec} from '../omarchyd/guest-install.mjs'
 
 test('guestReachableUrl skips loopback and prefers a LAN address', () => {
 	assert.equal(guestReachableUrl({addresses: [], port: 7780}), '')
@@ -275,4 +275,33 @@ test('Alpine guest-exec enrolls as the user then starts an OpenRC system service
 	const cmd = [local.path, ...(local.args ?? [])].join(' ')
 	assert.match(cmd, /cat > "\$d\/ca\.crt"/)
 	assert.equal(cmd.indexOf('runuser') < cmd.indexOf('/etc/init.d/omarchy-connector'), true)
+})
+
+test('a NixOS guest is bootstrapped with /bin/sh, a user profile python, and the cidata password hash', () => {
+	assert.equal(isNixosGuest('modc-nixos-24.11-amd64'), true)
+	assert.equal(isNixosGuest('ubuntu-24.04', true), true)
+	assert.equal(isNixosGuest('ubuntu-24.04'), false)
+	const boot = nixosGuestBootstrap({username: 'test'})
+	assert.equal(boot.path, '/bin/sh')
+	assert.equal(boot.args[0], '-lc')
+	const script = boot.args[1]
+	assert.match(script, /\/run\/current-system\/sw\/bin/)
+	assert.match(script, /useradd/)
+	assert.match(script, /-G wheel/)
+	assert.match(script, /nix-env -iA nixos\.python3/)
+	assert.match(script, /99-modc-path\.conf/)
+	assert.match(script, /cidata/)
+	assert.match(script, /chpasswd -e/)
+	assert.equal(script.includes('secret-pw'), false)
+	assert.equal(script.includes('/bin/bash'), false)
+	const missing = nixosGuestBootstrap({username: ''})
+	assert.match(missing.args[1], /exit 1/)
+	const linger = nixosGuestExec({path: 'loginctl', args: ['enable-linger', 'test']})
+	assert.equal(linger.path, '/bin/sh')
+	assert.match(linger.args[1], /loginctl/)
+	assert.match(linger.args[1], /\/run\/current-system\/sw\/bin/)
+	const same = nixosGuestExec(boot)
+	assert.equal(same, boot)
+	const kept = nixosGuestExec({path: 'runuser', args: ['-u', 'test'], input: 'pem'})
+	assert.equal(kept.input, 'pem')
 })

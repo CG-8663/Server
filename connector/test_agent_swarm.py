@@ -52,6 +52,117 @@ class SelfUpdateTests(unittest.TestCase):
             self.assertEqual(os.stat(target).st_mode & 0o777, 0o700)
             self.assertTrue(restarted.wait(2.0))
 
+    def test_update_self_refreshes_helpers_the_computer_may_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "agent.py")
+            data = os.path.join(tmp, "data")
+            os.makedirs(data)
+            with open(target, "wb") as f:
+                f.write(b"#!/usr/bin/env python3\nOLD = 1\n")
+            new_code = b"#!/usr/bin/env python3\nNEW = 2\n"
+            vm = b"#!/usr/bin/env python3\nVM = 1\n"
+            lxc = b"#!/usr/bin/env python3\nLXC = 1\n"
+            helper = b"#!/usr/bin/env python3\nHELPER = 1\n"
+            bad = b"def broken(:\n"
+            files = {"vm-helper.py": vm, "lxc-helper.py": lxc, "helper.py": helper, "evil.py": b"print(1)\n"}
+
+            def fetch_named(name):
+                return files[name]
+
+            sudo_calls = []
+
+            def sudo_install(src, dest):
+                sudo_calls.append((src, dest))
+                return False
+
+            restarted = threading.Event()
+            res = agent.update_self(
+                {
+                    "sha256": hashlib.sha256(new_code).hexdigest(),
+                    "files": [
+                        {"name": "vm-helper.py", "sha256": hashlib.sha256(vm).hexdigest()},
+                        {"name": "lxc-helper.py", "sha256": hashlib.sha256(lxc).hexdigest()},
+                        {"name": "helper.py", "sha256": hashlib.sha256(helper).hexdigest()},
+                        {"name": "evil.py", "sha256": hashlib.sha256(files["evil.py"]).hexdigest()},
+                    ],
+                },
+                {"server": "https://server.example", "id": "a" * 12, "key": "k" * 43},
+                target_path=target,
+                on_restart=restarted.set,
+                fetch=lambda: new_code,
+                fetch_named=fetch_named,
+                abilities={"vms": True, "containers": True, "storage": True},
+                data_dir=data,
+                helper_path=os.path.join(tmp, "root-helper.py"),
+                sudo_install=sudo_install,
+            )
+            self.assertEqual(res["sha256"], hashlib.sha256(new_code).hexdigest())
+            self.assertTrue(restarted.wait(2.0))
+            with open(os.path.join(data, "vm-helper.py"), "rb") as f:
+                self.assertEqual(f.read(), vm)
+            with open(os.path.join(data, "lxc-helper.py"), "rb") as f:
+                self.assertEqual(f.read(), lxc)
+            self.assertEqual(os.stat(os.path.join(data, "vm-helper.py")).st_mode & 0o777, 0o700)
+            self.assertFalse(os.path.exists(os.path.join(data, "evil.py")))
+            self.assertIn("helper.py", res["helpers"]["skipped"])
+            self.assertFalse(os.path.exists(os.path.join(tmp, "root-helper.py")))
+            self.assertEqual([dest for _src, dest in sudo_calls], [os.path.join(tmp, "root-helper.py")])
+
+            # A bad download is not installed, and a matching file is left as it is.
+            files["lxc-helper.py"] = bad
+            stamp = os.stat(os.path.join(data, "vm-helper.py")).st_mtime_ns
+            agent.sync_connector_files(
+                {},
+                {"vms": True, "containers": True, "storage": True},
+                fetch_named=fetch_named,
+                data_dir=data,
+                helper_path=os.path.join(tmp, "root-helper.py"),
+                sudo_install=lambda _src, dest: sudo_calls.append(dest) or True,
+                expected=[{"name": "lxc-helper.py", "sha256": hashlib.sha256(bad).hexdigest()}],
+            )
+            with open(os.path.join(data, "lxc-helper.py"), "rb") as f:
+                self.assertEqual(f.read(), lxc)
+            self.assertEqual(os.stat(os.path.join(data, "vm-helper.py")).st_mtime_ns, stamp)
+
+            # Passwordless sudo installs the storage helper when it is allowed.
+            written = {}
+
+            def sudo_ok(src, dest):
+                with open(src, "rb") as f:
+                    written[dest] = f.read()
+                return True
+
+            synced = agent.sync_connector_files(
+                {},
+                {"storage": True},
+                fetch_named=fetch_named,
+                data_dir=data,
+                helper_path=os.path.join(tmp, "root-helper.py"),
+                sudo_install=sudo_ok,
+                expected=[{"name": "helper.py", "sha256": hashlib.sha256(helper).hexdigest()}],
+            )
+            self.assertIn("helper.py", synced["updated"])
+            self.assertEqual(written[os.path.join(tmp, "root-helper.py")], helper)
+
+    def test_run_syncs_helpers_before_it_connects(self):
+        conn = agent.Connection({"server": "https://127.0.0.1:9", "id": "a" * 12, "key": "k" * 43, "abilities": {"vms": True, "manage": True}})
+
+        def boom(cfg, abilities, **_kwargs):
+            self.assertEqual(cfg["server"], "https://127.0.0.1:9")
+            self.assertTrue(abilities.get("vms"))
+            raise SystemExit("synced")
+
+        with mock.patch.object(agent, "sync_connector_files", boom):
+            with self.assertRaises(SystemExit):
+                conn.run()
+
+    def test_info_reports_vm_and_container_helper_checksums(self):
+        facts = agent.info()
+        self.assertIn("vmHelperSha", facts)
+        self.assertIn("lxcHelperSha", facts)
+        self.assertRegex(facts["vmHelperSha"], r"^$|^[0-9a-f]{64}$")
+        self.assertRegex(facts["lxcHelperSha"], r"^$|^[0-9a-f]{64}$")
+
     def test_update_self_requires_manage_ability(self):
         conn = agent.Connection.__new__(agent.Connection)
         conn.allowed = {"manage": False}

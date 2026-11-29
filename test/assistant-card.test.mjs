@@ -139,6 +139,7 @@ test('pair cards name both items being joined or split', () => {
 		{name: 'swarm_action', args: {id: 'abc', name: 'plugin-remove', pluginId: 'omarchy-nvim'}, a: 'Omarchy Nvim', b: 'kitchen-pi'},
 		{name: 'swarm_action', args: {id: 'abc', name: 'theme-set', theme: 'tokyo-night'}, a: 'Tokyo Night', b: 'kitchen-pi'},
 		{name: 'swarm_rename', args: {id: 'abc', name: 'Kitchen'}, a: 'kitchen-pi', b: 'Kitchen'},
+		{name: 'swarm_update_connector', args: {id: 'abc'}, a: 'Update the connector on', b: 'kitchen-pi'},
 	]
 	for (const c of pairs) {
 		const title = cardFor(c.name, c.args, names).title

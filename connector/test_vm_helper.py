@@ -150,6 +150,130 @@ class BadBootList(unittest.TestCase):
                 self.assertIn("Invalid boot", str(err.exception))
 
 
+class NixosShare(unittest.TestCase):
+    def test_write_read_and_define_mounts_9p(self):
+        log = []
+
+        def run(cmd, args, input=None):
+            log.append([cmd, *args])
+            if cmd == "virsh" and "domuuid" in args:
+                raise HelperError("no domain")
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            guest = "abcd1234"
+            os.makedirs(os.path.join(d, "vms", guest))
+            open(os.path.join(d, "vms", guest, "disk.qcow2"), "wb").close()
+            cfg = '{ config, pkgs, ... }:\n{\n  system.stateVersion = "24.11";\n}\n'
+            out = handle(
+                "write-nixos-config",
+                [guest],
+                stdin=json.dumps({"configuration": cfg, "cacheConf": "extra-substituters = https://cache.example.test\n"}),
+                data_dir=d,
+                uid=1000,
+            )
+            body = json.loads(out)
+            self.assertTrue(body["ok"])
+            share = os.path.join(d, "nixos-configs", guest)
+            self.assertTrue(os.path.isfile(os.path.join(share, "configuration.nix")))
+            with open(os.path.join(share, "nix-cache.conf"), encoding="utf-8") as fh:
+                self.assertIn("cache.example.test", fh.read())
+            read = json.loads(handle("read-nixos-config", [guest], data_dir=d, uid=1000))
+            self.assertTrue(read["present"])
+            self.assertIn("24.11", read["config"])
+
+            spec = {
+                "id": guest, "name": "Nix", "memoryMb": 2048, "sockets": 1, "cores": 2,
+                "cpuType": "host", "mac": "52:54:00:11:22:33", "firmware": "bios", "arch": "amd64",
+                "machineType": "q35", "nic": "virtio", "video": "vga", "kvm": False, "tablet": True,
+                "acpi": True, "agent": False, "bootMenu": False, "notes": "",
+                "boot": ["disk0"],
+                "disks": [{"id": "disk0", "device": "disk", "bus": "virtio", "format": "qcow2", "file": "disk.qcow2"}],
+                "filesystems": [{"source": "nixos-config", "target": "modc-nixos-config", "readonly": True}],
+            }
+            handle("define", [guest], stdin=json.dumps(spec), run=run, data_dir=d, uid=1000, uname="x86_64", kvm_path=os.path.join(d, "no-kvm"))
+            with open(os.path.join(d, "vms", guest, "domain.xml"), encoding="utf-8") as xml_file:
+                xml = xml_file.read()
+            self.assertIn("<driver type='path' wrpolicy='immediate'/>", xml)
+            self.assertNotIn("virtio-9p", xml)
+            self.assertIn("modc-nixos-config", xml)
+            self.assertIn(share, xml)
+            with self.assertRaises(HelperError) as bad:
+                handle(
+                    "define",
+                    [guest],
+                    stdin=json.dumps(dict(spec, filesystems=[{"source": "/etc", "target": "modc-nixos-config", "readonly": True}])),
+                    run=run,
+                    data_dir=d,
+                    uid=1000,
+                    uname="x86_64",
+                    kvm_path=os.path.join(d, "no-kvm"),
+                )
+            self.assertIn("Invalid filesystem", str(bad.exception))
+
+
+class NixosShare(unittest.TestCase):
+    def test_write_read_and_define_mounts_9p(self):
+        log = []
+
+        def run(cmd, args, input=None):
+            log.append([cmd, *args])
+            if cmd == "virsh" and "domuuid" in args:
+                raise HelperError("no domain")
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            guest = "abcd1234"
+            os.makedirs(os.path.join(d, "vms", guest))
+            open(os.path.join(d, "vms", guest, "disk.qcow2"), "wb").close()
+            cfg = '{ config, pkgs, ... }:\n{\n  system.stateVersion = "24.11";\n}\n'
+            out = handle(
+                "write-nixos-config",
+                [guest],
+                stdin=json.dumps({"configuration": cfg, "cacheConf": "extra-substituters = https://cache.example.test\n"}),
+                data_dir=d,
+                uid=1000,
+            )
+            body = json.loads(out)
+            self.assertTrue(body["ok"])
+            share = os.path.join(d, "nixos-configs", guest)
+            self.assertTrue(os.path.isfile(os.path.join(share, "configuration.nix")))
+            with open(os.path.join(share, "nix-cache.conf"), encoding="utf-8") as fh:
+                self.assertIn("cache.example.test", fh.read())
+            read = json.loads(handle("read-nixos-config", [guest], data_dir=d, uid=1000))
+            self.assertTrue(read["present"])
+            self.assertIn("24.11", read["config"])
+
+            spec = {
+                "id": guest, "name": "Nix", "memoryMb": 2048, "sockets": 1, "cores": 2,
+                "cpuType": "host", "mac": "52:54:00:11:22:33", "firmware": "bios", "arch": "amd64",
+                "machineType": "q35", "nic": "virtio", "video": "vga", "kvm": False, "tablet": True,
+                "acpi": True, "agent": False, "bootMenu": False, "notes": "",
+                "boot": ["disk0"],
+                "disks": [{"id": "disk0", "device": "disk", "bus": "virtio", "format": "qcow2", "file": "disk.qcow2"}],
+                "filesystems": [{"source": "nixos-config", "target": "modc-nixos-config", "readonly": True}],
+            }
+            handle("define", [guest], stdin=json.dumps(spec), run=run, data_dir=d, uid=1000, uname="x86_64", kvm_path=os.path.join(d, "no-kvm"))
+            with open(os.path.join(d, "vms", guest, "domain.xml"), encoding="utf-8") as xml_file:
+                xml = xml_file.read()
+            self.assertIn("<driver type='path' wrpolicy='immediate'/>", xml)
+            self.assertNotIn("virtio-9p", xml)
+            self.assertIn("modc-nixos-config", xml)
+            self.assertIn(share, xml)
+            with self.assertRaises(HelperError) as bad:
+                handle(
+                    "define",
+                    [guest],
+                    stdin=json.dumps(dict(spec, filesystems=[{"source": "/etc", "target": "modc-nixos-config", "readonly": True}])),
+                    run=run,
+                    data_dir=d,
+                    uid=1000,
+                    uname="x86_64",
+                    kvm_path=os.path.join(d, "no-kvm"),
+                )
+            self.assertIn("Invalid filesystem", str(bad.exception))
+
+
 class SeedFileNames(unittest.TestCase):
     def test_a_seed_file_name_that_starts_with_a_dash_is_refused(self):
         # The names are handed to xorriso as arguments, where a leading dash is an option.
@@ -195,6 +319,171 @@ class GuestExecPath(unittest.TestCase):
                 with self.assertRaises(HelperError) as err:
                     handle("ga-exec", ["abcd1234"], stdin=json.dumps({"path": path}), run=run, data_dir=d, uid=1000)
                 self.assertIn("Invalid path", str(err.exception))
+
+
+def _shut_off_list():
+    return " Id   Name              State\n---------------------------------\n -    omarchy-abcd1234   shut off\n"
+
+
+class RemoteGuestFiles(unittest.TestCase):
+    def test_extra_disk_resize_delete_and_blank_cd_stay_in_the_guest_dir(self):
+        log = []
+
+        def run(cmd, args, input=None):
+            log.append([cmd, *args])
+            if cmd == "virsh" and "list" in args:
+                return _shut_off_list()
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            guest = os.path.join(d, "vms", "abcd1234")
+            handle("disk-add", ["abcd1234", "disk1.qcow2", "2"], run=run, data_dir=d, uid=1000)
+            self.assertTrue(os.path.isfile(os.path.join(guest, "disk1.qcow2")))
+            self.assertTrue(any(c[0] == "qemu-img" and c[1] == "create" and c[-2].endswith("/disk1.qcow2.part") for c in log))
+            outside = os.path.join(d, "outside.qcow2")
+            with open(outside, "w", encoding="utf-8") as fh:
+                fh.write("keep")
+            os.symlink(outside, os.path.join(guest, "evil.qcow2"))
+            for bad in ("../outside.qcow2", "evil.qcow2", "..", "disk.qcow2/../../etc/passwd", "not-a-qcow"):
+                with self.assertRaises(HelperError):
+                    handle("disk-add", ["abcd1234", bad, "1"], run=run, data_dir=d, uid=1000)
+            self.assertEqual(open(outside, encoding="utf-8").read(), "keep")
+            log.clear()
+            handle("disk-resize", ["abcd1234", "disk1.qcow2", "4"], run=run, data_dir=d, uid=1000)
+            self.assertEqual(log[-1][0], "qemu-img")
+            self.assertEqual(log[-1][1], "resize")
+            self.assertTrue(log[-1][2].endswith("/vms/abcd1234/disk1.qcow2"))
+            log.clear()
+            handle("disk-resize", ["abcd1234", "disk1.qcow2", "5", "vdb"], run=run, data_dir=d, uid=1000)
+            self.assertEqual(log[-1][:6], ["virsh", "-c", "qemu:///session", "blockresize", "omarchy-abcd1234", "vdb"])
+            self.assertTrue(all(c[0] != "sh" for c in log))
+            with self.assertRaises(HelperError):
+                handle("disk-resize", ["abcd1234", "../outside.qcow2", "4"], run=run, data_dir=d, uid=1000)
+            self.assertEqual(open(outside, encoding="utf-8").read(), "keep")
+            handle("blank-file", ["abcd1234", "cd0.iso"], run=run, data_dir=d, uid=1000)
+            self.assertEqual(os.path.getsize(os.path.join(guest, "cd0.iso")), 0)
+            with self.assertRaises(HelperError):
+                handle("blank-file", ["abcd1234", "../cd0.iso"], run=run, data_dir=d, uid=1000)
+            handle("disk-delete", ["abcd1234", "disk1.qcow2"], run=run, data_dir=d, uid=1000)
+            self.assertFalse(os.path.exists(os.path.join(guest, "disk1.qcow2")))
+            with self.assertRaises(HelperError):
+                handle("disk-delete", ["abcd1234", "evil.qcow2"], run=run, data_dir=d, uid=1000)
+            self.assertEqual(open(outside, encoding="utf-8").read(), "keep")
+
+    def test_managedsave_snapshots_monitor_and_usb_do_not_use_a_shell(self):
+        log = []
+
+        def run(cmd, args, input=None):
+            log.append([cmd, *args])
+            if cmd == "virsh" and "list" in args:
+                return _shut_off_list()
+            if cmd == "qemu-img" and args[:2] == ["snapshot", "-l"]:
+                return "Snapshot list:\n1         before                  0  2024-01-01 00:00:00   00:00:00.000\n"
+            if cmd == "virsh" and "qemu-monitor-command" in args:
+                return "status ok\n"
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            guest = os.path.join(d, "vms", "abcd1234")
+            os.makedirs(guest)
+            open(os.path.join(guest, "disk.qcow2"), "wb").close()
+            open(os.path.join(guest, "disk1.qcow2"), "wb").close()
+            handle("managedsave", ["abcd1234"], run=run, data_dir=d, uid=1000)
+            self.assertEqual(log[-1], ["virsh", "-c", "qemu:///session", "managedsave", "omarchy-abcd1234"])
+            body = json.dumps({"files": ["disk.qcow2", "disk1.qcow2"]})
+            handle("snap-create", ["abcd1234", "before"], stdin=body, run=run, data_dir=d, uid=1000)
+            created = [c for c in log if c[0] == "qemu-img" and c[1:3] == ["snapshot", "-c"]]
+            self.assertEqual(len(created), 2)
+            self.assertTrue(all(c[4].startswith(guest + os.sep) for c in created))
+            listed = handle("snap-list", ["abcd1234", "disk.qcow2"], run=run, data_dir=d, uid=1000)
+            self.assertIn("Snapshot list", listed)
+            handle("snap-apply", ["abcd1234", "before"], stdin=body, run=run, data_dir=d, uid=1000)
+            handle("snap-delete", ["abcd1234", "before"], stdin=body, run=run, data_dir=d, uid=1000)
+            with self.assertRaises(HelperError):
+                handle("snap-create", ["abcd1234", "before"], stdin=json.dumps({"files": ["../disk.qcow2"]}), run=run, data_dir=d, uid=1000)
+            out = handle("monitor", ["abcd1234"], stdin=json.dumps({"command": "info status"}), run=run, data_dir=d, uid=1000)
+            self.assertIn("status ok", out)
+            mon = [c for c in log if "qemu-monitor-command" in c][-1]
+            self.assertEqual(mon, ["virsh", "-c", "qemu:///session", "qemu-monitor-command", "omarchy-abcd1234", "--hmp", "info status"])
+            with self.assertRaises(HelperError):
+                handle("monitor", ["abcd1234"], stdin=json.dumps({"command": "migrate exec:cat /etc/passwd"}), run=run, data_dir=d, uid=1000)
+            self.assertTrue(all(c[0] != "sh" and "bash" not in c for c in log))
+            sysfs = os.path.join(d, "sys")
+            dev = os.path.join(sysfs, "1-1")
+            os.makedirs(dev)
+            for name, text in (("idVendor", "10c4"), ("idProduct", "ea60"), ("serial", "0001"), ("product", "CP2102"), ("manufacturer", "Silicon Labs"), ("busnum", "1"), ("devnum", "4"), ("bDeviceClass", "00")):
+                with open(os.path.join(dev, name), "w", encoding="utf-8") as fh:
+                    fh.write(text + "\n")
+            hub = os.path.join(sysfs, "1-0")
+            os.makedirs(hub)
+            with open(os.path.join(hub, "bDeviceClass"), "w", encoding="utf-8") as fh:
+                fh.write("09\n")
+            with open(os.path.join(hub, "idVendor"), "w", encoding="utf-8") as fh:
+                fh.write("1d6b\n")
+            with open(os.path.join(hub, "idProduct"), "w", encoding="utf-8") as fh:
+                fh.write("0002\n")
+            listed = json.loads(handle("usb-list", [], run=run, data_dir=d, uid=1000, sysfs=sysfs))
+            self.assertEqual(len(listed["devices"]), 1)
+            row = listed["devices"][0]
+            self.assertEqual(row["vendorId"], "10c4")
+            self.assertEqual(row["productId"], "ea60")
+            self.assertEqual(row["bus"], "1")
+            self.assertEqual(row["device"], "4")
+            self.assertEqual(row["serial"], "0001")
+            handle("attach-device", ["abcd1234"], stdin=json.dumps({"vendorId": "10c4", "productId": "ea60", "serial": "0001"}), run=run, data_dir=d, uid=1000)
+            xml = open(os.path.join(guest, "usb-hostdev.xml"), encoding="utf-8").read()
+            self.assertIn("<vendor id='0x10c4'/>", xml)
+            self.assertIn("<product id='0xea60'/>", xml)
+            self.assertIn("<serial>0001</serial>", xml)
+            attached = [c for c in log if "attach-device" in c][-1]
+            self.assertEqual(attached[:5], ["virsh", "-c", "qemu:///session", "attach-device", "omarchy-abcd1234"])
+            self.assertIn("--live", attached)
+            self.assertTrue(all(c[0] != "sh" for c in log))
+
+    def test_backup_and_clone_keep_images_on_this_computer(self):
+        log = []
+
+        def run(cmd, args, input=None):
+            log.append([cmd, *args])
+            if cmd == "virsh" and "list" in args:
+                return _shut_off_list()
+            if cmd == "qemu-img" and args[0] == "convert":
+                # The stub does not write the destination. The helper must still only name paths under data_dir.
+                return ""
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            guest = os.path.join(d, "vms", "abcd1234")
+            os.makedirs(guest)
+            open(os.path.join(guest, "disk.qcow2"), "wb").close()
+            open(os.path.join(guest, "seed.iso"), "wb").close()
+            meta = {"format": 1, "sourceId": "abcd1234", "createdAt": 1, "notes": "n", "live": False, "machine": {"id": "abcd1234", "name": "Box", "hostId": "abc123abc123"}, "disks": ["disk0"]}
+            handle(
+                "backup",
+                ["abcd1234", "101-box-20260101-000000"],
+                stdin=json.dumps({"live": False, "disks": [{"id": "disk0", "file": "disk.qcow2", "target": "vda"}], "meta": meta}),
+                run=run,
+                data_dir=d,
+                uid=1000,
+            )
+            backup = os.path.join(d, "vms", "backups", "101-box-20260101-000000")
+            self.assertTrue(os.path.isdir(backup))
+            self.assertTrue(os.path.isfile(os.path.join(backup, "machine.json")))
+            convert = [c for c in log if c[0] == "qemu-img" and c[1] == "convert"][-1]
+            self.assertTrue(convert[convert.index("-O") + 2].startswith(guest + os.sep))
+            self.assertTrue(any(part.startswith(backup + os.sep) for part in convert))
+            self.assertNotIn("hunter2", json.dumps(meta))
+            copied = handle("guest-copy", [], stdin=json.dumps({"sourceId": "abcd1234", "destId": "bbbb2222", "disks": ["disk.qcow2"], "files": ["seed.iso"]}), run=run, data_dir=d, uid=1000)
+            self.assertEqual(copied, "ok")
+            self.assertTrue(os.path.isdir(os.path.join(d, "vms", "bbbb2222")))
+            with self.assertRaises(HelperError):
+                handle("guest-copy", [], stdin=json.dumps({"sourceId": "abcd1234", "destId": "cccc3333", "disks": ["../outside.qcow2"], "files": []}), run=run, data_dir=d, uid=1000)
+            self.assertFalse(os.path.isdir(os.path.join(d, "vms", "cccc3333")))
+            listed = json.loads(handle("backup-list", [], run=run, data_dir=d, uid=1000))
+            self.assertEqual(listed[0]["id"], "101-box-20260101-000000")
+            self.assertEqual(listed[0]["sourceId"], "abcd1234")
+            handle("backup-delete", ["101-box-20260101-000000"], run=run, data_dir=d, uid=1000)
+            self.assertFalse(os.path.exists(backup))
 
 
 if __name__ == "__main__":

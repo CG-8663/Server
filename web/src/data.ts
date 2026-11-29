@@ -97,7 +97,10 @@ export function useAction() {
 				qc.invalidateQueries({queryKey: ['apps.list']})
 				qc.invalidateQueries({queryKey: ['apps.updates']})
 			}
-			if (domain === 'machines') qc.invalidateQueries({queryKey: ['machines.list']})
+			if (domain === 'machines') {
+				qc.invalidateQueries({queryKey: ['machines.list']})
+				if (a.path === 'machines.attachUsb' || a.path === 'machines.detachUsb') qc.invalidateQueries({queryKey: ['machines.hostUsb']})
+			}
 			if (domain === 'usb') qc.invalidateQueries({queryKey: ['usb.list']})
 			if (domain === 'notifications') qc.invalidateQueries({queryKey: ['notifications.get']})
 		},

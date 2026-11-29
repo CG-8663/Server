@@ -64,8 +64,8 @@ export function TerminalScreen({
 	app?: {id: string; name?: string; icon?: string}
 	// A computer in the local swarm (through its connector), instead of this server.
 	agent?: {id: string; name: string}
-	// One of this server's containers (Incus): its console (login prompt) or a root shell in it.
-	container?: {name: string; mode?: 'console' | 'shell'}
+	// A container console. agentId is the joined computer that hosts it; without one, it is this server.
+	container?: {name: string; mode?: 'console' | 'shell'; agentId?: string}
 	// Opened from a sheet (a container's page): sit above the sheet instead of behind it.
 	overSheet?: boolean
 	onClose: () => void
@@ -404,7 +404,7 @@ export function TerminalScreen({
 			term.resize(s.cols, s.rows)
 			term.reset()
 			const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
-			const qs = new URLSearchParams({...(app ? {appId: app.id} : {}), ...(agent ? {agentId: agent.id} : {}), ...(container ? {containerId: container.name, containerMode: container.mode ?? 'shell'} : {}), cols: String(s.cols), rows: String(s.rows), ...(fresh.current ? {fresh: '1'} : {})})
+			const qs = new URLSearchParams({...(app ? {appId: app.id} : {}), ...(agent ? {agentId: agent.id} : {}), ...(container ? {containerId: container.name, containerMode: container.mode ?? 'shell', ...(!agent && container.agentId ? {agentId: container.agentId} : {})} : {}), cols: String(s.cols), rows: String(s.rows), ...(fresh.current ? {fresh: '1'} : {})})
 			fresh.current = false
 			const ws = new WebSocket(`${scheme}//${location.host}/api/terminal?${qs}`)
 			ws.binaryType = 'arraybuffer'
@@ -457,7 +457,7 @@ export function TerminalScreen({
 			}
 			ws.onclose = (e) => {
 				if (disposed || wsRef.current !== ws) return
-				const out = terminalCloseOutcome({opened, shellEnded: e.code === 1000 && e.reason === 'Shell ended', onComputer: !!agent})
+				const out = terminalCloseOutcome({opened, shellEnded: e.code === 1000 && e.reason === 'Shell ended', onComputer: !!(agent || container?.agentId), reason: e.reason, code: e.code})
 				setState(out.state)
 				setMessage(out.message)
 			}

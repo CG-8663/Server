@@ -185,7 +185,7 @@ function factsProcedure(extra) {
 		if (name === 'system.getHostname') return 'box'
 		if (name === 'system.device') return {device: 'ThinkPad', os: 'Omarchy'}
 		if (name === 'apps.list') return [{id: 'files', name: 'Files', credentials: {defaultPassword: 'app-secret'}}]
-		if (name === 'swarm.list') return [{id: 'abc', name: 'nas'}]
+		if (name === 'swarm.list') return [{id: 'abc', name: 'nas', connectorUpdate: {current: false, summary: 'Container helper is missing.', files: [{name: 'lxc-helper.py', installed: '', available: 'abc'}]}}]
 		if (name === 'machines.list') return []
 		if (name === 'usb.list') return {devices: []}
 		return null
@@ -302,6 +302,10 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.match(SYSTEM_PROMPT, /only omarchy_setBackground|not also call omarchy_setTheme|Do not call both/i)
 	assert.match(SYSTEM_PROMPT, /appearance_list/)
 	assert.match(SYSTEM_PROMPT, /desktop_setLayout/)
+	assert.match(SYSTEM_PROMPT, /swarm_update_connector/)
+	assert.equal(toolsFor('member').some((t) => t.name === 'swarm_update_connector' || t.name === 'swarm_update_connectors'), false)
+	assert.equal(toolsFor('owner').some((t) => t.name === 'swarm_update_connector' && t.kind === 'mutation' && t.ownerOnly), true)
+	assert.equal(toolsFor('owner').some((t) => t.name === 'swarm_update_connectors' && t.kind === 'mutation' && t.ownerOnly), true)
 	assert.match(SYSTEM_PROMPT, /glass|Appearance/i)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'appearance_list').ownerOnly, false)
 	assert.match(READ_TOOLS.find((t) => t.name === 'appearance_list').description, /Appearance|glass/i)
@@ -477,6 +481,7 @@ test('runTurn runs a read tool then streams the reply', async () => {
 		assert.match(first.body.messages[0].content, /Device: ThinkPad \(Omarchy\)/)
 		assert.match(first.body.messages[0].content, /Installed apps: files/)
 		assert.match(first.body.messages[0].content, /Swarm: nas/)
+		assert.match(first.body.messages[0].content, /Connector on nas: Container helper is missing/)
 		assert.equal(first.body.messages[0].content.includes('app-secret'), false)
 		assert.equal(first.body.tools.some((t) => t.function.name === 'system_diskUsage'), true)
 		assert.equal(first.body.tools.some((t) => t.function.name === 'swarm_list'), true)

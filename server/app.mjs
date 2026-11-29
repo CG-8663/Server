@@ -17,6 +17,7 @@ import {join} from 'node:path'
 import express from 'express'
 import WebSocket, {WebSocketServer} from 'ws'
 
+import {connectorScriptName} from '../omarchyd/connector.mjs'
 import {dualProtocolServer, wantsUpgrade} from '../omarchyd/tls.mjs'
 import {linkProxy} from '../omarchyd/proxy-link.mjs'
 import {viewerBackpressure} from '../omarchyd/backpressure.mjs'
@@ -25,6 +26,11 @@ import {hashId, newSessionId} from './store.mjs'
 import {createQuickTransfer, cleanUploadName, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 
 export const VERSION = '0.9.108'
+
+/** Close codes the browser may see. 1011 carries why a console was refused. */
+export function relayCloseCode(code) {
+	return typeof code === 'number' && (code === 1000 || code === 1011 || (code >= 3000 && code <= 4999)) ? code : 1000
+}
 const COOKIE = 'omarchy_server_sid'
 const SESSION_MAX_AGE_S = 60 * 60 * 24 * 365
 const REFRESH_MARGIN_MS = 2 * 60 * 1000
@@ -74,6 +80,8 @@ export const ALLOWED = {
 	'system.security': 'query',
 	'storage.growSystem': 'mutation',
 	'system.setSecurity': 'mutation',
+	'nix.cache': 'query',
+	'nix.setCache': 'mutation',
 	'system.replaceCertificate': 'mutation',
 	'system.desktopShare': 'mutation',
 	'apps.probe': 'query',
@@ -112,6 +120,7 @@ export const ALLOWED = {
 	'appStore.repositories': 'query',
 	'machines.list': 'query',
 	'containers.status': 'query',
+	'containers.hostStatus': 'query',
 	'containers.list': 'query',
 	'containers.images': 'query',
 	'containers.create': 'mutation',
@@ -143,6 +152,9 @@ export const ALLOWED = {
 	'containers.importTemplate': 'mutation',
 	'containers.downloadTemplate': 'mutation',
 	'containers.installConnector': 'mutation',
+	'containers.nixosConfig': 'query',
+	'containers.setNixosConfig': 'mutation',
+	'containers.applyNixosConfig': 'mutation',
 	'usb.list': 'query',
 	'usb.attach': 'mutation',
 	'usb.detach': 'mutation',
@@ -310,6 +322,12 @@ export const ALLOWED = {
 	'unraid.forgetHost': 'mutation',
 	'machines.clone': 'mutation',
 	'machines.monitor': 'mutation',
+	'machines.hostUsb': 'query',
+	'machines.attachUsb': 'mutation',
+	'machines.detachUsb': 'mutation',
+	'machines.nixosConfig': 'query',
+	'machines.setNixosConfig': 'mutation',
+	'machines.applyNixosConfig': 'mutation',
 	// Storage (NAS): drives, pools, sleep
 	'storage.status': 'query',
 	'storage.disks': 'query',
@@ -428,7 +446,7 @@ export const ALLOWED = {
 }
 
 // Long-running mutations: omarchyd answers when the operation finishes.
-export const SLOW = new Set(['containers.images', 'containers.setRootPassword', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.update', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'omarchy.plugins', 'omarchy.installPlugin', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer'])
+export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.update', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'omarchy.plugins', 'omarchy.installPlugin', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer'])
 export const timeoutFor = (path) => (SLOW.has(path) ? 30 * 60 * 1000 : 20_000)
 
 // An IPv6 address in a URL needs brackets; req.hostname and URL.hostname may already have them.
@@ -550,6 +568,8 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		['install.sh', 'text/plain; charset=utf-8'],
 		['agent.py', 'text/plain; charset=utf-8'],
 		['helper.py', 'text/plain; charset=utf-8'],
+		['vm-helper.py', 'text/plain; charset=utf-8'],
+		['lxc-helper.py', 'text/plain; charset=utf-8'],
 		['install.ps1', 'text/plain; charset=utf-8'],
 	])
 	app.get('/api/connector/:name', async (req, res) => {
@@ -558,6 +578,14 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const body = await readFile(join(connectorDir, req.params.name), 'utf8').catch(() => null)
 		if (body == null) return res.status(404).type('text/plain').send('Not found')
 		res.set({'content-type': type, 'cache-control': 'no-store'}).send(body)
+	})
+	// machines-add-lxc is installed on this server only. A joined computer downloads this copy.
+	const setupScript = staticDir ? join(staticDir, '..', 'bin', 'machines-add-lxc') : ''
+	app.get('/api/setup/machines-add-lxc', async (_req, res) => {
+		if (!setupScript) return res.status(404).type('text/plain').send('Not found')
+		const body = await readFile(setupScript, 'utf8').catch(() => null)
+		if (body == null || !body.startsWith('#!')) return res.status(404).type('text/plain').send('Not found')
+		res.set({'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store'}).send(body)
 	})
 	// "Always use the secure address" (Settings → Security): page loads over http:// go to https://.
 	// The certificate download above stays reachable either way.
@@ -681,14 +709,16 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			res.status(502).json({error: 'The server isn’t answering right now'})
 		}
 	})
-	// A connector fetching the bundled agent.py for self-update (omarchyd checks its key).
-	app.get('/connector/agent.py', async (req, res) => {
+	// A connector fetching its own scripts for self-update (omarchyd checks its key).
+	app.get('/connector/:name', async (req, res, next) => {
+		const scriptName = connectorScriptName(`/connector/${req.params.name}`)
+		if (!scriptName) return next()
 		const backend = getClient()
 		if (!backend) return res.status(503).end()
 		try {
 			const headers = {}
 			if (req.headers.authorization) headers.authorization = req.headers.authorization
-			const r = await fetchImpl(`${backend.baseUrl}/connector/agent.py`, {method: 'GET', headers, signal: AbortSignal.timeout(30_000)})
+			const r = await fetchImpl(`${backend.baseUrl}/connector/${scriptName}`, {method: 'GET', headers, signal: AbortSignal.timeout(30_000)})
 			const buf = Buffer.from(await r.arrayBuffer())
 			res.status(r.status)
 			for (const h of ['content-type', 'x-connector-sha256', 'cache-control']) {
@@ -1072,9 +1102,13 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const backend = getClient()
 		const name = String(req.query.name ?? '')
 		const path = String(req.query.path ?? '')
+		const hostId = String(req.query.hostId ?? '')
 		if (!CONTAINER_NAME.test(name) || !path.startsWith('/')) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Missing file parameters'}})
+		if (hostId && !/^[0-9a-f]{12}$/.test(hostId)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'That computer isn’t valid.'}})
+		const params = new URLSearchParams({name, path})
+		if (hostId) params.set('hostId', hostId)
 		try {
-			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/download?${new URLSearchParams({name, path})}`, {
+			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/download?${params}`, {
 				headers: {authorization: `Bearer ${await accessTokenFor(req.sid, session)}`},
 				signal: AbortSignal.timeout(180_000),
 			})
@@ -1095,7 +1129,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const backend = getClient()
 		const name = String(req.query.name ?? '')
 		const path = String(req.query.path ?? '')
+		const hostId = String(req.query.hostId ?? '')
 		if (!CONTAINER_NAME.test(name) || !path.startsWith('/')) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Missing file parameters'}})
+		if (hostId && !/^[0-9a-f]{12}$/.test(hostId)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'That computer isn’t valid.'}})
+		const params = new URLSearchParams({name, path})
+		if (hostId) params.set('hostId', hostId)
 		try {
 			let size = 0
 			const chunks = []
@@ -1104,7 +1142,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				if (size > 100 * 1024 * 1024) return res.status(413).json({error: {code: 'BAD_REQUEST', message: 'Files larger than 100 MB can’t be uploaded this way'}})
 				chunks.push(c)
 			}
-			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/upload?${new URLSearchParams({name, path})}`, {
+			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/upload?${params}`, {
 				method: 'POST',
 				headers: {authorization: `Bearer ${await accessTokenFor(req.sid, session)}`, 'content-type': 'application/octet-stream'},
 				body: Buffer.concat(chunks),
@@ -2538,7 +2576,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 					target.pathname = '/terminal'
 					const session = url.searchParams.get('session') ?? ''
 					if (session && !/^[A-Za-z0-9._-]{1,40}$/.test(session)) return refuse('400 Bad Request')
-					params = {...(appId ? {appId} : {}), ...(agentId ? {agentId} : {}), ...(containerId ? {containerId, containerMode} : {}), ...(session ? {session} : {}), cols: String(cols), rows: String(rows), ...(url.searchParams.get('fresh') === '1' ? {fresh: '1'} : {})}
+					const taskName = url.searchParams.get('task') ?? ''
+					if (taskName && (!agentId || !/^(update|screen-share|permissions)$/.test(taskName))) return refuse('400 Bad Request')
+					params = {...(appId ? {appId} : {}), ...(agentId ? {agentId} : {}), ...(containerId ? {containerId, containerMode} : {}), ...(session ? {session} : {}), cols: String(cols), rows: String(rows), ...(url.searchParams.get('fresh') === '1' ? {fresh: '1'} : {}), ...(url.searchParams.get('setup') === '1' && agentId ? {setup: '1'} : {}), ...(taskName ? {task: taskName} : {})}
 				}
 				const needsOwner = route === 'terminal' || route === 'hyprland' || params.machineId === 'desktop' || /^agent-[0-9a-f]{12}$/.test(params.machineId ?? '')
 				if (needsOwner) {
@@ -2592,7 +2632,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 								clearTimeout(proxyKeyTimer)
 								proxyKeyTimer = null
 							}
-							const safe = typeof code === 'number' && (code === 1000 || (code >= 3000 && code <= 4999)) ? code : 1000
+							const safe = relayCloseCode(code)
 							for (const ws of [client, upstream]) if (ws.readyState === WebSocket.OPEN) ws.close(safe, reason)
 						}
 						unregisterActive = registerSessionStream(sidKey, () => closeBoth(1008, 'Signed out'))

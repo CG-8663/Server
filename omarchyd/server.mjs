@@ -21,12 +21,13 @@ import {installTargetId} from './install-target.mjs'
 import {fileUrl, localGitDir} from './local-source.mjs'
 import {createMachines} from './machines.mjs'
 import {createContainers} from './containers.mjs'
+import {reachableSetupOrigin} from './remote-containers.mjs'
 import {createOmarchyTheme} from './omarchy-theme.mjs'
 import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createClips} from './clips.mjs'
 import {createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
-import {closeReason, createConnector} from './connector.mjs'
+import {closeReason, connectorScriptName, createConnector, terminalUpgradePlan} from './connector.mjs'
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
 import {createTerminalSessions, createTmux} from './terminal.mjs'
@@ -43,6 +44,8 @@ import {createSampler} from './stats.mjs'
 import {createOsInfo} from './os-info.mjs'
 import {WebSocketServer} from 'ws'
 import {viewerBackpressure} from './backpressure.mjs'
+import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
+import {isNixosOs, writeCacheFragment} from './nixos-config.mjs'
 
 export const OMARCHYD_VERSION = '0.9.108'
 // Written by install.sh when the owner turns on unattended boot: the disk then unlocks itself at boot.
@@ -105,12 +108,15 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const containers = createContainers({
 		reservedPorts: [port, webPort],
 		backupsDir: join(dataDir, 'container-backups'),
+		dataDir,
 		files,
 		connector: {
 			pair: (input) => connector.procedures['swarm.pair'].run(input),
 			list: () => connector.procedures['swarm.list'].run(),
+			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
 			caCertificate: () => connector.caCertificate(),
 		},
+		setupOrigin: () => reachableSetupOrigin(os.networkInterfaces(), webPort),
 		...containerOptions,
 	})
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
@@ -494,6 +500,65 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				alwaysHttps: (await readPolicy(tlsDir)).alwaysHttps,
 				lockAfterRemote: security.lockAfterRemote !== false,
 			}),
+		},
+		'nix.cache': {kind: 'query', run: () => readNixCache(dataDir)},
+		'nix.setCache': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'change the Nix binary cache')
+				const state = await writeNixCache(dataDir, input ?? {})
+				const configsRoot = join(dataDir, 'nixos-configs')
+				try {
+					for (const entryId of await readdir(configsRoot)) {
+						await writeCacheFragment(dataDir, entryId, state)
+					}
+				} catch (e) {
+					if (e?.code !== 'ENOENT') throw e
+				}
+				const cacheConf = nixCacheConfText(state)
+				// Push the fragment onto NixOS guests that keep their share on another computer.
+				try {
+					const agents = await connector.list()
+					for (const agent of agents) {
+						if (!agent?.online || !agent.allowed?.containers || !agent.on?.containers) continue
+						let rows = []
+						try {
+							const out = await connector.call(agent.id, 'lxc-list', {}, 30_000)
+							rows = typeof out === 'string' ? JSON.parse(out) : out
+						} catch {
+							continue
+						}
+						if (!Array.isArray(rows)) continue
+						for (const c of rows) {
+							if (!c || c.type !== 'container') continue
+							const cfg = c.config ?? {}
+							const nixos = cfg['user.modc.nixos'] === true || cfg['user.modc.nixos'] === 'true' || isNixosOs(cfg['image.os'])
+							if (!nixos || !c.name) continue
+							try {
+								await connector.call(agent.id, 'lxc-write-config', {name: c.name, cacheConf}, 60_000)
+							} catch (e) {
+								console.error('[omarchyd] nix.setCache remote container', agent.id, c.name, e?.message ?? e)
+							}
+						}
+					}
+				} catch (e) {
+					console.error('[omarchyd] nix.setCache remote containers', e?.message ?? e)
+				}
+				try {
+					const listed = await machines.procedures['machines.list'].run()
+					for (const m of listed) {
+						if (!m?.nixos || !m.hostId || m.hostId === 'server') continue
+						try {
+							await connector.call(m.hostId, 'vm-write-nixos-config', {guestId: m.id, cacheConf}, 60_000)
+						} catch (e) {
+							console.error('[omarchyd] nix.setCache remote VM', m.hostId, m.id, e?.message ?? e)
+						}
+					}
+				} catch (e) {
+					console.error('[omarchyd] nix.setCache remote VMs', e?.message ?? e)
+				}
+				return state
+			},
 		},
 		'system.setSecurity': {
 			kind: 'mutation',
@@ -1086,12 +1151,15 @@ WantedBy=graphical-session.target
 				return await backups.handleUpload(req, res, agentId, url.pathname.slice('/connector/backup/'.length))
 			}
 			// A connector updating itself from this server (authenticated with its own key).
-			if (url.pathname === '/connector/agent.py' && req.method === 'GET') {
+			const scriptName = connectorScriptName(url.pathname)
+			if (scriptName && req.method === 'GET') {
 				const agent = await connector.authenticateAgent(req)
 				if (!agent) return sendJson(res, 401, {error: 'unauthorized'})
-				const {bytes, sha256} = await connector.readAgentScript()
-				res.writeHead(200, {'content-type': 'text/x-python; charset=utf-8', 'content-length': bytes.length, 'x-connector-sha256': sha256, 'cache-control': 'no-store'})
-				return res.end(bytes)
+				const file = await connector.readConnectorFile(scriptName)
+				if (!file) return sendJson(res, 404, {error: 'not found'})
+				const type = scriptName.endsWith('.py') ? 'text/x-python; charset=utf-8' : 'text/plain; charset=utf-8'
+				res.writeHead(200, {'content-type': type, 'content-length': file.bytes.length, 'x-connector-sha256': file.sha256, 'cache-control': 'no-store'})
+				return res.end(file.bytes)
 			}
 			// A connector trading its one-time pairing code for its own id and key.
 			if (url.pathname === '/connector/enroll' && req.method === 'POST') {
@@ -1151,7 +1219,7 @@ WantedBy=graphical-session.target
 				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
 				ownerOnly(auth, 'download files from containers')
-				const file = await containers.readFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '')
+				const file = await containers.readFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', url.searchParams.get('hostId'))
 				res.writeHead(200, {
 					'content-type': 'application/octet-stream',
 					'content-length': file.data.length,
@@ -1171,7 +1239,7 @@ WantedBy=graphical-session.target
 					if (size > 100 * 1024 * 1024) return sendJson(res, 413, {error: 'Files larger than 100 MB can’t be uploaded this way'})
 					chunks.push(c)
 				}
-				return sendJson(res, 200, await containers.writeFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', Buffer.concat(chunks)))
+				return sendJson(res, 200, await containers.writeFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', Buffer.concat(chunks), url.searchParams.get('hostId')))
 			}
 			if (url.pathname === '/api/swarm/files/upload' && req.method === 'POST') {
 				const auth = accounts.authenticate(req)
@@ -1432,6 +1500,9 @@ WantedBy=graphical-session.target
 				const agentId = url.searchParams.get('agentId')
 				if (agentId) {
 					if (!/^[0-9a-f]{12}$/.test(agentId)) return refuse('400 Bad Request')
+					const plan = terminalUpgradePlan(url.searchParams)
+					if (plan.kind === 'refuse') return refuse('400 Bad Request')
+					if (plan.kind === 'setup' || plan.kind === 'task' || plan.kind === 'lxc') return wss.handleUpgrade(req, socket, head, (ws) => connector.openChannel(agentId, plan.kind, ws, {task: plan.task, name: plan.name, mode: plan.mode, cols, rows}))
 					const sessionParam = url.searchParams.get('session') ?? ''
 					const session = /^[A-Za-z0-9._-]{1,40}$/.test(sessionParam) ? sessionParam : 'main'
 					const fresh = url.searchParams.get('fresh') === '1'

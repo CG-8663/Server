@@ -58,7 +58,7 @@ except ImportError:
     fcntl = pty = pwd = termios = None
 
 VERSION = "1"
-ABILITY_NAMES = ("terminal", "desktop", "manage", "storage", "backup", "services", "files", "vms")
+ABILITY_NAMES = ("terminal", "desktop", "manage", "storage", "backup", "services", "files", "vms", "containers")
 # A file channel sends this much, then waits until the server has that many chunks. The socket
 # read loop stays free to take acks, so a large file cannot stall the terminal or the desktop.
 FILE_CHUNK = 64 * 1024
@@ -764,6 +764,8 @@ def info(abilities=None, environment=None):
         "version": VERSION,
         "agentSha": _file_sha256(__file__),
         "helperSha": _file_sha256(HELPER),
+        "vmHelperSha": _file_sha256(VM_HELPER),
+        "lxcHelperSha": _file_sha256(LXC_HELPER),
         "macs": lan_macs(),
         "nics": [n["mac"] for n in collect_nics()],
         "posture": host_posture(),
@@ -1680,11 +1682,33 @@ class Channel:
 SHELL_IN_MAX = 1 << 20
 
 
+LXC_CONSOLE_NAME = re.compile(r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def lxc_console_argv(name, mode, incus="incus"):
+    """incus console, or a root shell in that one container. The name is not passed to a shell."""
+    if not isinstance(name, str) or not LXC_CONSOLE_NAME.match(name):
+        raise RuntimeError("That container name isn’t valid")
+    if mode == "console":
+        return [incus, "console", name]
+    if mode == "shell":
+        return [incus, "exec", name, "--env", "TERM=xterm-256color", "--", "su", "-l"]
+    raise RuntimeError("That console isn’t valid")
+
+
+def lxc_channel_argv(msg, incus="incus"):
+    """The container name and mode choose the command. A command field in the message is ignored."""
+    if not isinstance(msg, dict):
+        raise RuntimeError("That container isn’t valid")
+    return lxc_console_argv(msg.get("name"), msg.get("mode") or "shell", incus=incus)
+
+
 class Shell(Channel):
-    def __init__(self, conn, ch, cols, rows):
+    def __init__(self, conn, ch, cols, rows, argv=None):
         super().__init__(conn, ch)
         me = pwd.getpwuid(os.getuid())
         shell = me.pw_shell if me.pw_shell and os.path.exists(me.pw_shell) else "/bin/bash"
+        use_argv = isinstance(argv, (list, tuple)) and len(argv) > 0 and all(isinstance(part, str) and part for part in argv)
         pid, fd = pty.fork()
         if pid == 0:
             # The child must never fall back into the connector's own code.
@@ -1694,7 +1718,10 @@ class Shell(Channel):
                 signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
                 os.chdir(me.pw_dir)
                 env = dict(os.environ, TERM="xterm-256color", COLORTERM="truecolor", HOME=me.pw_dir, SHELL=shell, USER=me.pw_name, LANG=os.environ.get("LANG") or "C.UTF-8")
-                os.execvpe(shell, [shell, "-l"], env)
+                if use_argv:
+                    os.execvpe(argv[0], list(argv), env)
+                else:
+                    os.execvpe(shell, [shell, "-l"], env)
             except BaseException:  # noqa: BLE001
                 pass
             os._exit(127)
@@ -3040,7 +3067,7 @@ def _exit_for_restart():
     os._exit(0)
 
 
-def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch=None):
+def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch=None, fetch_named=None, abilities=None, data_dir=None, helper_path=None, sudo_install=None):
     expected = str((args or {}).get("sha256", "")).strip().lower()
     if not re.match(r"^[0-9a-f]{64}$", expected):
         raise RuntimeError("Bad connector checksum")
@@ -3089,11 +3116,22 @@ def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch
         except OSError:
             pass
         raise RuntimeError(f"Couldn’t replace connector script: {e}")
+    helpers = {"updated": [], "skipped": []}
+    if abilities:
+        helpers = sync_connector_files(
+            cfg,
+            abilities,
+            fetch_named=fetch_named,
+            data_dir=data_dir,
+            helper_path=helper_path,
+            sudo_install=sudo_install,
+            expected=(args or {}).get("files"),
+        )
     restart_fn = on_restart or _exit_for_restart
     t = threading.Timer(0.3, restart_fn)
     t.daemon = True
     t.start()
-    return {"sha256": actual, "restarting": True}
+    return {"sha256": actual, "restarting": True, "helpers": helpers}
 
 
 # What a Windows computer or a Mac can do so far: its terminal, its files and power. The rest
@@ -3144,6 +3182,385 @@ def supported_abilities(abilities, windows=None, mac=None, lxc=None):
 ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend}
 HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
 VM_HELPER = os.path.join(DATA_DIR, "vm-helper.py")
+LXC_HELPER = os.path.join(DATA_DIR, "lxc-helper.py")
+# User-owned helpers sit next to the connector. The storage helper is root-owned, and the
+# installer only grants passwordless sudo for that one path.
+_CONNECTOR_FILES = (
+    ("vm-helper.py", "vms", "user"),
+    ("lxc-helper.py", "containers", "user"),
+    ("helper.py", "storage", "root"),
+)
+# Not resident helpers. A named task downloads one of these and runs it once, as this user.
+SETUP_SCRIPT_NAME = "machines-add-lxc"
+INSTALL_SCRIPT_NAME = "install.sh"
+
+
+def connector_download_names():
+    return {item[0] for item in _CONNECTOR_FILES} | {SETUP_SCRIPT_NAME, INSTALL_SCRIPT_NAME}
+
+
+def _download_connector_file(cfg, name, cafile=None):
+    if name not in connector_download_names():
+        raise RuntimeError("Unknown connector file")
+    server = str((cfg or {}).get("server", "")).rstrip("/")
+    u = urllib.parse.urlsplit(server)
+    if u.scheme != "https" or not u.hostname:
+        raise RuntimeError("Invalid server address")
+    ctx = _ssl_context(cafile)
+    req = urllib.request.Request(
+        server + "/connector/" + name,
+        headers={"Authorization": f"Bearer {cfg['id']}:{cfg['key']}", "User-Agent": f"omarchy-connector/{VERSION}"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=60) as r:
+            body = r.read(2 * 1024 * 1024 + 1)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Couldn’t download {name} (HTTP {e.code})")
+    except (urllib.error.URLError, OSError) as e:
+        raise RuntimeError(f"Couldn’t download {name}: {e}")
+    if not body or len(body) > 2 * 1024 * 1024:
+        raise RuntimeError(f"The {name} download was empty or too large")
+    return body
+
+
+def _default_sudo_install(src, dest):
+    try:
+        r = subprocess.run(["sudo", "-n", "install", "-D", "-m", "755", src, dest], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0
+
+
+def _write_private(dest, body):
+    parent = os.path.dirname(dest)
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    tmp = os.path.join(parent, f".{os.path.basename(dest)}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o700)
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, dest)
+        os.chmod(dest, 0o700)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+_ANSI = re.compile(br"\x1b\[[0-?]*[ -/]*[@-~]")
+_SUDO_PROMPT = re.compile(br"(?:\[sudo\] password for \S+:[ \t]*|Password:[ \t]*)$", re.IGNORECASE)
+
+
+def sudo_password_prompt(data):
+    """True when this terminal's latest output is sudo waiting for a password."""
+    if not isinstance(data, (bytes, bytearray)):
+        return False
+    return _SUDO_PROMPT.search(_ANSI.sub(b"", bytes(data))) is not None
+
+
+class SetupTask(Channel):
+    """One setup script on a terminal of its own. Keystrokes are delivered only while sudo is asking."""
+
+    def __init__(self, conn, ch, script_path, args=None, failure="Setup didn’t finish"):
+        super().__init__(conn, ch)
+        if pty is None:
+            raise RuntimeError("This computer can’t run that setup in a terminal")
+        self._lock = threading.Lock()
+        self._awaiting = False
+        self._tail = b""
+        self._answered_tail = b""
+        self._line = bytearray()
+        self._pending = bytearray()
+        self._write_cv = threading.Condition()
+        self._failure = failure
+        self._args = [str(a) for a in (args or [])]
+        me = pwd.getpwuid(os.getuid())
+        pid, fd = pty.fork()
+        if pid == 0:
+            try:
+                signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+                signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+                os.chdir(me.pw_dir)
+                env = dict(os.environ)
+                env.update(TERM="xterm-256color", COLORTERM="truecolor", HOME=me.pw_dir, USER=me.pw_name, LOGNAME=me.pw_name, SHELL=me.pw_shell or "/bin/bash", LANG=os.environ.get("LANG") or "C.UTF-8")
+                os.execvpe(script_path, [script_path, *self._args], env)
+            except BaseException:  # noqa: BLE001
+                pass
+            os._exit(127)
+        self.pid, self.fd = pid, fd
+        flags = fcntl.fcntl(self.fd, fcntl.F_GETFL)
+        fcntl.fcntl(self.fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+        threading.Thread(target=self.pump, daemon=True).start()
+        threading.Thread(target=self._write_loop, daemon=True).start()
+
+    def pump(self):
+        try:
+            while not self.closed:
+                try:
+                    ready, _, _ = select.select([self.fd], [], [], 0.2)
+                    if not ready:
+                        continue
+                    data = os.read(self.fd, 65536)
+                    if not data:
+                        break
+                    self.out(data)
+                    with self._lock:
+                        self._tail = (self._tail + data)[-800:]
+                        if self._tail != self._answered_tail and sudo_password_prompt(self._tail):
+                            self._awaiting = True
+                except BlockingIOError:
+                    continue
+                except OSError:
+                    break
+            code = self.reap()
+            self.ended("" if code == 0 else self._failure)
+        finally:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+
+    def reap(self):
+        for _ in range(30):
+            try:
+                pid, status = os.waitpid(self.pid, os.WNOHANG)
+                if pid:
+                    return os.WEXITSTATUS(status) if os.WIFEXITED(status) else 1
+            except OSError:
+                return 0
+            time.sleep(0.1)
+        try:
+            os.kill(self.pid, signal.SIGKILL)
+            os.waitpid(self.pid, 0)
+        except OSError:
+            pass
+        return 1
+
+    def write(self, data):
+        # Anything that is not the password sudo just asked for is dropped, including a second line.
+        if not data or self.closed:
+            return
+        line = None
+        with self._lock:
+            if not self._awaiting:
+                return
+            self._line += data
+            if len(self._line) > 1024:
+                self._line.clear()
+                self._awaiting = False
+                self._answered_tail = bytes(self._tail)
+                return
+            nl = next((i for i, b in enumerate(self._line) if b in (10, 13)), None)
+            if nl is None:
+                return
+            line = bytes(self._line[:nl]) + b"\n"
+            self._line.clear()
+            self._awaiting = False
+            self._answered_tail = bytes(self._tail)
+        with self._write_cv:
+            if not self.closed:
+                self._pending += line
+                self._write_cv.notify()
+
+    def _write_loop(self):
+        while not self.closed:
+            with self._write_cv:
+                if not self._pending and not self.closed:
+                    self._write_cv.wait(0.2)
+                if self.closed or not self._pending:
+                    continue
+                data = bytes(self._pending)
+            try:
+                n = os.write(self.fd, data)
+            except BlockingIOError:
+                try:
+                    select.select([], [self.fd], [], 0.2)
+                except (OSError, ValueError):
+                    return
+                continue
+            except OSError:
+                return
+            if n:
+                with self._write_cv:
+                    del self._pending[:n]
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        cv = getattr(self, "_write_cv", None)
+        if cv is not None:
+            with cv:
+                cv.notify_all()
+        try:
+            os.kill(self.pid, signal.SIGHUP)
+        except OSError:
+            pass
+
+
+def open_setup_task(conn, ch, body, work_dir):
+    if not isinstance(body, (bytes, bytearray)) or not bytes(body).startswith(b"#!"):
+        raise RuntimeError("The setup script from this server is not usable")
+    os.makedirs(work_dir, mode=0o700, exist_ok=True)
+    path = os.path.join(work_dir, SETUP_SCRIPT_NAME)
+    _write_private(path, bytes(body))
+    return SetupTask(conn, ch, path)
+
+
+_TASK_FILES = {"task-update", "task-screen-share", "install.sh"}
+_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,80}$")
+_CA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def task_update_command(pkg, omarchy):
+    """The update this computer runs for itself. Non-interactive, so the only prompt is sudo."""
+    if omarchy:
+        return "omarchy update -y"
+    return {
+        "apt": "sudo DEBIAN_FRONTEND=noninteractive apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y",
+        "dnf": "sudo dnf upgrade --refresh -y",
+        "pacman": "sudo pacman -Syu --noconfirm",
+        "zypper": "sudo zypper --non-interactive update",
+        "winget": "winget upgrade --all --accept-package-agreements --accept-source-agreements",
+        "brew": "brew upgrade",
+        "softwareupdate": "sudo softwareupdate -i -a",
+    }.get(pkg or "", "")
+
+
+def task_screen_share_command(pkg, desktop):
+    kind = (desktop or {}).get("kind")
+    pkg_name = "wayvnc" if kind == "wlroots" else "x11vnc" if kind == "x11" else ""
+    if not pkg_name:
+        why = str((desktop or {}).get("why") or "").strip()
+        raise RuntimeError(why or "Screen sharing can’t be installed on this computer.")
+    commands = {
+        "pacman": f"sudo pacman -S --needed --noconfirm {pkg_name}",
+        "apt": f"sudo DEBIAN_FRONTEND=noninteractive apt-get install -y {pkg_name}",
+        "dnf": f"sudo dnf install -y {pkg_name}",
+        "zypper": f"sudo zypper --non-interactive install {pkg_name}",
+    }
+    command = commands.get(pkg or "")
+    if not command:
+        raise RuntimeError("This computer’s package manager can’t install screen sharing from here.")
+    return command
+
+
+def _bash_task(command):
+    return ("#!/usr/bin/env bash\nset -euo pipefail\n" + command + "\n").encode()
+
+
+def permissions_argv(cfg, fields):
+    """Arguments for this server's installer. The server address is the one this connector dials."""
+    server = str((cfg or {}).get("server", "")).rstrip("/")
+    parts = urllib.parse.urlsplit(server)
+    if parts.scheme != "https" or not parts.hostname:
+        raise RuntimeError("This computer doesn’t know this server")
+    token = str((fields or {}).get("token", ""))
+    ca = str((fields or {}).get("ca", "")).lower()
+    allow = str((fields or {}).get("allow", ""))
+    if not _TOKEN_RE.match(token) or not _CA_RE.match(ca):
+        raise RuntimeError("Change permissions again so this computer can update")
+    if allow and any(name not in ABILITY_NAMES for name in allow.split(",")):
+        raise RuntimeError("Those permissions aren’t valid")
+    argv = ["--server", server, "--ca", ca, "--token", token, "--source", server + "/api/connector"]
+    if allow:
+        argv += ["--allow", allow]
+    return argv
+
+
+def build_named_task(name, cfg, fields=None, pkg=None, omarchy=None, desktop=None):
+    """What a named task runs. A command in fields is ignored: the browser only names the task."""
+    if name == "update":
+        if omarchy is None:
+            omarchy = bool(omarchy_facts().get("omarchy"))
+        if pkg is None:
+            pkg = package_manager()
+        command = task_update_command(pkg, omarchy)
+        if not command:
+            raise RuntimeError("This computer doesn’t have an update command")
+        return {"filename": "task-update", "body": _bash_task(command), "argv": []}
+    if name == "screen-share":
+        if pkg is None:
+            pkg = package_manager()
+        desk = desktop_kind() if desktop is None else desktop
+        return {"filename": "task-screen-share", "body": _bash_task(task_screen_share_command(pkg, desk)), "argv": []}
+    if name == "permissions":
+        return {"filename": "install.sh", "body": None, "argv": permissions_argv(cfg, fields)}
+    raise RuntimeError("This computer doesn’t know that task")
+
+
+def open_named_task(conn, ch, body, work_dir, filename, args=None):
+    if filename not in _TASK_FILES:
+        raise RuntimeError("This computer doesn’t know that task")
+    if not isinstance(body, (bytes, bytearray)) or not bytes(body).startswith(b"#!"):
+        raise RuntimeError("The task from this server is not usable")
+    os.makedirs(work_dir, mode=0o700, exist_ok=True)
+    path = os.path.join(work_dir, filename)
+    _write_private(path, bytes(body))
+    return SetupTask(conn, ch, path, args or [], "It didn’t finish")
+
+
+def sync_connector_files(cfg, abilities, fetch_named=None, data_dir=None, helper_path=None, sudo_install=None, expected=None):
+    """Replace helpers this computer is allowed to run when the server's copy differs."""
+    abilities = abilities or {}
+    root = data_dir if data_dir is not None else DATA_DIR
+    paths = {
+        "vm-helper.py": os.path.join(root, "vm-helper.py"),
+        "lxc-helper.py": os.path.join(root, "lxc-helper.py"),
+        "helper.py": helper_path or HELPER,
+    }
+    wanted = {}
+    for item in expected or []:
+        if isinstance(item, dict) and item.get("name") in paths:
+            sha = str(item.get("sha256", "")).strip().lower()
+            if re.match(r"^[0-9a-f]{64}$", sha):
+                wanted[item["name"]] = sha
+    install_root = sudo_install or _default_sudo_install
+    updated, skipped = [], []
+    for name, ability, kind in _CONNECTOR_FILES:
+        if not abilities.get(ability):
+            continue
+        dest = paths[name]
+        try:
+            body = fetch_named(name) if fetch_named is not None else _download_connector_file(cfg, name)
+            if not isinstance(body, (bytes, bytearray)):
+                body = bytes(body)
+            if not body or len(body) > 2 * 1024 * 1024:
+                raise RuntimeError("empty or too large")
+            actual = hashlib.sha256(body).hexdigest()
+            if name in wanted and actual != wanted[name]:
+                raise RuntimeError("checksum")
+            ast.parse(body.decode("utf-8"))
+            if _file_sha256(dest) == actual:
+                continue
+            if kind == "root":
+                os.makedirs(root, mode=0o700, exist_ok=True)
+                tmp = os.path.join(root, f".{name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                try:
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(body)
+                        f.flush()
+                        os.fsync(f.fileno())
+                    if not install_root(tmp, dest):
+                        raise RuntimeError("sudo")
+                finally:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
+            else:
+                _write_private(dest, body)
+        except Exception:  # noqa: BLE001 - one helper must not block the others or the reconnect
+            skipped.append(name)
+            continue
+        updated.append(name)
+    return {"updated": updated, "skipped": skipped}
 
 
 def helper(verb, *args):
@@ -3281,6 +3698,30 @@ VM_ACTIONS = {
     "vm-ga-ping": "ga-ping",
     "vm-ga-exec": "ga-exec",
     "vm-ga-status": "ga-status",
+    "vm-write-nixos-config": "write-nixos-config",
+    "vm-read-nixos-config": "read-nixos-config",
+    "vm-disk-add": "disk-add",
+    "vm-disk-resize": "disk-resize",
+    "vm-disk-delete": "disk-delete",
+    "vm-blank-file": "blank-file",
+    "vm-change-media": "change-media",
+    "vm-managedsave": "managedsave",
+    "vm-managedsave-remove": "managedsave-remove",
+    "vm-snap-create": "snap-create",
+    "vm-snap-apply": "snap-apply",
+    "vm-snap-delete": "snap-delete",
+    "vm-snap-list": "snap-list",
+    "vm-backup": "backup",
+    "vm-backup-list": "backup-list",
+    "vm-backup-read": "backup-read",
+    "vm-backup-delete": "backup-delete",
+    "vm-backup-import": "backup-import",
+    "vm-guest-copy": "guest-copy",
+    "vm-monitor": "monitor",
+    "vm-usb-list": "usb-list",
+    "vm-attach-device": "attach-device",
+    "vm-detach-device": "detach-device",
+    "vm-dumpxml": "dumpxml",
 }
 _VM_POSITIONALS = {
     "status": (),
@@ -3302,8 +3743,32 @@ _VM_POSITIONALS = {
     "ga-ping": ("guestId",),
     "ga-exec": ("guestId",),
     "ga-status": ("guestId", "pid"),
+    "write-nixos-config": ("guestId",),
+    "read-nixos-config": ("guestId",),
+    "disk-add": ("guestId", "file", "sizeGb"),
+    "disk-resize": ("guestId", "file", "sizeGb", "target?"),
+    "disk-delete": ("guestId", "file"),
+    "blank-file": ("guestId", "file"),
+    "change-media": ("guestId", "target", "source"),
+    "managedsave": ("guestId",),
+    "managedsave-remove": ("guestId",),
+    "snap-create": ("guestId", "name"),
+    "snap-apply": ("guestId", "name"),
+    "snap-delete": ("guestId", "name"),
+    "snap-list": ("guestId", "file"),
+    "backup": ("guestId", "backupId"),
+    "backup-list": (),
+    "backup-read": ("backupId",),
+    "backup-delete": ("backupId",),
+    "backup-import": ("guestId",),
+    "guest-copy": (),
+    "monitor": ("guestId",),
+    "usb-list": (),
+    "attach-device": ("guestId",),
+    "detach-device": ("guestId",),
+    "dumpxml": ("guestId",),
 }
-_VM_JSON = frozenset(("seed", "define", "ga-exec"))
+_VM_JSON = frozenset(("seed", "define", "ga-exec", "write-nixos-config", "snap-create", "snap-apply", "snap-delete", "backup", "backup-import", "guest-copy", "monitor", "attach-device", "detach-device"))
 _PROGRESS = re.compile(r"^PROGRESS (\d+)$")
 
 
@@ -3354,7 +3819,7 @@ def _take_progress(text, progress):
 
 def _vm_spawn(argv, stdin=None):
     verb = argv[2] if len(argv) > 2 else ""
-    timeout = 30 * 60 if verb in ("fetch", "disk-create") else 2 * 60
+    timeout = 6 * 60 * 60 if verb in ("fetch", "disk-create", "disk-add", "disk-resize", "backup", "guest-copy", "backup-import", "snap-create", "snap-apply", "snap-delete") else 2 * 60
     if isinstance(stdin, bytes):
         stdin = stdin.decode("utf-8")
     r = subprocess.run(argv, input="" if stdin is None else stdin, capture_output=True, text=True, timeout=timeout)
@@ -3394,6 +3859,144 @@ def vm_call(name, args, allowed, spawn=None, stdin=None, progress=None):
         raise RuntimeError((str(e) or "VM helper failed")[:300])
     err_rest = _take_progress(err, progress)
     out_rest = _take_progress(out, progress)
+    if err_rest.strip():
+        raise RuntimeError(err_rest.strip().split("\n")[-1][:300])
+    return (out_rest or "").strip()
+
+
+# System containers (ability "containers"). Incus per-user on this computer.
+LXC_ACTIONS = {
+    "lxc-status": "status",
+    "lxc-list": "list",
+    "lxc-launch": "launch",
+    "lxc-start": "start",
+    "lxc-stop": "stop",
+    "lxc-restart": "restart",
+    "lxc-force-stop": "force-stop",
+    "lxc-delete": "delete",
+    "lxc-write-config": "write-config",
+    "lxc-read-config": "read-config",
+    "lxc-ensure-nixos-image": "ensure-nixos-image",
+    "lxc-guest-exec": "guest-exec",
+    "lxc-first-setup": "first-setup",
+    "lxc-config": "config",
+    "lxc-add-port": "add-port",
+    "lxc-remove-port": "remove-port",
+    "lxc-snapshot": "snapshot",
+    "lxc-list-dir": "list-dir",
+    "lxc-pull-file": "pull-file",
+    "lxc-push-file": "push-file",
+    "lxc-backups": "backups",
+    "lxc-backup": "backup",
+    "lxc-restore-backup": "restore-backup",
+    "lxc-delete-backup": "delete-backup",
+    "lxc-copy": "copy",
+    "lxc-publish": "publish",
+    "lxc-delete-template": "delete-template",
+    "lxc-templates": "templates",
+}
+_LXC_POSITIONALS = {
+    "status": (),
+    "list": (),
+    "launch": (),
+    "start": ("name",),
+    "stop": ("name",),
+    "restart": ("name",),
+    "force-stop": ("name",),
+    "delete": ("name",),
+    "write-config": (),
+    "read-config": ("name",),
+    "ensure-nixos-image": (),
+    "guest-exec": (),
+    "first-setup": (),
+    "config": (),
+    "add-port": (),
+    "remove-port": (),
+    "snapshot": (),
+    "list-dir": (),
+    "pull-file": (),
+    "push-file": (),
+    "backups": (),
+    "backup": (),
+    "restore-backup": (),
+    "delete-backup": (),
+    "copy": (),
+    "publish": (),
+    "delete-template": (),
+    "templates": (),
+}
+_LXC_JSON = frozenset((
+    "launch",
+    "write-config",
+    "ensure-nixos-image",
+    "guest-exec",
+    "first-setup",
+    "config",
+    "add-port",
+    "remove-port",
+    "snapshot",
+    "list-dir",
+    "pull-file",
+    "push-file",
+    "backups",
+    "backup",
+    "restore-backup",
+    "delete-backup",
+    "copy",
+    "publish",
+    "delete-template",
+    "templates",
+))
+# Export, import, copy, publish and a file push can run as long as a launch.
+_LXC_LONG = frozenset(("launch", "ensure-nixos-image", "guest-exec", "backup", "restore-backup", "copy", "publish", "push-file"))
+
+
+def _lxc_spawn(argv, stdin=None):
+    verb = argv[2] if len(argv) > 2 else ""
+    timeout = 30 * 60 if verb in _LXC_LONG else 2 * 60
+    if isinstance(stdin, bytes):
+        stdin = stdin.decode("utf-8")
+    r = subprocess.run(argv, input="" if stdin is None else stdin, capture_output=True, text=True, timeout=timeout)
+    err, out = r.stderr or "", r.stdout or ""
+    if r.returncode and not err.strip():
+        err = (out.strip() or "LXC helper failed")
+    return err, out
+
+
+def lxc_call(name, args, allowed, spawn=None, stdin=None):
+    if not (allowed or {}).get("containers"):
+        raise RuntimeError("This computer doesn’t allow system containers")
+    verb = LXC_ACTIONS.get(name)
+    if not verb:
+        raise RuntimeError("Unknown action")
+    args = dict(args or {})
+    positionals = []
+    for key in _LXC_POSITIONALS[verb]:
+        if key not in args or args[key] is None or args[key] == "":
+            raise RuntimeError("Unknown action")
+        positionals.append(_vm_arg(args.pop(key)))
+    body = stdin
+    if body is None and verb == "guest-exec":
+        raw_args = args.get("args") if args.get("args") is not None else []
+        if not isinstance(raw_args, list):
+            raise RuntimeError("Unknown action")
+        kept = {"name": args.get("name"), "path": args.get("path"), "args": raw_args}
+        if isinstance(args.get("input"), str):
+            kept["input"] = args.get("input")
+        body = json.dumps(kept)
+    elif body is None and verb in _LXC_JSON:
+        body = dict(args)
+        # A shell command is never a field of these verbs. Drop it instead of running it.
+        body.pop("command", None)
+        body = json.dumps(body)
+    argv = [sys.executable, LXC_HELPER, verb, *positionals]
+    run = spawn or _lxc_spawn
+    try:
+        err, out = run(argv, stdin=body)
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
+        raise RuntimeError((str(e) or "LXC helper failed")[:300])
+    err_rest = _take_progress(err, None)
+    out_rest = _take_progress(out, None)
     if err_rest.strip():
         raise RuntimeError(err_rest.strip().split("\n")[-1][:300])
     return (out_rest or "").strip()
@@ -4283,6 +4886,65 @@ class Connection:
             self._ch_token = {}
         return self._ch_lock, self._ch_token
 
+    def _start_task(self, ch, name, fields=None):
+        token = object()
+        lock, tokens = self._ch_state()
+        with lock:
+            tokens[ch] = token
+
+        def start():
+            task = None
+            try:
+                built = build_named_task(name, self.cfg, fields or {}, pkg=getattr(self, "pkg", None))
+                body = built["body"]
+                if body is None:
+                    body = _download_connector_file(self.cfg, INSTALL_SCRIPT_NAME)
+                with lock:
+                    if tokens.get(ch) is not token:
+                        return
+                task = open_named_task(self, ch, body, DATA_DIR, built["filename"], built["argv"])
+            except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
+                self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
+                return
+            with lock:
+                if tokens.get(ch) is not token:
+                    drop = True
+                else:
+                    self.channels[ch] = task
+                    drop = False
+            if drop and task is not None:
+                task.close()
+
+        threading.Thread(target=start, daemon=True).start()
+
+    def _start_setup(self, ch):
+        token = object()
+        lock, tokens = self._ch_state()
+        with lock:
+            tokens[ch] = token
+
+        def start():
+            task = None
+            try:
+                body = _download_connector_file(self.cfg, SETUP_SCRIPT_NAME)
+                with lock:
+                    if tokens.get(ch) is not token:
+                        return
+                task = open_setup_task(self, ch, body, DATA_DIR)
+            except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
+                self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
+                return
+            with lock:
+                if tokens.get(ch) is not token:
+                    drop = True
+                else:
+                    self.channels[ch] = task
+                    drop = False
+            if drop and task is not None:
+                task.close()
+
+        threading.Thread(target=start, daemon=True).start()
+
     def _open_vnc(self, ch):
         token = object()
         lock, tokens = self._ch_state()
@@ -4365,6 +5027,12 @@ class Connection:
 
     def run(self):
         self._desk_seen = None
+        # A connector from before this refresh only replaces agent.py. Once that copy starts,
+        # it finishes the helpers here, before it answers the server.
+        try:
+            sync_connector_files(self.cfg, self.allowed)
+        except Exception as e:  # noqa: BLE001 - a helper must not stop the connector from connecting
+            log("connector files:", e)
         url = self.cfg["server"].replace("https://", "wss://", 1).rstrip("/") + "/connector/ws"
         self.ws = WS(url, {"Authorization": f"Bearer {self.cfg['id']}:{self.cfg['key']}", "User-Agent": f"omarchy-connector/{VERSION}"}, CA_FILE)
         self.connected_at = time.monotonic()
@@ -4435,6 +5103,36 @@ class Connection:
                 if not isinstance(guest, str) or not _GUEST_ID.match(guest):
                     return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "That virtual machine isn’t valid"})
                 self._open_guest_vnc(ch, guest)
+                return
+            if kind == "setup":
+                if not self.allowed.get("containers"):
+                    return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow system containers"})
+                self._start_setup(ch)
+                return
+            if kind == "task":
+                task_name = msg.get("task")
+                if task_name == "update":
+                    if not self.allowed.get("manage"):
+                        return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow managing it"})
+                    self._start_task(ch, "update", msg)
+                    return
+                if task_name == "screen-share":
+                    if not self.allowed.get("desktop"):
+                        return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow the desktop"})
+                    self._start_task(ch, "screen-share", msg)
+                    return
+                if task_name == "permissions":
+                    self._start_task(ch, "permissions", msg)
+                    return
+                return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t know that task"})
+            if kind == "lxc":
+                if not self.allowed.get("containers"):
+                    return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow system containers"})
+                try:
+                    argv = lxc_channel_argv(msg)
+                    self.channels[ch] = Shell(self, ch, msg.get("cols"), msg.get("rows"), argv=argv)
+                except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
+                    self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
                 return
             ability = "terminal" if kind == "pty" else "desktop" if kind == "vnc" else None
             if not ability or not self.allowed.get(ability):
@@ -4518,6 +5216,8 @@ class Connection:
                     allowed=self.allowed,
                     progress=lambda p: self.send({"op": "progress", "id": msg.get("id"), "percent": p, "step": "download"}),
                 )
+            elif name in LXC_ACTIONS or str(name).startswith("lxc-"):
+                data = lxc_call(name, msg.get("args") or {}, allowed=self.allowed)
             elif name in STORAGE_ACTIONS or str(name).startswith("storage-"):
                 if not self.allowed.get("storage"):
                     raise RuntimeError("This computer doesn’t allow Storage")
@@ -4543,7 +5243,7 @@ class Connection:
                 if not self.allowed.get("manage"):
                     raise RuntimeError("This computer doesn’t allow managing")
                 if name == "update-self":
-                    data = update_self(msg.get("args") or {}, self.cfg)
+                    data = update_self(msg.get("args") or {}, self.cfg, abilities=self.allowed)
                 else:
                     fn = ACTIONS.get(name)
                     if not fn:
