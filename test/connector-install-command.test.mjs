@@ -77,7 +77,7 @@ test('the server hands the guest the connector files without a sign-in', async (
 	}
 })
 
-test('a joined computer can download machines-add-lxc without signing in', async () => {
+test('machines-add-lxc is not offered as a public download', async () => {
 	const dir = await mkdtemp(join(tmpdir(), 'lxc-setup-'))
 	const staticDir = join(dir, 'dist')
 	await mkdir(join(dir, 'bin'), {recursive: true})
@@ -92,10 +92,8 @@ test('a joined computer can download machines-add-lxc without signing in', async
 	try {
 		const base = `http://127.0.0.1:${server.address().port}`
 		const script = await fetch(`${base}/api/setup/machines-add-lxc`)
-		assert.equal(script.status, 200)
-		assert.match(script.headers.get('content-type') ?? '', /text\/plain/)
-		assert.match(await script.text(), /setup-lxc/)
-		assert.equal(script.headers.get('cache-control'), 'no-store')
+		assert.equal(script.status, 404)
+		assert.doesNotMatch(await script.text(), /setup-lxc/)
 	} finally {
 		server.close()
 		await rm(dir, {recursive: true, force: true})

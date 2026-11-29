@@ -45,7 +45,7 @@ describe('omarchyd', () => {
 		const r = await call('query', 'system.version')
 		assert.equal(r.status, 200)
 		const v = r.body.result.data
-		assert.equal(v.version, '0.9.108')
+		assert.equal(v.version, '0.9.115')
 		assert.equal(typeof v.startedAt, 'number')
 		assert.ok(v.startedAt <= Date.now() && Date.now() - v.startedAt < 60_000)
 		let expectedRevision
@@ -254,6 +254,23 @@ describe('network shares are owner-only', () => {
 			assert.match(r.body.error.message, /owner/i, path)
 		}
 		assert.equal((await call('query', 'storage.pools', undefined, member)).status, 200, 'members can still see pools')
+	})
+	test('a member cannot read or change a NixOS configuration', async () => {
+		const rpcs = [
+			['query', 'machines.nixosConfig', {id: 'abcd1234'}],
+			['mutation', 'machines.setNixosConfig', {id: 'abcd1234', config: '{ config, pkgs, ... }:\n{\n  system.stateVersion = "24.11";\n}\n'}],
+			['mutation', 'machines.applyNixosConfig', {id: 'abcd1234'}],
+			['mutation', 'machines.create', {name: 'Nix', osId: 'nixos', cores: 1, memoryGb: 1, diskSizeGb: 10, username: 'chris', password: 'hunter2', nixosConfig: '{ config, pkgs, ... }:\n{\n  system.stateVersion = "24.11";\n}\n'}],
+		]
+		for (const [kind, path, input] of rpcs) {
+			const r = await call(kind, path, input, member)
+			assert.equal(r.status, 403, path)
+			assert.match(r.body.error.message, /Only the server’s owner can manage a NixOS configuration/, path)
+		}
+		const ownerRead = await call('query', 'machines.nixosConfig', {id: 'abcd1234'}, owner)
+		assert.notEqual(ownerRead.status, 403)
+		const memberCreate = await call('mutation', 'machines.create', {name: 'Plain', osId: 'nixos', cores: 1, memoryGb: 1, diskSizeGb: 10}, member)
+		assert.notEqual(memberCreate.status, 403, 'a machine without a NixOS configuration stays available to a member')
 	})
 	test('a member cannot add or remove an app store', async () => {
 		const add = await call('mutation', 'appStore.addRepository', {url: 'http://example.com/store'}, member)
