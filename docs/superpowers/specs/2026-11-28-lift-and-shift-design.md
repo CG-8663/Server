@@ -1,24 +1,45 @@
 # Lift and shift: move VMs and system containers between hosts
 
 Date: 2026-11-28  
+Revised: 2026-11-29 (against UAT stack `#1171` / `feat/connector-refresh` on `#1170`)  
 Status: ready for planning  
-Repo: omarchy-server. Implement on `feat/lift-and-shift` (or stacked feature branches per PR below). Do not bump `package.json` / `OMARCHYD_VERSION` / changelog in these PRs; leave that to the maintainer.
+Repo: omarchy-server. Implement stacked on **`feat/connector-refresh` (#1171)** once that lands on `feat/fleet-lxc` / `main` (do not re-implement remote parity). Do not bump `package.json` / `OMARCHYD_VERSION` / changelog in these PRs.
+
+## 0. Revision notes (UAT / #1171)
+
+User-acceptance work on joined computers changed the base this feature builds on. The original draft assumed many remote actions were still “not available there yet.” **`#1171` gives joined computers the same container and VM actions as this server**, with files staying on the host that runs the guest.
+
+Relevant facts for move:
+
+| Area | After #1171 |
+|------|-------------|
+| Remote VM disks / snapshots / hibernate / USB / monitor | Routed through `vm-helper` on that computer |
+| Remote VM backup | `vm-backup` / `vm-backup-import` / `vm-backup-list` on the host; live push backup supported |
+| Same-host VM clone | `vm-guest-copy` + `adoptOnHost` (always allocates a **new** guest id) |
+| Remote LXC | Full power, ports, resources, files, snapshots, backups (`incus export`), clone (`lxc-copy` / `incus copy`) on that host |
+| NixOS 9p | Domain XML uses filesystem **`driver type='path'`** (libvirt rejects `virtio-9p`) |
+| Connector currency | Joined computers **refresh agent + helpers from this server**; older connectors must update before new verbs exist |
+| Name ambiguity | Container actions without `hostId` still **CONFLICT** when the same name exists on more than one computer |
+| Pin orphans | Still broken on delete (client-side pins); fix remains a parallel PR |
+
+**Implication:** Offline move should **reuse backup / export / copy primitives** and add **cross-host streaming + same-id adopt**, not invent a second disk pipeline. Live migrate remains new helper work. Same-host `vm-guest-copy` / `lxc-copy` are **not** sufficient for swarm↔swarm by themselves.
 
 ## 1. Goal
 
-The owner can move a virtual machine or a system container from one capable host to another (this server or any joined computer that already runs that guest type) when resources allow. **Live** is preferred when helpers can converge memory (and non-shared disk) with a short final pause. **Offline** is always an explicit alternative: stop, stream state over the existing connector file-transfer path, start on the destination. The inventory row keeps the **same id and name**; only `hostId` and host-local paths change.
+The owner can move a virtual machine or a system container from one capable host to another (this server or any joined computer that already runs that guest type) when resources allow. **Live** is preferred when helpers can converge memory (and non-shared disk) with a short final pause. **Offline** is always an explicit alternative: stop (or use a consistent export), stream state between hosts via the connector, start on the destination. The inventory row keeps the **same id and name**; only `hostId` and host-local paths change.
 
 ## 2. Why
 
-Guests are created on a chosen `hostId` and stay there. Fleet already hosts VMs and LXC on joined computers, but there is no relocate path. Owners who rebalance load, free a machine, or bring a new computer online need a product move—not recreate-from-scratch. Shared storage is not assumed; bytes move through the connector stream the product already uses for files.
+Guests are created on a chosen `hostId` and stay there. After fleet LXC and remote VM parity, owners can run full lifecycles on each host but still cannot **relocate** a guest. Rebalancing load or retiring a computer should be a move—not recreate-from-scratch. Shared storage is not assumed; bytes move through connector streaming (and, where useful, host-local backup folders as the unit of transfer).
 
 ## 3. Non-goals (v1)
 
-- Using a **guest VM** as an Incus/libvirt host for further guests (physical swarm computers + this server only).
+- Using a **guest VM** as an Incus/libvirt host for further guests (physical swarm computers + this server only; unchanged product rule).
 - Cross-type moves (VM ↔ LXC).
-- Member-initiated moves (owner-only, same as other host mutations).
+- Member-initiated moves (owner-only).
 - Bridged networking or changing the guest’s network model as part of move.
 - Guaranteeing Live on every pair: qemu:///session + passt + no shared disk may leave Live disabled with a plain reason until helpers grow a real migrate path.
+- Replacing `#1171` remote parity work.
 - Assistant tools in the first cut.
 - Version / What’s New bumps.
 
@@ -30,9 +51,10 @@ Guests are created on a chosen `hostId` and stay there. Fleet already hosts VMs 
 | Guest types | VMs and LXC; separate PRs; parallel implementation OK |
 | Topology | Any capable host pair (server ↔ swarm, swarm ↔ swarm) |
 | Identity | Same inventory row (same id/name); only `hostId` / host-local paths change |
-| Bytes | Connector streaming; no shared filesystem required |
-| Preflight | Live: **hard** resource/grant/runtime gates. Offline: **soft** warnings; owner may continue |
-| Pin orphan bug | Fix in a **separate parallel PR** (pins are client-side today) |
+| Bytes | Connector streaming between hosts; prefer transferring **backup/export artifacts** produced by existing helpers |
+| Preflight | Live: **hard** resource/grant/runtime/helper-freshness gates. Offline: **soft** warnings; owner may continue |
+| Stack base | `#1171` connector refresh + remote parity |
+| Pin orphan bug | Fix in a **separate parallel PR** |
 
 ## 5. Architecture
 
@@ -43,102 +65,114 @@ SPA  Move to… (host picker, Live | Offline, preflight, progress)
 omarchyd  machines.movePreview / machines.move
           containers.movePreview / containers.move
         │
-        ├─ local helpers (this server)
+        ├─ this server local virsh / Incus
         └─ connector.call(source|dest, vm-* | lxc-* | file transfer)
+              helpers must match this server (#1171 refresh)
 ```
 
-**Control plane:** this server orchestrates. It is not the long-term home of disks unless it is source or destination.
+**Control plane:** this server orchestrates. Disks remain host-local except while streaming.
 
-**Two engines, one UX contract**
+**Offline engines (preferred implementation shape)**
 
 | | VMs | LXC |
 |---|---|---|
-| Live | Session-libvirt migrate when both ends can converge memory (+ disk over stream) | Incus move/migrate when both ends support it |
-| Offline | Stop → stream qcow/seed + NixOS share → define/start on dest → undefine/cleanup source → flip `hostId` | Stop → export/stream rootfs + share → import/launch on dest → delete source → update routing |
-| Preflight | Live hard; Offline soft | Same |
+| Prepare | Stop if required (or use live `vm-backup` / export policy decided in plan); produce backup/export on **source** host | `incus export` / `lxc-backup` on source |
+| Transfer | Stream backup folder (or disk set) source → dest via connector file transfer | Stream export tarball source → dest |
+| Adopt | Import on dest **under the same guest id**; redefine domain; restore NixOS share (`vm-write-nixos-config`); `driver type='path'` for 9p | `restore-backup` / import **same name**; re-attach NixOS share; re-apply ports/resources from inventory |
+| Commit | Flip `hostId`; delete source guest + leftover backup | Flip routing/`hostId`; delete source instance + leftover export |
+| Contrast with clone | `adoptOnHost` / `machines.clone` today allocate a **new** id and stay on one host | `containers.clone` stays on one host and picks a new name |
 
-**Live mechanics (product language):** while the guest runs, iteratively copy memory and dirty disk blocks; then a **short pause** to send the last dirty set and resume on the destination. If dirty rate exceeds transfer rate, Live fails preflight or mid-move and the owner uses Offline. Offline copies disks only (no memory).
+**Live engines (later PRs in the same series)**
+
+| | VMs | LXC |
+|---|---|---|
+| Live | New `vm-helper` migrate path: iterative memory (+ disk) converge, short stun, resume on dest | Incus move/migrate when both connector helpers support it |
+| Fallback | Same Offline path | Same Offline path |
+
+**Live mechanics (product language):** while running, iteratively copy memory and dirty disk blocks; short pause for the last dirty set; resume on destination. If dirty rate exceeds transfer, Live fails and the owner uses Offline.
 
 ## 6. Preflight, move flow, failures
 
-### 6.1 `movePreview` (no side effects beyond probes)
+### 6.1 `movePreview`
 
 Inputs: guest identity + destination `hostId` + intended mode.
 
-Returns:
-- Destination online; correct grant (`vms` / `containers`) and runtime ready
+Checks:
+- Destination online; grant (`vms` / `containers`) and runtime ready (libvirt / Incus)
+- **Both** source and destination connectors are current enough for the verbs Offline/Live need (reuse `#1171` checksum comparison; plain reason if Update connector is required)
 - Estimated bytes; free space on destination
-- Live: whether helpers can attempt converge; required free RAM (**hard** if insufficient)
-- Offline: space/grant warnings only (**soft**)
-- Plain reasons when Live is disabled
+- Live: converge capability + free RAM (**hard**)
+- Offline: space/grant warnings (**soft**)
+- Container source `hostId` when names collide
 
 ### 6.2 `move`
 
-Modes: `live` | `offline`.
-
 1. Re-run preflight; refuse Live on hard failure; Offline may proceed after soft warnings.
 2. Mark guest busy (`moving`).
-3. **Live:** iterative transfer → short stun → resume on dest → verify → tear down source → commit `hostId`.
-4. **Offline:** stop if needed → stream disks/config/NixOS share via connector transfer → define/import + start on dest → verify → remove source artifacts → commit `hostId`.
-5. Progress: percent + short step text.
+3. Live or Offline engine as above.
+4. Progress: percent + short step text (including “update connector on …” when blocked only in preview—not mid-move).
 
 ### 6.3 Commit rule
 
-Flip `hostId` only after the destination is defined and verified runnable (or running, for Live). Until then inventory still points at the source.
+Flip `hostId` only after destination is defined/imported and verified runnable (or running for Live). Until then inventory points at the source.
 
 ### 6.4 Failure / cancel
 
-- Prefer **source still authoritative**: clean destination partials; guest remains on source.
-- If source was removed but dest not verified → error state with recovery copy; do not drop the row.
+- Prefer **source still authoritative**; clean destination partials and transfer temps.
+- If source removed but dest not verified → error row with recovery copy; do not drop the inventory id.
 - Cancel at transfer boundaries; never half-flip `hostId`.
 
 ### 6.5 What moves with the guest
 
-- Disks / root filesystem
-- NixOS config share and cache fragment (when present)
-- VM layout basenames re-resolved on the destination
-- Port forwards stay in inventory; UI notes if live forwards must be re-applied on the new host
-- Guest connector identity unchanged (same machine id)
+- Disks / root filesystem (via backup/export or live converge)
+- NixOS config share and cache fragment
+- VM layout basenames; 9p share remounted with **`driver type='path'`**
+- Port forwards / published ports: re-apply on destination from inventory (UI notes downtime of host ports)
+- Guest connector pairing identity unchanged (same machine id); may need reconnect after stun
 
 ## 7. APIs and UI
 
 ### 7.1 RPCs (owner-only)
 
 - `machines.movePreview` / `machines.move` — `{id, hostId, mode: 'live'|'offline'}`
-- `containers.movePreview` / `containers.move` — `{name, hostId?, toHostId, mode}`  
-  (`hostId` disambiguates source when the same name exists on more than one computer)
+- `containers.movePreview` / `containers.move` — `{name, hostId?, toHostId, mode}`
 
-`move` is a slow mutation (long timeout); progress uses existing busy/job channels.
+`move` is slow; progress via existing busy/job channels.
 
 ### 7.2 Helpers
 
-Extend `vm-helper` / `lxc-helper` with migrate/export/import verbs as each engine needs. Offline may ship before Live in the same series if session-libvirt Live is not ready. Offline bytes use the existing connector file-transfer path (server-orchestrated source → dest).
+- Prefer extending existing backup/export/import/copy verbs with **cross-host transfer orchestration** in omarchyd.
+- Add Live migrate verbs only in Live PRs.
+- Do not regress `#1171` remote action parity.
 
 ### 7.3 UI
 
-Machine / container detail: **Move to…** sheet — host picker (same physical-host rules as create), Live/Offline, preflight text, progress.
+**Move to…** on machine/container detail: host picker (physical hosts + this server, same as create), Live/Offline, preflight reasons (including “Update connector on …”), progress.
 
 ## 8. Parallel: pin cleanup PR
 
-Pins live in the browser (`web/src/fleet/pins`). When `machines.uninstall` or `containers.delete` succeeds, remove matching pins so Home does not keep broken tiles. Separate PR; not a dependency of move.
+On successful `machines.uninstall` / `containers.delete`, remove matching client pins (`web/src/fleet/pins`). Separate PR.
 
 ## 9. Testing
 
-- Unit: hard vs soft preflight; `hostId` commit only after verify; cancel/failure leaves source authoritative; ambiguous container names require source `hostId`.
-- Mocked connector: Offline stream + redefine/import.
-- Live: helper unit tests; LAN manual documented (CI may lack two full nodes).
+- Unit: hard/soft preflight; connector freshness gate; same-id commit; cancel leaves source authoritative; ambiguous container `hostId`.
+- Mocked two-host connector: Offline backup/export → stream → import → source delete.
+- Regression: remote clone/backup/snapshot from `#1171` still pass.
+- Live: helper tests + LAN manual; CI may lack two hypervisors.
+- 9p define still emits `driver type='path'`.
 
 ## 10. Suggested PR split
 
-1. Pin cleanup (parallel)  
-2. Shared Move UX + preview types  
-3. VM Offline move  
-4. LXC Offline move  
-5. VM Live (when helpers allow)  
-6. LXC Live (when helpers allow)
+1. Pin cleanup (parallel; can land on `main` / fleet tip independently)  
+2. Shared Move UX + preview types (stacked on `#1171`)  
+3. VM Offline move (reuse backup/import + cross-host stream + same-id adopt)  
+4. LXC Offline move (reuse export/restore + cross-host stream + same name)  
+5. VM Live  
+6. LXC Live  
 
-## 11. Open implementation notes (not product undecided)
+## 11. Open implementation notes
 
-- Exact libvirt session migrate flags and whether a dedicated migrate channel is needed beyond general file transfer for the Live memory stream.
-- Incus verb choice (`move` vs export/import) per version on Omarchy hosts.
-- How aggressively Offline soft-warns when destination free space is below estimate + margin.
+- Whether Offline VM prefers stopped backup vs live `domainbackup` then stop for cutover.
+- Exact connector file-transfer API for multi-file backup directories (may need a small helper “send tree” on top of existing transfer).
+- Whether Live memory stream needs a dedicated channel vs general transfer.
+- Incus version floors on Omarchy for any Live move verb.
