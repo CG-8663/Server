@@ -5529,6 +5529,46 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	font-size: 13px;
 	margin-left: 4px;
 }
+.file-read-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-bottom: 12px;
+}
+.file-read-text {
+	width: 100%;
+	min-height: 240px;
+	resize: vertical;
+	margin-bottom: 12px;
+	padding: 12px;
+	border: 1px solid var(--line);
+	border-radius: 12px;
+	background: var(--glass);
+	color: inherit;
+	font: 14px/1.45 ui-monospace, monospace;
+}
+.file-read-image {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 10px;
+	margin-bottom: 12px;
+	max-width: 100%;
+	touch-action: none;
+}
+.file-read-image img {
+	max-width: 100%;
+	height: auto;
+	display: block;
+	cursor: crosshair;
+}
+.file-read-box {
+	position: absolute;
+	border: 2px solid var(--accent-text);
+	background: color-mix(in srgb, var(--accent) 28%, transparent);
+	pointer-events: none;
+}
 .file-row .row-dl {
 	background: transparent;
 	color: var(--accent-text);

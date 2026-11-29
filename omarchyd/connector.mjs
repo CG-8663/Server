@@ -1849,6 +1849,15 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					return call(a.id, 'services-control', {kind: String(input?.kind ?? ''), name: String(input?.name ?? ''), action: String(input?.action ?? '')}, 60_000)
 				},
 			},
+			'swarm.files.read': {
+				kind: 'query',
+				run: async (input) => {
+					const a = await requireAbility(input, 'files', 'File access')
+					let path = String(input?.path ?? '')
+					if (path && !path.startsWith('/')) path = `/Home/${path}`
+					return call(a.id, 'files-read', {path}, 60_000)
+				},
+			},
 			'swarm.files.list': {
 				kind: 'query',
 				run: async (input) => {

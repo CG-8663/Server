@@ -1,8 +1,6 @@
 // Files: the server as a NAS. Browse, preview, upload, download, organise, share on the network.
 import {
-  lazy,
   memo,
-  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -28,7 +26,8 @@ import { isOwner } from "../isOwner";
 import { ComputerFolder } from "../fleet/ComputerFolder";
 import { FittingCrumbs } from "../fleet/FittingCrumbs";
 import { computerPlacePath, filePlaces, filesParent, parseComputerPlace, parseGuestPlace, SERVER_FILES, withinScope, type FilesScope } from "../fleet/filePlaces";
-import { fileClipInput } from "../clips/view";
+import { ClipPasteSheet } from "../clips/ClipPasteSheet";
+import { fileClipInput, latestFileClip } from "../clips/view";
 import { NuEntries, type NuItem } from "../fleet/NuEntries";
 import { queryProblem, useBrowserOnline } from "../connection";
 import { Icon, type IconName } from "../icons";
@@ -39,12 +38,9 @@ import { canQuickTransfer, QuickTransferSheet, type TransferTarget } from "./Qui
 import { openTerminalWith } from "../terminalEvent";
 import { safeLocal, safeSession } from "../safeStorage";
 import { FileRoots, PlaceList, TreeChildren, type FileRoot, type TreeActions, type TreeMachine, type TreeSource } from "../fleet/FileTree";
-import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, readStoredFilesPath, searchMatchNote, selectionAfterQuery, viewerAfterPathChange, type BatchKind } from "./filesRules";
+import { FileReadView } from "./FileReadView";
+import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, readStoredFilesPath, searchMatchNote, selectionAfterQuery, type BatchKind } from "./filesRules";
 import { canSubmitNamePrompt, collectUploadDirs, type DirectoryHandleLike, emptyFolderUploadHint, type FavoriteItem, favoritePath, fileKindLabel, filesSearching, filterUnsyncedPhotos, photosAlreadyThere, folderPickerRoots, handleFileDragEnter, handleFileDragOver, handleFileDrop, isServedFilePlace, pickDirectoryFromWindow, readDirectoryHandle, readDroppedEntries, reduceUploadMkdir, sharePasswordAction, sharePasswordLabel, shouldActivateRowOnKey, showFolderEmpty, UPLOAD_REFRESH_KEYS, uploadRelBlocked, type UploadBatch, type UploadMkdirState } from "../filesHelpers";
-
-const FileViewer = lazy(() =>
-  import("./viewer/FileViewer").then((m) => ({ default: m.FileViewer })),
-);
 
 // ---- helpers --------------------------------------------------------------------
 const isDir = (f: FileEntry) => f.type === "directory";
@@ -522,7 +518,8 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [open, setOpen] = useState<FileEntry | null>(null);
   // The full-window viewer: the files you can step through, and where you started.
-  const [viewing, setViewing] = useState<{ files: FileEntry[]; index: number } | null>(null);
+  const [preview, setPreview] = useState<FileEntry | null>(null);
+  const [pasteBook, setPasteBook] = useState(false);
   const [picker, setPicker] = useState<{
     mode: "move" | "copy";
     paths: string[];
@@ -641,6 +638,10 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     retry: false,
     enabled: owner,
   });
+  const clipBook = useQuery({
+    queryKey: ["clips.list"],
+    queryFn: () => query<{clips: {id: string; kind: string; at: number}[]}>("clips.list"),
+  });
   const search = useQuery({
     queryKey: ["files.search", q, searchPath],
     queryFn: () =>
@@ -737,13 +738,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     if (isDir(f)) return go(f.path);
     haptic(6);
     if (inTrash || f.path.startsWith("/Trash/")) return setOpen(f);
-    if (!offersFile(f)) return setOpen(f);
-    viewFile(f);
-  };
-  const viewFile = (f: FileEntry) => {
-    const files = items.filter((x) => !isDir(x));
-    const index = files.findIndex((x) => x.path === f.path);
-    setViewing(index < 0 ? { files: [f], index: 0 } : { files, index });
+    setPreview(f);
   };
 
   const places: Place[] = [
@@ -871,7 +866,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     if (!ok) return;
     await finishBatch(paths, "trash", async (p) => {
       await act("files.trash", { path: p });
-      setViewing((v) => viewerAfterPathChange(v, p, null));
+      setPreview((current) => (current?.path === p ? null : current));
     });
   };
   const deleteForever = async (paths: string[]) => {
@@ -888,7 +883,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     if (!ok) return;
     await finishBatch(paths, "delete", async (p) => {
       await act("files.delete", { path: p });
-      setViewing((v) => viewerAfterPathChange(v, p, null));
+      setPreview((current) => (current?.path === p ? null : current));
     });
   };
   const restore = async (paths: string[]) => {
@@ -992,6 +987,8 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const canForward = nav.index < nav.entries.length - 1;
   const onServer = !!path && !computerHere && !guestHere;
   const machineRoot = path === null && !searching;
+  const latestClip = latestFileClip(clipBook.data?.clips ?? []);
+  const folderOpen = !searching && !selecting && !inTrash && ((!!path && path.startsWith("/") && !path.startsWith("/Trash")) || !!(computerHere && computerBrowsable));
   const serverPlacesView = path === SERVER_FILES && !searching;
   const setFileMode = (next: boolean) => {
     haptic(5);
@@ -1038,13 +1035,20 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     },
     onOpenFile: (source, node) => {
       if (source.kind === "server") return node.entry ? openShown(node.entry) : undefined;
-      const next = computerPlacePath(source.id, node.path.split("/").slice(0, -1).join("/"));
-      if (next) go(next);
+      const place = computerPlacePath(source.id, node.path);
+      if (!place) return;
+      setPreview({
+        name: node.name,
+        path: place,
+        type: "application/octet-stream",
+        size: node.size ?? 0,
+        modified: 0,
+        operations: ["copy"],
+      });
     },
     onCopy: (source, node) => {
       const place = treePlace(source, node.path);
       if (!place) return;
-      setPicker({mode: "copy", paths: [place]});
       rememberClip([place]);
     },
     onCut: (source, node) => {
@@ -1143,8 +1147,8 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const openShown = (f: FileEntry) => {
     if (f.path.startsWith("::")) return;
     if (isDir(f)) return go(f.path);
-    if (offersFile(f) && !f.path.startsWith("/Trash/")) return viewFile(f);
-    setOpen(f);
+    if (f.path.startsWith("/Trash/")) return setOpen(f);
+    setPreview(f);
   };
   const shelfRow = (f: FileEntry) => ({
     key: f.path,
@@ -1259,10 +1263,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           onMenu={onRowMenu}
           onEnter={onRowEnter}
           expanded={openFolders.has(f.path)}
-          onCopy={(file) => {
-            setPicker({mode: "copy", paths: [file.path]});
-            rememberClip([file.path]);
-          }}
+          onCopy={(file) => rememberClip([file.path])}
           onCut={(file) => {
             setPicker({mode: "move", paths: [file.path]});
             rememberClip([file.path], true);
@@ -1288,10 +1289,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       onFavorite={(f) => toggleFavorite(f.path)}
       onLong={onRowLong}
       onMenu={onRowMenu}
-      onCopy={(file) => {
-        setPicker({mode: "copy", paths: [file.path]});
-        rememberClip([file.path]);
-      }}
+      onCopy={(file) => rememberClip([file.path])}
       onCut={(file) => {
         setPicker({mode: "move", paths: [file.path]});
         rememberClip([file.path], true);
@@ -1320,8 +1318,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     const batch = await droppedItems(e.dataTransfer).catch((): UploadBatch => ({ files: [], dirs: [] }));
     if (batch.files.length || batch.dirs.length) upload(batch, uploadDir);
   };
-  // Ordinary Copy fills the book. The destination picker still opens from the Copy action.
-  // A keyboard copy only fills the book. Success stays quiet; a refusal is the toast.
+  // Copy puts the file or folder in the clip book. A refusal is the toast.
   const rememberClip = (paths: string[], cut = false) => {
     const places = paths.map((item) => parseComputerPlace(item));
     const head = places[0];
@@ -1333,9 +1330,26 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
         : fileClipInput("server", undefined, paths, cut);
     if (!input) return false;
     mutate("clips.addFile", input)
-      .then(() => qc.invalidateQueries({ queryKey: ["clips.list"] }))
+      .then(() => {
+        toast("Added to the clip book");
+        qc.invalidateQueries({ queryKey: ["clips.list"] });
+      })
       .catch((err: Error) => toast(err.message, true));
     return true;
+  };
+  const pasteClip = async (id: string) => {
+    setPasteBook(false);
+    try {
+      if (computerHere) await mutate("clips.paste", {id, dest: {computer: computerHere.id, folder: computerHere.rel}});
+      else if (path?.startsWith("/")) await mutate("clips.paste", {id, dest: {folder: path}});
+      else return;
+      toast("Pasted");
+      qc.invalidateQueries({queryKey: ["files.list"]});
+      qc.invalidateQueries({queryKey: ["swarm.files.list"]});
+      qc.invalidateQueries({queryKey: ["clips.list"]});
+    } catch (e) {
+      toast(nice((e as Error).message), true);
+    }
   };
   const onClipKey = (e: React.KeyboardEvent) => {
     if (e.altKey || e.repeat || !(e.ctrlKey || e.metaKey)) return;
@@ -1416,31 +1430,45 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
         onChange={setQ}
         placeholder={path === null ? "Search all files" : `Search files`}
       />
-      {canUpload && !searching && !selecting && (
+      {(folderOpen || (canUpload && !searching && !selecting)) && (
         <div className="files-actions">
-          {path === PHOTOS && (
-            <button className="btn primary" onClick={() => photoInput.current?.click()} disabled={listing.isLoading}>
-              <Icon name="restart" size={18} />
-              Sync photos
+          {folderOpen && latestClip && (
+            <button className="btn" onClick={() => void pasteClip(latestClip.id)}>
+              Paste
             </button>
           )}
-          <button className={`btn${path === PHOTOS ? "" : " primary"}`} onClick={() => fileInput.current?.click()}>
-            <Icon name="upload" size={18} />
-            {path === SERVER_FILES ? "Upload to Home" : "Upload"}
-          </button>
-          {canPickFolder && (
-            <button className="btn" onClick={pickFolder}>
-              <Icon name="folder-share" size={18} />
-              Upload folder
+          {folderOpen && (
+            <button className="btn" onClick={() => setPasteBook(true)}>
+              Paste from Clip Book
             </button>
           )}
-          {path && !path.startsWith("::") && (
-            <button className="btn" onClick={() => setPrompt({ kind: "folder" })}>
-              <Icon name="folder-plus" size={18} />
-              New folder
-            </button>
+          {canUpload && !searching && !selecting && (
+            <>
+              {path === PHOTOS && (
+                <button className="btn primary" onClick={() => photoInput.current?.click()} disabled={listing.isLoading}>
+                  <Icon name="restart" size={18} />
+                  Sync photos
+                </button>
+              )}
+              <button className={`btn${path === PHOTOS ? "" : " primary"}`} onClick={() => fileInput.current?.click()}>
+                <Icon name="upload" size={18} />
+                {path === SERVER_FILES ? "Upload to Home" : "Upload"}
+              </button>
+              {canPickFolder && (
+                <button className="btn" onClick={pickFolder}>
+                  <Icon name="folder-share" size={18} />
+                  Upload folder
+                </button>
+              )}
+              {path && !path.startsWith("::") && (
+                <button className="btn" onClick={() => setPrompt({ kind: "folder" })}>
+                  <Icon name="folder-plus" size={18} />
+                  New folder
+                </button>
+              )}
+              {finePointer && <span className="drop-hint">or drop files here</span>}
+            </>
           )}
-          {finePointer && <span className="drop-hint">or drop files here</span>}
         </div>
       )}
 
@@ -1601,12 +1629,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           }}
           onCopy={(rel) => {
             const next = computerPlacePath(computerHere.id, rel);
-            if (next) setPicker({mode: "copy", paths: [next]});
-            const input = fileClipInput("swarm", computerHere.id, [rel]);
-            if (!input) return;
-            mutate("clips.addFile", input)
-              .then(() => qc.invalidateQueries({ queryKey: ["clips.list"] }))
-              .catch((err: Error) => toast(err.message, true));
+            if (next) rememberClip([next]);
           }}
           actions={treeActions}
         />
@@ -1768,11 +1791,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
                     Move
                   </button>
                   <button
-                    onClick={() => {
-                      const paths = [...selected];
-                      setPicker({ mode: "copy", paths });
-                      rememberClip(paths);
-                    }}
+                    onClick={() => rememberClip([...selected])}
                   >
                     <Icon name="copy" size={21} />
                     Copy
@@ -1797,34 +1816,13 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       )}
 
 
-      {viewing && (
-        <Suspense
-          fallback={
-            <main className="screen center">
-              <span className="spinner" role="status" aria-label="Loading" />
-            </main>
-          }
-        >
-          <FileViewer
-            files={viewing.files}
-            index={viewing.index}
-            onClose={() => setViewing(null)}
-            onInfo={(f) => setOpen(f)}
-            onDownload={(f) => download([f.path])}
-            isFavorite={(f) => favSet.has(f.path)}
-            onFavorite={(f) => toggleFavorite(f.path)}
-            onChanged={() => {
-              qc.invalidateQueries({ queryKey: ["files.list"] });
-              qc.invalidateQueries({ queryKey: ["files.recents"] });
-            }}
-          />
-        </Suspense>
-      )}
+      {preview && <FileReadView f={preview} onClose={() => setPreview(null)} onCopyFile={() => rememberClip([preview.path])} />}
+      <ClipPasteSheet open={pasteBook} onClose={() => setPasteBook(false)} onPaste={(id) => void pasteClip(id)} />
 
       {open && (
         <ItemSheet
           f={open}
-          onView={viewing ? undefined : () => (setOpen(null), viewFile(open))}
+          onView={() => (setOpen(null), setPreview(open))}
           inTrash={inTrash || open.path.startsWith("/Trash/")}
           favorite={favSet.has(open.path)}
           shared={shareMap.get(open.path)}
@@ -1835,10 +1833,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           onDownload={() => download([open.path])}
           onRename={() => setPrompt({ kind: "rename", entry: open })}
           onMove={() => setPicker({ mode: "move", paths: [open.path] })}
-          onCopy={() => {
-            setPicker({ mode: "copy", paths: [open.path] });
-            rememberClip([open.path]);
-          }}
+          onCopy={() => rememberClip([open.path])}
           onFavorite={() => toggleFavorite(open.path)}
           onShare={() => toggleShare(open)}
           onShareInfo={(s) => (setOpen(null), setShareFor({ path: s.path, name: s.name }))}
@@ -1868,12 +1863,12 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
               );
             else {
               const from = prompt.entry!.path;
-              const next = await act(
+              await act(
                 "files.rename",
                 { path: from, newName: name },
                 "Renamed",
               );
-              setViewing((v) => viewerAfterPathChange(v, from, typeof next === "string" ? next : null));
+              setPreview((current) => (current?.path === from ? null : current));
               setOpen(null);
             }
             setPrompt(null);
@@ -1905,7 +1900,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
                       collision: "keep-both",
                     });
                 if (picker.mode === "move")
-                  setViewing((v) => viewerAfterPathChange(v, p, typeof next === "string" ? next : null));
+                  setPreview((current) => (current && (current.path === p || current.path === next) ? null : current));
                 ok++;
               } catch {
                 // useFileAction already showed this call's error.
@@ -2142,7 +2137,7 @@ const FileRow = memo(function FileRow({
           >
             <Icon name="open" size={16} />
           </button>
-          {!isDir(f) && canAct("copy") && onCopy && (
+          {(isDir(f) || canAct("copy")) && onCopy && (
             <button
               type="button"
               className="ftree-go"

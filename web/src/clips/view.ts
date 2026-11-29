@@ -199,6 +199,21 @@ export function sendTargets(input: {serverName: string; computers: ComputerTarge
 	return targets
 }
 
+/** The newest clip, when it is a file or a folder. Text and pictures do not paste into a folder. */
+export function latestFileClip<T extends {kind: string; at: number}>(clips: readonly T[]): T | null {
+	let best: T | null = null
+	for (const clip of clips) {
+		if (clip.kind !== 'file') continue
+		if (!best || clip.at >= best.at) best = clip
+	}
+	return best && best.at === Math.max(...clips.map((clip) => clip.at)) ? best : null
+}
+
+/** Files and folders, newest first. */
+export function fileFolderClips<T extends {kind: string; at: number}>(clips: readonly T[]): T[] {
+	return clips.filter((clip) => clip.kind === 'file').slice().sort((a, b) => b.at - a.at)
+}
+
 export function fileClipInput(scope: 'server' | 'swarm', id: string | undefined, paths: string[], cut = false): FileClipInput | null {
 	const clean = paths.filter((path) => path && !path.startsWith('/Trash/'))
 	if (!clean.length) return null

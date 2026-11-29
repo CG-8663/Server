@@ -8,6 +8,8 @@ import {
 	copyPlan,
 	displayMachine,
 	fileClipInput,
+	fileFolderClips,
+	latestFileClip,
 	filterClips,
 	formatClipWhen,
 	guestHere,
@@ -185,4 +187,13 @@ test('a batch is text joined together, or files and pictures into one folder, an
 	assert.deepEqual(remoteFolder.targets, [])
 	assert.equal(remoteFolder.problem, 'This server can’t take a whole folder from another computer yet.')
 	assert.equal(batchPlan([], [server]).kind, 'empty')
+})
+
+test('paste sees a file or folder only when it is the newest clip', () => {
+	const older = {kind: 'file', at: 1, id: 'a'}
+	const newerText = {kind: 'text', at: 2, id: 'b'}
+	const newerFile = {kind: 'file', at: 3, id: 'c'}
+	assert.equal(latestFileClip([older, newerText]), null)
+	assert.equal(latestFileClip([newerFile, older, newerText])?.id, 'c')
+	assert.deepEqual(fileFolderClips([newerText, older, newerFile]).map((clip) => clip.id), ['c', 'a'])
 })

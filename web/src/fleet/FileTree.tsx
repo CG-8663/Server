@@ -29,7 +29,7 @@ function useChildren(source: TreeSource, path: string) {
 	})
 }
 
-export type TreeNodeRef = {path: string; name: string; entry?: FileEntry}
+export type TreeNodeRef = {path: string; name: string; entry?: FileEntry; size?: number}
 
 export type TreeActions = {
 	/** Go into a folder in the main view (with uploads, selection and the rest). */
@@ -106,7 +106,7 @@ export function TreeFile({source, path, name, size, depth, entry, actions}: {sou
 				<span className="ftree-name">{name}</span>
 				{size != null && <span className="ftree-size">{bytes(size)}</span>}
 				<span className="ftree-acts">
-					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFile(source, node)} />
+					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFile(source, {...node, size})} />
 					{actions.onCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, node)} />}
 					{actions.onCut && <Act label={`Cut ${name}`} title="Cut" icon="cut" later onClick={() => actions.onCut?.(source, node)} />}
 					{actions.onDelete && <Act label={`Delete ${name}`} title="Delete" icon="trash" later onClick={() => actions.onDelete?.(source, node)} />}
@@ -132,6 +132,7 @@ export function TreeFolder({source, path, name, depth, actions, icon = 'folder',
 				</button>
 				<span className="ftree-acts">
 					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFolder(source, path)} />
+					{actions.onCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, {path, name})} />}
 				</span>
 			</div>
 			{open && <TreeChildren source={source} path={path} depth={depth + 1} actions={actions} />}
