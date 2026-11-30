@@ -285,24 +285,40 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
         def fake_run(cmd, args, input=None, timeout=120, binary=False):
             calls.append((args, input, binary))
             if args[0] == "file" and args[1] == "pull":
+                dest = args[-1]
+                if dest != "-":
+                    with open(dest, "wb") as fh:
+                        fh.write(b"payload-bytes")
                 return b"payload-bytes"
-            if "cd " in " ".join(args):
-                return "f\t5\thello.txt\n"
+            if args[0] == "query":
+                return '["hello.txt"]'
             return ""
 
-        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
-            with self.assertRaises(lxc_helper.HelperError):
-                lxc_helper.list_dir(run=fake_run, body={"name": "web", "path": "/root/../etc"})
-            with self.assertRaises(lxc_helper.HelperError):
-                lxc_helper.pull_file(run=fake_run, body={"name": "web", "path": "/root/\0secret"})
-            listed = json.loads(lxc_helper.list_dir(run=fake_run, body={"name": "web", "path": "/root"}))
-            self.assertEqual(listed["entries"][0]["name"], "hello.txt")
-            self.assertEqual(calls[-1][0][-2:], ["sh", "/root"])
-            pulled = json.loads(lxc_helper.pull_file(run=fake_run, body={"name": "web", "path": "/root/hello.txt"}))
-            self.assertEqual(pulled["data"], "cGF5bG9hZC1ieXRlcw==")
-            joined = b" ".join(a.encode() if isinstance(a, str) else a for a in calls[-1][0])
-            self.assertNotIn(b"payload-bytes", joined)
-            lxc_helper.push_file(run=fake_run, body={"name": "web", "path": "/root/up.txt", "data": "eHl6"})
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+                    with patch.object(lxc_helper, "incus_file_type", return_value=("file", 5)):
+                        with self.assertRaises(lxc_helper.HelperError):
+                            lxc_helper.list_dir(run=fake_run, body={"name": "web", "path": "/root/../etc"})
+                        with self.assertRaises(lxc_helper.HelperError):
+                            lxc_helper.file_stage(run=fake_run, body={"name": "web", "path": "/root/\0secret"})
+                        listed = json.loads(lxc_helper.list_dir(run=fake_run, body={"name": "web", "path": "/root"}))
+                        self.assertEqual(listed["entries"][0]["name"], "hello.txt")
+                        self.assertEqual(listed["entries"][0]["type"], "file")
+                        self.assertTrue(any(args[0] == "query" and "%2Froot" in args[1] for args, _, _ in calls))
+                        self.assertFalse(any(args[0] == "exec" for args, _, _ in calls))
+                        staged = json.loads(lxc_helper.file_stage(run=fake_run, body={"name": "web", "path": "/root/hello.txt"}))
+                        self.assertEqual(staged["dir"], False)
+                        self.assertEqual(staged["size"], len(b"payload-bytes"))
+                        self.assertRegex(staged["token"], r"^[0-9a-f]{16}$")
+                        chunk = json.loads(lxc_helper.file_chunk(body={"token": staged["token"], "offset": 0, "length": staged["size"]}))
+                        self.assertEqual(chunk["data"], "cGF5bG9hZC1ieXRlcw==")
+                        self.assertTrue(chunk["eof"])
+                        lxc_helper.file_drop(body={"token": staged["token"]})
+                        self.assertFalse(os.path.exists(os.path.join(tmp, "omarchy-connector", "file-stage", staged["token"])))
+                        joined = b" ".join(a.encode() if isinstance(a, str) else a for a in calls[-1][0])
+                        self.assertNotIn(b"payload-bytes", joined)
+                        lxc_helper.push_file(run=fake_run, body={"name": "web", "path": "/root/up.txt", "data": "eHl6"})
             push = calls[-1]
             self.assertEqual(push[0][:4], ["file", "push", "-", "web/root/up.txt"])
             self.assertIn("--uid", push[0])

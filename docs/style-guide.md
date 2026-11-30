@@ -75,11 +75,13 @@ Leave out what cannot be done. A virtual machine does not host another virtual m
 
 ### System containers
 
-A system container is a Machines row hosted on this server. Add says Container. Status is Online, Offline, or Paused. The page keeps Incus power, resources, ports, snapshots, export backups, templates, and options. Incus export backups are named as what they are; they are not connector folder backups. Offer Install connector when the image can run Linux with systemd or Alpine OpenRC. With a connector online, Terminal, Pin, Files, Apps, and folder backups follow the grants. Desktop is never offered. Storage (host disks) and nested virtual machines are never offered.
+A system container is a Machines row hosted on this server. Add says Container. Status is Online, Offline, or Paused. The page keeps Incus power, resources, ports, snapshots, export backups, templates, and options. Incus export backups are named as what they are; they are not connector folder backups. Offer Install connector when the image can run Linux with systemd or Alpine OpenRC. Files is the shared file manager. With a connector online and files allowed, that manager reads the connector’s home. Otherwise a running container is read through Incus. Terminal, Pin, Apps, and folder backups follow the grants once the connector is online. Desktop is never offered. Storage (host disks) and nested virtual machines are never offered.
 
 ### Without a connector
 
-The host can power the guest and can open its screen while it is running. Show gauges only from measurements the host actually has. An unreadable guest is not listed in the file manager, and the machine page does not invent files. Terminal stays unavailable until a shell exists. Offer Install connector when the guest can run Linux with systemd or Alpine OpenRC. When the operating system cannot run the connector, say that on the machine. Do not offer the guest as a place to install an application until its connector is online and the guest is running.
+A virtual machine stays out of the file manager until its connector can read files. The host can power the guest and can open its screen while it is running. Show gauges only from measurements the host actually has. The machine page does not invent files. Terminal stays unavailable until a shell exists. Offer Install connector when the guest can run Linux with systemd or Alpine OpenRC. When the operating system cannot run the connector, say that on the machine. Do not offer the guest as a place to install an application until its connector is online and the guest is running.
+
+A running system container is listed in that same file manager. The server reads it through Incus while its connector is absent or files are not allowed, and through the connector’s home when that connector is online and files are allowed. The container page does not grow a second file list, and it does not grow its own upload, download, or copy-to-Downloads buttons. A clip that started on an Incus path stays on that path. A virtual machine without a connector is still not listed.
 
 ### With a connector
 
@@ -131,7 +133,7 @@ The catalog of containers. The person can see which machine will receive the ins
 
 ### Files
 
-One manager. Places for this server and for machines whose files can be read. A machine that cannot be read is not listed. Move, copy, and the clip book cross those machines. Recent files and favorites belong to each machine that can do file work. The global lists add those collections together. A recent file shows its size and can open its folder. Opening the file itself is there when the bytes are on this server. A file's origin is the machine it came from.
+One manager. Places for this server, for machines whose files can be read, and for a running system container. A virtual machine that cannot be read is not listed. A running system container is listed: the connector’s home when its connector is online and files are allowed, otherwise the container through Incus. Move, copy, and the clip book cross those places. To Server copies a file or folder from a joined computer, a virtual machine, or a container onto this server. It is one transfer on the shared transfer list. Do not add a page-local file list for a container that has no connector. Recent files and favorites belong to each machine that can do file work. The global lists add those collections together. A recent file shows its size and can open its folder. Opening the file itself is there when the bytes are on this server. A file's origin is the machine it came from.
 
 An opened place with no entries is an empty folder. Do not add a sentence about a missing permission. The way to grant files, or to install the connector, is a control on that machine.
 

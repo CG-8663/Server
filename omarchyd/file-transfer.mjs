@@ -5,6 +5,7 @@ import {mkdtemp, open, readdir, rm, stat} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {basename, join} from 'node:path'
 
+import {containerPlace, parseContainerPath} from './incus-files.mjs'
 import {RpcError} from './rpc.mjs'
 import {nextCopyName} from './toServerName.mjs'
 
@@ -14,6 +15,8 @@ const MAX_BYTES = 512 * 1024 * 1024
 
 export function locateTransferPath(path) {
 	if (typeof path !== 'string' || !path || path.includes('\0')) return null
+	const box = parseContainerPath(path)
+	if (box) return {kind: 'container', hostId: box.hostId, name: box.name, path: box.path, place: path}
 	if (path.startsWith(COMPUTER)) {
 		const rest = path.slice(COMPUTER.length)
 		const slash = rest.indexOf('/')
@@ -39,7 +42,7 @@ function childServer(parentPath, name) {
 	return {kind: 'server', path}
 }
 
-export function createFileTransfer({files, fleet}) {
+export function createFileTransfer({files, fleet, incus = null}) {
 	// Looked up on disk, not through the Files listing: that hides names starting with a dot, and a
 	// folder moved away is deleted whole once it has been copied.
 	async function serverNode(path) {
@@ -242,15 +245,38 @@ export function createFileTransfer({files, fleet}) {
 		return nextDir.path
 	}
 
+	async function pullContainer(from, to) {
+		if (!incus?.stat || !incus?.pull) throw new RpcError('PRECONDITION_FAILED', 'That container can’t be read from here')
+		if (from.path === '/') throw new RpcError('BAD_REQUEST', 'Choose a file')
+		const info = await incus.stat(from)
+		await ensureServerDir(to.path)
+		const taken = await takenNames(to.path)
+		const picked = nextCopyName(info.name, taken, info.dir)
+		const dest = `${to.path}/${picked}`
+		const {real} = await files.resolve(dest, {mustExist: false})
+		await incus.pull({hostId: from.hostId, name: from.name, path: from.path}, real, info.dir)
+		return dest
+	}
+
 	async function transfer(input) {
 		const copy = input?.mode !== 'move'
 		const from = locateTransferPath(input?.path)
 		const to = locateTransferPath(input?.toDirectory)
 		if (!from || !to) throw new RpcError('BAD_REQUEST', 'Choose a folder on a machine that can be read')
 		if (!from.rel && from.kind === 'computer') throw new RpcError('BAD_REQUEST', 'Choose a file')
+		const collision = input?.collision === 'copy' ? 'copy' : input?.collision || 'keep-both'
+		if (from.kind === 'container') {
+			if (to.kind === 'container' && to.hostId === from.hostId && to.name === from.name) {
+				if (from.path === '/') throw new RpcError('BAD_REQUEST', 'Choose a file')
+				if (!incus?.carry) throw new RpcError('PRECONDITION_FAILED', 'That container can’t be read from here')
+				const moved = await incus.carry({hostId: from.hostId, name: from.name, path: from.path}, {hostId: to.hostId, name: to.name, folder: to.path}, {cut: !copy})
+				return containerPlace(to.hostId, to.name, moved?.path || to.path) || to.place
+			}
+			if (!copy || to.kind !== 'server' || collision !== 'copy') throw new RpcError('BAD_REQUEST', 'Choose a folder on this server')
+			return pullContainer(from, to)
+		}
 		// A move deletes the original afterwards. Home, Trash, Drives and a drive itself can't be moved.
 		if (!copy && from.kind === 'server' && /^\/(Home|Trash|External(\/[^/]+)?)\/*$/.test(from.path)) throw new RpcError('BAD_REQUEST', '[cannot-move]')
-		const collision = input?.collision === 'copy' ? 'copy' : input?.collision || 'keep-both'
 		if (from.kind === 'server' && to.kind === 'server') {
 			return files.procedures[copy ? 'files.copy' : 'files.move'].run({path: from.path, toDirectory: to.path, collision: collision === 'copy' ? 'keep-both' : collision})
 		}

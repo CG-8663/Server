@@ -330,8 +330,14 @@ function statefulIncus() {
 			await writeFile(rest[1], 'backup')
 		}
 		if (cmd === 'config' && rest[0] === 'set') for (const kv of rest.slice(2)) cts.get(rest[1]).config[kv.split('=')[0]] = kv.slice(kv.indexOf('=') + 1)
-		if (cmd === 'exec' && rest.some((a) => a.includes('cd "$1"'))) return 'd\t0\tetc\nf\t12\thello.txt\n'
-		if (cmd === 'file' && rest[0] === 'pull') return Buffer.from('hello')
+		if (cmd === 'file' && rest[0] === 'pull') {
+			const dest = rest.at(-1)
+			if (dest && dest !== '-') {
+				const {writeFile} = await import('node:fs/promises')
+				await writeFile(dest, 'hello')
+			}
+			return Buffer.from('hello')
+		}
 		return ''
 	}
 	return {run, calls, cts}
@@ -443,15 +449,31 @@ test('files: list a folder, copy a file to the server, and refuse paths that cli
 		await mkdir(join(home, 'Downloads'))
 		const f = statefulIncus()
 		const files = {resolve: async (v) => ({real: join(home, v.replace(/^\/Home/, ''))})}
-		const p = createContainers({run: f.run, files}).procedures
+		const asked = []
+		const fileRequest = async (_method, urlPath, opts = {}) => {
+			asked.push(urlPath)
+			const guest = new URL(urlPath, 'http://incus').searchParams.get('path')
+			if (guest === '/root') return {status: 200, headers: {'x-incus-type': 'directory'}, body: Buffer.from(JSON.stringify(['etc', 'hello.txt']))}
+			if (opts.headersOnly && guest === '/root/etc') return {status: 200, headers: {'x-incus-type': 'directory'}, body: Buffer.alloc(0)}
+			if (opts.headersOnly && guest === '/root/hello.txt') return {status: 200, headers: {'x-incus-type': 'file', 'content-length': '12'}, body: Buffer.alloc(0)}
+			return {status: 404, headers: {}, body: Buffer.alloc(0)}
+		}
+		const ct = createContainers({run: f.run, files, fileRequest})
+		const p = ct.procedures
 		const dir = await p['containers.files'].run({name: 'web', path: '/root'})
-		assert.deepEqual(dir.entries, [{name: 'etc', type: 'folder', size: null}, {name: 'hello.txt', type: 'file', size: 12}])
-		assert.deepEqual(f.calls.at(-1).args.slice(-2), ['sh', '/root'], 'the path is an argument, not part of the script')
+		assert.deepEqual(dir.entries, [
+			{name: 'etc', type: 'folder', size: null, dir: true},
+			{name: 'hello.txt', type: 'file', size: 12, dir: false},
+		])
+		assert.equal(asked.some((url) => url.includes('path=%2Froot')), true)
+		assert.equal(f.calls.some((call) => call.args[0] === 'exec'), false)
 		await assert.rejects(p['containers.files'].run({name: 'web', path: '/root/../etc'}), /full path/)
-		const res = await p['containers.copyToServer'].run({name: 'web', path: '/root/hello.txt'})
+		const res = await ct.copyOutTo({hostId: 'server', name: 'web', path: '/root/hello.txt'}, '/Home/Downloads')
 		assert.equal(res.path, '/Home/Downloads/hello.txt')
 		assert.equal(await readFile(join(home, 'Downloads/hello.txt'), 'utf8'), 'hello')
-		await assert.rejects(p['containers.copyToServer'].run({name: 'web', path: '/root/hello.txt'}), /already in/)
+		const again = await ct.copyOutTo({hostId: 'server', name: 'web', path: '/root/hello.txt'}, '/Home/Downloads')
+		assert.equal(again.path, '/Home/Downloads/hello (copy 1).txt')
+		assert.equal(await readFile(join(home, 'Downloads/hello (copy 1).txt'), 'utf8'), 'hello')
 	} finally {
 		await rm(home, {recursive: true, force: true})
 	}

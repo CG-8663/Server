@@ -5,6 +5,7 @@ import {randomBytes} from 'node:crypto'
 import {join} from 'node:path'
 
 import {readJsonState, writeAtomic} from './atomic.mjs'
+import {parseContainerPath} from './incus-files.mjs'
 import {RpcError} from './rpc.mjs'
 import {fromMachineFolder} from './toServerName.mjs'
 import {afterFailure, canResume, FOLDER_FROM_COMPUTER, FOLDER_TO_COMPUTER, jobToast, MISSING_FILE, resumeIds, TOAST_LIFE_MS, transferProgress} from './transferRules.mjs'
@@ -414,12 +415,24 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 	async function startFile(input, ctx) {
 		return enqueueFile(input, ctx, null)
 	}
+	function containerSource(source) {
+		const box = parseContainerPath(source)
+		if (!box || box.path === '/') return null
+		return box
+	}
 	async function startToServer(input, ctx) {
 		const paths = Array.isArray(input?.paths) ? input.paths.map((value) => String(value ?? '')) : []
 		if (!paths.length) throw new RpcError('BAD_REQUEST', 'Choose a file')
-		for (const source of paths) {
-			if (!source.startsWith('::computer/')) throw new RpcError('BAD_REQUEST', 'That file is already on this server')
-			if (!onAnotherComputer(source)) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		const computers = paths.every((source) => source.startsWith('::computer/'))
+		const containers = paths.every((source) => source.startsWith('::container/'))
+		if (!computers && !containers) throw new RpcError('BAD_REQUEST', 'That file is already on this server')
+		if (computers) {
+			for (const source of paths) if (!onAnotherComputer(source)) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		} else {
+			const boxes = paths.map(containerSource)
+			if (boxes.some((box) => !box)) throw new RpcError('BAD_REQUEST', 'Choose a file')
+			const head = boxes[0]
+			if (boxes.some((box) => box.hostId !== head.hostId || box.name !== head.name)) throw new RpcError('BAD_REQUEST', 'Choose files from one container')
 		}
 		const folder = fromMachineFolder(input?.machine)
 		return enqueueFile({name: folder.split('/').pop(), to: folder, mode: 'copy', paths}, ctx, 'copy')

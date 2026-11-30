@@ -758,6 +758,13 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		dataDir,
 		files,
 		fleet: connector.files,
+		incus: {
+			stat: (place) => containers.statFile(place),
+			copyOut: (place, folder) => containers.copyOutTo(place, folder),
+			remove: (place) => containers.removeGuest(place),
+			carry: (place, dest, opts) => containers.carry(place, dest, opts),
+			pushServer: (serverPath, dest) => containers.pushServerFile(serverPath, dest),
+		},
 		readers: {
 			writeClipboard: (text) => clipboardWrite.run(text),
 			server: () => sampler.get(),
@@ -815,7 +822,15 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	void transfers.kick()
 	forwardInstall = (target, payload) => connector.forwardAppInstall(target, payload)
 	remoteApps = () => connector.remoteApps()
-	const transfer = createFileTransfer({files, fleet: connector.files})
+	const transfer = createFileTransfer({
+		files,
+		fleet: connector.files,
+		incus: {
+			stat: (place) => containers.statFile(place),
+			pull: (place, dest, recursive) => containers.pullToDisk(place, dest, recursive),
+			carry: (place, dest, opts) => containers.carry(place, dest, opts),
+		},
+	})
 	const crossesComputers = (input) => [input?.path, input?.toDirectory].some((p) => typeof p === 'string' && p.startsWith('::'))
 	transfers.useMover(async (auth, input) => {
 		if (crossesComputers(input)) ownerOnly(auth, 'move files between computers')
@@ -1232,32 +1247,41 @@ WantedBy=graphical-session.target
 				})
 				return res.end(file.data)
 			}
-			// Owner-only file download/upload for this server's containers (Incus), up to 100 MB.
+			// Owner-only file download for a container. Local files stream from disk; a folder is zipped after it is on disk.
 			if (url.pathname === '/api/containers/files/download' && req.method === 'GET') {
 				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
 				ownerOnly(auth, 'download files from containers')
-				const file = await containers.readFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', url.searchParams.get('hostId'))
+				let opened
+				try {
+					opened = await containers.openDownload(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', url.searchParams.get('hostId'))
+				} catch (error) {
+					const status = error?.code === 'NOT_FOUND' ? 404 : error?.code === 'BAD_REQUEST' ? 400 : error?.code === 'PRECONDITION_FAILED' ? 409 : 500
+					return sendJson(res, status, {error: error?.message || 'Download failed'})
+				}
 				res.writeHead(200, {
-					'content-type': 'application/octet-stream',
-					'content-length': file.data.length,
-					'content-disposition': contentDisposition(file.name),
+					'content-type': opened.type || 'application/octet-stream',
+					'content-disposition': contentDisposition(opened.name),
 					'cache-control': 'no-store',
 				})
-				return res.end(file.data)
+				let cleaned = false
+				const done = () => {
+					if (cleaned) return
+					cleaned = true
+					void opened.cleanup()
+				}
+				opened.stream.on('error', () => {
+					done()
+					res.destroy()
+				})
+				res.on('close', done)
+				return opened.stream.pipe(res)
 			}
 			if (url.pathname === '/api/containers/files/upload' && req.method === 'POST') {
 				const auth = accounts.authenticate(req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
 				ownerOnly(auth, 'upload files to containers')
-				let size = 0
-				const chunks = []
-				for await (const c of req) {
-					size += c.length
-					if (size > 100 * 1024 * 1024) return sendJson(res, 413, {error: 'Files larger than 100 MB can’t be uploaded this way'})
-					chunks.push(c)
-				}
-				return sendJson(res, 200, await containers.writeFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', Buffer.concat(chunks), url.searchParams.get('hostId')))
+				return sendJson(res, 200, await containers.acceptUpload(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', req, url.searchParams.get('hostId')))
 			}
 			if (url.pathname === '/api/swarm/files/upload' && req.method === 'POST') {
 				const auth = accounts.authenticate(req)

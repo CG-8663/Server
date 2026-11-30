@@ -11,7 +11,7 @@ import {bytes, haptic} from '../ui'
 import {MORE_ICONS, MoreMenu, type MoreItem} from './MoreMenu'
 import {useExtraActions} from './useExtraActions'
 
-export type TreeSource = {kind: 'server'} | {kind: 'computer'; id: string}
+export type TreeSource = {kind: 'server'} | {kind: 'computer'; id: string} | {kind: 'container'; name: string; hostId: string}
 
 type Node = {name: string; path: string; dir: boolean; size?: number; entry?: FileEntry}
 
@@ -21,11 +21,24 @@ const PAGE = 1000
 
 function useChildren(source: TreeSource, path: string, limit: number) {
 	return useQuery({
-		queryKey: source.kind === 'server' ? ['files.list', path, 'name', limit] : ['swarm.files.list', source.id, path, 0],
+		queryKey: source.kind === 'server' ? ['files.list', path, 'name', limit] : source.kind === 'container' ? ['containers.files', source.hostId, source.name, path] : ['swarm.files.list', source.id, path, 0],
 		queryFn: async (): Promise<{nodes: Node[]; more: boolean; next: number | null}> => {
 			if (source.kind === 'server') {
 				const listing = await query<Listing>('files.list', {path, sortBy: 'name', sortOrder: 'ascending', limit})
 				return {nodes: listing.files.map((f) => ({name: f.name, path: f.path, dir: f.type === 'directory', size: f.size, entry: f})), more: !!listing.hasMore, next: null}
+			}
+			if (source.kind === 'container') {
+				const listing = await query<{entries: {name: string; type: string; size: number | null}[]}>('containers.files', {
+					name: source.name,
+					path: path || '/',
+					...(source.hostId !== 'server' ? {hostId: source.hostId} : {}),
+				})
+				const base = !path || path === '/' ? '' : path.replace(/\/$/, '')
+				return {
+					nodes: listing.entries.map((e) => ({name: e.name, path: `${base}/${e.name}`, dir: e.type === 'folder', size: e.size ?? undefined})),
+					more: false,
+					next: null,
+				}
 			}
 			const listing = await query<{entries: {name: string; size: number; dir: boolean}[]; truncated?: boolean; next?: number}>('swarm.files.list', {id: source.id, path})
 			return {
@@ -97,7 +110,7 @@ export function TreeChildren({source, path, depth, actions}: {source: TreeSource
 	const [cursor, setCursor] = useState<number | null>(null)
 	const [paging, setPaging] = useState(false)
 	const [pageError, setPageError] = useState<string | null>(null)
-	const place = source.kind === 'computer' ? source.id : 'server'
+	const place = source.kind === 'computer' ? source.id : source.kind === 'container' ? `${source.hostId}/${source.name}` : 'server'
 	const children = useChildren(source, path, limit)
 	useEffect(() => {
 		setRest([])
@@ -111,7 +124,7 @@ export function TreeChildren({source, path, depth, actions}: {source: TreeSource
 	const more = source.kind === 'server' ? !!children.data?.more : next != null
 	const showMore = async () => {
 		if (source.kind === 'server') return setLimit((n) => n + PAGE)
-		if (next == null || paging) return
+		if (source.kind !== 'computer' || next == null || paging) return
 		setPaging(true)
 		setPageError(null)
 		try {
@@ -163,11 +176,12 @@ export function TreeFile({source, path, name, size, depth, entry, actions}: {sou
 	const extras: MoreItem[] = []
 	if (actions.onCut) extras.push({id: 'cut', label: 'Cut'})
 	if (actions.onDelete) extras.push({id: 'trash', label: 'Move to Trash'})
-	if (actions.onDownload && source.kind === 'server' && (entry?.operations as readonly string[] | undefined)?.includes('download')) extras.push({id: 'download', label: 'Download'})
+	if (actions.onDownload && (source.kind === 'container' || (source.kind === 'server' && (entry?.operations as readonly string[] | undefined)?.includes('download')))) extras.push({id: 'download', label: 'Download'})
 	if (actions.onRename) extras.push({id: 'rename', label: 'Rename'})
-	if (actions.onFavorite) extras.push({id: 'favorite', label: 'Favorite'})
-	const toServer = source.kind === 'computer' && !!actions.onToServer
-	const reserved = (actions.onCopy ? 1 : 0) + (toServer ? 1 : 0) + 2
+	if (actions.onFavorite && source.kind !== 'container') extras.push({id: 'favorite', label: 'Favorite'})
+	const toServer = (source.kind === 'computer' || source.kind === 'container') && !!actions.onToServer
+	const canCopy = !!actions.onCopy
+	const reserved = (canCopy ? 1 : 0) + (toServer ? 1 : 0) + 2
 	const {rowRef, nameRef, extra} = useExtraActions(reserved)
 	const pick = (id: string) => {
 		if (id === 'cut') actions.onCut?.(source, node)
@@ -185,7 +199,7 @@ export function TreeFile({source, path, name, size, depth, entry, actions}: {sou
 				{size != null && <span className="ftree-size">{bytes(size)}</span>}
 				<span className="ftree-acts">
 					{toServer && <Act label={`To Server ${name}`} title="To Server" icon="server" onClick={() => actions.onToServer?.(source, node)} />}
-					{actions.onCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, node)} />}
+					{canCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, node)} />}
 					{extraButtons(name, extras.slice(0, extra), pick)}
 					<MoreMenu name={name} items={extras.slice(extra)} onPick={pick} />
 					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFile(source, {...node, size})} />
@@ -200,19 +214,21 @@ export function TreeFolder({source, path, name, depth, entry, actions, icon = 'f
 	const [open, setOpen] = useState(startOpen)
 	const glyph = open && icon === 'folder' ? 'folder-open' : icon
 	const node = {path, name, entry, dir: true}
-	const canMake = !!actions.onNewFolder && (source.kind === 'computer' || !entry || entry.operations.includes('writable'))
-	const canTrash = !!actions.onDelete && (source.kind === 'computer' || !!entry?.operations.includes('trash'))
+	const canMake = !!actions.onNewFolder && (source.kind === 'container' || source.kind === 'computer' || !entry || entry.operations.includes('writable'))
+	const canTrash = !!actions.onDelete && (source.kind === 'container' || source.kind === 'computer' || !!entry?.operations.includes('trash'))
 	const sharePath = entry?.path ?? (path.startsWith('/') ? path : '')
 	const extras: MoreItem[] = []
 	if (canMake) extras.push({id: 'new-folder', label: 'New folder'})
 	if (canTrash) extras.push({id: 'trash', label: 'Move to Trash'})
 	if (actions.onRename) extras.push({id: 'rename', label: 'Rename'})
 	if (actions.onCut) extras.push({id: 'move', label: 'Move'})
-	if (actions.onDownload && source.kind === 'server') extras.push({id: 'download-zip', label: 'Download zip'})
-	if (actions.onFavorite) extras.push({id: 'favorite', label: 'Favorite'})
+	if (actions.onDownload && (source.kind === 'server' || source.kind === 'container')) extras.push({id: 'download-zip', label: 'Download zip'})
+	if (actions.onFavorite && source.kind !== 'container') extras.push({id: 'favorite', label: 'Favorite'})
 	if (actions.onShare && source.kind === 'server' && sharePath.startsWith('/Home/')) extras.push({id: 'share', label: 'Share on your home LAN'})
-	const toServer = source.kind === 'computer' && !!actions.onToServer
-	const reserved = (actions.onCopy ? 1 : 0) + (toServer ? 1 : 0) + (actions.paste ? 1 : 0) + 2
+	const toServer = (source.kind === 'computer' || source.kind === 'container') && !!actions.onToServer
+	const canCopy = !!actions.onCopy
+	const canPaste = !!actions.paste
+	const reserved = (canCopy ? 1 : 0) + (toServer ? 1 : 0) + (canPaste ? 1 : 0) + 2
 	const {rowRef, nameRef, extra} = useExtraActions(reserved)
 	const pick = (id: string) => {
 		if (id === 'new-folder') actions.onNewFolder?.(source, node)
@@ -234,9 +250,9 @@ export function TreeFolder({source, path, name, depth, entry, actions, icon = 'f
 				</button>
 				<span className="ftree-acts">
 					{toServer && <Act label={`To Server ${name}`} title="To Server" icon="server" onClick={() => actions.onToServer?.(source, node)} />}
-					{actions.onCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, node)} />}
+					{canCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, node)} />}
 					{extraButtons(name, extras.slice(0, extra), pick)}
-					{actions.paste && (
+					{canPaste && actions.paste && (
 						<PasteMenu
 							name={name}
 							clipboard={actions.paste.clipboard}

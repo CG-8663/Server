@@ -3917,7 +3917,10 @@ LXC_ACTIONS = {
     "lxc-remove-port": "remove-port",
     "lxc-snapshot": "snapshot",
     "lxc-list-dir": "list-dir",
-    "lxc-pull-file": "pull-file",
+    "lxc-file-tool": "file-tool",
+    "lxc-file-stage": "file-stage",
+    "lxc-file-chunk": "file-chunk",
+    "lxc-file-drop": "file-drop",
     "lxc-push-file": "push-file",
     "lxc-backups": "backups",
     "lxc-backup": "backup",
@@ -3952,7 +3955,10 @@ _LXC_POSITIONALS = {
     "remove-port": (),
     "snapshot": (),
     "list-dir": (),
-    "pull-file": (),
+    "file-tool": (),
+    "file-stage": (),
+    "file-chunk": (),
+    "file-drop": (),
     "push-file": (),
     "backups": (),
     "backup": (),
@@ -3978,7 +3984,10 @@ _LXC_JSON = frozenset((
     "remove-port",
     "snapshot",
     "list-dir",
-    "pull-file",
+    "file-tool",
+    "file-stage",
+    "file-chunk",
+    "file-drop",
     "push-file",
     "backups",
     "backup",
@@ -3993,7 +4002,7 @@ _LXC_JSON = frozenset((
     "templates",
 ))
 # Export, import, copy, publish and a file push can run as long as a launch.
-_LXC_LONG = frozenset(("launch", "ensure-nixos-image", "guest-exec", "backup", "restore-backup", "copy", "publish", "push-file"))
+_LXC_LONG = frozenset(("launch", "ensure-nixos-image", "guest-exec", "backup", "restore-backup", "copy", "publish", "push-file", "file-tool", "file-stage"))
 
 
 def _lxc_spawn(argv, stdin=None):

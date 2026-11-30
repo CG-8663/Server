@@ -2,13 +2,19 @@
 """Per-user Incus helper for swarm computers. Runs as the connector user: no sudo, no shell."""
 import base64
 import hashlib
+import http.client
 import json
 import os
 import re
+import secrets
 import shutil
+import socket
 import subprocess
 import sys
+import tempfile
 import time
+import zipfile
+from urllib.parse import quote
 
 VERBS = frozenset((
     "status",
@@ -30,7 +36,10 @@ VERBS = frozenset((
     "remove-port",
     "snapshot",
     "list-dir",
-    "pull-file",
+    "file-tool",
+    "file-stage",
+    "file-chunk",
+    "file-drop",
     "push-file",
     "backups",
     "backup",
@@ -65,7 +74,10 @@ ARITY = {
     "remove-port": (0, 0),
     "snapshot": (0, 0),
     "list-dir": (0, 0),
-    "pull-file": (0, 0),
+    "file-tool": (0, 0),
+    "file-stage": (0, 0),
+    "file-chunk": (0, 0),
+    "file-drop": (0, 0),
     "push-file": (0, 0),
     "backups": (0, 0),
     "backup": (0, 0),
@@ -91,7 +103,10 @@ JSON_VERBS = frozenset((
     "remove-port",
     "snapshot",
     "list-dir",
-    "pull-file",
+    "file-tool",
+    "file-stage",
+    "file-chunk",
+    "file-drop",
     "push-file",
     "backups",
     "backup",
@@ -144,13 +159,6 @@ CONFIG_KEYS = frozenset((
     "user.modc.notes",
     "user.modc.tags",
 ))
-LIST_SCRIPT = (
-    'cd "$1" || exit 3; for f in * .[!.]* ..?*; do '
-    '[ -e "$f" ] || [ -L "$f" ] || continue; '
-    'if [ -d "$f" ]; then t=d; elif [ -L "$f" ]; then t=l; else t=f; fi; '
-    's=$(wc -c < "$f" 2>/dev/null || echo 0); '
-    'printf "%s\\t%s\\t%s\\n" "$t" "$s" "$f"; done'
-)
 KEY_SCRIPT = "umask 077 && mkdir -p /root/.ssh && cat >> /root/.ssh/authorized_keys"
 SETUP = "machines-add-lxc"
 CHECKSUM_MESSAGE = "The image didn’t match its checksum"
@@ -753,50 +761,244 @@ def inside_guest_path(value):
     return value.rstrip("/") or "/"
 
 
+def incus_socket():
+    chosen = os.environ.get("INCUS_SOCKET")
+    if chosen and os.path.exists(chosen):
+        return chosen
+    home = os.path.expanduser("~")
+    directory = os.environ.get("INCUS_DIR") or os.environ.get("LXD_DIR") or ""
+    for candidate in (
+        os.path.join(directory, "unix.socket") if directory else "",
+        os.path.join(home, ".config", "incus", "unix.socket"),
+        "/var/lib/incus/unix.socket",
+        "/run/incus/unix.socket",
+    ):
+        if candidate and os.path.exists(candidate):
+            return candidate
+    return None
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, socket_path):
+        super().__init__("localhost")
+        self.socket_path = socket_path
+
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(30)
+        self.sock.connect(self.socket_path)
+
+
+def incus_file_type(name, path):
+    """Headers only. A file’s bytes are not read just to learn that it is a file."""
+    sock = incus_socket()
+    if not sock:
+        raise HelperError("Incus isn’t available")
+    conn = UnixHTTPConnection(sock)
+    try:
+        target = "/1.0/instances/%s/files?path=%s" % (quote(name, safe=""), quote(path, safe=""))
+        conn.request("GET", target)
+        resp = conn.getresponse()
+        status = resp.status
+        kind = (resp.getheader("X-Incus-Type") or resp.getheader("X-Lxd-Type") or "").lower()
+        try:
+            length = int(resp.getheader("Content-Length") or "0")
+        except ValueError:
+            length = 0
+        resp.close()
+    finally:
+        conn.close()
+    if status >= 400:
+        return None
+    if kind in ("socket", "fifo", "device", "char", "block"):
+        return (kind, length)
+    if kind == "directory":
+        return ("folder", None)
+    if kind == "symlink":
+        return ("link", length)
+    return ("file", length)
+
+
 def list_dir(run=None, body=None):
+    """List through Incus’s file API. Do not replace this with an incus exec shell loop."""
     run = run or default_run
     body = require_fields(body, {"name", "path"})
     name = body.get("name")
     valid_name(name)
     path = inside_guest_path(body.get("path"))
+    raw = run(
+        incus_path(),
+        ["query", "/1.0/instances/%s/files?path=%s" % (quote(name, safe=""), quote(path, safe=""))],
+        timeout=30,
+    )
     try:
-        out = run(incus_path(), ["exec", name, "--", "sh", "-c", LIST_SCRIPT, "sh", path], timeout=30)
-    except HelperError as e:
-        if e.code == 3 or "exited 3" in (e.message or ""):
-            raise HelperError("%s isn’t a folder in %s" % (path, name))
-        raise
+        names = json.loads(raw or "null")
+    except (json.JSONDecodeError, TypeError):
+        raise HelperError("%s isn’t a folder in %s" % (path, name))
+    if not isinstance(names, list):
+        raise HelperError("%s isn’t a folder in %s" % (path, name))
     entries = []
-    for line in (out or "").split("\n"):
-        if not line:
+    for child in names:
+        if not isinstance(child, str) or not child or "/" in child or child in (".", ".."):
             continue
-        parts = line.split("\t")
-        if len(parts) < 3:
+        child_path = "/" + child if path == "/" else "%s/%s" % (path, child)
+        typed = incus_file_type(name, child_path)
+        if not typed:
             continue
-        kind, size, entry = parts[0], parts[1], "\t".join(parts[2:])
-        if kind == "d":
-            entries.append({"name": entry, "type": "folder", "size": None})
-        else:
-            try:
-                nbytes = int((size or "0").strip() or 0)
-            except ValueError:
-                nbytes = 0
-            entries.append({"name": entry, "type": "link" if kind == "l" else "file", "size": nbytes})
+        kind, size = typed
+        entries.append({"name": child, "type": kind, "size": size})
     entries.sort(key=lambda e: (e["type"] != "folder", e["name"]))
     return json.dumps({"path": path, "entries": entries})
 
 
-def pull_file(run=None, body=None):
+FILE_TOOLS = {
+    "mv": ("/bin/mv", "--"),
+    "cp": ("/bin/cp", "-a", "--"),
+    "mkdir": ("/bin/mkdir", "-p", "--"),
+    "rm": ("/bin/rm", "-r", "--"),
+}
+
+
+def file_tool(run=None, body=None):
+    """Rename, copy, mkdir, or remove inside a container. Arguments stay out of a shell."""
+    run = run or default_run
+    body = require_fields(body, {"name", "tool", "paths"})
+    name = body.get("name")
+    valid_name(name)
+    tool = body.get("tool")
+    if tool not in FILE_TOOLS:
+        raise HelperError("Unknown action")
+    paths = body.get("paths")
+    if not isinstance(paths, list) or not paths or len(paths) > 8:
+        raise HelperError("Unknown action")
+    clean = []
+    for guest in paths:
+        clean.append(inside_guest_path(guest))
+    if tool == "rm" and "/" in clean:
+        raise HelperError("Choose a file")
+    run(incus_path(), ["exec", name, "--", *FILE_TOOLS[tool], *clean], timeout=120)
+    return json.dumps({"ok": True})
+
+
+SKIP_KINDS = frozenset(("socket", "fifo", "device", "char", "block"))
+STAGE_TOKEN = re.compile(r"^[0-9a-f]{16}$")
+
+
+def stage_root():
+    root = os.path.join(connector_home(), "file-stage")
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    return root
+
+
+def stage_file(token):
+    if not isinstance(token, str) or not STAGE_TOKEN.fullmatch(token):
+        raise HelperError("No such file")
+    root = stage_root()
+    dest = os.path.join(root, token)
+    if not inside(dest, root):
+        raise HelperError("No such file")
+    return dest
+
+
+def guest_rows(run, name, path):
+    raw = run(
+        incus_path(),
+        ["query", "/1.0/instances/%s/files?path=%s" % (quote(name, safe=""), quote(path, safe=""))],
+        timeout=30,
+    )
+    try:
+        names = json.loads(raw or "null")
+    except (json.JSONDecodeError, TypeError):
+        raise HelperError("%s isn’t a folder in %s" % (path, name))
+    if not isinstance(names, list):
+        raise HelperError("%s isn’t a folder in %s" % (path, name))
+    rows = []
+    for child in names:
+        if not isinstance(child, str) or not child or "/" in child or child in (".", ".."):
+            continue
+        child_path = "/" + child if path == "/" else "%s/%s" % (path, child)
+        typed = incus_file_type(name, child_path)
+        if not typed:
+            continue
+        kind, size = typed
+        rows.append((child, child_path, kind, size))
+    return rows
+
+
+def write_guest_zip(run, name, path, dest):
+    """Zip a guest folder onto disk. Sockets, fifos and device files are left out."""
+    with zipfile.ZipFile(dest, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        def walk(guest, prefix):
+            rows = guest_rows(run, name, guest)
+            if not rows and prefix:
+                zf.writestr(prefix + "/", "")
+            for child, child_path, kind, _size in rows:
+                if kind in SKIP_KINDS:
+                    continue
+                arc = "%s/%s" % (prefix, child) if prefix else child
+                if kind == "folder":
+                    walk(child_path, arc)
+                    continue
+                fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dest))
+                os.close(fd)
+                try:
+                    run(incus_path(), ["file", "pull", "%s%s" % (name, child_path), tmp], timeout=29 * 60)
+                    zf.write(tmp, arc)
+                finally:
+                    if os.path.exists(tmp):
+                        os.remove(tmp)
+        walk(path, "")
+
+
+def file_stage(run=None, body=None):
+    """Pull a guest file or folder onto this computer so it can be streamed in chunks."""
     run = run or default_run
     body = require_fields(body, {"name", "path"})
     name = body.get("name")
     valid_name(name)
     path = inside_guest_path(body.get("path"))
-    data = run(incus_path(), ["file", "pull", "%s%s" % (name, path), "-"], timeout=120, binary=True)
-    if isinstance(data, str):
-        data = data.encode("utf-8")
-    if len(data) > FILE_LIMIT:
-        raise HelperError("Files larger than 100 MB can’t be downloaded this way")
-    return json.dumps({"name": os.path.basename(path) or "file", "data": base64.b64encode(data).decode("ascii")})
+    typed = incus_file_type(name, path)
+    if not typed:
+        raise HelperError("%s isn’t in %s" % (path, name))
+    kind, _size = typed
+    if kind in SKIP_KINDS:
+        raise HelperError("That file can’t be copied")
+    token = secrets.token_hex(8)
+    dest = stage_file(token)
+    try:
+        if kind == "folder":
+            write_guest_zip(run, name, path, dest)
+        else:
+            run(incus_path(), ["file", "pull", "%s%s" % (name, path), dest], timeout=29 * 60)
+    except Exception:
+        if os.path.exists(dest):
+            os.remove(dest)
+        raise
+    return json.dumps({"token": token, "size": os.path.getsize(dest), "name": os.path.basename(path) or name, "dir": kind == "folder"})
+
+
+def file_chunk(run=None, body=None):
+    body = require_fields(body, {"token", "offset", "length"})
+    offset = body.get("offset")
+    length = body.get("length")
+    if type(offset) is not int or offset < 0 or type(length) is not int or length < 1 or length > CHUNK_MAX:
+        raise HelperError("No such file")
+    src = stage_file(body.get("token"))
+    if not os.path.isfile(src):
+        raise HelperError("No such file")
+    size = os.path.getsize(src)
+    with open(src, "rb") as fh:
+        fh.seek(offset)
+        raw = fh.read(length)
+    return json.dumps({"data": base64.b64encode(raw).decode("ascii"), "bytes": len(raw), "eof": offset + len(raw) >= size})
+
+
+def file_drop(run=None, body=None):
+    body = require_fields(body, {"token"})
+    src = stage_file(body.get("token"))
+    if os.path.isfile(src):
+        os.remove(src)
+    return json.dumps({"ok": True})
 
 
 def push_file(run=None, body=None):
@@ -1097,8 +1299,14 @@ def main():
             sys.stdout.write(snapshot_action(body=body))
         elif verb == "list-dir":
             sys.stdout.write(list_dir(body=body))
-        elif verb == "pull-file":
-            sys.stdout.write(pull_file(body=body))
+        elif verb == "file-tool":
+            sys.stdout.write(file_tool(body=body))
+        elif verb == "file-stage":
+            sys.stdout.write(file_stage(body=body))
+        elif verb == "file-chunk":
+            sys.stdout.write(file_chunk(body=body))
+        elif verb == "file-drop":
+            sys.stdout.write(file_drop(body=body))
         elif verb == "push-file":
             sys.stdout.write(push_file(body=body))
         elif verb == "backups":

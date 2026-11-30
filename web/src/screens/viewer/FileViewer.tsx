@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { createPortal } from "react-dom";
 
 import { mutate, query, type FileEntry } from "../../api";
-import { parseComputerPlace } from "../../fleet/filePlaces";
+import { parseComputerPlace, parseContainerPlace } from "../../fleet/filePlaces";
 import { useDialogFocus } from "../../focus";
 import { Icon, type IconName } from "../../icons";
 import { bytes, haptic, useConfirm, usePortalRoot, useToast } from "../../ui";
@@ -25,6 +25,14 @@ function decodeBase64(data: string): Uint8Array {
 
 // A joined computer's file is not on this server. The connector sends the bytes.
 async function loadFileBytes(f: FileEntry, signal?: AbortSignal): Promise<ArrayBuffer> {
+  const box = parseContainerPlace(f.path);
+  if (box) {
+    const host = box.hostId === "server" ? "" : `&hostId=${enc(box.hostId)}`;
+    const r = await fetch(`/api/containers/files/download?name=${enc(box.name)}&path=${enc(box.path)}${host}`, { credentials: "same-origin", signal });
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (!r.ok) throw new Error(r.status === 404 ? "The file isn’t there any more" : `Couldn’t open the file (${r.status})`);
+    return r.arrayBuffer();
+  }
   const computer = parseComputerPlace(f.path);
   if (computer) {
     const res = await query<{ data?: string }>("swarm.files.read", { id: computer.id, path: computer.rel });
@@ -145,6 +153,18 @@ function encodeBase64(bytes: Uint8Array): string {
 
 // Overwrite the file in place. A joined computer uses the same save the server does; the bytes go through the swarm.
 async function saveFile(f: FileEntry, body: Blob) {
+  const box = parseContainerPlace(f.path);
+  if (box) {
+    const host = box.hostId === "server" ? "" : `&hostId=${enc(box.hostId)}`;
+    const r = await fetch(`/api/containers/files/upload?name=${enc(box.name)}&path=${enc(box.path)}${host}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/octet-stream" },
+      body,
+    });
+    if (!r.ok) throw new Error(`Couldn’t save the file (${r.status})`);
+    return;
+  }
   const computer = parseComputerPlace(f.path);
   if (computer) {
     const raw = new Uint8Array(await body.arrayBuffer());
@@ -307,7 +327,7 @@ export function FileViewer(p: ViewerProps) {
             <Icon name={p.isFavorite?.(f) ? "star-filled" : "star"} size={20} />
           </button>
         )}
-        {(!f.path.startsWith("::") || f.path.startsWith("::computer/")) && (
+        {(!f.path.startsWith("::") || f.path.startsWith("::computer/") || f.path.startsWith("::container/")) && (
           <button className="icon-btn" onClick={() => p.onDownload(f)} aria-label="Download" title="Download">
             <Icon name="download" size={20} />
           </button>
@@ -470,7 +490,7 @@ function InfoCard({ f, kind, onDownload, onChanged, reason }: BodyProps & { reas
             {busy ? "Extracting…" : "Extract here"}
           </button>
         )}
-        {(!f.path.startsWith("::") || f.path.startsWith("::computer/")) && (
+        {(!f.path.startsWith("::") || f.path.startsWith("::computer/") || f.path.startsWith("::container/")) && (
           <button className={`btn${canExtract ? "" : " primary"}`} onClick={onDownload}>
             <Icon name="download" size={19} />
             Download
@@ -486,7 +506,7 @@ const Failed = (b: BodyProps & { error: string }) => <InfoCard {...b} reason={b.
 function ImageView(b: BodyProps) {
   const { f, setZoomed, setTools } = b;
   const needsRendition = RENDERED_EXT.has(ext(f.name)) && ext(f.name) !== "svg";
-  const computer = !!parseComputerPlace(f.path);
+  const computer = !!(parseComputerPlace(f.path) || parseContainerPlace(f.path));
   const [src, setSrc] = useState<string | null>(computer || needsRendition ? null : viewUrl(f.path));
   const [failed, setFailed] = useState(false);
   const [z, setZ] = useState({ s: 1, x: 0, y: 0 });
@@ -735,7 +755,7 @@ function ImageView(b: BodyProps) {
 
 // A joined computer has no /api/files/view URL. The same player gets a local copy of the bytes.
 function useViewUrl(f: FileEntry) {
-  const computer = !!parseComputerPlace(f.path);
+  const computer = !!(parseComputerPlace(f.path) || parseContainerPlace(f.path));
   const [src, setSrc] = useState<string | null>(computer ? null : viewUrl(f.path));
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {

@@ -33,7 +33,7 @@ Two states are part of the product:
 
 ### System containers
 
-A system container (LXC/Incus) is a machine that runs on this server and shares its kernel. It sits in the same Machines list as this server, joined computers, and virtual machines. Online means the instance is running; Offline means it is shut off; Paused means it is frozen. The page keeps Incus controls: power, resources, ports, snapshots, export backups, templates, and options. Without a connector, host-mediated Files and Terminal stay useful. With a connector, Files, Terminal, Apps, Pin, and folder backups follow the grants, the same way they do for a joined computer. Desktop, Storage (host disks), and nested virtual machines are not offered. Home nests its load under the host so CPU and memory are not counted twice.
+A system container (LXC/Incus) is a machine that runs on this server and shares its kernel. It sits in the same Machines list as this server, joined computers, and virtual machines. Online means the instance is running; Offline means it is shut off; Paused means it is frozen. The page keeps Incus controls: power, resources, ports, snapshots, export backups, templates, and options. Files is the shared file manager. Without a connector, a running container is read through Incus. With a connector online and files allowed, that manager reads the connector’s home, and Terminal, Apps, Pin, and folder backups follow the grants, the same way they do for a joined computer. There is no second file list on the container page. Desktop, Storage (host disks), and nested virtual machines are not offered. Home nests its load under the host so CPU and memory are not counted twice.
 
 ### Applications
 

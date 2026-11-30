@@ -152,26 +152,32 @@ export function copyTextOrToast(
     );
 }
 
-export type PasteDest = {kind: "here"} | {kind: "server"; folder: string} | {kind: "computer"; id: string; folder: string};
+export type PasteDest = {kind: "here"} | {kind: "server"; folder: string} | {kind: "computer"; id: string; folder: string} | {kind: "container"; hostId: string; name: string; folder: string};
 
 // A paste of a file or folder is a clip send. The transfer list runs it, so the request returns
 // before a large folder has finished copying.
 export function pasteTransfer(
   clip: {id: string; name: string},
   dest: PasteDest,
-  here: {computer: {id: string; rel: string} | null; folder: string | null; label: string},
-): {name: string; dest: {folder: string; computer?: string}; clips: [{id: string; name: string}]} | null {
+  here: {computer: {id: string; rel: string} | null; container?: {hostId: string; name: string; path: string} | null; folder: string | null; label: string},
+): {name: string; dest: {folder: string; computer?: string; container?: string; containerName?: string}; clips: [{id: string; name: string}]} | null {
   const clipName = clip.name.trim();
   if (!clip.id || !clipName) return null;
-  let target: {folder: string; computer?: string} | null = null;
+  let target: {folder: string; computer?: string; container?: string; containerName?: string} | null = null;
   let place = here.label;
   const leaf = (folder: string) => folder.split("/").filter(Boolean).pop() || here.label;
   if (dest.kind === "computer") {
     target = {computer: dest.id, folder: dest.folder};
     place = leaf(dest.folder);
+  } else if (dest.kind === "container") {
+    target = {container: dest.hostId, containerName: dest.name, folder: dest.folder};
+    place = leaf(dest.folder);
   } else if (dest.kind === "server") {
     target = {folder: dest.folder};
     place = leaf(dest.folder);
+  } else if (here.container) {
+    target = {container: here.container.hostId, containerName: here.container.name, folder: here.container.path};
+    place = leaf(here.container.path);
   } else if (here.computer) {
     target = {computer: here.computer.id, folder: here.computer.rel};
     place = leaf(here.computer.rel);

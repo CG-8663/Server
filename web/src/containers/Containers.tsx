@@ -1138,8 +1138,12 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 						<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
 							<MachineFiles scope={{kind: 'computer', id: agent.id, name: c.name}} windowId={`container:${c.name}`} />
 						</Suspense>
+					) : c.status === 'running' ? (
+						<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
+							<MachineFiles scope={{kind: 'container', name: c.name, hostId: c.hostId && c.hostId !== SERVER_FLEET_ID ? c.hostId : 'server'}} windowId={`container:${c.name}`} />
+						</Suspense>
 					) : (
-						<p className="quiet">Files show here once the connector is online.</p>
+						<p className="quiet">Start the container to see its files.</p>
 					)
 							)},
 							...(agent?.online
