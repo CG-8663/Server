@@ -196,7 +196,6 @@ export function TransferJobs({kinds, presentation, onOpenFolder}: {kinds: Transf
 		if (onOpenFolder) onOpenFolder(folder)
 		else if (desk) desk.open('files', {path: folder, name: folder.split('/').pop() || 'Files'}, {newWindow: true})
 	}
-	if (!shown.length) return null
 	const rows = shown.map((job) => (
 		<li key={job.id}>
 			<button type="button" className={presentation === 'shelf' ? 'nu-recent-row' : 'clip-job'} onClick={() => openJob(job)}>
@@ -212,11 +211,13 @@ export function TransferJobs({kinds, presentation, onOpenFolder}: {kinds: Transf
 			{sheetId && <TransferDetail id={sheetId} sheet onClose={() => setSheetId(null)} onOpenFolder={openFolder} />}
 		</Sheet>
 	)
+	const empty = jobs.isLoading && jobs.data == null ? 'Loading…' : jobs.isError ? (jobs.error as Error).message : 'No transfers yet.'
+	const body = shown.length === 0 ? <p className="quiet">{empty}</p> : <ul className={presentation === 'section' ? 'transfer-rows' : undefined}>{rows}</ul>
 	if (presentation === 'section') {
 		return (
 			<section className="clip-jobs" aria-label="Transfers">
 				<h2>Transfers</h2>
-				<ul className="transfer-rows">{rows}</ul>
+				{body}
 				{sheet}
 			</section>
 		)
@@ -228,9 +229,7 @@ export function TransferJobs({kinds, presentation, onOpenFolder}: {kinds: Transf
 					<Icon name="chevron" size={16} className="chev" />
 					Transfers
 				</summary>
-				<div className="nu-recent-body">
-					<ul>{rows}</ul>
-				</div>
+				<div className="nu-recent-body">{body}</div>
 			</details>
 			{sheet}
 		</>

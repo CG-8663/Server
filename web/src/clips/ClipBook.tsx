@@ -432,7 +432,7 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 					{(book.error as Error).message}
 				</div>
 			)}
-			{!here && <TransferJobs kinds={['clip']} presentation="section" />}
+			{!here && <TransferJobs kinds={['clip']} presentation="shelf" />}
 			<FilterBar
 				query={text}
 				onQuery={setText}
