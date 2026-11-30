@@ -11,7 +11,7 @@
 // The library is the Linux systems Incus already offers (images.linuxcontainers.org), plus the
 // owner's own templates (a container saved as an image). Small app recipes are the App Store's job.
 
-import {spawn} from 'node:child_process'
+import {execFile, spawn} from 'node:child_process'
 import {Readable} from 'node:stream'
 import JSZip from 'jszip'
 import {accountNotice} from './toasts.mjs'
@@ -87,6 +87,22 @@ const DEB_ARCH = {amd64: 'x86_64', arm64: 'aarch64', armhf: 'armv7l', i386: 'i68
  * needs sudo, so the owner runs it; MODC never asks for the password. */
 export function setupCommand() {
 	return 'machines-add-lxc'
+}
+
+const HELPER = '/usr/local/libexec/omarchy-server/helper.mjs'
+const BACKUP_SETUP = 'Run machines-add-lxc again on this computer so containers can be moved.'
+
+function defaultAllowBackups() {
+	return new Promise((resolve, reject) => {
+		execFile('sudo', ['-n', HELPER, 'incus-allow-backups'], {timeout: 30_000, env: {...process.env, LC_ALL: 'C'}}, (error, stdout, stderr) => {
+			if (error) {
+				const text = String(stderr || error.message || '').trim().split('\n').filter(Boolean).pop()
+				reject(new Error(text || 'helper failed'))
+				return
+			}
+			resolve(String(stdout ?? ''))
+		})
+	})
 }
 
 // Access to Incus's per-user door (/var/lib/incus/unix.socket.user) normally comes with the
@@ -322,7 +338,7 @@ export function execIncus(bin, args, {timeout = 60_000, input, binary = false, o
  * @param {{pair?: Function, list?: Function, call?: Function, caCertificate?: Function}} [o.connector] local swarm for connector install and remote Incus
  * @param {string} [o.dataDir] MODC data dir (NixOS config shares live under `{dataDir}/nixos-configs/`)
  */
-export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null} = {}) {
+export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null} = {}) {
 	// Containers that don't exist yet (being created, cloned or restored), and work on existing ones
 	// (backing up, saving as a template, first-time setup). A failure stays visible for 10 minutes.
 	const pending = new Map() // name -> {what, from?, error?, at}
@@ -2034,6 +2050,26 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	function bindJobs(next) {
 		transferJobs = next || null
 	}
+	async function ensureLocalBackups() {
+		try {
+			await (allowBackups ?? defaultAllowBackups)()
+		} catch {
+			throw new RpcError('PRECONDITION_FAILED', 'Run machines-add-lxc again on this server so containers can be moved.')
+		}
+	}
+	async function ensureRemoteBackups(host) {
+		try {
+			await remoteDo(host, 'lxc-allow-backups', {}, 30_000)
+		} catch (error) {
+			const msg = String(error?.message ?? error)
+			if (/unknown action/i.test(msg)) return
+			throw new RpcError('PRECONDITION_FAILED', /machines-add-lxc/.test(msg) ? msg : BACKUP_SETUP)
+		}
+	}
+	function backupSetupError(error) {
+		if (/doesn't allow for backup creation/i.test(String(error?.message ?? error))) return new RpcError('PRECONDITION_FAILED', BACKUP_SETUP)
+		return null
+	}
 	async function move(input = {}, ctx) {
 		const mode = String(input.mode ?? '')
 		if (mode !== 'offline' && mode !== 'live') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
@@ -2045,6 +2081,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const dest = normalizeHostId(input.toHostId)
 		const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === source)
 		const wasRunning = row?.status === 'running'
+		// Incus refuses the export immediately when the project blocks backups. Allow them before
+		// stopping, or a failed move leaves a running container shut down.
+		if (source === 'server' || dest === 'server') await ensureLocalBackups()
+		if (source !== 'server') await ensureRemoteBackups(source)
+		if (dest !== 'server') await ensureRemoteBackups(dest)
 		const freeze = async (host) => {
 			if (host === 'server') await incus(['pause', n], {timeout: 60_000})
 			else await remoteDo(host, 'lxc-pause', {name: n}, 60_000)
@@ -2107,7 +2148,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (restored && dest === 'server') await incus(['delete', n, '--force']).catch(() => {})
 			if (frozen) await wake(source).catch(() => {})
 			await settle(false, error)
-			throw error instanceof RpcError ? error : new RpcError('BAD_GATEWAY', String(error?.message ?? error).slice(0, 300))
+			throw backupSetupError(error) ?? (error instanceof RpcError ? error : new RpcError('BAD_GATEWAY', String(error?.message ?? error).slice(0, 300)))
 		} finally {
 			if (backedUp) {
 				await dropContainerBackup(source, file)

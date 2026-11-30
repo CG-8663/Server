@@ -332,6 +332,30 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
                     lxc_helper.push_file(run=fake_run, body={"name": "web", "path": "/root/up.txt", "data": "eHl6"})
                 self.assertIn("100 MB", str(big.exception))
 
+    def test_allow_backups_uses_the_root_helper(self):
+        self.assertTrue(hasattr(lxc_helper, "allow_backups"))
+        calls = []
+
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            calls.append((cmd, list(args)))
+            return ""
+
+        out = json.loads(lxc_helper.allow_backups(run=fake_run))
+        self.assertEqual(out["ok"], True)
+        self.assertEqual(calls[0][0], "sudo")
+        self.assertEqual(calls[0][1][:2], ["-n", "/usr/local/libexec/omarchy-server/helper.mjs"])
+        self.assertEqual(calls[0][1][-1], "incus-allow-backups")
+
+    def test_export_says_to_rerun_setup_when_the_project_blocks_backups(self):
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            raise lxc_helper.HelperError('Error: Fetch instance backup file: Project "user-1000" doesn\'t allow for backup creation')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                with self.assertRaises(lxc_helper.HelperError) as err:
+                    lxc_helper.create_backup(run=fake_run, body={"name": "web", "file": "web--20261126T180000Z.tar.gz"})
+        self.assertIn("machines-add-lxc", str(err.exception))
+
     def test_backups_live_under_the_connector_data_dir(self):
         calls = []
 

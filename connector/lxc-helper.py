@@ -49,6 +49,7 @@ VERBS = frozenset((
     "migrate-probe",
     "restore-backup",
     "delete-backup",
+    "allow-backups",
     "copy",
     "publish",
     "delete-template",
@@ -87,6 +88,7 @@ ARITY = {
     "migrate-probe": (0, 0),
     "restore-backup": (0, 0),
     "delete-backup": (0, 0),
+    "allow-backups": (0, 0),
     "copy": (0, 0),
     "publish": (0, 0),
     "delete-template": (0, 0),
@@ -1071,6 +1073,29 @@ def list_backups(run=None, body=None):
     return json.dumps(rows)
 
 
+HELPER = "/usr/local/libexec/omarchy-server/helper.mjs"
+BACKUP_SETUP = "Run machines-add-lxc again on this computer so containers can be moved."
+
+
+def allow_backups(run=None):
+    """The connector user cannot change the Incus project. The passwordless root helper can."""
+    run = run or default_run
+    try:
+        run("sudo", ["-n", HELPER, "incus-allow-backups"], timeout=30)
+    except HelperError as error:
+        text = str(error)
+        if any(part in text for part in ("Unknown action", "password is required", "not allowed", "No such file", "not installed")):
+            raise HelperError(BACKUP_SETUP)
+        raise
+    return json.dumps({"ok": True})
+
+
+def _backup_refused(error):
+    if "doesn't allow for backup creation" in str(error):
+        raise HelperError(BACKUP_SETUP)
+    raise error
+
+
 def create_backup(run=None, body=None):
     run = run or default_run
     body = require_fields(body, {"name", "file"})
@@ -1082,10 +1107,10 @@ def create_backup(run=None, body=None):
     dest = backup_file_path(file)
     try:
         run(incus_path(), ["export", name, dest, "--instance-only"], timeout=29 * 60)
-    except HelperError:
+    except HelperError as error:
         if os.path.isfile(dest):
             os.remove(dest)
-        raise
+        _backup_refused(error)
     return json.dumps({"file": file})
 
 
@@ -1323,6 +1348,8 @@ def main():
             sys.stdout.write(migrate_probe())
         elif verb == "restore-backup":
             sys.stdout.write(restore_backup(body=body))
+        elif verb == "allow-backups":
+            sys.stdout.write(allow_backups())
         elif verb == "delete-backup":
             sys.stdout.write(delete_backup(body=body))
         elif verb == "copy":

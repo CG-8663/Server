@@ -120,6 +120,18 @@ else
 fi
 # --- end reach check ---
 
+# --- backups ---
+# A restricted project refuses `incus export` (how a container is moved or backed up) until backups
+# are allowed. This account's own certificate cannot change that. Root can, and this script already
+# uses sudo for the steps that need it. Setting the same value again is harmless.
+step "Allowing container backups"
+PROJECT="user-$(id -u)"
+if ! timeout 20 sudo incus project set "$PROJECT" restricted.backups=allow; then
+	fail "Couldn't allow container backups. Run machines-add-lxc again; if it stops here again, send over those lines."
+fi
+ok "Container backups are allowed"
+# --- end backups ---
+
 # Omarchy turns on its firewall (ufw). Containers need it to let them reach this server for an
 # address (DHCP) and DNS, and out to the internet.
 if command -v ufw >/dev/null && timeout 20 sudo ufw status 2>/dev/null | grep -q '^Status: active'; then

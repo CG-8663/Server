@@ -25,7 +25,7 @@ import {pipeline} from 'node:stream/promises'
 import {fileURLToPath} from 'node:url'
 
 import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fetch-error.mjs'
-import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from './guest-install.mjs'
+import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from './guest-install.mjs'
 import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchyConfiguration, omarchyCredentials, windowsAnswerFile} from './machine-media.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
@@ -1625,14 +1625,65 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	// NixOS has no cloud-init, so this wait creates the account. Alpine's cloud image starts
 	// qemu-ga only after the seed's install command, and a restart of this server drops the
-	// in-memory wait. Starting either continues it. Debian and Ubuntu are left alone.
+	// in-memory wait. Starting either continues it. Any guest that already joined gets its dial
+	// rewritten: the saved address is the previous host's passt gateway, which does not reach
+	// this server after a move. An offline guestOf record is not a live join.
 	function maybeResumeGuestConnector(m) {
 		if (!m || m.skipConnector) return
-		if (!isNixosGuest(m.osId, m.nixos) && !/alpine/i.test(String(m.osId ?? ''))) return
 		const user = String(m.cloudInit?.username ?? '').trim()
 		if (!user || connectorKind(m.osId) === 'unsupported') return
 		if ((m.tasks ?? []).some((row) => row.type === 'connector' && row.status === 'running')) return
-		waitForGuestConnector(m.id, user)
+		const installIfMissing = isNixosGuest(m.osId, m.nixos) || /alpine/i.test(String(m.osId ?? ''))
+		void reconcileGuestConnector(m, user, installIfMissing)
+	}
+	async function reconcileGuestConnector(m, username, installIfMissing) {
+		const listed = await connector?.list?.().catch(() => [])
+		const row = (Array.isArray(listed) ? listed : []).find((a) => a?.guestOf === m.id)
+		if (row?.online) return
+		if (row) {
+			await refreshGuestConnectorDial(m, username).catch(() => {})
+			return
+		}
+		if (installIfMissing) waitForGuestConnector(m.id, username)
+	}
+	async function readGuestGateway(agent, m) {
+		try {
+			const gateway = guestDefaultGateway(await agent.routes?.() ?? [])
+			if (gateway) return gateway
+		} catch {}
+		try {
+			const cmd = {path: 'bash', args: ['-lc', 'ip -4 route show default']}
+			const route = await guestExecExit(agent, m, isNixosGuest(m.osId, m.nixos) ? nixosGuestExec(cmd) : cmd)
+			if (route.exitcode === 0) return guestGatewayFromIpRoute(route.out)
+		} catch {}
+		return ''
+	}
+	async function refreshGuestConnectorDial(m, username) {
+		const agent = qemuAgentFor(m)
+		const deadline = Date.now() + connectorAgentWaitMs
+		let up = false
+		while (Date.now() < deadline) {
+			try {
+				await agent.ping()
+				up = true
+				break
+			} catch {
+				const left = deadline - Date.now()
+				if (left <= 0) break
+				await sleepUnref(Math.min(200, left))
+			}
+		}
+		if (!up) return
+		let dial = ''
+		if (hostOf(m) === 'server') {
+			dial = String(await readGuestGateway(agent, m) ?? '').trim()
+			if (!dial) return
+		}
+		const cmd = guestConnectorDialRefresh({username, dial})
+		const result = await guestExecExit(agent, m, isNixosGuest(m.osId, m.nixos) ? nixosGuestExec(cmd) : cmd)
+		if (result.exitcode !== 0) {
+			void accountNotice(null, {text: `${m.name}’s connector didn’t reconnect.`, href: '#/machines', level: 'problem', expireAt: null})
+		}
 	}
 	function waitForGuestConnector(id, username) {
 		const m = machines.find((row) => row.id === id)
@@ -3692,6 +3743,7 @@ function domainXml(m, kvm, uuid = '') {
 				await define(m)
 				if (wasRunning) await guestPower(dest, 'start')
 				await save()
+				if (wasRunning) maybeResumeGuestConnector(m)
 			} catch (error) {
 				m.hostId = savedHost
 				m.layout = savedLayout
