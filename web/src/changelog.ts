@@ -4,6 +4,18 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.119',
+		date: '2026-11-30',
+		title: 'Guest connectors leave with the machine, and phone text stays readable',
+		added: [
+			'Pause and Resume work on a container that runs on another computer, and its CPU and network graph keeps updating while you are looking. Force off works on a virtual machine that runs on another computer.',
+		],
+		fixed: [
+			'Deleting a virtual machine or a system container removes the connector that was enrolled for it. A connector left behind by one that is already gone is removed the next time the list is complete.',
+			'On the phone, a title or a short line on the wallpaper stays readable as the page scrolls. It keeps the theme colour while that colour is clear, and eases to the card colour when the picture behind it is hard to read.',
+		],
+	},
+	{
 		version: '0.9.118',
 		date: '2026-11-29',
 		title: 'Apps that stall because one part stopped start that part again',
