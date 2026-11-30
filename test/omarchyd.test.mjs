@@ -270,6 +270,20 @@ describe('network shares are owner-only', () => {
 		assert.equal(typeof p.failedUnits, 'number')
 		assert.ok(Array.isArray(p.listeningPorts))
 	})
+	test('where alerts go is the owner’s: a member is refused, and it starts off', async () => {
+		for (const [kind, path, input] of [
+			['query', 'alertsOut.get', undefined],
+			['mutation', 'alertsOut.set', {kind: 'ntfy', url: 'https://ntfy.sh/a-topic'}],
+			['mutation', 'alertsOut.test', undefined],
+		]) {
+			const r = await call(kind, path, input, member)
+			assert.equal(r.status, 403, path)
+			assert.match(r.body.error.message, /owner/i, path)
+		}
+		const mine = await call('query', 'alertsOut.get', undefined, owner)
+		assert.equal(mine.status, 200)
+		assert.deepEqual(mine.body.result.data, {kind: null, host: '', level: 'warning', resolved: false, on: false})
+	})
 	test('a member cannot read or change a NixOS configuration', async () => {
 		const rpcs = [
 			['query', 'machines.nixosConfig', {id: 'abcd1234'}],

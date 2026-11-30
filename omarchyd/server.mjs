@@ -31,6 +31,7 @@ import {createOmarchyTheme} from './omarchy-theme.mjs'
 import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createClips} from './clips.mjs'
 import {bindAccountNotice, createToasts} from './toasts.mjs'
+import {createAlertRelay} from './alert-relay.mjs'
 import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, terminalUpgradePlan} from './connector.mjs'
 import {shapeFleetAddresses} from './fleet-addresses.mjs'
@@ -980,6 +981,11 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const omarchyPlugins = createOmarchyPlugins({home, theme: omarchyTheme, stateFile: join(dataDir, 'omarchy-plugins.json'), ...pluginOptions})
 	// Local swarm: other Linux computers joined through the connector (see connector.mjs).
 	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace})
+	// Alerts out: the Local swarm's alerts, sent to ntfy or a webhook. Owner only. Off until the owner chooses where they go.
+	const alertRelay = createAlertRelay({dataDir, alerts: () => connector.procedures['swarm.alerts'].run(), serverName: () => os.hostname()})
+	for (const [name, p] of Object.entries(alertRelay.procedures)) procedures[name] = {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'choose where alerts go'), p.run(input))}
+	if (!process.env.NODE_TEST_CONTEXT) alertRelay.start()
+
 	const clipboardWrite = {
 		async run(text) {
 			throw new RpcError('PRECONDITION_FAILED', 'This server can’t take clipboard text right now')
@@ -2181,7 +2187,7 @@ WantedBy=graphical-session.target
 		}
 	}, 20_000).unref?.()
 
-	return {url: `http://${host}:${server.address().port}`, accounts, apps, terminals, hyprland, close: () => (sampler.stop(), connect.close(), apps.close(), omarchyPlugins.close?.(), backups.close(), unraid.close(), updater.stop(), connector.close(), revokeAllHyprStreams(), hyprland.close(), assistant.chatgpt.close(), terminals.close(), new Promise((r) => server.close(r)))}
+	return {url: `http://${host}:${server.address().port}`, accounts, apps, terminals, hyprland, close: () => (sampler.stop(), alertRelay.stop(), connect.close(), apps.close(), omarchyPlugins.close?.(), backups.close(), unraid.close(), updater.stop(), connector.close(), revokeAllHyprStreams(), hyprland.close(), assistant.chatgpt.close(), terminals.close(), new Promise((r) => server.close(r)))}
 }
 
 // The "always use the secure address" choice made while omarchyd kept its own certificate folder.
