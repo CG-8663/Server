@@ -4,6 +4,17 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.120',
+		date: '2026-11-30',
+		title: 'Omarchy plugins stay up to date, and the ones with a window open from here',
+		added: [
+			'Omarchy plugins in the App Store come from each plugin’s official GitHub repository, at its newest version, the way Omarchy’s own plugin command installs them. Why: the store showed only plugins a person had reviewed at that exact version, so popular plugins like Omastorm were missing, and installed ones never got newer.',
+			'Installed plugins update by themselves every few hours (or tap Update now). Each new version is checked by Omarchy’s own plugin checker first, and if it fails, the version you had stays. A plugin you changed yourself is left as it is.',
+			'A plugin with a window of its own, like Omastorm’s radar, has an Open button: it opens on the server’s desktop and shows you that desktop.',
+			'Each plugin says whether a person at the Omarchy plugin registry reviewed this version, or only its automated check passed.',
+		],
+	},
+	{
 		version: '0.9.119',
 		date: '2026-11-30',
 		title: 'Guest connectors leave with the machine, and phone text stays readable',
