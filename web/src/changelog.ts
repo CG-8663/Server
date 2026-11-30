@@ -4,14 +4,26 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
-		version: '0.9.119',
-		date: '2026-11-29',
+		version: '0.9.120',
+		date: '2026-11-30',
 		title: 'Omarchy plugins stay up to date, and the ones with a window open from here',
 		added: [
 			'Omarchy plugins in the App Store come from each plugin’s official GitHub repository, at its newest version, the way Omarchy’s own plugin command installs them. Why: the store showed only plugins a person had reviewed at that exact version, so popular plugins like Omastorm were missing, and installed ones never got newer.',
 			'Installed plugins update by themselves every few hours (or tap Update now). Each new version is checked by Omarchy’s own plugin checker first, and if it fails, the version you had stays. A plugin you changed yourself is left as it is.',
 			'A plugin with a window of its own, like Omastorm’s radar, has an Open button: it opens on the server’s desktop and shows you that desktop.',
 			'Each plugin says whether a person at the Omarchy plugin registry reviewed this version, or only its automated check passed.',
+		],
+	},
+	{
+		version: '0.9.119',
+		date: '2026-11-30',
+		title: 'Guest connectors leave with the machine, and phone text stays readable',
+		added: [
+			'Pause and Resume work on a container that runs on another computer, and its CPU and network graph keeps updating while you are looking. Force off works on a virtual machine that runs on another computer.',
+		],
+		fixed: [
+			'Deleting a virtual machine or a system container removes the connector that was enrolled for it. A connector left behind by one that is already gone is removed the next time the list is complete.',
+			'On the phone, a title or a short line on the wallpaper stays readable as the page scrolls. It keeps the theme colour while that colour is clear, and eases to the card colour when the picture behind it is hard to read.',
 		],
 	},
 	{

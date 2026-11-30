@@ -8,7 +8,7 @@ import {queryProblem, useBrowserOnline} from '../connection'
 import {useBootstrap, useMachines, useUser} from '../data'
 import {Icon, type IconName} from '../icons'
 import {isOwner} from '../isOwner'
-import {guestAgent, isGuestAgent} from '../swarm/guestLink'
+import {guestAgent, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
 import {swarmGaugeItems, type SwarmMetrics} from '../swarm/gauges'
 import {agentMay, useSwarm, type Agent} from '../swarm/Swarm'
 import {FilterBar} from '../FilterBar'
@@ -79,7 +79,7 @@ export function Terminals() {
 		() =>
 			fleetList({
 				server: {name: serverName},
-				computers: agents.filter((a) => !isGuestAgent(a)).map((a) => ({id: a.id, name: a.name, online: a.online, allowed: a.allowed, on: a.on})),
+				computers: agents.filter((a) => !isGuestAgent(a) && !isContainerAgent(a)).map((a) => ({id: a.id, name: a.name, online: a.online, allowed: a.allowed, on: a.on})),
 				guests: list.map((m) => guestFleetInput({id: m.id, name: m.name, state: m.state, connector: !!guestAgent(agents, m.id)})),
 			}),
 		[serverName, agents, list],
@@ -93,7 +93,7 @@ export function Terminals() {
 	})
 	const alerts = alertsQ.data ?? []
 	const machineById = new Map(list.map((m) => [m.id, m]))
-	const agentById = new Map(agents.filter((a) => !isGuestAgent(a)).map((a) => [a.id, a]))
+	const agentById = new Map(agents.filter((a) => !isGuestAgent(a) && !isContainerAgent(a)).map((a) => [a.id, a]))
 	const capable = terminalRows({members, agents, machineById, agentById, alerts, serverShell, serverMetrics: serverGauges.metrics})
 
 	const [queryText, setQueryText] = useState('')

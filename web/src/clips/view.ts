@@ -181,12 +181,12 @@ export function guestHere(
 	return {...computerHere(agent), name: machine.name}
 }
 
-type ComputerTarget = {id: string; name: string; online: boolean; guestOf?: string; allowed?: {files?: boolean}; on?: {files?: boolean}}
+type ComputerTarget = {id: string; name: string; online: boolean; guestOf?: string; containerOf?: string; allowed?: {files?: boolean}; on?: {files?: boolean}}
 
-export function sendTargets(input: {serverName: string; computers: ComputerTarget[]; machines: {id: string; name: string}[]}): ClipHere[] {
+export function sendTargets(input: {serverName: string; computers: ComputerTarget[]; machines: {id: string; name: string}[]; containers?: {name: string; status?: string}[]}): ClipHere[] {
 	const targets: ClipHere[] = [serverHere(input.serverName)]
 	for (const agent of input.computers) {
-		if (agent.guestOf) continue
+		if (agent.guestOf || agent.containerOf) continue
 		const here = computerHere(agent)
 		if (here.files) targets.push(here)
 	}
@@ -194,6 +194,13 @@ export function sendTargets(input: {serverName: string; computers: ComputerTarge
 		const agent = input.computers.find((item) => item.guestOf === machine.id && item.online)
 		if (!agent) continue
 		const here = guestHere(machine, agent)
+		if (here.files) targets.push(here)
+	}
+	for (const container of input.containers ?? []) {
+		if (container.status && container.status !== 'running') continue
+		const agent = input.computers.find((item) => item.containerOf === container.name && item.online)
+		if (!agent) continue
+		const here = guestHere({id: agent.id, name: container.name}, agent)
 		if (here.files) targets.push(here)
 	}
 	return targets

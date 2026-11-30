@@ -40,6 +40,24 @@ export function contrastRatio(a: Rgb, b: Rgb): number {
 	return (hi + 0.05) / (lo + 0.05)
 }
 
+// APCA 0.0.98G-4g, the polarity-aware contrast for web text. WCAG's ratio is symmetric, so on a
+// medium blue it can rank a darker colour above a light linen even when the linen is clearer.
+// Lc is negative for light text on a darker ground. The inputs are text, then background.
+export function apcaContrast(text: Rgb, background: Rgb): number {
+	const channel = (c: number) => Math.pow(Math.max(0, Math.min(255, c)) / 255, 2.4)
+	const y = ([r, g, b]: Rgb) => 0.2126729 * channel(r) + 0.7151522 * channel(g) + 0.072175 * channel(b)
+	const lift = (v: number) => (v > 0.022 ? v : v + (0.022 - v) ** 1.414)
+	const txtY = lift(y(text))
+	const bgY = lift(y(background))
+	if (Math.abs(bgY - txtY) < 0.0005) return 0
+	if (bgY > txtY) {
+		const sapc = (bgY ** 0.56 - txtY ** 0.57) * 1.14
+		return (sapc < 0.1 ? 0 : sapc - 0.027) * 100
+	}
+	const sapc = (bgY ** 0.65 - txtY ** 0.62) * 1.14
+	return (sapc > -0.1 ? 0 : sapc + 0.027) * 100
+}
+
 // color-mix(in srgb, a pctA%, b) for opaque colours.
 export function mixRgb(a: Rgb, b: Rgb, pctA: number): Rgb {
 	const t = Math.max(0, Math.min(100, pctA)) / 100
