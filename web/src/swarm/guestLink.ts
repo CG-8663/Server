@@ -23,6 +23,11 @@ export function isContainerAgent(agent: {containerOf?: string}): boolean {
 	return typeof agent.containerOf === 'string' && CONTAINER_OF.test(agent.containerOf)
 }
 
+/** A computer in its own right. A connector on a virtual machine or a container belongs to that machine. */
+export function isFileComputer(agent: {guestOf?: string; containerOf?: string}): boolean {
+	return !isGuestAgent(agent) && !isContainerAgent(agent)
+}
+
 /** The connector installed on this virtual machine. An online one wins over an older install. */
 export function guestAgent<T extends {guestOf?: string; online: boolean; enrolledAt: number}>(agents: readonly T[], machineId: string): T | undefined {
 	const linked = agents.filter((agent) => agent.guestOf === machineId && isGuestAgent(agent))

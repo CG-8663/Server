@@ -143,7 +143,7 @@ async function mapPool(items, n, fn) {
 // The largest piece of a chunked upload (the browser sends 8 MB).
 const CHUNK_MAX = 64 * 1024 * 1024
 
-export function createFiles({home, dataDir, io, drivesDir = join('/run/media', os.userInfo().username)} = {}) {
+export function createFiles({home, dataDir, io, drivesDir = join('/run/media', os.userInfo().username), enrolledIds = null} = {}) {
 	const mkdirOp = typeof io?.mkdir === 'function' ? io.mkdir : mkdir
 	const trashRoot = join(home, '.local/share/Trash')
 	const trashFiles = join(trashRoot, 'files')
@@ -595,13 +595,26 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		})
 	}
 	async function favorites() {
+		// Read outside the lock. A caller that lists machines must not take this lock itself.
+		let enrolled = null
+		if (typeof enrolledIds === 'function') {
+			try {
+				const ids = await enrolledIds()
+				if (ids instanceof Set) enrolled = ids
+			} catch {
+				enrolled = null
+			}
+		}
 		return lock('favorites', async () => {
 			const {list, damaged} = await readFavoritesState()
 			if (damaged) return []
 			const keep = []
 			for (const p of list) {
 				// A joined computer's place is not a path on this server. Keep it without resolve().
-				if (computerFavoritePath(p)) {
+				// A computer that has been removed takes its favorites with it.
+				const remote = computerFavoritePath(p)
+				if (remote) {
+					if (enrolled && !enrolled.has(remote.id)) continue
 					keep.push(p)
 					continue
 				}
@@ -628,6 +641,16 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		if (!id || id === '.' || id === '..' || id.includes('\\') || id.includes('/')) return null
 		if (!rel || rel.split('/').some((part) => !part || part === '.' || part === '..' || part.includes('\\'))) return null
 		return {id, rel}
+	}
+	async function forgetComputer(id) {
+		if (typeof id !== 'string' || !id || id.includes('/') || id.includes('\\')) return
+		const prefix = `::computer/${id}/`
+		await lock('favorites', async () => {
+			const {list, damaged} = await readFavoritesState()
+			if (damaged) return
+			const next = list.filter((p) => p !== `::computer/${id}` && !p.startsWith(prefix))
+			if (next.length !== list.length) await writeAtomic(favoritesFile, JSON.stringify(next))
+		})
 	}
 	async function setFavorite(path, on) {
 		if (typeof path === 'string' && path.startsWith('::')) {
@@ -879,6 +902,7 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 	return {
 		describe,
 		inspect,
+		forgetComputer,
 		openRead,
 		saveNew,
 		resolve,

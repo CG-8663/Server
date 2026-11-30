@@ -27,7 +27,7 @@ import { useBootstrap, useDisk, useMachines, useUser } from "../data";
 import { isOwner } from "../isOwner";
 import { ComputerFolder } from "../fleet/ComputerFolder";
 import { FittingCrumbs } from "../fleet/FittingCrumbs";
-import { computerPlacePath, filePlaces, filesParent, parseComputerPlace, parseGuestPlace, scopeRoot, SERVER_FILES, withinScope, type FilesScope } from "../fleet/filePlaces";
+import { computerPlacePath, filePlaces, fileStillHosted, filesParent, parseComputerPlace, parseGuestPlace, scopeRoot, SERVER_FILES, withinScope, type FilesScope } from "../fleet/filePlaces";
 import { fileClipInput } from "../clips/view";
 import { NuEntries, type NuItem } from "../fleet/NuEntries";
 import { queryProblem, useBrowserOnline } from "../connection";
@@ -37,6 +37,7 @@ import { SearchField } from "./Apps";
 import { useDesktop } from "../desktop/Desktop";
 import { canQuickTransfer, QuickTransferSheet, type TransferTarget } from "./QuickTransfer";
 import { openTerminalWith } from "../terminalEvent";
+import { containerAgent, isFileComputer } from "../swarm/guestLink";
 import { safeLocal, safeSession } from "../safeStorage";
 import { MachineTrees, TreeChildren, type TreeActions, type TreeMachine } from "../fleet/FileTree";
 import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, readStoredFilesPath, searchMatchNote, selectionAfterQuery, viewerAfterPathChange, type BatchKind } from "./filesRules";
@@ -616,13 +617,20 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const machines = useMachines();
   const swarm = useQuery({
     queryKey: ["swarm.list"],
-    queryFn: () => query<{ id: string; name: string; online: boolean; guestOf?: string; allowed?: { files?: boolean }; on?: { files?: boolean } }[]>("swarm.list"),
+    queryFn: () => query<{ id: string; name: string; online: boolean; guestOf?: string; containerOf?: string; enrolledAt?: number; allowed?: { files?: boolean }; on?: { files?: boolean } }[]>("swarm.list"),
     enabled: owner,
     refetchInterval: 3000,
   });
+  // A deleted virtual machine or container leaves its connector enrolled. That connector is not a computer.
+  const containers = useQuery({
+    queryKey: ["containers.list"],
+    queryFn: () => query<{name: string; status: string; pending?: boolean}[]>("containers.list"),
+    enabled: owner,
+    refetchInterval: 8000,
+  });
   const computerFiles = filePlaces(
     (swarm.data ?? [])
-      .filter((a) => !a.guestOf)
+      .filter((a) => isFileComputer(a))
       .map((a) => ({
       id: a.id,
       name: a.name,
@@ -654,6 +662,15 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   });
   const found = asFileSearch(search.data);
   const favSet = useMemo(() => new Set((favorites.data ?? []).map(favoritePath)), [favorites.data]);
+  const hostLive = {
+    agentsKnown: !!owner && swarm.isSuccess,
+    agents: swarm.data ?? [],
+    machinesKnown: machines.isSuccess,
+    machineIds: new Set((machines.data ?? []).map((m) => m.id)),
+    containersKnown: !!owner && containers.isSuccess,
+    containerNames: new Set((containers.data ?? []).map((c) => c.name)),
+  };
+  const stillHosted = (path: string) => fileStillHosted(path, hostLive);
   const shareMap = useMemo(
     () => new Map((shares.data ?? []).map((s) => [s.path, s])),
     [shares.data],
@@ -762,6 +779,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     const agent = swarm.data?.find((a) => a.id === id);
     if (!agent) return "Computer";
     if (agent.guestOf) return machines.data?.find((m) => m.id === agent.guestOf)?.name ?? agent.name;
+    if (agent.containerOf) return agent.containerOf;
     return agent.name;
   };
   const computerName = computerHere ? computerLabel(computerHere.id) : "";
@@ -793,6 +811,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
         ? (fleetRecents.data ?? [])
         : (recents.data ?? [])
   ).filter((f) => {
+    if (!stillHosted(f.path)) return false;
     if (scope?.kind === "computer") return f.path.startsWith(`::computer/${scope.id}/`);
     if (scope?.kind === "server") return !f.path.startsWith("::");
     return true;
@@ -804,16 +823,16 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       : path === "::recents"
         ? recentSource
         : path === "::favorites"
-          ? (favorites.data ?? []).map(
-              (p) =>
-                (typeof p === "string" ? {
-                  name: baseName(p) || p,
-                  path: p,
-                  type: "directory",
-                  modified: 0,
-                  operations: ["favorite"],
-                } : p) as FileEntry,
-            )
+          ? (favorites.data ?? []).flatMap((p) => {
+              const entry = (typeof p === "string" ? {
+                name: baseName(p) || p,
+                path: p,
+                type: "directory",
+                modified: 0,
+                operations: ["favorite"],
+              } : p) as FileEntry;
+              return stillHosted(entry.path) ? [entry] : [];
+            })
           : (listing.data?.files ?? []);
   const folderListing = !!path && !path.startsWith("::") && !searching;
   const activeQ = searching
@@ -994,11 +1013,12 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     {key: "server", name: serverName, modified: boot.server?.device || "Entrypoint", icon: "server", onOpen: () => go(SERVER_FILES)},
     ...(owner ? [] : computerFiles.places.map((p) => ({key: `${p.kind}:${p.id}`, name: p.name, icon: p.kind === "guest" ? ("machine" as const) : ("devices" as const), onOpen: () => go(p.path)}))),
   ];
-  // Connected computers and the virtual machines running on this server, each a tree of its files.
+  // Computers, then virtual machines and containers that still exist. A connector left by a deleted one stays out.
   const agentsAll = swarm.data ?? [];
+  const linkedAgents = agentsAll.map((a) => ({...a, enrolledAt: a.enrolledAt ?? 0}));
   const treeMachines: TreeMachine[] = [
     ...agentsAll
-      .filter((a) => !a.guestOf)
+      .filter((a) => isFileComputer(a))
       .map((a) => {
         const filesOn = !!(a.allowed?.files && a.on?.files);
         return {
@@ -1022,6 +1042,20 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           agentId: agent?.id,
           ready: !!agent?.online && filesOn,
           note: !agent ? "Install the connector to browse" : !agent.online ? "Connector offline" : !filesOn ? "Files is off · Machines" : "Virtual machine",
+        };
+      }),
+    ...(containers.data ?? [])
+      .filter((c) => !c.pending && c.status === "running")
+      .map((c) => {
+        const agent = containerAgent(linkedAgents, c.name);
+        const filesOn = !!(agent?.allowed?.files && agent?.on?.files);
+        return {
+          key: `container:${c.name}`,
+          name: c.name,
+          kind: "container" as const,
+          agentId: agent?.id,
+          ready: !!agent?.online && filesOn,
+          note: !agent ? "Install the connector to browse" : !agent.online ? "Connector offline" : !filesOn ? "Files is off · Machines" : "Container",
         };
       }),
   ];
@@ -1067,6 +1101,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const favoriteRows = (favorites.data ?? [])
     .map((item) => (typeof item === "string" ? ({name: baseName(item) || item, path: item, type: "directory", modified: 0, operations: ["favorite"]} as FileEntry) : item))
     .filter((f) => {
+      if (!stillHosted(f.path)) return false;
       if (scope?.kind === "computer") return f.path.startsWith(`::computer/${scope.id}/`);
       if (scope?.kind === "server") return !f.path.startsWith("::");
       return true;

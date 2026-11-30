@@ -8,7 +8,8 @@ import {computerParent, computerPlacePath, filePlaces, filesParent, guestPlacePa
 import {fittingCrumbCount} from '../web/src/fleet/fittingCrumbs.ts'
 import {groupApps} from '../web/src/fleet/groupApps.ts'
 import {computerFleetInput, containerFleetId, containerFleetInput, fleetAbility, fleetList, guestFleetInput, SERVER_FLEET_ID} from '../web/src/fleet/list.ts'
-import {hasPin, loadPins, togglePin} from '../web/src/fleet/pins.ts'
+import {hasPin, loadPins, pinsStillThere, togglePin, visiblePins} from '../web/src/fleet/pins.ts'
+import {isFileComputer} from '../web/src/swarm/guestLink.ts'
 
 test('the fleet list is online names, then offline names', () => {
 	const members = fleetList({
@@ -291,4 +292,39 @@ test('CreateMachine does not keep the remote stub copy', async () => {
 	assert.match(text, /hostId: host\.id/)
 	assert.match(text, /The operating system is downloaded on/)
 	assert.match(text, /ISO from this server/)
+})
+
+test('a deleted machine’s connector is not another computer', () => {
+	assert.equal(isFileComputer({}), true)
+	assert.equal(isFileComputer({guestOf: '', containerOf: ''}), true)
+	assert.equal(isFileComputer({guestOf: 'a39cdb78'}), false)
+	assert.equal(isFileComputer({containerOf: 'sweep-debian'}), false)
+	assert.equal(isFileComputer({containerOf: 'Not Valid'}), true)
+})
+
+test('a pin for a deleted machine drops once the fleet is known', () => {
+	const pins = [
+		{kind: 'machine', id: 'server', computer: ''},
+		{kind: 'vm', id: 'abcd1234', computer: 'server'},
+		{kind: 'machine', id: 'container:web', computer: 'server'},
+		{kind: 'app', id: 'plex', computer: 'server'},
+	]
+	assert.equal(pinsStillThere(pins, null).length, 4)
+	const live = pinsStillThere(pins, new Set(['server', 'plex']))
+	assert.deepEqual(live.map((pin) => pin.id), ['server', 'plex'])
+})
+
+test('a container pin stays until the container list has loaded', () => {
+	const pins = [
+		{kind: 'machine', id: 'server', computer: ''},
+		{kind: 'machine', id: 'aabbccddeeff', computer: ''},
+		{kind: 'machine', id: 'web', computer: 'server'},
+		{kind: 'vm', id: 'abcd1234', computer: 'server'},
+		{kind: 'app', id: 'plex', computer: 'server'},
+	]
+	const ids = (rows) => rows.map((pin) => pin.id)
+	assert.deepEqual(ids(visiblePins(pins, null, false)), ['server', 'aabbccddeeff', 'web', 'abcd1234', 'plex'])
+	assert.deepEqual(ids(visiblePins(pins, new Set(['server', 'plex']), false)), ['server', 'web', 'plex'])
+	assert.deepEqual(ids(visiblePins(pins, new Set(['server', 'web', 'plex']), true)), ['server', 'web', 'plex'])
+	assert.deepEqual(ids(visiblePins(pins, new Set(['server', 'plex']), true)), ['server', 'plex'])
 })
