@@ -1246,6 +1246,7 @@ function domainXml(m, kvm, uuid = '') {
 		if (pending === 'resuming') return 'vm-resume'
 		if (pending === 'hibernating') return 'vm-managedsave'
 		if (pending === 'stopping') return verb(domain(id))[0] === 'destroy' ? 'vm-destroy' : 'vm-shutdown'
+		if (pending === 'killing') return 'vm-destroy'
 		return null
 	}
 	async function remotePower(m, pending, verb, ctx) {
