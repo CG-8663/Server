@@ -4,6 +4,18 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.121',
+		date: '2026-11-30',
+		title: 'A new guest installs its connector, and Files is one list',
+		added: [
+			'Creating a Linux virtual machine or system container installs its connector. Create starts with Install connector on, and turning it off skips that install.',
+			'Files is one list: this server, then each computer and virtual machine. The triangle opens a folder in place. Opening a file stays in the full viewer.',
+		],
+		fixed: [
+			'Changing a machine’s account, name, or keys no longer installs its desktop again. Alpine keeps ash as its shell.',
+		],
+	},
+	{
 		version: '0.9.120',
 		date: '2026-11-30',
 		title: 'Omarchy plugins stay up to date, and the ones with a window open from here',
