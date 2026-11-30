@@ -184,6 +184,36 @@ export function withinScope(scope: FilesScope | undefined, path: string | null):
 	return path
 }
 
+export type ListedTree = {source: {kind: string}; path: string}
+
+/** The toolbar button creates in the pinned folder. A folder further down the list has its own button. */
+export function toolbarNewFolderParent(path: string | null, pinRoot: string | null): string | null {
+	if (pinRoot) return pinRoot
+	return path
+}
+
+/**
+ * The folder you have open can take a new folder. A computer or container place counts,
+ * including when that folder is pinned on its own. Trash, search, and the places index do not.
+ */
+export function canMakeFolderIn(path: string | null, opts: {searching?: boolean; selecting?: boolean; writable?: boolean; computerBrowsable?: boolean} = {}): boolean {
+	if (!path || opts.searching || opts.selecting) return false
+	if (path === '/Trash' || path.startsWith('/Trash/')) return false
+	if (parseComputerPlace(path)) return opts.computerBrowsable === true
+	if (parseContainerPlace(path)) return true
+	if (path.startsWith('::')) return false
+	return opts.writable !== false
+}
+
+/** A machine or container row whose tree is that place's home folder. A subfolder is not. */
+export function listedHomeFolder<T extends ListedTree>(root: {tree?: T | null}): T | null {
+	const tree = root.tree
+	if (!tree) return null
+	if (tree.source.kind === 'computer') return tree.path === '' ? tree : null
+	if (tree.source.kind === 'container') return tree.path === '' || tree.path === '/' ? tree : null
+	return null
+}
+
 /** Parent path inside a computer place. Null means the Files root (the place list). */
 export function computerParent(path: string): string | null {
 	const here = parseComputerPlace(path)

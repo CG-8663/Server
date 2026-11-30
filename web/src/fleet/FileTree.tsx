@@ -8,6 +8,7 @@ import {query, type FileEntry, type Listing} from '../api'
 import {PasteMenu} from '../clips/PasteMenu'
 import {Icon, type IconName} from '../icons'
 import {bytes, haptic} from '../ui'
+import {listedHomeFolder} from './filePlaces'
 import {MORE_ICONS, MoreMenu, type MoreItem} from './MoreMenu'
 import {useExtraActions} from './useExtraActions'
 
@@ -321,6 +322,7 @@ function RootRow({root, actions}: {root: FileRoot; actions: TreeActions}) {
 			</li>
 		)
 	}
+	const home = listedHomeFolder(root)
 	return (
 		<li>
 			<div className={`ftree-row ftree-folder${open ? ' open' : ''}`}>
@@ -331,6 +333,14 @@ function RootRow({root, actions}: {root: FileRoot; actions: TreeActions}) {
 					{root.note && <span className="ftree-size">{root.note}</span>}
 				</button>
 				<span className="ftree-acts">
+					{actions.onNewFolder && home && (
+						<Act
+							label={`New folder in ${root.name}`}
+							title="New folder"
+							icon="folder-plus"
+							onClick={() => actions.onNewFolder?.(home.source, {path: home.path, name: root.name, dir: true})}
+						/>
+					)}
 					<Act label={`Open ${root.name}`} title="Open" icon="open" onClick={root.onOpen} />
 				</span>
 			</div>

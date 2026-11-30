@@ -24,7 +24,7 @@ import {
 import { useBootstrap, useDisk, useMachines, useUser } from "../data";
 import { isOwner } from "../isOwner";
 import { ComputerFolder } from "../fleet/ComputerFolder";
-import { computerPlacePath, containerPlacePath, filePlaces, fileStillHosted, filesParent, parseComputerPlace, parseContainerPlace, parseGuestPlace, SERVER_FILES, withinScope, type FilesScope } from "../fleet/filePlaces";
+import { canMakeFolderIn, computerPlacePath, containerPlacePath, filePlaces, fileStillHosted, filesParent, parseComputerPlace, parseContainerPlace, parseGuestPlace, SERVER_FILES, toolbarNewFolderParent, withinScope, type FilesScope } from "../fleet/filePlaces";
 import { ClipPasteSheet } from "../clips/ClipPasteSheet";
 import { PasteMenu } from "../clips/PasteMenu";
 import { fileClipInput, latestFileClip } from "../clips/view";
@@ -920,6 +920,8 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
     : computerKnown
       ? !!(computerKnown.online && computerKnown.allowed?.files && computerKnown.on?.files)
       : !swarm.isFetched;
+  const makeFolderAt = toolbarNewFolderParent(path, pinRoot);
+  const canMakeFolder = canMakeFolderIn(makeFolderAt, {searching, selecting, writable: makeFolderAt === path ? canUpload : true, computerBrowsable});
 
   const recentQuery = recents;
   const recentSource: FileEntry[] = (recents.data ?? []).filter((f) => {
@@ -1789,7 +1791,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
         onChange={setQ}
         placeholder={path === null ? "Search all files" : `Search files`}
       />
-      {(folderOpen || (canUpload && !searching && !selecting)) && (
+      {(folderOpen || canMakeFolder || (canUpload && !searching && !selecting)) && (
         <div className="files-actions">
           {folderOpen && latestClip && (
             <button className="btn" onClick={() => void pasteClip(latestClip, {kind: "here"})}>
@@ -1825,14 +1827,14 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
                   Upload folder
                 </button>
               )}
-              {path && !path.startsWith("::") && (
-                <button className="btn" onClick={() => setPrompt({ kind: "folder" })}>
-                  <Icon name="folder-plus" size={18} />
-                  New folder
-                </button>
-              )}
               {finePointer && <span className="drop-hint">or drop files here</span>}
             </>
+          )}
+          {canMakeFolder && makeFolderAt && (
+            <button className="btn" onClick={() => setPrompt({kind: "folder", parent: makeFolderAt})}>
+              <Icon name="folder-plus" size={18} />
+              New folder
+            </button>
           )}
         </div>
       )}
