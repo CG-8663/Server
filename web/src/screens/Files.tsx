@@ -3163,7 +3163,7 @@ function FolderPicker({
           )}
           {loading && (
             <div className="row static">
-              <span className="spinner" />
+              <span className="spinner" role="status" aria-label="Loading" />
             </div>
           )}
           {folders.map((f) => (

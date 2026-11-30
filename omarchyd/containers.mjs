@@ -883,7 +883,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {name: n}
 	}
 
-	const remotePower = {start: 'lxc-start', stop: 'lxc-stop', restart: 'lxc-restart', forceStop: 'lxc-force-stop'}
+	const remotePower = {start: 'lxc-start', pause: 'lxc-pause', stop: 'lxc-stop', restart: 'lxc-restart', forceStop: 'lxc-force-stop'}
 	const power = (verb) => async (input = {}) => {
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
@@ -901,6 +901,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		jobs.get(n)?.error && jobs.delete(n)
 		if (verb === 'start') await incus(['start', n])
+		else if (verb === 'pause') await incus(['pause', n], {timeout: 60_000})
 		else if (verb === 'restart') await incus(['restart', n, '--timeout', '60'], {timeout: 90_000})
 		else if (verb === 'stop') {
 			try {
@@ -1247,36 +1248,50 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	// ---- live graphs ---------------------------------------------------------------------------
 	/** CPU (% of the CPUs it may use) and network (KB/s) over the last few minutes, sampled while
 	 * someone is looking (each call takes a sample at most every 4 seconds). */
+	function sampleContainer(c, cores, t) {
+		const key = String(c?.name ?? '')
+		if (!key) return
+		if (String(c?.status).toLowerCase() !== 'running') {
+			samples.delete(key)
+			return
+		}
+		const cpuNs = Number(c?.state?.cpu?.usage) || 0
+		let rx = 0
+		let tx = 0
+		for (const [nic, net] of Object.entries(c?.state?.network ?? {})) {
+			if (nic === 'lo') continue
+			rx += Number(net?.counters?.bytes_received) || 0
+			tx += Number(net?.counters?.bytes_sent) || 0
+		}
+		const list = samples.get(key) ?? []
+		const prev = list.at(-1)
+		const cpus = Number(c?.config?.['limits.cpu']) || cores
+		const point = {t, cpuNs, rx, tx, cpu: 0, rxKBs: 0, txKBs: 0}
+		if (prev && t > prev.t) {
+			const secs = (t - prev.t) / 1000
+			point.cpu = Math.max(0, Math.min(100, Math.round(((cpuNs - prev.cpuNs) / (secs * 1e9 * cpus)) * 1000) / 10))
+			point.rxKBs = Math.max(0, Math.round((rx - prev.rx) / 1024 / secs))
+			point.txKBs = Math.max(0, Math.round((tx - prev.tx) / 1024 / secs))
+		}
+		list.push(point)
+		samples.set(key, list.slice(-60))
+	}
 	async function stats() {
 		const t = now()
 		if (t - lastSample >= 4000) {
 			lastSample = t
 			const cores = os.cpus().length
-			for (const c of await raw()) {
-				if (String(c?.status).toLowerCase() !== 'running') {
-					samples.delete(c.name)
-					continue
+			for (const c of await raw().catch(() => [])) sampleContainer(c, cores, t)
+			if (connector?.call) {
+				for (const agent of await listedAgents()) {
+					if (!agent?.online || !agent.allowed?.containers || !agent.on?.containers) continue
+					try {
+						const remoteRaw = await remoteContainerCall(connector, agent.id, 'lxc-list', {}, 15_000)
+						for (const c of parseRemoteContainerList(remoteRaw)) sampleContainer(c, cores, t)
+					} catch {
+						/* that computer’s graph waits until the next look */
+					}
 				}
-				const cpuNs = Number(c?.state?.cpu?.usage) || 0
-				let rx = 0
-				let tx = 0
-				for (const [nic, net] of Object.entries(c?.state?.network ?? {})) {
-					if (nic === 'lo') continue
-					rx += Number(net?.counters?.bytes_received) || 0
-					tx += Number(net?.counters?.bytes_sent) || 0
-				}
-				const list = samples.get(c.name) ?? []
-				const prev = list.at(-1)
-				const cpus = Number(c?.config?.['limits.cpu']) || cores
-				const point = {t, cpuNs, rx, tx, cpu: 0, rxKBs: 0, txKBs: 0}
-				if (prev && t > prev.t) {
-					const secs = (t - prev.t) / 1000
-					point.cpu = Math.max(0, Math.min(100, Math.round(((cpuNs - prev.cpuNs) / (secs * 1e9 * cpus)) * 1000) / 10))
-					point.rxKBs = Math.max(0, Math.round((rx - prev.rx) / 1024 / secs))
-					point.txKBs = Math.max(0, Math.round((tx - prev.tx) / 1024 / secs))
-				}
-				list.push(point)
-				samples.set(c.name, list.slice(-60))
 			}
 		}
 		return Object.fromEntries(
@@ -2137,6 +2152,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			'containers.mkdir': {kind: 'mutation', run: makeDir},
 			'containers.create': {kind: 'mutation', run: create},
 			'containers.start': {kind: 'mutation', run: power('start')},
+			'containers.pause': {kind: 'mutation', run: power('pause')},
 			'containers.stop': {kind: 'mutation', run: power('stop')},
 			'containers.restart': {kind: 'mutation', run: power('restart')},
 			'containers.forceStop': {kind: 'mutation', run: power('forceStop')},

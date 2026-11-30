@@ -1250,6 +1250,7 @@ function domainXml(m, kvm, uuid = '') {
 		if (pending === 'resuming') return 'vm-resume'
 		if (pending === 'hibernating') return 'vm-managedsave'
 		if (pending === 'stopping') return verb(domain(id))[0] === 'destroy' ? 'vm-destroy' : 'vm-shutdown'
+		if (pending === 'killing') return 'vm-destroy'
 		return null
 	}
 	async function remotePower(m, pending, verb, ctx) {
@@ -2536,11 +2537,12 @@ function domainXml(m, kvm, uuid = '') {
 		const password = input.password ? String(input.password) : ''
 		if (password && (password.length > 256 || /[\x00-\x1f\x7f]/.test(password))) throw new RpcError('BAD_REQUEST', 'That password can’t be used')
 		const img = (await images().catch(() => [])).find((i) => i.id === m.osId)
+		// A later edit changes the account, the hostname, and the keys. The catalog's desktop
+		// packages, its restart, and linger already ran on the first boot.
 		const guestCloud = connectorCloudInit({
-			...(img ?? {}),
+			familyId: img?.familyId,
 			osId: m.osId,
-			username,
-			cloudInit: {adminGroup: img?.adminGroup, ...(img?.cloudInit ?? {})},
+			cloudInit: {adminGroup: img?.adminGroup},
 		})
 		return task(m, 'cloud-init', null, async () => {
 			const hash = password ? await hashPassword(password) : null

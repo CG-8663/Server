@@ -411,7 +411,7 @@ test('power with hostId targets that host when the same name exists twice', asyn
 			call: async (id, name, args) => {
 				calls.push({id, name, args})
 				if (name === 'lxc-list') return JSON.stringify([row(id === hostA ? 'Stopped' : 'Running')])
-				if (name === 'lxc-start') return ''
+				if (name === 'lxc-start' || name === 'lxc-pause') return ''
 				throw new Error('unexpected ' + name)
 			},
 		},
@@ -419,6 +419,11 @@ test('power with hostId targets that host when the same name exists twice', asyn
 	await mod.procedures['containers.start'].run({name: 'web', hostId: hostB})
 	assert.deepEqual(
 		calls.filter((c) => c.name === 'lxc-start').map((c) => c.id),
+		[hostB],
+	)
+	await mod.procedures['containers.pause'].run({name: 'web', hostId: hostB})
+	assert.deepEqual(
+		calls.filter((c) => c.name === 'lxc-pause').map((c) => c.id),
 		[hostB],
 	)
 })
