@@ -180,7 +180,7 @@ export function PluginBrowser({q}: {q: string}) {
 										{p.checkedAt ? ` · checked ${day(p.checkedAt)}` : ''}
 									</small>
 								)}
-								{p.installed && p.updateError && <p className="plugin-error">{p.updateError}</p>}
+								{p.installed && p.updateError && <p className="plugin-error" role="alert">{p.updateError}</p>}
 								{p.job?.state === 'error' && <p className="plugin-error" role="alert">{p.job.error}</p>}
 								<div className="plugin-actions">
 									{busy ? (
