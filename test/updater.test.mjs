@@ -219,15 +219,16 @@ test('installer prompt: needed after an update the installer hasn’t been run f
 	assert.equal(st.needed, true)
 	assert.deepEqual(st.reasons, ['This update changed what the installer sets up.', 'The storage helper changed.', 'New system packages are needed: newthing.'])
 	// Runs the installer from the same place this copy came from, keeps the port, and defers the restart.
-	assert.equal(st.command, 'curl -fsSL https://raw.githubusercontent.com/MyOwnDataCenter/server/main/install.sh | OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=7790 bash')
-	// What the installer leaves behind when it finishes.
+	const command = 'curl -fsSL https://raw.githubusercontent.com/MyOwnDataCenter/server/main/install.sh | OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=7790 bash'
+	assert.equal(st.command, command)
+	// What the installer leaves behind when it finishes. The command stays, so it can be copied after the prompt is gone.
 	await writeFile(join(data, 'installer-revision'), '2\n')
 	await writeFile(helperPath, 'helper v2')
 	installed = new Set(['nodejs', 'samba', 'newthing'])
-	assert.deepEqual(await make().procedures['system.installerStatus'].run(), {needed: false, reasons: []})
-	// After beta (or in a dev run), never asked.
+	assert.deepEqual(await make().procedures['system.installerStatus'].run(), {needed: false, reasons: [], command})
+	// After beta (or in a dev run), never asked. The command is still there to copy.
 	await writeFile(join(data, 'installer-revision'), '1\n')
-	assert.deepEqual(await make({installerCheck: false}).procedures['system.installerStatus'].run(), {needed: false, reasons: []})
+	assert.deepEqual(await make({installerCheck: false}).procedures['system.installerStatus'].run(), {needed: false, reasons: [], command})
 })
 
 test('installer prompt runs the local clone’s install.sh when a source is set', async () => {

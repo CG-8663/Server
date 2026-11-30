@@ -414,7 +414,7 @@ export async function startFakeserverd({
 				uptime: 1_234_567,
 			}),
 		},
-		'system.installerStatus': {kind: 'query', run: () => ({needed: false, reasons: []})},
+		'system.installerStatus': {kind: 'query', run: () => ({needed: false, reasons: [], command: 'curl -fsSL https://raw.githubusercontent.com/MyOwnDataCenter/server/main/install.sh | OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=7780 bash'})},
 		'apps.list': {kind: 'query', run: () => apps},
 		'apps.state': {kind: 'query', run: ({appId}) => apps.find((a) => a.id === appId) ?? {state: 'not-installed', progress: 0}},
 		'apps.updates': {kind: 'query', run: () => [{id: 'nextcloud', version: '30.0.4'}]},
