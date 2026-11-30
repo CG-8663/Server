@@ -43,7 +43,7 @@ import { safeSession } from "../safeStorage";
 import { FileRoots, PlaceList, TreeChildren, type FileRoot, type TreeActions, type TreeMachine, type TreeSource } from "../fleet/FileTree";
 import { clipImage, clipText } from "../clips";
 import { FileViewer } from "./viewer/FileViewer";
-import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, pasteTransfer, readStoredFilesPath, searchMatchNote, selectionAfterQuery, type BatchKind, type PasteDest } from "./filesRules";
+import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, pasteTransfer, readStoredFilesPath, searchMatchNote, selectionAfterQuery, showFileTransferList, type BatchKind, type PasteDest } from "./filesRules";
 import { canSubmitNamePrompt, collectUploadDirs, type DirectoryHandleLike, emptyFolderUploadHint, type FavoriteItem, favoritePath, fileKindLabel, filesSearching, filterUnsyncedPhotos, photosAlreadyThere, folderPickerRoots, handleFileDragEnter, handleFileDragOver, handleFileDrop, isServedFilePlace, pickDirectoryFromWindow, readDirectoryHandle, readDroppedEntries, reduceUploadMkdir, sharePasswordAction, sharePasswordLabel, shouldActivateRowOnKey, showFolderEmpty, UPLOAD_REFRESH_KEYS, uploadRelBlocked, type UploadBatch, type UploadMkdirState } from "../filesHelpers";
 
 // ---- helpers --------------------------------------------------------------------
@@ -1862,7 +1862,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
           ))}
         </aside>}
         <div className="nu-main">
-      {!pinned && <TransferJobs kinds={["file", "upload", "clip"]} presentation="shelf" onOpenFolder={(folder) => go(folder)} />}
+      {showFileTransferList({pinned, scope}) && <TransferJobs kinds={["file", "upload", "clip"]} presentation="shelf" onOpenFolder={(folder) => go(folder)} />}
       {!pinned && <Shelf title="Favorites" empty={favorites.isLoading ? "Loading…" : "No favorites yet."} rows={favoriteRows} />}
       {!pinned && <Shelf title="Recent" empty={recentQuery.isLoading ? "Loading…" : "No recent files."} rows={recentRows} />}
       {machineRoot && (

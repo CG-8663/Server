@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'
 
-const {nice, readStoredFilesPath, filesPathToStore, PHONE_FILES_PATH_KEY, filesListMoreLeft, FILES_LIST_PAGE, asFileSearch, searchMatchNote, viewerAfterPathChange, copyTextOrToast, pasteTransfer} = await import('../web/src/screens/filesRules.ts')
+const {nice, readStoredFilesPath, filesPathToStore, PHONE_FILES_PATH_KEY, filesListMoreLeft, FILES_LIST_PAGE, asFileSearch, searchMatchNote, viewerAfterPathChange, copyTextOrToast, pasteTransfer, showFileTransferList} = await import('../web/src/screens/filesRules.ts')
 const {nextGridCell} = await import('../web/src/screens/viewer/helpers.ts')
 
 const filesSrc = await readFile(new URL('../web/src/screens/Files.tsx', import.meta.url), 'utf8')
@@ -155,5 +155,17 @@ describe('pasting a file or folder', () => {
 		assert.match(filesSrc, /transfers\.start/)
 		assert.equal(filesSrc.includes('clips.paste'), false)
 		assert.match(filesSrc, /kinds=\{\["file", "upload", "clip"\]\}/)
+	})
+})
+
+describe('where the file transfer list is shown', () => {
+	test('the global file manager shows transfers, and a container or virtual machine page does not', () => {
+		assert.equal(showFileTransferList({}), true)
+		assert.equal(showFileTransferList({pinned: false}), true)
+		assert.equal(showFileTransferList({pinned: true}), false)
+		assert.equal(showFileTransferList({scope: {kind: 'computer', id: 'vm1', name: 'Alpine'}}), false)
+		assert.equal(showFileTransferList({scope: {kind: 'container', name: 'web', hostId: 'server'}}), false)
+		assert.equal(showFileTransferList({scope: {kind: 'server'}}), false)
+		assert.match(filesSrc, /showFileTransferList\(\{pinned, scope\}\)/)
 	})
 })

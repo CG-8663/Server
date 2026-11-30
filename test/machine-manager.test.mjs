@@ -433,6 +433,20 @@ test('a joined computer lists and creates its own LXC containers', async () => {
 	assert.doesNotMatch(manager, /LXC containers/)
 })
 
+test('a machine sheet adds an LXC container on that machine, and Machines → Add still asks where', async () => {
+	const ui = await read('../web/src/containers/Containers.tsx')
+	const panel = ui.slice(ui.indexOf('export function ContainersPanel'), ui.indexOf('export function HostContainers'))
+	assert.ok(panel.length > 0, 'ContainersPanel')
+	assert.match(panel, /lockedHost=\{\{id: SERVER_FLEET_ID, name: serverName\}\}/)
+	const sheet = ui.slice(ui.indexOf('export function NewContainerSheet'), ui.indexOf('export function ContainerSheet'))
+	assert.ok(sheet.length > 0, 'NewContainerSheet')
+	assert.match(sheet, /<CreateContainer /)
+	assert.doesNotMatch(sheet, /lockedHost/)
+	assert.match(ui, /Where should it run\?/)
+	const server = await read('../web/src/fleet/ServerSheet.tsx')
+	assert.match(server, /label: 'LXC containers'[\s\S]*<ContainersPanel serverName=\{name\} \/>/)
+})
+
 test('setting up Incus on a joined computer runs the command on that computer', async () => {
 	const ui = await read('../web/src/containers/Containers.tsx')
 	const setupAt = ui.indexOf('function SetUp')

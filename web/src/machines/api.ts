@@ -19,7 +19,7 @@ export type Drive = {
 	media: string | null
 	inMachineFolder: boolean
 }
-export type Task = {id: string; type: string; detail?: string; status: 'running' | 'ok' | 'error'; startedAt: number; endedAt?: number; message?: string; machineId?: string; machineName?: string; vmid?: number}
+export type Task = {id: string; type: string; detail?: string; /** The account that asked for it. Absent when nobody did (a schedule). */ by?: string; status: 'running' | 'ok' | 'error'; startedAt: number; endedAt?: number; message?: string; machineId?: string; machineName?: string; vmid?: number}
 export type Snapshot = {name: string; description: string; createdAt: number}
 export type MachineDetails = {
 	id: string

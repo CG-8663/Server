@@ -152,6 +152,12 @@ export function copyTextOrToast(
     );
 }
 
+// Transfers stay on the global file manager. A folder opened on its own is pinned, and a
+// file manager embedded on a machine page passes a scope. Neither of those shows the list.
+export function showFileTransferList(where: {pinned?: boolean; scope?: unknown} = {}): boolean {
+  return !where.pinned && where.scope == null;
+}
+
 export type PasteDest = {kind: "here"} | {kind: "server"; folder: string} | {kind: "computer"; id: string; folder: string} | {kind: "container"; hostId: string; name: string; folder: string};
 
 // A paste of a file or folder is a clip send. The transfer list runs it, so the request returns
