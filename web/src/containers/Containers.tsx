@@ -9,6 +9,7 @@ import {useUser} from '../data'
 import {isOwner} from '../isOwner'
 import {Icon} from '../icons'
 import {openTerminalWith} from '../terminalEvent'
+import {showEmbeddedContainerTerminal} from './startupTerminal'
 import {containerSetupUrl} from './setupTask'
 import {ConnectorTask} from '../swarm/ConnectorTask'
 import {AddFile, type Download} from '../AddFile'
@@ -643,7 +644,7 @@ function CreateContainer({
 	)
 }
 
-/** The container's console inside its page, the way a VM's screen sits in its page. */
+/** The container's console while it starts or the connector installs. The page's own error replaces it. */
 function EmbeddedConsole({name, hostId, onFull}: {name: string; hostId?: string; onFull: () => void}) {
 	const agentId = hostId && hostId !== SERVER_FLEET_ID ? hostId : undefined
 	const [el, setEl] = useState<HTMLDivElement | null>(null)
@@ -886,6 +887,10 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 		if (agent) setInstalling(false)
 		else if (installing && c.job !== 'installing connector' && c.error && /connector/i.test(c.error)) setInstalling(false)
 	}, [agent, c.error, c.job, installing])
+	// The install error is already on the page. Drop a console that was open for that install.
+	useEffect(() => {
+		if (c.error) setTerm(null)
+	}, [c.error])
 	const runInstall = (username: string) => {
 		haptic(6)
 		setInstalling(true)
@@ -958,14 +963,19 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 						<Icon name="close" size={18} /> Dismiss
 					</button>
 				) : (
-					<div className="glass" style={{padding: 16, display: 'grid', gap: 8, minWidth: 0}}>
-						<span style={{display: 'inline-flex', gap: 8, alignItems: 'center'}}>
-							<span className="spinner" /> <b>{c.progress || 'Starting…'}</b>
-						</span>
-						<span className="quiet">
-							{c.startedAt ? `Started ${Math.max(0, Math.round((Date.now() - Date.parse(c.startedAt)) / 60_000))} min ago. ` : ''}The first container of a system downloads it (about 100 MB), then it starts by itself. You can leave this page.
-						</span>
-					</div>
+					<>
+						<div className="glass" style={{padding: 16, display: 'grid', gap: 8, minWidth: 0}}>
+							<span style={{display: 'inline-flex', gap: 8, alignItems: 'center'}}>
+								<span className="spinner" /> <b>{c.progress || 'Starting…'}</b>
+							</span>
+							<span className="quiet">
+								{c.startedAt ? `Started ${Math.max(0, Math.round((Date.now() - Date.parse(c.startedAt)) / 60_000))} min ago. ` : ''}The first container of a system downloads it (about 100 MB), then it starts by itself. You can leave this page.
+							</span>
+						</div>
+						{showEmbeddedContainerTerminal(c) && (
+							<EmbeddedConsole name={c.name} hostId={c.hostId} onFull={() => setTerm('console')} />
+						)}
+					</>
 				)
 			) : (
 				<>
@@ -1022,8 +1032,14 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 						<ConnectorControls a={agent} power={false} onTerminal={(input) => setAgentTerm(input ?? '')} />
 					)}
 
-					{c.status === 'running' ? (
+					{showEmbeddedContainerTerminal(c) ? (
 						<EmbeddedConsole name={c.name} hostId={c.hostId} onFull={() => setTerm('console')} />
+					) : c.status === 'running' ? (
+						<div style={{display: 'flex', gap: 8, flexWrap: 'wrap'}}>
+							<button type="button" className="btn small" onClick={() => setTerm('console')}>
+								<Icon name="terminal" size={15} /> Terminal
+							</button>
+						</div>
 					) : (
 						<div className="glass" style={{padding: 16, minWidth: 0}}>
 							<span className="quiet">Start {c.name} to open Terminal.</span>
