@@ -1,4 +1,4 @@
-// Omarchy plugins in the App Store: only verified listings, installed at the verified commit.
+// Omarchy plugins in the App Store: installed and kept up to date from each plugin's official repository.
 import assert from 'node:assert/strict'
 import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -7,7 +7,7 @@ import {after, before, describe, test} from 'node:test'
 
 import {readFileSync} from 'node:fs'
 
-import {createOmarchyPlugins, pluginPage, toListing} from '../omarchyd/omarchy-plugins.mjs'
+import {createOmarchyPlugins, launchable, pluginPage, toListing} from '../omarchyd/omarchy-plugins.mjs'
 
 const SHA = 'a'.repeat(40)
 const entry = (over = {}) => ({
@@ -31,50 +31,94 @@ const entry = (over = {}) => ({
 	...over,
 })
 
-test('only verified, installable, single-plugin listings from GitHub are offered', () => {
+test('installable single-plugin listings from GitHub are offered, each marked reviewed or not', () => {
 	assert.equal(toListing(entry()).image, 'https://plugins.omarchy.org/assets/img/plugins/w-card.webp')
-	assert.equal(toListing(entry()).commit, SHA)
+	assert.equal(toListing(entry()).reviewed, true)
+	// Omastorm's case: reviewed once, newer code since (passed the registry's automated check).
+	const newer = toListing(entry({verificationStatus: 'unverified', verificationCoverage: 'update-unverified', upstreamCheckStatus: 'passed'}))
+	assert.equal(newer.reviewed, false)
+	assert.equal(newer.checked, true)
+	assert.equal(toListing(entry({verificationStatus: 'unverified', verificationCoverage: 'unverified'})).reviewed, false)
 	for (const bad of [
-		{verificationStatus: 'unverified'},
-		{verificationCoverage: 'update-unverified'},
 		{sourceType: 'builtin'},
 		{installAvailable: false},
 		{repositoryLayout: 'suite'},
 		{repo: 'https://evil.example/acme/x'},
 		{repo: 'https://github.com/acme/x --upload-pack=sh'},
-		{listingValidatedCommit: 'main'},
 		{id: '../x'},
 	])
 		assert.equal(toListing(entry(bad)), null, JSON.stringify(bad))
 	assert.equal(toListing(entry({previewThumbnail: '../../x.png'})).image, null)
+	assert.equal(launchable({kinds: ['bar-widget', 'panel']}), true)
+	assert.equal(launchable({kinds: ['overlay']}), true)
+	assert.equal(launchable({kinds: ['bar-widget']}), false)
+	assert.equal(launchable(null), false)
 })
 
 describe('installing a plugin', () => {
-	let home, calls, cmds, plugins, headOverride, manifestId
+	let home, calls, cmds, plugins, repos, failValidate, clock
 	before(async () => {
 		home = await mkdtemp(join(os.tmpdir(), 'omarchy-plugins-'))
 	})
 	after(() => rm(home, {recursive: true, force: true}))
-	const setup = (catalog = [entry(), entry({id: 'acme.clock', name: 'Clock', description: 'A clock', stars: 9, category: 'Productivity', listingValidatedCommit: 'b'.repeat(40), repo: 'https://github.com/acme/clock'}), entry({id: 'acme.bad', verificationStatus: 'unverified'})]) => {
+	const C1 = 'c'.repeat(40)
+	const C2 = 'd'.repeat(40)
+	// A tiny git: each official repository has a newest commit (and the manifest id/kinds at it).
+	const setup = async (catalog = [entry(), entry({id: 'acme.clock', name: 'Clock', description: 'A clock', stars: 9, category: 'Productivity', repo: 'https://github.com/acme/clock'}), entry({id: 'acme.new', verificationStatus: 'unverified', verificationCoverage: 'update-unverified', repo: 'https://github.com/acme/new'})]) => {
+		await rm(join(home, '.config/omarchy/plugins'), {recursive: true, force: true})
+		await rm(join(home, 'plugins-state.json'), {force: true})
 		calls = []
 		cmds = []
-		headOverride = null
-		manifestId = null
-		let checkedOut = null
+		failValidate = false
+		clock = 1_000
+		repos = {
+			'https://github.com/acme/omarchy-weather.git': {head: SHA, id: 'acme.weather', kinds: ['bar-widget', 'panel']},
+			'https://github.com/acme/clock.git': {head: 'b'.repeat(40), id: 'acme.clock', kinds: ['bar-widget']},
+			'https://github.com/acme/new.git': {head: C1, id: 'acme.new', kinds: ['overlay']},
+		}
+		const dirs = new Map() // cwd -> {remote, fetchHead, head, dirty}
+		const byId = new Map() // a plugin's state follows it from the staging folder to its own
 		const run = async (cmd, args, opts) => {
 			calls.push([cmd, ...args])
-			if (args[0] === '-c' && args.includes('checkout')) {
-				checkedOut = args.at(-1)
-				await writeFile(join(opts.cwd, 'manifest.json'), JSON.stringify({id: manifestId ?? (checkedOut === SHA ? 'acme.weather' : 'acme.clock')}))
+			if (!dirs.has(opts.cwd)) {
+				const id = await readFile(join(opts.cwd, 'manifest.json'), 'utf8').then((t) => JSON.parse(t).id, () => null)
+				dirs.set(opts.cwd, (id && byId.get(id)) || {})
 			}
-			if (args[0] === 'rev-parse') return `${headOverride ?? checkedOut}\n`
+			const d = dirs.get(opts.cwd)
+			if (args[0] === 'init') return ''
+			if (args[0] === 'ls-remote') return repos[args[2]] ? `${repos[args[2]].head}\tHEAD\n` : ''
+			if (args[0] === 'remote') return (d.remote = args[3]), ''
+			if (args[0] === 'fetch') {
+				const url = args.includes('origin') ? d.remote : args[args.indexOf('--') + 1]
+				d.fetchHead = repos[url].head
+				d.url = url
+				return ''
+			}
+			if (args.includes('checkout')) {
+				const to = args.at(-1) === 'FETCH_HEAD' ? d.fetchHead : args.at(-1)
+				d.head = to
+				const r = Object.values(repos).find((x) => x.head === to) ?? repos[d.url]
+				byId.set(r.id, d)
+				await writeFile(join(opts.cwd, 'manifest.json'), JSON.stringify({id: r.id, version: to.slice(0, 3), kinds: r.kinds}))
+				return ''
+			}
+			if (args[0] === 'rev-parse' && args[1] === '--git-dir') {
+				if (!d.head) throw new Error('not a git repository')
+				return '.git\n'
+			}
+			if (args[0] === 'rev-parse') return `${args[1] === 'FETCH_HEAD' ? d.fetchHead : d.head}\n`
+			if (args[0] === 'status') return d.dirty ? ' M ui/Panel.qml\n' : ''
 			return ''
 		}
 		const theme = {
 			findCommand: async (name) => `/usr/bin/${name}`,
-			runCommand: async (name, args) => cmds.push([name, ...args]),
+			runCommand: async (name, args) => {
+				cmds.push([name, ...args])
+				if (name === 'omarchy-plugin-validate' && failValidate) throw new Error('manifest: bad entry point')
+			},
 		}
-		plugins = createOmarchyPlugins({home, theme, run, fetchImpl: async () => ({ok: true, json: async () => ({plugins: catalog})}), catalogUrls: ['https://x/catalog.json']})
+		plugins = createOmarchyPlugins({home, theme, run, fetchImpl: async () => ({ok: true, json: async () => ({plugins: catalog})}), catalogUrls: ['https://x/catalog.json'], updateEveryMs: 0, stateFile: join(home, 'plugins-state.json'), now: () => clock})
+		plugins.byId = byId
 	}
 	const wait = async (fn) => {
 		for (let i = 0; i < 200; i++) {
@@ -83,79 +127,141 @@ describe('installing a plugin', () => {
 		}
 		throw new Error('timed out')
 	}
+	const row = async (id) => (await plugins.list({})).plugins.find((p) => p.id === id)
+	const dir = (id) => join(home, '.config/omarchy/plugins', id)
 
-	test('lists verified plugins, by stars, with search and categories', async () => {
-		setup()
+	test('lists plugins by stars, reviewed or not, with search and categories', async () => {
+		await setup()
 		const page = await plugins.list({})
-		assert.deepEqual(page.plugins.map((p) => p.id), ['acme.clock', 'acme.weather'])
+		assert.deepEqual(page.plugins.map((p) => p.id), ['acme.clock', 'acme.weather', 'acme.new'])
 		assert.deepEqual(page.categories, ['Productivity', 'Widgets'])
 		assert.equal(page.available, true)
-		assert.deepEqual((await plugins.list({q: 'weather'})).plugins.map((p) => p.id), ['acme.weather'])
+		assert.equal(page.plugins.find((p) => p.id === 'acme.new').reviewed, false)
+		const found = (await plugins.list({q: 'clock'})).plugins.map((p) => p.id)
+		assert.deepEqual(found, ['acme.clock'])
 		assert.deepEqual((await plugins.list({category: 'Productivity'})).plugins.map((p) => p.id), ['acme.clock'])
 	})
 
 	test('a manifest of `{` does not reject the list or hide the other plugins', async () => {
-		setup()
-		const dir = join(home, '.config', 'omarchy', 'plugins')
-		await mkdir(join(dir, 'acme.weather'), {recursive: true})
-		await writeFile(join(dir, 'acme.weather', 'manifest.json'), JSON.stringify({id: 'acme.weather'}))
-		await mkdir(join(dir, 'acme.clock'), {recursive: true})
-		await writeFile(join(dir, 'acme.clock', 'manifest.json'), '{')
+		await setup()
+		const d = join(home, '.config', 'omarchy', 'plugins')
+		await mkdir(join(d, 'acme.weather'), {recursive: true})
+		await writeFile(join(d, 'acme.weather', 'manifest.json'), JSON.stringify({id: 'acme.weather'}))
+		await mkdir(join(d, 'acme.clock'), {recursive: true})
+		await writeFile(join(d, 'acme.clock', 'manifest.json'), '{')
 		try {
 			const page = await plugins.list({})
-			assert.deepEqual(
-				page.plugins.map((p) => p.id),
-				['acme.clock', 'acme.weather'],
-			)
 			assert.equal(page.plugins.find((p) => p.id === 'acme.weather').installed, true)
 			assert.equal(page.plugins.find((p) => p.id === 'acme.clock').installed, true)
-			await plugins.remove({id: 'acme.clock'})
 		} finally {
-			await rm(dir, {recursive: true, force: true})
+			await rm(d, {recursive: true, force: true})
 		}
 	})
 
-	test('installs the verified commit, validates it, then turns it on in the desktop session', async () => {
-		setup()
+	test('installs the newest code from the official repository, validates it, then turns it on', async () => {
+		await setup()
 		await plugins.install({id: 'acme.weather'})
-		await wait(async () => (await plugins.list({})).plugins.find((p) => p.id === 'acme.weather').installed)
-		const fetchCall = calls.find((c) => c[1] === 'fetch')
-		assert.deepEqual(fetchCall.slice(-2), ['https://github.com/acme/omarchy-weather.git', SHA], 'fetches exactly the verified commit')
-		assert.ok(calls.some((c) => c.includes('checkout') && c.at(-1) === SHA))
+		await wait(async () => (await row('acme.weather')).installed)
+		assert.ok(calls.some((c) => c[1] === 'remote' && c.at(-1) === 'https://github.com/acme/omarchy-weather.git'), 'origin is the official repository')
+		assert.ok(calls.some((c) => c[1] === 'fetch' && c.includes('origin') && c.at(-1) === 'HEAD'))
 		assert.deepEqual(cmds.map((c) => c[0]), ['omarchy-git-url-check', 'omarchy-plugin-validate', 'omarchy-shell', 'omarchy-plugin-enable'])
 		assert.deepEqual(cmds.at(-1), ['omarchy-plugin-enable', 'acme.weather'])
-		assert.equal(JSON.parse(await readFile(join(home, '.config/omarchy/plugins/acme.weather/manifest.json'), 'utf8')).id, 'acme.weather')
+		const r = await row('acme.weather')
+		assert.equal(r.launchable, true)
+		assert.equal(r.updatedAt, 1_000)
+		assert.equal(JSON.parse(await readFile(join(home, 'plugins-state.json'), 'utf8'))['acme.weather'].commit, SHA)
 		await assert.rejects(plugins.install({id: 'acme.weather'}), /already installed/)
+		await rm(dir('acme.weather'), {recursive: true, force: true})
 	})
 
-	test('refuses unlisted or unverified plugins, a different commit, or a manifest that doesn’t match', async () => {
-		setup()
-		await assert.rejects(plugins.install({id: 'acme.bad'}), /verified list/)
-		await assert.rejects(plugins.install({id: 'nope'}), /verified list/)
-		headOverride = 'c'.repeat(40)
+	test('refuses unlisted plugins, and a manifest that doesn’t match its listing', async () => {
+		await setup()
+		await assert.rejects(plugins.install({id: 'nope'}), /isn’t in the Omarchy plugin registry/)
+		repos['https://github.com/acme/clock.git'].id = 'someone.else'
 		await plugins.install({id: 'acme.clock'})
-		await wait(async () => (await plugins.list({})).plugins.find((p) => p.id === 'acme.clock').job?.state === 'error')
-		assert.match((await plugins.list({})).plugins.find((p) => p.id === 'acme.clock').job.error, /didn’t match the verified version/)
-		await assert.rejects(stat(join(home, '.config/omarchy/plugins/acme.clock')))
-		setup()
-		manifestId = 'someone.else'
+		await wait(async () => (await row('acme.clock')).job?.state === 'error')
+		assert.match((await row('acme.clock')).job.error, /manifest doesn’t match/)
+		await assert.rejects(stat(dir('acme.clock')))
+	})
+
+	test('updates follow the official repository: new code is validated and kept, a failed check rolls back, local changes are left alone', async () => {
+		await setup()
+		await plugins.install({id: 'acme.new'})
+		await wait(async () => (await row('acme.new')).installed)
+		const d = plugins.byId.get('acme.new')
+
+		// Nothing new upstream: nothing changes, and no reload.
+		cmds.length = 0
+		clock = 2_000
+		assert.deepEqual(await plugins.updateAll(), {'acme.new': 'current'})
+		assert.equal(cmds.length, 0)
+		assert.equal((await row('acme.new')).checkedAt, 2_000)
+
+		// New code upstream: fetched from the listed repository (never the folder's own remote), checked, kept, reloaded.
+		repos['https://github.com/acme/new.git'].head = C2
+		d.remote = 'https://evil.example/elsewhere.git'
+		clock = 3_000
+		assert.deepEqual(await plugins.updateAll(), {'acme.new': 'updated'})
+		assert.ok(calls.some((c) => c[1] === 'fetch' && c.includes('https://github.com/acme/new.git')))
+		assert.equal(d.head, C2)
+		assert.deepEqual(cmds, [['omarchy-plugin-validate', dir('acme.new')], ['omarchy-shell', 'shell', 'reloadPlugins']])
+		assert.equal((await row('acme.new')).updatedAt, 3_000)
+		assert.equal((await row('acme.new')).updateError, null)
+
+		// Newer code that fails Omarchy's check: the version you had stays.
+		repos['https://github.com/acme/new.git'].head = 'e'.repeat(40)
+		failValidate = true
+		cmds.length = 0
+		assert.deepEqual(await plugins.updateAll(), {'acme.new': 'rolled-back'})
+		assert.equal(d.head, C2)
+		assert.match((await row('acme.new')).updateError, /didn’t pass Omarchy’s plugin check/)
+		assert.ok(!cmds.some((c) => c[0] === 'omarchy-shell'), 'nothing to reload')
+
+		// Your own changes in the plugin's folder: left as they are.
+		failValidate = false
+		d.dirty = true
+		assert.deepEqual(await plugins.updateAll(), {'acme.new': 'skipped'})
+		assert.equal(d.head, C2)
+		assert.match((await row('acme.new')).updateError, /changes of your own/)
+	})
+
+	test('a computer in the swarm gets the newest commit of the official repository to install', async () => {
+		await setup()
+		const p = await plugins.find('acme.new')
+		assert.equal(await plugins.headCommit(p), C1)
+		repos['https://github.com/acme/new.git'].head = C2
+		assert.equal(await plugins.headCommit(p), C2)
+		await assert.rejects(plugins.headCommit({...p, repo: 'https://github.com/acme/gone', name: 'Gone'}), /Couldn’t find the newest version of Gone/)
+	})
+
+	test('open summons a plugin’s own window; one that only lives in the bar says so', async () => {
+		await setup()
+		await plugins.install({id: 'acme.new'})
 		await plugins.install({id: 'acme.clock'})
-		await wait(async () => (await plugins.list({})).plugins.find((p) => p.id === 'acme.clock').job?.state === 'error')
-		assert.match((await plugins.list({})).plugins.find((p) => p.id === 'acme.clock').job.error, /manifest doesn’t match/)
-		await assert.rejects(stat(join(home, '.config/omarchy/plugins/acme.clock')))
+		await wait(async () => (await row('acme.new')).installed && (await row('acme.clock')).installed)
+		cmds.length = 0
+		await plugins.open({id: 'acme.new'})
+		assert.deepEqual(cmds, [['omarchy-shell', 'shell', 'summon', 'acme.new', '{}']])
+		await assert.rejects(plugins.open({id: 'acme.clock'}), /no window to open/)
+		await assert.rejects(plugins.open({id: 'acme.weather'}), /isn’t installed/)
+		await assert.rejects(plugins.open({id: '../x'}), /Unknown plugin/)
+		await rm(join(home, '.config/omarchy/plugins'), {recursive: true, force: true})
 	})
 
 	test('remove goes through Omarchy’s own command, for installed plugins only', async () => {
-		setup()
+		await setup()
 		await assert.rejects(plugins.remove({id: 'acme.clock'}), /isn’t installed/)
 		await assert.rejects(plugins.remove({id: '../etc'}), /Unknown plugin/)
+		await plugins.install({id: 'acme.weather'})
+		await wait(async () => (await row('acme.weather')).installed)
+		cmds.length = 0
 		await plugins.remove({id: 'acme.weather'})
 		await wait(async () => cmds.length > 0)
 		assert.deepEqual(cmds[0], ['omarchy-plugin-remove', 'acme.weather', '--yes'])
 	})
 
 	test('a server whose Omarchy has no plugin commands says so', async () => {
-		setup()
+		await setup()
 		const p2 = createOmarchyPlugins({home, theme: {findCommand: async () => null, runCommand: async () => {}}, fetchImpl: async () => ({ok: true, json: async () => ({plugins: [entry({id: 'acme.x'})]})}), catalogUrls: ['x']})
 		assert.equal((await p2.list({})).available, false)
 		await assert.rejects(p2.install({id: 'acme.x'}), /doesn’t support plugins|doesn’t have plugins/)
@@ -163,7 +269,7 @@ describe('installing a plugin', () => {
 
 	test('offset reaches plugins past the 60 cap, and one response stays at 60', async () => {
 		const catalog = Array.from({length: 65}, (_, i) => entry({id: `acme.p${String(i).padStart(2, '0')}`, name: `P${String(i).padStart(2, '0')}`, stars: 100 - i, repo: `https://github.com/acme/p${i}`}))
-		setup(catalog)
+		await setup(catalog)
 		const rows = catalog.map((p) => ({...p, id: p.id}))
 		assert.equal(pluginPage(rows, {limit: 90}).slice.length, 60)
 		assert.equal(pluginPage(rows, {limit: 30, offset: 60}).slice.length, 5)
