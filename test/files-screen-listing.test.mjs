@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'
 
-const {nice, readStoredFilesPath, filesPathToStore, PHONE_FILES_PATH_KEY, filesListMoreLeft, FILES_LIST_PAGE, asFileSearch, searchMatchNote, viewerAfterPathChange, copyTextOrToast} = await import('../web/src/screens/filesRules.ts')
+const {nice, readStoredFilesPath, filesPathToStore, PHONE_FILES_PATH_KEY, filesListMoreLeft, FILES_LIST_PAGE, asFileSearch, searchMatchNote, viewerAfterPathChange, copyTextOrToast, pasteTransfer} = await import('../web/src/screens/filesRules.ts')
 const {nextGridCell} = await import('../web/src/screens/viewer/helpers.ts')
 
 const filesSrc = await readFile(new URL('../web/src/screens/Files.tsx', import.meta.url), 'utf8')
@@ -138,5 +138,22 @@ describe('files screen listing helpers', () => {
 		assert.match(viewerSrc, /tabIndex=\{editable \? 0 : undefined\}/)
 		assert.match(viewerSrc, /e\.key === "Enter" \|\| e\.key === "F2"/)
 		assert.match(viewerSrc, /nextGridCell/)
+	})
+})
+
+describe('pasting a file or folder', () => {
+	test('starts a transfer into the open folder and does not copy inside the request', () => {
+		assert.deepEqual(
+			pasteTransfer({id: 'abcd', name: 'Photos'}, {kind: 'server', folder: '/Home/Documents'}, {computer: null, folder: null, label: 'Host server'}),
+			{name: 'Documents', dest: {folder: '/Home/Documents'}, clips: [{id: 'abcd', name: 'Photos'}]},
+		)
+		assert.deepEqual(
+			pasteTransfer({id: 'abcd', name: 'Photos'}, {kind: 'here'}, {computer: {id: 'box1', rel: 'inbox'}, folder: '::computer/box1/inbox', label: 'Laptop'}),
+			{name: 'inbox', dest: {computer: 'box1', folder: 'inbox'}, clips: [{id: 'abcd', name: 'Photos'}]},
+		)
+		assert.equal(pasteTransfer({id: 'abcd', name: 'Photos'}, {kind: 'here'}, {computer: null, folder: null, label: 'Host server'}), null)
+		assert.match(filesSrc, /transfers\.start/)
+		assert.equal(filesSrc.includes('clips.paste'), false)
+		assert.match(filesSrc, /kinds=\{\["file", "upload", "clip"\]\}/)
 	})
 })

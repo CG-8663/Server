@@ -7,7 +7,7 @@ import {clipWord, fileFolderClips, formatClipWhen} from './view'
 
 type Clip = {id: string; kind: string; at: number; name: string; label: string; preview: string; dir?: boolean}
 
-export function ClipPasteSheet({open, onClose, onPaste}: {open: boolean; onClose: () => void; onPaste: (id: string) => void}) {
+export function ClipPasteSheet({open, onClose, onPaste}: {open: boolean; onClose: () => void; onPaste: (clip: {id: string; name: string}) => void}) {
 	const book = useQuery({queryKey: ['clips.list'], queryFn: () => query<{clips: Clip[]}>('clips.list'), enabled: open})
 	const clips = fileFolderClips(book.data?.clips ?? [])
 	const now = Date.now()
@@ -23,7 +23,7 @@ export function ClipPasteSheet({open, onClose, onPaste}: {open: boolean; onClose
 			{!book.isLoading && !clips.length && <p className="quiet">No files or folders in the clip book.</p>}
 			<div className="glass group">
 				{clips.map((clip) => (
-					<button key={clip.id} type="button" className="row" onClick={() => onPaste(clip.id)}>
+					<button key={clip.id} type="button" className="row" onClick={() => onPaste({id: clip.id, name: clip.label || clip.name})}>
 						<span className="main">
 							<b>{clip.label || clip.name}</b>
 							<span>

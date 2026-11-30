@@ -42,12 +42,11 @@ import { safeSession } from "../safeStorage";
 import { FileRoots, PlaceList, TreeChildren, type FileRoot, type TreeActions, type TreeMachine, type TreeSource } from "../fleet/FileTree";
 import { clipImage, clipText } from "../clips";
 import { FileViewer } from "./viewer/FileViewer";
-import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, readStoredFilesPath, searchMatchNote, selectionAfterQuery, type BatchKind } from "./filesRules";
+import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, pasteTransfer, readStoredFilesPath, searchMatchNote, selectionAfterQuery, type BatchKind, type PasteDest } from "./filesRules";
 import { canSubmitNamePrompt, collectUploadDirs, type DirectoryHandleLike, emptyFolderUploadHint, type FavoriteItem, favoritePath, fileKindLabel, filesSearching, filterUnsyncedPhotos, photosAlreadyThere, folderPickerRoots, handleFileDragEnter, handleFileDragOver, handleFileDrop, isServedFilePlace, pickDirectoryFromWindow, readDirectoryHandle, readDroppedEntries, reduceUploadMkdir, sharePasswordAction, sharePasswordLabel, shouldActivateRowOnKey, showFolderEmpty, UPLOAD_REFRESH_KEYS, uploadRelBlocked, type UploadBatch, type UploadMkdirState } from "../filesHelpers";
 
 // ---- helpers --------------------------------------------------------------------
 const isDir = (f: FileEntry) => f.type === "directory";
-type PasteDest = {kind: "here"} | {kind: "server"; folder: string} | {kind: "computer"; id: string; folder: string};
 function pasteDestFor(source: TreeSource, folder: string): PasteDest {
   if (source.kind === "computer") return {kind: "computer", id: source.id, folder};
   return {kind: "server", folder};
@@ -688,7 +687,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
   });
   const clipBook = useQuery({
     queryKey: ["clips.list"],
-    queryFn: () => query<{clips: {id: string; kind: string; at: number}[]}>("clips.list"),
+    queryFn: () => query<{clips: {id: string; kind: string; at: number; name?: string; label?: string}[]}>("clips.list"),
   });
   const search = useQuery({
     queryKey: ["files.search", q, searchPath],
@@ -1100,7 +1099,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
       clipboard: !!latestClip,
       onClipboard: (source, folder) => {
         if (!latestClip) return;
-        void pasteClip(latestClip.id, pasteDestFor(source, folder));
+        void pasteClip(latestClip, pasteDestFor(source, folder));
       },
       onClipBook: (source, folder) => {
         setPasteDest(pasteDestFor(source, folder));
@@ -1282,7 +1281,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
           moreItems={overflowFor(f)}
           onMoreItem={runMore}
           clipboard={!!latestClip}
-          onPasteClipboard={(file) => latestClip && void pasteClip(latestClip.id, {kind: "server", folder: file.path})}
+          onPasteClipboard={(file) => latestClip && void pasteClip(latestClip, {kind: "server", folder: file.path})}
           onPasteBook={(file) => {
             setPasteDest({kind: "server", folder: file.path});
             setPasteBook(true);
@@ -1307,7 +1306,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
       moreItems={overflowFor(f)}
       onMoreItem={runMore}
       clipboard={!!latestClip}
-      onPasteClipboard={(file) => latestClip && void pasteClip(latestClip.id, {kind: "server", folder: file.path})}
+      onPasteClipboard={(file) => latestClip && void pasteClip(latestClip, {kind: "server", folder: file.path})}
       onPasteBook={(file) => {
         setPasteDest({kind: "server", folder: file.path});
         setPasteBook(true);
@@ -1354,18 +1353,18 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
       .catch((err: Error) => toast(err.message, true));
     return true;
   };
-  const pasteClip = async (id: string, dest: PasteDest = pasteDest) => {
+  const pasteClip = async (clip: {id: string; name?: string; label?: string}, dest: PasteDest = pasteDest) => {
     setPasteBook(false);
+    const input = pasteTransfer(
+      {id: clip.id, name: (clip.label || clip.name || "File").trim()},
+      dest,
+      {computer: computerHere, folder: path, label: path ? placeLabel(path) : serverName},
+    );
+    if (!input) return;
     try {
-      if (dest.kind === "computer") await mutate("clips.paste", {id, dest: {computer: dest.id, folder: dest.folder}});
-      else if (dest.kind === "server") await mutate("clips.paste", {id, dest: {folder: dest.folder}});
-      else if (computerHere) await mutate("clips.paste", {id, dest: {computer: computerHere.id, folder: computerHere.rel}});
-      else if (path?.startsWith("/")) await mutate("clips.paste", {id, dest: {folder: path}});
-      else return;
-      toast("Pasted");
-      qc.invalidateQueries({queryKey: ["files.list"]});
-      qc.invalidateQueries({queryKey: ["swarm.files.list"]});
-      qc.invalidateQueries({queryKey: ["clips.list"]});
+      await mutate("transfers.start", input);
+      void qc.invalidateQueries({queryKey: ["transfers.list"]});
+      void qc.invalidateQueries({queryKey: ["toasts.list"]});
     } catch (e) {
       toast(nice((e as Error).message), true);
     }
@@ -1452,7 +1451,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
       {(folderOpen || (canUpload && !searching && !selecting)) && (
         <div className="files-actions">
           {folderOpen && latestClip && (
-            <button className="btn" onClick={() => void pasteClip(latestClip.id, {kind: "here"})}>
+            <button className="btn" onClick={() => void pasteClip(latestClip, {kind: "here"})}>
               Paste
             </button>
           )}
@@ -1522,7 +1521,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
           ))}
         </aside>}
         <div className="nu-main">
-      {!pinned && <TransferJobs kinds={["file", "upload"]} presentation="shelf" onOpenFolder={(folder) => go(folder)} />}
+      {!pinned && <TransferJobs kinds={["file", "upload", "clip"]} presentation="shelf" onOpenFolder={(folder) => go(folder)} />}
       {!pinned && <Shelf title="Favorites" empty={favorites.isLoading ? "Loading…" : "No favorites yet."} rows={favoriteRows} />}
       {!pinned && <Shelf title="Recent" empty={recentQuery.isLoading ? "Loading…" : "No recent files."} rows={recentRows} />}
       {machineRoot && (
@@ -1890,7 +1889,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
           onTrash={(file) => trashEntry(file)}
         />
       )}
-      <ClipPasteSheet open={pasteBook} onClose={() => setPasteBook(false)} onPaste={(id) => void pasteClip(id)} />
+      <ClipPasteSheet open={pasteBook} onClose={() => setPasteBook(false)} onPaste={(clip) => void pasteClip(clip)} />
 
       {open && (
         <ItemSheet
@@ -1911,7 +1910,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
             setOpen(null);
           }}
           clipboard={!!latestClip}
-          onPaste={() => latestClip && void pasteClip(latestClip.id, {kind: "server", folder: open.path})}
+          onPaste={() => latestClip && void pasteClip(latestClip, {kind: "server", folder: open.path})}
           onPasteBook={() => {
             setPasteDest({kind: "server", folder: open.path});
             setOpen(null);

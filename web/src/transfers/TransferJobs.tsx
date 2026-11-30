@@ -165,12 +165,12 @@ export function TransferJobs({kinds, presentation, onOpenFolder}: {kinds: Transf
 	const [sheetId, setSheetId] = useState<string | null>(null)
 	const [clearing, setClearing] = useState<string | null>(null)
 	const seen = useRef(new Map<string, string>())
-	const watchFiles = kinds.includes('file') || kinds.includes('upload')
+	const watchFiles = kinds.some((kind) => kind === 'file' || kind === 'upload' || kind === 'clip')
 	useEffect(() => {
 		if (!watchFiles || !jobs.data) return
 		let refresh = false
 		for (const job of jobs.data) {
-			if (job.kind !== 'file' && job.kind !== 'upload') continue
+			if (!kinds.includes(job.kind) || (job.kind !== 'file' && job.kind !== 'upload' && job.kind !== 'clip')) continue
 			const previous = seen.current.get(job.id)
 			if (previous && previous !== job.state && job.state !== 'running' && job.state !== 'queued') refresh = true
 			seen.current.set(job.id, job.state)

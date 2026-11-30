@@ -151,3 +151,34 @@ export function copyTextOrToast(
       () => fallback(value),
     );
 }
+
+export type PasteDest = {kind: "here"} | {kind: "server"; folder: string} | {kind: "computer"; id: string; folder: string};
+
+// A paste of a file or folder is a clip send. The transfer list runs it, so the request returns
+// before a large folder has finished copying.
+export function pasteTransfer(
+  clip: {id: string; name: string},
+  dest: PasteDest,
+  here: {computer: {id: string; rel: string} | null; folder: string | null; label: string},
+): {name: string; dest: {folder: string; computer?: string}; clips: [{id: string; name: string}]} | null {
+  const clipName = clip.name.trim();
+  if (!clip.id || !clipName) return null;
+  let target: {folder: string; computer?: string} | null = null;
+  let place = here.label;
+  const leaf = (folder: string) => folder.split("/").filter(Boolean).pop() || here.label;
+  if (dest.kind === "computer") {
+    target = {computer: dest.id, folder: dest.folder};
+    place = leaf(dest.folder);
+  } else if (dest.kind === "server") {
+    target = {folder: dest.folder};
+    place = leaf(dest.folder);
+  } else if (here.computer) {
+    target = {computer: here.computer.id, folder: here.computer.rel};
+    place = leaf(here.computer.rel);
+  } else if (here.folder?.startsWith("/")) {
+    target = {folder: here.folder};
+    place = leaf(here.folder);
+  }
+  if (!target || !place.trim()) return null;
+  return {name: place, dest: target, clips: [{id: clip.id, name: clipName}]};
+}
