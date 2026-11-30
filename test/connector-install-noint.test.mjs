@@ -50,7 +50,7 @@ esac`,
 	if (python3) {
 		await put(
 			'python3',
-			`if [ "$2" = enroll ]; then echo "enroll $*" >>"$FAKE_LOG"; echo "Guest box"; exit 0; fi
+			`if [ "$2" = enroll ]; then echo "enroll $*" >>"$FAKE_LOG"; [ -n "\${OMARCHY_SERVER_DIAL:-}" ] && echo "dial \$OMARCHY_SERVER_DIAL" >>"$FAKE_LOG"; echo "Guest box"; exit 0; fi
 exec /usr/bin/python3 "$@"`,
 		)
 	}
@@ -289,4 +289,26 @@ test('OpenRC --user-enroll-only enrolls without writing the system service', {sk
 	assert.doesNotMatch(log, /rc-service/)
 	assert.match(log, /enroll https:\/\/192\.168\.1\.20:7780 abc123 terminal,desktop,manage,storage,files$/m)
 	await assert.rejects(readFile(unit))
+})
+
+test('a passt dial address is used for the server curls and saved for the agent', {skip}, async () => {
+	const home = join(root, 'dial')
+	await mkdir(home)
+	const r = install(home, await stubs(), [...ARGS, '--dial', '192.168.86.1', '--user-enroll-only'])
+	assert.equal(r.status, 0, r.out)
+	const log = await readFile(r.log, 'utf8')
+	assert.match(log, /curl --connect-to 192\.168\.1\.20:7780:192\.168\.86\.1:7780 /)
+	assert.match(log, /connect-to 192\.168\.1\.20:7780:192\.168\.86\.1:7780.*ca\.crt/)
+	assert.match(log, /^dial 192\.168\.86\.1$/m)
+	assert.doesNotMatch(log, /--insecure/)
+})
+
+test('a dial address that is not an IPv4 is refused', {skip}, async () => {
+	const home = join(root, 'dial-bad')
+	await mkdir(home)
+	const r = install(home, await stubs(), [...ARGS, '--dial', '192.168.86.1;rm', '--user-enroll-only'])
+	assert.notEqual(r.status, 0)
+	assert.match(r.out, /dial address/)
+	const log = await readFile(r.log, 'utf8').catch(() => '')
+	assert.equal(log.includes('rm'), false)
 })

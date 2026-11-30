@@ -13,7 +13,7 @@
 
 import {spawn} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {createReadStream, createWriteStream} from 'node:fs'
+import {createReadStream, createWriteStream, existsSync} from 'node:fs'
 import {mkdir, mkdtemp, open, readdir, rm, stat, statfs, writeFile as writeFs} from 'node:fs/promises'
 import {pipeline} from 'node:stream/promises'
 import os from 'node:os'
@@ -202,6 +202,32 @@ async function fileSha256(path) {
 	return hash.digest('hex')
 }
 
+const shQuote = (value) => `'${String(value).replace(/'/g, `'\\''`)}'`
+
+/** Incus imports a squashfs by running sqfs2tar. When that tool is absent, unpack and import a tar. */
+export async function importNixosImage({run, squash, meta, alias, toTar}) {
+	try {
+		await run(['image', 'import', squash, meta, '--alias', alias], {timeout: 10 * 60_000})
+	} catch (error) {
+		const text = `${error?.stderr || ''} ${error?.message || ''}`
+		if (!/sqfs2tar/.test(text) || typeof toTar !== 'function') throw error
+		const tar = await toTar(squash)
+		// A squashfs is recognized as the rootfs in either position. Two tarballs are not:
+		// the first is metadata and the second is the rootfs.
+		await run(['image', 'import', meta, tar, '--alias', alias], {timeout: 10 * 60_000})
+	}
+}
+
+async function squashfsToTar(squash) {
+	const dir = `${squash}.root`
+	const dest = `${squash}.tar`
+	await rm(dir, {recursive: true, force: true})
+	const script = `unsquashfs -f -d ${shQuote(dir)} ${shQuote(squash)} && tar -C ${shQuote(dir)} -cf ${shQuote(dest)} .`
+	const bin = existsSync('/usr/bin/fakeroot') ? 'fakeroot' : 'sh'
+	await execIncus(bin, bin === 'fakeroot' ? ['sh', '-c', script] : ['-c', script], {timeout: 10 * 60_000})
+	return dest
+}
+
 /** Ensure the apply-on-boot MODC Incus image is present as modc/nixos. */
 export async function ensureModcNixosImage({
 	run = defaultRun,
@@ -230,7 +256,13 @@ export async function ensureModcNixosImage({
 		const squash = names.find((n) => n.endsWith('.squashfs'))
 		const meta = names.find((n) => n.endsWith('.tar.xz') && n.includes('metadata')) || names.find((n) => n.endsWith('.tar.xz') && n !== 'bundle.incus.tar.xz')
 		if (!squash || !meta) throw new Error('The MODC NixOS image bundle didn’t contain a squashfs and metadata')
-		await run(['image', 'import', join(work, squash), join(work, meta), '--alias', MODC_NIXOS_ALIAS], {timeout: 10 * 60_000})
+		await importNixosImage({
+			run,
+			squash: join(work, squash),
+			meta: join(work, meta),
+			alias: MODC_NIXOS_ALIAS,
+			toTar: squashfsToTar,
+		})
 		return {ok: true, alias: MODC_NIXOS_ALIAS, imported: true}
 	} catch (error) {
 		if (error instanceof RpcError) throw error
@@ -496,6 +528,27 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return agent
 	}
 
+	/** incus exec on this server, or the same argv on the computer that hosts the container. */
+	async function execRunFor(hostId, n) {
+		if (hostId === 'server') return run
+		await remoteAgent(hostId)
+		if (typeof connector?.prepareAgent === 'function') await connector.prepareAgent(hostId)
+		return async (args, opts = {}) => {
+			if (args[0] !== 'exec' || args[2] !== '--' || args[1] !== n || typeof args[3] !== 'string') {
+				const error = new Error('Unknown action')
+				error.code = 1
+				throw error
+			}
+			await remoteContainerCall(connector, hostId, 'lxc-guest-exec', {
+				name: n,
+				path: args[3],
+				args: args.slice(4),
+				...(opts.input !== undefined ? {input: opts.input} : {}),
+			}, Math.max(Number(opts.timeout) || 0, 10 * 60_000))
+			return ''
+		}
+	}
+
 	const remoteJson = (raw) => {
 		if (raw == null || raw === '') return null
 		return typeof raw === 'string' ? JSON.parse(raw) : raw
@@ -579,6 +632,26 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (key !== null && !SSH_KEY.test(key)) throw new RpcError('BAD_REQUEST', 'That doesn’t look like an SSH public key (it starts with ssh-ed25519, ssh-rsa or ecdsa-…)')
 		return {password, key}
 	}
+	/** Incus can finish launch after the guest has already exited. The console’s last line says why. */
+	async function refuseStopped(n) {
+		let row
+		try {
+			row = (await raw()).find((c) => c.name === n)
+		} catch {
+			return
+		}
+		const status = String(row?.status ?? '').toLowerCase()
+		if (!row || status === 'running') return
+		let why = ''
+		try {
+			const log = await run(['console', n, '--show-log'], {timeout: 10_000})
+			why = String(log).split(/\r?\n/).map((line) => line.trim()).filter(Boolean).pop() || ''
+		} catch {
+			/* The stopped status is enough when the console cannot be read. */
+		}
+		throw new Error(why ? `${n} stopped during creation. ${why}`.slice(0, 300) : `${n} stopped during creation`)
+	}
+
 	/** Root password and SSH key, once the container has started. Both go in on stdin. */
 	async function firstSetup(n, {password, key}) {
 		const execIn = async (script, input) => {
@@ -612,6 +685,43 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (!row) throw new RpcError('NOT_FOUND', 'No such container')
 		if (!row.nixos) throw new RpcError('BAD_REQUEST', 'That container isn’t a NixOS guest.')
 		return row
+	}
+
+	/** Once the container is up, install the connector as the Linux account that runs that computer. */
+	async function autoInstallConnector(n, hostId, osId) {
+		if (!connector?.pair || !connector?.list) return
+		if (connectorKind(osId) === 'unsupported') return
+		const username = hostId === 'server' ? String(user ?? '').trim() : String((await remoteAgent(hostId))?.info?.user ?? '').trim()
+		if (!username) {
+			if (hostId === 'server') return
+			throw new RpcError('PRECONDITION_FAILED', 'That computer didn’t report the Linux account that runs it.')
+		}
+		let excludeAddresses = []
+		try {
+			const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)
+			excludeAddresses = (row?.addresses ?? []).map((a) => a.address)
+		} catch {
+			/* The install can still aim at this server. */
+		}
+		const execRun = await execRunFor(hostId, n)
+		jobs.set(n, {what: 'installing connector', at: now()})
+		try {
+			await installLxcConnector({
+				name: n,
+				username,
+				osId,
+				run: execRun,
+				pair: (body) => connector.pair(body),
+				listAgents: () => connector.list(),
+				caCertificate: () => connector.caCertificate?.(),
+				excludeAddresses,
+				enrollTimeoutMs: connectorEnrollTimeoutMs,
+			})
+			jobs.delete(n)
+		} catch (error) {
+			jobs.set(n, {what: 'installing connector', at: now(), error: error?.message ?? String(error)})
+			throw error
+		}
 	}
 
 	async function create(input = {}) {
@@ -688,6 +798,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					120_000,
 				)
 			}
+			await autoInstallConnector(n, hostId, osId)
 			return {name: n, hostId, ...(nixos ? {nixos: true} : {})}
 		}
 		if (nixos) {
@@ -713,27 +824,34 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			n,
 			'creating',
 			async () => {
-				if (nixos) {
-					const p = pending.get(n)
-					if (p && !p.error) p.progress = 'Preparing MODC NixOS image'
-					await ensureModcNixosImage({run: incus, fetchImpl})
+				try {
+					if (nixos) {
+						const p = pending.get(n)
+						if (p && !p.error) p.progress = 'Preparing MODC NixOS image'
+						await ensureModcNixosImage({run: incus, fetchImpl})
+					}
+					// Incus prints its progress ("Retrieving image: rootfs: 45% (12.3MB/s)"); the list shows the latest.
+					const onOutput = (text) => {
+						const line = text.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).pop()
+						const p = pending.get(n)
+						if (line && p && !p.error) p.progress = line.replace(/^Retrieving image:\s*/i, 'Downloading ').slice(0, 120)
+					}
+					await incus(['launch', source, n, ...config.flatMap((c) => ['--config', c]), '--device', `root,size=${diskGiB}GiB`], {timeout: 20 * 60_000, onOutput})
+					await refuseStopped(n)
+					if (nixos && shareRoot) {
+						await incus([
+							'config', 'device', 'add', n, 'modc-nixos-config', 'disk',
+							`source=${configDir(shareRoot, n)}`,
+							`path=${NIXOS_GUEST_MOUNT}`,
+							'readonly=true',
+						])
+					}
+					if (cred.password || cred.key) await firstSetup(n, cred)
+					await autoInstallConnector(n, 'server', osId)
+				} catch (error) {
+					jobs.set(n, {what: 'creating', at: now(), error: error?.message ?? String(error)})
+					throw error
 				}
-				// Incus prints its progress ("Retrieving image: rootfs: 45% (12.3MB/s)"); the list shows the latest.
-				const onOutput = (text) => {
-					const line = text.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).pop()
-					const p = pending.get(n)
-					if (line && p && !p.error) p.progress = line.replace(/^Retrieving image:\s*/i, 'Downloading ').slice(0, 120)
-				}
-				await incus(['launch', source, n, ...config.flatMap((c) => ['--config', c]), '--device', `root,size=${diskGiB}GiB`], {timeout: 20 * 60_000, onOutput})
-				if (nixos && shareRoot) {
-					await incus([
-						'config', 'device', 'add', n, 'modc-nixos-config', 'disk',
-						`source=${configDir(shareRoot, n)}`,
-						`path=${NIXOS_GUEST_MOUNT}`,
-						'readonly=true',
-					])
-				}
-				if (cred.password || cred.key) background(jobs, n, 'setting up', () => firstSetup(n, cred))
 			},
 			{...meta, ...(nixos ? {nixos: true} : {})},
 		)
@@ -774,9 +892,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
 		if (pending.get(n)?.error) {
+			// A failed launch that never created an instance only has the pending row.
+			// One that exited during creation is a real container and has to be deleted too.
+			const real = (await list()).some((c) => c.name === n && (c.hostId || 'server') === hostId && !c.pending)
 			pending.delete(n)
+			jobs.delete(n)
 			await releaseContainerConnector(n)
-			return {ok: true}
+			if (!real) return {ok: true}
 		}
 		notBusy(n)
 		// Protection is enforced by Incus too; this gives the reason in plain words.
@@ -1378,26 +1500,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const username = String(input?.username ?? '').trim()
 		if (!username) throw new RpcError('PRECONDITION_FAILED', 'Give the container account to install as.')
 		notBusy(n)
-		let execRun = run
-		if (hostId !== 'server') {
-			await remoteAgent(hostId)
-			if (typeof connector.prepareAgent === 'function') await connector.prepareAgent(hostId)
-			// The browser names the container. The connector runs incus exec of the installer's own argv.
-			execRun = async (args, opts = {}) => {
-				if (args[0] !== 'exec' || args[2] !== '--' || args[1] !== n || typeof args[3] !== 'string') {
-					const error = new Error('Unknown action')
-					error.code = 1
-					throw error
-				}
-				await remoteContainerCall(connector, hostId, 'lxc-guest-exec', {
-					name: n,
-					path: args[3],
-					args: args.slice(4),
-					...(opts.input !== undefined ? {input: opts.input} : {}),
-				}, Math.max(Number(opts.timeout) || 0, 10 * 60_000))
-				return ''
-			}
-		}
+		const execRun = await execRunFor(hostId, n)
 		background(jobs, n, 'installing connector', () =>
 			installLxcConnector({
 				name: n,

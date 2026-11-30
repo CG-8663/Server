@@ -157,6 +157,59 @@ test('remote create applies a root password and SSH key on that computer', async
 	assert.equal(JSON.stringify(calls).includes('chpasswd'), false)
 })
 
+test('creating a container on a joined computer installs the connector as that computer’s Linux account', async () => {
+	const hostId = 'abcdabcdabcd'
+	const calls = []
+	let execs = 0
+	const mod = createContainers({
+		user: 'owneracct',
+		connectorEnrollTimeoutMs: 400,
+		run: async (args) => {
+			if (args[0] === 'list') return '[]'
+			if (args[0] === 'image') return JSON.stringify([DEB_IMG])
+			return ''
+		},
+		connector: {
+			pair: async (input) => {
+				calls.push({name: 'pair', input})
+				return {token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}
+			},
+			list: async () => {
+				const agents = [{id: hostId, name: 'Garage', online: true, allowed: {containers: true}, on: {containers: true}, info: {user: 'garageuser'}}]
+				if (execs > 0) agents.push({id: 'bbbbbbbbbbbb', containerOf: 'web', online: true})
+				return agents
+			},
+			call: async (id, name, args) => {
+				calls.push({id, name, args})
+				if (name === 'lxc-status') return JSON.stringify({available: true, version: '6'})
+				if (name === 'lxc-list') return '[]'
+				if (name === 'lxc-launch') return JSON.stringify({name: args.name})
+				if (name === 'lxc-first-setup') return JSON.stringify({ok: true})
+				if (name === 'lxc-guest-exec') {
+					execs += 1
+					return {ok: true}
+				}
+				throw new Error('unexpected ' + name)
+			},
+			caCertificate: async () => '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----',
+		},
+	})
+	await mod.procedures['containers.create'].run({
+		hostId,
+		name: 'web',
+		image: 'debian/12',
+		diskGiB: 8,
+		rootPassword: 'correct-horse',
+	})
+	const setupAt = calls.findIndex((c) => c.name === 'lxc-first-setup')
+	const execAt = calls.findIndex((c) => c.name === 'lxc-guest-exec')
+	assert.ok(setupAt >= 0 && execAt > setupAt, 'the connector install follows root setup')
+	const first = calls.find((c) => c.name === 'lxc-guest-exec')
+	assert.match(first.args.args.join(' '), /garageuser/)
+	assert.equal(calls.some((c) => JSON.stringify(c).includes('owneracct')), false)
+	assert.equal(calls.some((c) => c.name === 'pair' && c.input?.containerOf === 'web'), true)
+})
+
 test('creating a container is allowed to outlast the short web timeout', async () => {
 	const src = await readFile(new URL('../server/app.mjs', import.meta.url), 'utf8')
 	const slow = src.match(/export const SLOW = new Set\(\[([\s\S]*?)\]\)/)
