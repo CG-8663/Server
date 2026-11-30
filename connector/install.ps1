@@ -1,7 +1,8 @@
 # The connector for a Windows computer (PowerShell 5.1+ or 7+). Written by kdegeek (#868).
 # Runs as the person signed in, from a scheduled task at sign-in: no Administrator prompt.
-# What it can do on Windows: the terminal, files (read, move, delete) and power. The screen,
-# disks, backups and services need Linux.
+# What it can do on Windows: the terminal, files (read, move, delete), power, and remote desktop
+# (through TightVNC, which this offers to install, set to accept connections from this PC only).
+# Disks, backups and services need Linux.
 param(
     [string]$Server = "",
     [string]$Ca = "",
@@ -140,6 +141,65 @@ if ($LASTEXITCODE -ne 0) {
     Remove-Item -Force $AgentPath -ErrorAction SilentlyContinue
     Write-Error "Downloaded connector script failed syntax verification"
     exit 1
+}
+
+# Remote desktop: Windows has nothing built in that the connector can share, so it uses TightVNC (free,
+# GPL). Installed once with the owner's OK (one Windows permission prompt), set to accept connections
+# from this PC only, with a random password the connector reads from TightVNC's settings and never sends
+# anywhere. A TightVNC that is already installed is left exactly as it is.
+$WantsDesktop = (-not $Allow) -or (($Allow -split ",") -contains "desktop")
+if ($WantsDesktop -and -not (Test-Path "HKLM:\SOFTWARE\TightVNC\Server")) {
+    Write-Host ""
+    Write-Host "Remote desktop on Windows uses TightVNC, a free screen sharing program."
+    Write-Host "It will accept connections from this PC only; the connector signs in to it and shows your screen in My Own Data Center."
+    $answer = Read-Host "Install TightVNC for remote desktop? Windows asks for permission once [Y/n]"
+    if ($answer -notmatch "^(n|no)$") {
+        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+            Write-Warning "winget isn't on this PC, so TightVNC wasn't installed. Install TightVNC from https://www.tightvnc.com, then run this command again."
+        } else {
+            $Setup = @'
+$ErrorActionPreference = "Stop"
+winget install --id GlavSoft.TightVNC -e --silent --accept-package-agreements --accept-source-agreements --override "/quiet /norestart ADDLOCAL=Server"
+$Key = "HKLM:\SOFTWARE\TightVNC\Server"
+for ($i = 0; $i -lt 60 -and -not (Test-Path $Key); $i++) { Start-Sleep -Milliseconds 500 }
+if (-not (Test-Path $Key)) { throw "TightVNC didn't install." }
+# VNC passwords are 8 characters, stored obscured with the fixed key every VNC server uses.
+function New-Password {
+    $chars = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    $bytes = New-Object byte[] 8
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+}
+function Get-Obscured([string]$text) {
+    $des = [Security.Cryptography.DES]::Create()
+    $des.Mode = [Security.Cryptography.CipherMode]::ECB
+    $des.Padding = [Security.Cryptography.PaddingMode]::None
+    $des.Key = [byte[]](0xe8, 0x4a, 0xd6, 0x60, 0xc4, 0x72, 0x1a, 0xe0)
+    $plain = New-Object byte[] 8
+    $t = [Text.Encoding]::ASCII.GetBytes($text)
+    [Array]::Copy($t, $plain, [Math]::Min(8, $t.Length))
+    $des.CreateEncryptor().TransformFinalBlock($plain, 0, 8)
+}
+Set-ItemProperty -Path $Key -Name Password -Type Binary -Value (Get-Obscured (New-Password))
+Set-ItemProperty -Path $Key -Name ControlPassword -Type Binary -Value (Get-Obscured (New-Password))
+foreach ($n in "UseVncAuthentication", "UseControlAuthentication", "LoopbackOnly", "AllowLoopback", "AcceptRfbConnections") { Set-ItemProperty -Path $Key -Name $n -Type DWord -Value 1 }
+Set-ItemProperty -Path $Key -Name AcceptHttpConnections -Type DWord -Value 0
+Restart-Service -Name tvnserver -ErrorAction SilentlyContinue
+Start-Service -Name tvnserver
+'@
+            $Encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Setup))
+            try {
+                $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $Encoded
+                if ($p.ExitCode -eq 0 -and (Test-Path "HKLM:\SOFTWARE\TightVNC\Server")) {
+                    Write-Host "TightVNC is installed and accepts connections from this PC only."
+                } else {
+                    Write-Warning "TightVNC wasn't set up (exit $($p.ExitCode)). Everything else still works; run this command again to try remote desktop later."
+                }
+            } catch {
+                Write-Warning "TightVNC wasn't installed (permission wasn't given). Everything else still works; run this command again to try remote desktop later."
+            }
+        }
+    }
 }
 
 # Enroll with the My Own Data Center using positional arguments: enroll SERVER TOKEN [ABILITIES]

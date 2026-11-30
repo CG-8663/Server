@@ -9,7 +9,8 @@ server can't widen):
   watch     always: CPU, memory, disks, GPU, battery, temperature, uptime, updates waiting
   terminal  a shell, as you
   desktop   your screen (wayvnc on Hyprland/Sway and other wlroots desktops, x11vnc on X11),
-            shared only through a private socket in your runtime folder
+            shared only through a private socket in your runtime folder; on Windows, TightVNC
+            set to accept connections from this PC only, signed in to by the connector
   manage    a short fixed list: Omarchy plugins (verified, pinned), Omarchy theme, restart
   storage   extra disks: list, mount, unmount, format, pools, sleep (helper)
   backup    back up the folders in your home folder that you choose on the server, on its schedule,
@@ -1597,7 +1598,13 @@ def _xauthority():
 
 def desktop_kind():
     if IS_WINDOWS:
-        return {"kind": "none", "ok": False, "why": "Sharing a Windows computer’s screen isn’t available yet."}
+        try:
+            installed = tightvnc_settings() is not None
+        except Exception:  # noqa: BLE001
+            installed = False
+        if installed:
+            return {"kind": "tightvnc", "ok": True, "why": ""}
+        return {"kind": "none", "ok": False, "why": "Remote desktop on Windows needs TightVNC. Run the connector’s install command again and answer yes to remote desktop."}
     if IS_MAC:
         return {"kind": "none", "ok": False, "why": "Sharing a Mac’s screen isn’t available yet."}
     wl = _wayland_display()
@@ -2443,6 +2450,211 @@ class Screen(Channel):
         vnc_release()
 
 
+# ---- Windows: remote desktop through TightVNC -------------------------------------------------
+# Windows has nothing built in to share the screen, so the installer adds the TightVNC server, set to
+# accept connections from this PC only. The connector signs in to it with TightVNC's own password
+# (stored by TightVNC in the registry, obscured with the fixed key every VNC server uses) and offers
+# the viewer a session that needs none: the password never leaves this PC.
+
+_DES_PC1 = (57, 49, 41, 33, 25, 17, 9, 1, 58, 50, 42, 34, 26, 18, 10, 2, 59, 51, 43, 35, 27, 19, 11, 3, 60, 52, 44, 36, 63, 55, 47, 39, 31, 23, 15, 7, 62, 54, 46, 38, 30, 22, 14, 6, 61, 53, 45, 37, 29, 21, 13, 5, 28, 20, 12, 4)
+_DES_PC2 = (14, 17, 11, 24, 1, 5, 3, 28, 15, 6, 21, 10, 23, 19, 12, 4, 26, 8, 16, 7, 27, 20, 13, 2, 41, 52, 31, 37, 47, 55, 30, 40, 51, 45, 33, 48, 44, 49, 39, 56, 34, 53, 46, 42, 50, 36, 29, 32)
+_DES_SHIFTS = (1, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1)
+_DES_IP = (58, 50, 42, 34, 26, 18, 10, 2, 60, 52, 44, 36, 28, 20, 12, 4, 62, 54, 46, 38, 30, 22, 14, 6, 64, 56, 48, 40, 32, 24, 16, 8, 57, 49, 41, 33, 25, 17, 9, 1, 59, 51, 43, 35, 27, 19, 11, 3, 61, 53, 45, 37, 29, 21, 13, 5, 63, 55, 47, 39, 31, 23, 15, 7)
+_DES_FP = (40, 8, 48, 16, 56, 24, 64, 32, 39, 7, 47, 15, 55, 23, 63, 31, 38, 6, 46, 14, 54, 22, 62, 30, 37, 5, 45, 13, 53, 21, 61, 29, 36, 4, 44, 12, 52, 20, 60, 28, 35, 3, 43, 11, 51, 19, 59, 27, 34, 2, 42, 10, 50, 18, 58, 26, 33, 1, 41, 9, 49, 17, 57, 25)
+_DES_E = (32, 1, 2, 3, 4, 5, 4, 5, 6, 7, 8, 9, 8, 9, 10, 11, 12, 13, 12, 13, 14, 15, 16, 17, 16, 17, 18, 19, 20, 21, 20, 21, 22, 23, 24, 25, 24, 25, 26, 27, 28, 29, 28, 29, 30, 31, 32, 1)
+_DES_P = (16, 7, 20, 21, 29, 12, 28, 17, 1, 15, 23, 26, 5, 18, 31, 10, 2, 8, 24, 14, 32, 27, 3, 9, 19, 13, 30, 6, 22, 11, 4, 25)
+_DES_S = (
+    (14, 4, 13, 1, 2, 15, 11, 8, 3, 10, 6, 12, 5, 9, 0, 7, 0, 15, 7, 4, 14, 2, 13, 1, 10, 6, 12, 11, 9, 5, 3, 8, 4, 1, 14, 8, 13, 6, 2, 11, 15, 12, 9, 7, 3, 10, 5, 0, 15, 12, 8, 2, 4, 9, 1, 7, 5, 11, 3, 14, 10, 0, 6, 13),
+    (15, 1, 8, 14, 6, 11, 3, 4, 9, 7, 2, 13, 12, 0, 5, 10, 3, 13, 4, 7, 15, 2, 8, 14, 12, 0, 1, 10, 6, 9, 11, 5, 0, 14, 7, 11, 10, 4, 13, 1, 5, 8, 12, 6, 9, 3, 2, 15, 13, 8, 10, 1, 3, 15, 4, 2, 11, 6, 7, 12, 0, 5, 14, 9),
+    (10, 0, 9, 14, 6, 3, 15, 5, 1, 13, 12, 7, 11, 4, 2, 8, 13, 7, 0, 9, 3, 4, 6, 10, 2, 8, 5, 14, 12, 11, 15, 1, 13, 6, 4, 9, 8, 15, 3, 0, 11, 1, 2, 12, 5, 10, 14, 7, 1, 10, 13, 0, 6, 9, 8, 7, 4, 15, 14, 3, 11, 5, 2, 12),
+    (7, 13, 14, 3, 0, 6, 9, 10, 1, 2, 8, 5, 11, 12, 4, 15, 13, 8, 11, 5, 6, 15, 0, 3, 4, 7, 2, 12, 1, 10, 14, 9, 10, 6, 9, 0, 12, 11, 7, 13, 15, 1, 3, 14, 5, 2, 8, 4, 3, 15, 0, 6, 10, 1, 13, 8, 9, 4, 5, 11, 12, 7, 2, 14),
+    (2, 12, 4, 1, 7, 10, 11, 6, 8, 5, 3, 15, 13, 0, 14, 9, 14, 11, 2, 12, 4, 7, 13, 1, 5, 0, 15, 10, 3, 9, 8, 6, 4, 2, 1, 11, 10, 13, 7, 8, 15, 9, 12, 5, 6, 3, 0, 14, 11, 8, 12, 7, 1, 14, 2, 13, 6, 15, 0, 9, 10, 4, 5, 3),
+    (12, 1, 10, 15, 9, 2, 6, 8, 0, 13, 3, 4, 14, 7, 5, 11, 10, 15, 4, 2, 7, 12, 9, 5, 6, 1, 13, 14, 0, 11, 3, 8, 9, 14, 15, 5, 2, 8, 12, 3, 7, 0, 4, 10, 1, 13, 11, 6, 4, 3, 2, 12, 9, 5, 15, 10, 11, 14, 1, 7, 6, 0, 8, 13),
+    (4, 11, 2, 14, 15, 0, 8, 13, 3, 12, 9, 7, 5, 10, 6, 1, 13, 0, 11, 7, 4, 9, 1, 10, 14, 3, 5, 12, 2, 15, 8, 6, 1, 4, 11, 13, 12, 3, 7, 14, 10, 15, 6, 8, 0, 5, 9, 2, 6, 11, 13, 8, 1, 4, 10, 7, 9, 5, 0, 15, 14, 2, 3, 12),
+    (13, 2, 8, 4, 6, 15, 11, 1, 10, 9, 3, 14, 5, 0, 12, 7, 1, 15, 13, 8, 10, 3, 7, 4, 12, 5, 6, 11, 0, 14, 9, 2, 7, 11, 4, 1, 9, 12, 14, 2, 0, 6, 10, 13, 15, 3, 5, 8, 2, 1, 14, 7, 4, 10, 8, 13, 15, 12, 9, 0, 3, 5, 6, 11),
+)
+
+
+def _permute(block, table, width):
+    out = 0
+    for pos in table:
+        out = (out << 1) | ((block >> (width - pos)) & 1)
+    return out
+
+
+def des_block(key, block, decrypt=False):
+    """Single-block DES (ECB), standard bit order: only for VNC's password scheme, never for secrecy."""
+    k = _permute(int.from_bytes(key, "big"), _DES_PC1, 64)
+    c, d = k >> 28, k & 0xFFFFFFF
+    subkeys = []
+    for shift in _DES_SHIFTS:
+        c = ((c << shift) | (c >> (28 - shift))) & 0xFFFFFFF
+        d = ((d << shift) | (d >> (28 - shift))) & 0xFFFFFFF
+        subkeys.append(_permute((c << 28) | d, _DES_PC2, 56))
+    if decrypt:
+        subkeys.reverse()
+    b = _permute(int.from_bytes(block, "big"), _DES_IP, 64)
+    left, right = b >> 32, b & 0xFFFFFFFF
+    for sk in subkeys:
+        x = _permute(right, _DES_E, 32) ^ sk
+        f = 0
+        for i in range(8):
+            six = (x >> (42 - 6 * i)) & 0x3F
+            f = (f << 4) | _DES_S[i][(((six & 0x20) >> 4) | (six & 1)) * 16 + ((six >> 1) & 0xF)]
+        left, right = right, left ^ _permute(f, _DES_P, 32)
+    return _permute((right << 32) | left, _DES_FP, 64).to_bytes(8, "big")
+
+
+# Every VNC server obscures its stored password with this key.
+_VNC_STORE_KEY = bytes.fromhex("e84ad660c4721ae0")
+
+
+def vnc_stored_password(blob):
+    """The password from a VNC server's stored (obscured) 8 bytes."""
+    if not blob or len(blob) < 8:
+        return b""
+    return des_block(_VNC_STORE_KEY, bytes(blob[:8]), decrypt=True).split(b"\0", 1)[0]
+
+
+def vnc_auth_response(password, challenge):
+    """VNC authentication: the 16-byte challenge DES-encrypted with the password, each key byte's bits reversed."""
+    key = bytes(int(f"{b:08b}"[::-1], 2) for b in (bytes(password)[:8] + b"\0" * 8)[:8])
+    return des_block(key, challenge[:8]) + des_block(key, challenge[8:16])
+
+
+def _recv_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        part = sock.recv(n - len(buf))
+        if not part:
+            raise RuntimeError("The screen sharing program closed the connection.")
+        buf += part
+    return buf
+
+
+def tightvnc_settings(read_reg=None):
+    """TightVNC's port and password on this PC, or None when it isn't installed."""
+    if read_reg is None:
+        def read_reg(name):
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\TightVNC\Server") as k:
+                return winreg.QueryValueEx(k, name)[0] if name else True
+    try:
+        read_reg(None)
+    except OSError:
+        return None
+
+    def value(name, default):
+        try:
+            return read_reg(name)
+        except OSError:
+            return default
+
+    port = value("RfbPort", 5900)
+    return {"port": int(port) if str(port).isdigit() else 5900, "password": vnc_stored_password(value("Password", b"")), "auth": bool(value("UseVncAuthentication", 1))}
+
+
+def vnc_sign_in(sock, password):
+    """Do the VNC handshake with the screen sharing program, signing in with its password."""
+    version = _recv_exact(sock, 12)
+    if not version.startswith(b"RFB "):
+        raise RuntimeError("The screen sharing program didn’t answer like a VNC server.")
+    minor = int(version[8:11] or b"0")
+    if minor >= 7:
+        sock.sendall(b"RFB 003.008\n")
+        n = _recv_exact(sock, 1)[0]
+        if n == 0:
+            reason = _recv_exact(sock, struct.unpack(">I", _recv_exact(sock, 4))[0])
+            raise RuntimeError(f"TightVNC refused the connection: {reason.decode('utf-8', 'replace')[:160]}")
+        types = _recv_exact(sock, n)
+        kind = 2 if 2 in types else 1 if 1 in types else None
+        if kind is None:
+            raise RuntimeError("TightVNC asked for a kind of sign-in the connector doesn’t know.")
+        sock.sendall(bytes([kind]))
+    else:
+        sock.sendall(b"RFB 003.003\n")
+        kind = struct.unpack(">I", _recv_exact(sock, 4))[0]
+        if kind not in (1, 2):
+            raise RuntimeError("TightVNC refused the connection.")
+    if kind == 2:
+        if not password:
+            raise RuntimeError("TightVNC wants a password the connector can’t find. Run the connector’s installer again.")
+        sock.sendall(vnc_auth_response(password, _recv_exact(sock, 16)))
+    if kind == 2 or minor >= 8:
+        if struct.unpack(">I", _recv_exact(sock, 4))[0] != 0:
+            raise RuntimeError("TightVNC didn’t accept the connector’s password. Run the connector’s installer again.")
+
+
+class WinScreen(Channel):
+    """The Windows screen: TightVNC on this PC, signed in to here. The viewer gets its own handshake
+    with no password (its version, "no sign-in needed", OK), then everything is passed through."""
+
+    def __init__(self, conn, ch, settings=None, connect=None):
+        super().__init__(conn, ch)
+        cfg = settings if settings is not None else tightvnc_settings()
+        if not cfg:
+            raise RuntimeError(desktop_kind()["why"])
+        try:
+            self.sock = connect(cfg["port"]) if connect else socket.create_connection(("127.0.0.1", cfg["port"]), timeout=5)
+        except OSError:
+            raise RuntimeError("TightVNC isn’t running on this computer. Start the “TightVNC Server” service, or restart the computer.") from None
+        try:
+            self.sock.settimeout(10)
+            vnc_sign_in(self.sock, cfg["password"] if cfg.get("auth", True) else b"")
+            self.sock.settimeout(None)
+        except (OSError, RuntimeError, ValueError) as e:
+            self.sock.close()
+            raise RuntimeError(str(e) if isinstance(e, RuntimeError) else "TightVNC didn’t finish signing in.") from None
+        self._viewer = bytearray()
+        self._stage = "version"
+        self.out(b"RFB 003.008\n")
+        threading.Thread(target=self.pump, daemon=True).start()
+
+    def pump(self):
+        while not self.closed:
+            try:
+                data = self.sock.recv(65536)
+            except OSError:
+                break
+            if not data:
+                break
+            self.out(data)
+        self.ended("The screen sharing ended")
+
+    def write(self, data):
+        if self._stage != "open":
+            self._viewer += data
+            if self._stage == "version" and len(self._viewer) >= 12:
+                del self._viewer[:12]
+                self._stage = "security"
+                self.out(b"\x01\x01")  # one kind of sign-in: none
+            if self._stage == "security" and len(self._viewer) >= 1:
+                del self._viewer[:1]
+                self._stage = "open"
+                self.out(b"\x00\x00\x00\x00")  # OK
+            if self._stage != "open" or not self._viewer:
+                return
+            data, self._viewer = bytes(self._viewer), bytearray()
+        try:
+            self.sock.sendall(data)
+        except OSError:
+            self.ended("The screen sharing ended")
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
 class GuestVnc(Channel):
     def __init__(self, conn, ch, sock):
         super().__init__(conn, ch)
@@ -3191,10 +3403,10 @@ def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch
     return {"sha256": actual, "restarting": True, "helpers": helpers}
 
 
-# What a Windows computer or a Mac can do so far: its terminal, its files and power. The rest
-# (screen, disks, backups, services) needs Linux. An LXC system container keeps those, but has
-# no desktop, host disks, or nested virtual machines.
-WINDOWS_ABILITIES = ("terminal", "files", "manage")
+# What a Windows computer or a Mac can do so far: its terminal, its files and power, and on Windows
+# its screen (through TightVNC). The rest (disks, backups, services) needs Linux. An LXC system
+# container keeps those, but has no desktop, host disks, or nested virtual machines.
+WINDOWS_ABILITIES = ("terminal", "files", "manage", "desktop")
 MAC_ABILITIES = ("terminal", "files", "manage")
 LXC_ABILITIES = ("terminal", "files", "manage", "backup", "services")
 MAC_LABEL = "org.myowndatacenter.connector"  # its LaunchAgent (connector/install.sh)
@@ -5050,7 +5262,7 @@ class Connection:
 
         def start():
             try:
-                obj = Screen(self, ch)
+                obj = (WinScreen if IS_WINDOWS else Screen)(self, ch)
             except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
                 self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
                 return

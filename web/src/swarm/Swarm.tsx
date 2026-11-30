@@ -110,12 +110,14 @@ type HistoryPoint = {at: number; cpu: number | null; memPct: number | null; disk
 
 // What a Windows computer's or a Mac's connector can do (connector/agent.py WINDOWS_ABILITIES,
 // MAC_ABILITIES). The rest needs Linux; the connector on the other computer drops what it can't do.
-export const WINDOWS_ABILITIES: Ability[] = ['terminal', 'files', 'manage']
-const EVERYWHERE: Ability[] = WINDOWS_ABILITIES
+export const WINDOWS_ABILITIES: Ability[] = ['terminal', 'files', 'manage', 'desktop']
+const EVERYWHERE: Ability[] = ['terminal', 'files', 'manage']
+// Linux and Windows (through TightVNC), not a Mac yet.
+const NOT_MAC: Ability[] = ['desktop']
 
 export const ABILITY: Record<Ability, {label: string; icon: IconName; what: string}> = {
 	terminal: {label: 'Terminal', icon: 'terminal', what: 'A shell on it, as the person who installed the connector'},
-	desktop: {label: 'Desktop', icon: 'devices', what: 'See and use its screen (Hyprland, Sway or an X11 desktop)'},
+	desktop: {label: 'Desktop', icon: 'devices', what: 'See and use its screen (Hyprland, Sway, an X11 desktop, or Windows through TightVNC)'},
 	manage: {label: 'Manage', icon: 'settings', what: 'Omarchy plugins (verified only) and themes, updates, restart, and wake up'},
 	storage: {label: 'Storage', icon: 'disk', what: 'See its drives, format extra disks, and manage pools on that computer'},
 	backup: {label: 'Backups', icon: 'history', what: 'Back up folders you choose to this server, on a schedule (open this computer and choose Backups). It can add backups, never delete them.'},
@@ -1036,7 +1038,7 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 					<div className="glass group wrap-sub" style={{'--inset': '62px'} as CSSProperties}>
 						<Row icon="sparkle" color="#2fbf71" label="Watch" sub="Always: CPU, memory, disks, temperature, updates waiting" />
 						{shown.map((k) => (
-							<Row key={k} icon={ABILITY[k].icon} label={ABILITY[k].label} sub={guest || EVERYWHERE.includes(k) ? ABILITY[k].what : `${ABILITY[k].what} · Linux`} trailing={<Switch on={allow[k]} label={ABILITY[k].label} onChange={(v) => setAllow({...allow, [k]: v})} />} />
+							<Row key={k} icon={ABILITY[k].icon} label={ABILITY[k].label} sub={guest || EVERYWHERE.includes(k) || NOT_MAC.includes(k) ? ABILITY[k].what : `${ABILITY[k].what} · Linux`} trailing={<Switch on={allow[k]} label={ABILITY[k].label} onChange={(v) => setAllow({...allow, [k]: v})} />} />
 						))}
 					</div>
 					<button className="btn primary" style={{width: '100%', marginTop: 18}} disabled={pair.isPending} onClick={() => pair.mutate()}>
