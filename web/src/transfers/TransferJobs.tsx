@@ -3,6 +3,7 @@ import {useEffect, useRef, useState} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
+import {canClearTransfer, transferCounts} from './counts'
 import {useDesktop} from '../desktop/Desktop'
 import {Icon} from '../icons'
 import {OPEN_TRANSFER} from '../toasts/open'
@@ -148,7 +149,7 @@ export function TransferDetail({id, onClose, onOpenFolder, sheet}: {id: string; 
 				)}
 				{job.canDismiss && (
 					<button type="button" className="btn" disabled={busy} onClick={() => void run('transfers.dismiss')}>
-						Dismiss
+						{canClearTransfer(job) ? 'Delete' : 'Dismiss'}
 					</button>
 				)}
 			</div>
@@ -160,10 +161,10 @@ export function TransferJobs({kinds, presentation, onOpenFolder}: {kinds: Transf
 	const desk = useDesktop()
 	const qc = useQueryClient()
 	const jobs = useQuery({queryKey: ['transfers.list'], queryFn: () => query<TransferJob[]>('transfers.list'), refetchInterval: 2000})
+	const toast = useToast()
 	const [sheetId, setSheetId] = useState<string | null>(null)
+	const [clearing, setClearing] = useState<string | null>(null)
 	const seen = useRef(new Map<string, string>())
-	const shelf = useRef<HTMLDetailsElement>(null)
-	const primed = useRef(false)
 	const watchFiles = kinds.includes('file') || kinds.includes('upload')
 	useEffect(() => {
 		if (!watchFiles || !jobs.data) return
@@ -180,13 +181,20 @@ export function TransferJobs({kinds, presentation, onOpenFolder}: {kinds: Transf
 		}
 	}, [jobs.data, watchFiles, qc])
 	const shown = arrangeTransfers((jobs.data ?? []).filter((job) => kinds.includes(job.kind)))
-	useEffect(() => {
-		if (presentation !== 'shelf' || primed.current || !shelf.current) return
-		if (shown.some((job) => job.state === 'running' || job.state === 'queued')) {
-			shelf.current.open = true
-			primed.current = true
+	const counts = transferCounts(shown)
+	const clearJob = async (job: TransferJob) => {
+		if (clearing) return
+		setClearing(job.id)
+		qc.setQueryData<TransferJob[]>(['transfers.list'], (current) => (current ?? []).filter((row) => row.id !== job.id))
+		try {
+			await mutate('transfers.dismiss', {id: job.id})
+		} catch (error) {
+			toast((error as Error).message, true)
+			void qc.invalidateQueries({queryKey: ['transfers.list']})
+		} finally {
+			setClearing(null)
 		}
-	}, [presentation, shown])
+	}
 	const openJob = (job: TransferJob) => {
 		if (desk) desk.open('transfer', {transferId: job.id, name: jobTitle(job)}, {newWindow: true})
 		else setSheetId(job.id)
@@ -197,13 +205,18 @@ export function TransferJobs({kinds, presentation, onOpenFolder}: {kinds: Transf
 		else if (desk) desk.open('files', {path: folder, name: folder.split('/').pop() || 'Files'}, {newWindow: true})
 	}
 	const rows = shown.map((job) => (
-		<li key={job.id}>
+		<li key={job.id} className="transfer-row">
 			<button type="button" className={presentation === 'shelf' ? 'nu-recent-row' : 'clip-job'} onClick={() => openJob(job)}>
 				<span className={presentation === 'shelf' ? 'nu-recent-meta' : 'clip-job-copy'}>
 					<b>{jobTitle(job)}</b>
 					{presentation === 'shelf' ? <span>{jobLine(job)}</span> : jobLine(job) ? <p>{jobLine(job)}</p> : null}
 				</span>
 			</button>
+			{canClearTransfer(job) && (
+				<button type="button" className="transfer-delete" aria-label={`Delete ${jobTitle(job)}`} disabled={clearing === job.id} onClick={() => void clearJob(job)}>
+					<Icon name="trash" size={16} />
+				</button>
+			)}
 		</li>
 	))
 	const sheet = (
@@ -224,10 +237,17 @@ export function TransferJobs({kinds, presentation, onOpenFolder}: {kinds: Transf
 	}
 	return (
 		<>
-			<details className="nu-recent" ref={shelf}>
+			<details className="nu-recent">
 				<summary>
 					<Icon name="chevron" size={16} className="chev" />
 					Transfers
+					{counts.all > 0 && (
+						<span className="transfer-counts">
+							{counts.progress > 0 && <span className="transfer-count live">{counts.progress} in progress</span>}
+							{counts.failed > 0 && <span className="transfer-count failed">{counts.failed} failed</span>}
+							<span className="transfer-count">All {counts.all}</span>
+						</span>
+					)}
 				</summary>
 				<div className="nu-recent-body">{body}</div>
 			</details>

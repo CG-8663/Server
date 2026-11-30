@@ -1522,7 +1522,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
           ))}
         </aside>}
         <div className="nu-main">
-      {!pinned && <TransferJobs kinds={["file", "upload"]} presentation="shelf" onOpenFolder={(folder) => go(folder)} />}
+      <TransferJobs kinds={["file", "upload"]} presentation="shelf" onOpenFolder={(folder) => go(folder)} />
       {!pinned && <Shelf title="Favorites" empty={favorites.isLoading ? "Loading…" : "No favorites yet."} rows={favoriteRows} />}
       {!pinned && <Shelf title="Recent" empty={recentQuery.isLoading ? "Loading…" : "No recent files."} rows={recentRows} />}
       {machineRoot && (

@@ -3812,6 +3812,56 @@ html.screen-locked .auth {
 	outline: 2px solid var(--accent-text);
 	outline-offset: 2px;
 }
+.transfer-counts {
+	margin-left: auto;
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+}
+.transfer-count {
+	font-size: 12px;
+	font-weight: 650;
+	line-height: 1.2;
+	padding: 3px 8px;
+	border-radius: 999px;
+	background: color-mix(in oklab, var(--fg) 8%, transparent);
+	color: var(--muted);
+}
+.transfer-count.live {
+	color: var(--accent-text);
+	background: color-mix(in oklab, var(--accent-text) 16%, transparent);
+}
+.transfer-count.failed {
+	color: var(--red);
+	background: color-mix(in oklab, var(--red) 16%, transparent);
+}
+.transfer-row {
+	display: flex;
+	align-items: center;
+	gap: 2px;
+}
+.transfer-row .nu-recent-row,
+.transfer-row .clip-job {
+	flex: 1;
+	min-width: 0;
+}
+.transfer-delete {
+	width: 44px;
+	height: 44px;
+	border: 0;
+	border-radius: 12px;
+	background: none;
+	color: var(--muted);
+	display: grid;
+	place-items: center;
+	flex: none;
+}
+.transfer-delete:hover,
+.transfer-delete:focus-visible {
+	color: var(--red);
+	background: color-mix(in oklab, var(--red) 12%, transparent);
+}
 .nu-recent-body {
 	padding: 0 8px 10px;
 }
