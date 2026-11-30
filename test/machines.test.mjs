@@ -554,6 +554,10 @@ describe('omarchyd machines', () => {
 		const tasks = (await q('machines.details', {id})).tasks.map((t) => t.type)
 		for (const t of ['create', 'hardware', 'snapshot', 'backup', 'pause', 'hibernate']) assert.ok(tasks.includes(t), `task ${t} recorded`)
 		assert.ok((await q('machines.tasks')).every((t) => t.machineName))
+		// Every action here was asked for by the signed-in owner, and the history says so.
+		const mine = (await q('machines.details', {id})).tasks
+		assert.ok(mine.length > 0 && mine.every((t) => t.by === 'Chris'), JSON.stringify(mine.map((t) => [t.type, t.by])))
+		assert.ok((await q('machines.tasks')).every((t) => t.by === 'Chris'))
 	})
 
 	test('uninstall leaves the machine when its state cannot be read', async () => {

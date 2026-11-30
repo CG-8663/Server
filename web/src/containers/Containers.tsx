@@ -170,7 +170,15 @@ export function ContainersPanel({serverName}: {serverName: string}) {
 
 	const rows = (list.data ?? []).filter((c) => !c.hostId || c.hostId === SERVER_FLEET_ID)
 	const current = open ? rows.find((c) => c.name === open) : null
-	if (creating) return <CreateContainer onDone={() => setCreating(false)} existing={rows.map((c) => c.name)} serverName={serverName} />
+	if (creating)
+		return (
+			<CreateContainer
+				lockedHost={{id: SERVER_FLEET_ID, name: serverName}}
+				onDone={() => setCreating(false)}
+				existing={rows.map((c) => c.name)}
+				serverName={serverName}
+			/>
+		)
 	return (
 		<>
 			{list.isLoading ? (
