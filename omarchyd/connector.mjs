@@ -844,10 +844,14 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (!may(a, 'manage')) throw new RpcError('FORBIDDEN', `Managing ${a.name} isn’t switched on`)
 		const name = String(input?.name ?? '')
 		if (name === 'plugin-install') {
-			// Same rule as the App Store: only verified plugins, at the verified commit.
+			// Same rule as the App Store: a plugin listed in the Omarchy registry, from its official repository,
+			// at the newest commit there (the connector installs exactly that commit and validates it).
 			const p = await plugins?.find(String(input?.pluginId ?? ''))
-			if (!p) throw new RpcError('NOT_FOUND', 'That plugin isn’t in the verified list')
-			return call(a.id, 'plugin-install', {id: p.id, repo: p.repo, commit: p.commit})
+			if (!p) throw new RpcError('NOT_FOUND', 'That plugin isn’t in the Omarchy plugin registry')
+			const commit = await plugins.headCommit(p).catch((e) => {
+				throw new RpcError('BAD_GATEWAY', e.message)
+			})
+			return call(a.id, 'plugin-install', {id: p.id, repo: p.repo, commit})
 		}
 		if (name === 'plugin-remove') return call(a.id, 'plugin-remove', {id: clip(input?.pluginId, 80)})
 		if (name === 'theme-set') return call(a.id, 'theme-set', {name: clip(input?.theme, 80)})
