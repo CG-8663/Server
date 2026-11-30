@@ -10,7 +10,7 @@ export const CHANGELOG: Release[] = [
 		added: [
 			'You can see and use a Windows computer’s screen from here. Its install command offers to add TightVNC, a free screen sharing program, with one Windows permission prompt. Why: Windows has nothing built in that the connector could share, so Desktop only worked on Linux.',
 			'TightVNC is set to accept connections from that PC only. The connector signs in to it there and shows you the screen through its own encrypted connection, so TightVNC’s password never leaves the PC. A TightVNC you already had is left as it is.',
-			'On a Windows computer that joined before, run its install command again (Swarm → the computer → Update permissions) and answer yes to remote desktop.',
+			'On a Windows computer that joined before, open it in Swarm, tap Change permissions with Desktop on, run the command it gives on that PC, and answer yes to remote desktop.',
 		],
 	},
 	{
