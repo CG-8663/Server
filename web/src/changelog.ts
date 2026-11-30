@@ -4,6 +4,14 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.122',
+		date: '2026-11-30',
+		title: 'Apps opened from the shared screen show up on it',
+		fixed: [
+			'Opening an app (Chrome, say) from the server’s shared screen could say it was launching and never show it. Why: it had opened on the hidden screen that apps opened from this web desktop use, because that screen had the focus. Now pressing a key or clicking in the shared screen puts the focus back on it first, so what you open appears where you can see it.',
+		],
+	},
+	{
 		version: '0.9.121',
 		date: '2026-11-30',
 		title: 'A new guest installs its connector, and Files is one list',
