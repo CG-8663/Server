@@ -1,9 +1,10 @@
-// Omarchy plugins, inside the App Store: verified plugins from the Omarchy plugin registry
-// (plugins.omarchy.org), installed at the exact version the registry checked (omarchyd/omarchy-plugins.mjs).
+// Omarchy plugins, inside the App Store: plugins from the Omarchy plugin registry (plugins.omarchy.org),
+// installed and kept up to date from each plugin's official GitHub repository (omarchyd/omarchy-plugins.mjs).
 import {useMutation, useQueries, useQueryClient} from '@tanstack/react-query'
-import {useState} from 'react'
+import {lazy, Suspense, useState} from 'react'
 
-import {mutate, query} from '../api'
+import {mutate, query, SERVER_DESKTOP} from '../api'
+import {useDesktop} from '../desktop/Desktop'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {useUser} from '../data'
 import {isOwner} from '../isOwner'
@@ -22,12 +23,21 @@ export type Plugin = {
 	version: string
 	stars: number
 	repo: string
-	commit: string
+	reviewed: boolean
+	checked: boolean
 	image: string | null
 	page: string
 	installed: boolean
 	job: {state: 'installing' | 'removing' | 'error'; error?: string} | null
+	installedVersion?: string
+	launchable?: boolean
+	updatedAt?: number | null
+	checkedAt?: number | null
+	updateError?: string | null
 }
+
+const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
+const day = (t: number) => new Date(t).toLocaleDateString(undefined, {month: 'short', day: 'numeric'})
 type Page = {total: number; categories: string[]; available: boolean; plugins: Plugin[]}
 
 export function PluginBrowser({q}: {q: string}) {
@@ -35,6 +45,8 @@ export function PluginBrowser({q}: {q: string}) {
 	const toast = useToast()
 	const confirm = useConfirm()
 	const owner = isOwner(useUser().data)
+	const desk = useDesktop()
+	const [viewing, setViewing] = useState(false)
 	const [category, setCategory] = useState('')
 	const [sort, setSort] = useState<'stars' | 'new'>('stars')
 	const filterKey = `${q}\0${category}\0${sort}`
@@ -57,11 +69,26 @@ export function PluginBrowser({q}: {q: string}) {
 		onSuccess: (done) => (toast(done), qc.invalidateQueries({queryKey: ['omarchy.plugins']})),
 		onError: (e) => toast((e as Error).message, true),
 	})
+	// Open the plugin's own window on the server's desktop, then show that desktop.
+	const open = useMutation({
+		mutationFn: (p: Plugin) => mutate('omarchy.openPlugin', {id: p.id}),
+		onSuccess: () => (desk ? desk.openConsole('desktop') : setViewing(true)),
+		onError: (e) => toast((e as Error).message, true),
+	})
+	const update = useMutation({
+		mutationFn: () => mutate<Record<string, string>>('omarchy.updatePlugins', {}),
+		onSuccess: (r) => {
+			const n = Object.values(r ?? {}).filter((x) => x === 'updated').length
+			toast(n ? `Updated ${n} plugin${n === 1 ? '' : 's'}` : 'Your plugins are up to date')
+			qc.invalidateQueries({queryKey: ['omarchy.plugins']})
+		},
+		onError: (e) => toast((e as Error).message, true),
+	})
 	const install = async (p: Plugin) => {
 		haptic(6)
 		const ok = await confirm({
 			title: `Install ${p.name}?`,
-			body: `It runs inside your Omarchy desktop with your permissions, like any Omarchy plugin. My Own Data Center installs the exact version the Omarchy plugin registry verified (an automated check of its code, not a full security review), by ${p.author || 'its author'}.`,
+			body: `It runs inside your Omarchy desktop with your permissions, like any Omarchy plugin. It comes from ${p.author || 'its author'}’s official repository and is checked by Omarchy’s own plugin checker before it’s turned on. ${p.reviewed ? 'A person at the Omarchy plugin registry reviewed this version.' : 'No one at the Omarchy plugin registry has reviewed this version yet.'} It stays up to date by itself.`,
 			confirm: 'Install',
 			icon: 'puzzle',
 		})
@@ -87,7 +114,7 @@ export function PluginBrowser({q}: {q: string}) {
 						<a href="https://plugins.omarchy.org/" target="_blank" rel="noopener noreferrer">
 							Omarchy plugin registry
 						</a>
-						. Only plugins it has verified are shown, and each is installed at the verified version.
+						. Each comes from its official GitHub repository, is checked by Omarchy’s own plugin checker, and updates by itself.
 					</span>
 				</span>
 			</div>
@@ -108,6 +135,11 @@ export function PluginBrowser({q}: {q: string}) {
 				<button type="button" className="chip" onClick={() => (haptic(5), setSort((s) => (s === 'stars' ? 'new' : 'stars')))}>
 					<Icon name="sort" size={15} /> {sort === 'stars' ? 'Most starred' : 'Newest'}
 				</button>
+				{owner && plugins.some((p) => p.installed) && (
+					<button type="button" className="chip" disabled={update.isPending} onClick={() => (haptic(5), update.mutate())}>
+						{update.isPending ? <span className="spinner" /> : <Icon name="update" size={15} />} Update now
+					</button>
+				)}
 			</div>
 			{problem && (
 				<div className="error" role="alert">
@@ -125,9 +157,15 @@ export function PluginBrowser({q}: {q: string}) {
 							<div className="plugin-body">
 								<div className="plugin-title">
 									<b>{p.name}</b>
-									<span className="plugin-verified" title="Verified by the Omarchy plugin registry for this exact version">
-										<Icon name="shield" size={13} /> Verified
-									</span>
+									{p.reviewed ? (
+										<span className="plugin-verified" title="A person at the Omarchy plugin registry reviewed this version">
+											<Icon name="shield" size={13} /> Reviewed
+										</span>
+									) : (
+										<span className="plugin-verified muted" title={p.checked ? 'The registry’s automated check passed on the newest code; no person has reviewed this version yet' : 'No one at the registry has reviewed this version yet'}>
+											{p.checked ? 'Checked' : 'Not reviewed'}
+										</span>
+									)}
 								</div>
 								<small className="muted">
 									{p.author ? `by ${p.author}` : ''}
@@ -135,6 +173,14 @@ export function PluginBrowser({q}: {q: string}) {
 									{p.stars ? ` · ★ ${p.stars}` : ''}
 								</small>
 								<p>{p.description}</p>
+								{p.installed && (
+									<small className="muted" style={{display: 'block'}}>
+										{p.installedVersion ? `Installed ${p.installedVersion}` : 'Installed'}
+										{p.updatedAt ? ` · updated ${day(p.updatedAt)}` : ''}
+										{p.checkedAt ? ` · checked ${day(p.checkedAt)}` : ''}
+									</small>
+								)}
+								{p.installed && p.updateError && <p className="plugin-error" role="alert">{p.updateError}</p>}
 								{p.job?.state === 'error' && <p className="plugin-error" role="alert">{p.job.error}</p>}
 								<div className="plugin-actions">
 									{busy ? (
@@ -142,9 +188,16 @@ export function PluginBrowser({q}: {q: string}) {
 											<span className="spinner" /> {p.job!.state === 'installing' ? 'Installing…' : 'Removing…'}
 										</button>
 									) : p.installed ? (
-										<button className="btn small" disabled={!owner || act.isPending} aria-label={`Installed · Remove ${p.name}`} onClick={() => remove(p)}>
-											<Icon name="check" size={15} /> Installed · Remove
-										</button>
+										<>
+											{p.launchable && (
+												<button className="btn small primary" disabled={!owner || open.isPending} aria-label={`Open ${p.name}`} onClick={() => (haptic(6), open.mutate(p))} title={owner ? 'Opens it on the server’s desktop' : 'Only the server’s owner can open plugins'}>
+													{open.isPending && open.variables?.id === p.id ? <span className="spinner" /> : <Icon name="open" size={15} />} Open
+												</button>
+											)}
+											<button className="btn small" disabled={!owner || act.isPending} aria-label={`Installed · Remove ${p.name}`} onClick={() => remove(p)}>
+												<Icon name="check" size={15} /> Installed · Remove
+											</button>
+										</>
 									) : (
 										<button className="btn small primary" disabled={!owner || !data?.available || act.isPending} aria-label={`Install ${p.name}`} onClick={() => install(p)} title={owner ? undefined : 'Only the server’s owner can install plugins'}>
 											Install
@@ -172,6 +225,11 @@ export function PluginBrowser({q}: {q: string}) {
 				<button className="btn" style={{width: '100%', marginTop: 12}} disabled={queries.some((qq) => qq.isFetching)} onClick={() => setPageState({filterKey, pages: pages + 1})}>
 					{queries.some((qq) => qq.isFetching) ? <span className="spinner" /> : null} Show more ({data.total - plugins.length} more)
 				</button>
+			)}
+			{viewing && (
+				<Suspense fallback={null}>
+					<Console machine={SERVER_DESKTOP} onClose={() => setViewing(false)} />
+				</Suspense>
 			)}
 		</section>
 	)

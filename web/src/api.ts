@@ -56,6 +56,7 @@ const SLOW_RPC = new Set([
 	'appStore.addRepository',
 	'appStore.refresh',
 	'omarchy.installPlugin',
+	'omarchy.updatePlugins',
 	'swarm.action',
 	'system.update',
 	'machines.uninstall',
