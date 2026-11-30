@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {connectorCloudInit, connectorInstallCommand, connectorKind, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec} from '../omarchyd/guest-install.mjs'
+import {connectorCloudInit, connectorInstallCommand, connectorKind, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from '../omarchyd/guest-install.mjs'
 
 test('guestReachableUrl skips loopback and prefers a LAN address', () => {
 	assert.equal(guestReachableUrl({addresses: [], port: 7780}), '')
@@ -20,15 +21,16 @@ test('guestReachableUrl skips loopback and prefers a LAN address', () => {
 })
 
 test('guestReachableUrl skips a passt guest’s own LAN address', () => {
-	assert.equal(
-		guestReachableUrl({
-			addresses: [{address: '100.64.1.2', tailscale: true}, {address: '192.168.84.81'}],
-			port: 7780,
-			exclude: ['192.168.84.81'],
-			gateway: '192.168.86.1',
-		}),
-		'https://192.168.86.1:7780',
-	)
+	// The shared LAN address is on this server's certificate. Passt answers on the gateway, so the
+	// dial address is separate from the name curl checks.
+	const passt = {
+		addresses: [{address: '100.64.1.2', tailscale: true}, {address: '192.168.84.81'}],
+		port: 7780,
+		exclude: ['192.168.84.81'],
+		gateway: '192.168.86.1',
+	}
+	assert.equal(guestReachableUrl(passt), 'https://192.168.84.81:7780')
+	assert.equal(guestDialAddress(passt), '192.168.86.1')
 	assert.equal(
 		guestReachableUrl({
 			addresses: [{address: '100.64.1.2', tailscale: true}, {address: '192.168.84.81'}],
@@ -38,13 +40,21 @@ test('guestReachableUrl skips a passt guest’s own LAN address', () => {
 		'https://100.64.1.2:7780',
 	)
 	assert.equal(
+		guestDialAddress({
+			addresses: [{address: '100.64.1.2', tailscale: true}, {address: '192.168.84.81'}],
+			port: 7780,
+			exclude: ['192.168.84.81'],
+		}),
+		'',
+	)
+	assert.equal(
 		guestReachableUrl({
 			addresses: [{address: '192.168.84.81'}],
 			port: 7780,
 			exclude: ['192.168.84.81'],
 			gateway: '192.168.86.1',
 		}),
-		'https://192.168.86.1:7780',
+		'https://192.168.84.81:7780',
 	)
 	assert.equal(
 		guestReachableUrl({
@@ -54,6 +64,28 @@ test('guestReachableUrl skips a passt guest’s own LAN address', () => {
 		}),
 		'',
 	)
+	// The guest took the host's LAN address, so the other host addresses are bridges it cannot
+	// open. The certificate name stays the LAN address. TCP goes to the gateway.
+	const bridges = {
+		addresses: [
+			{address: '10.196.60.1'},
+			{address: '10.30.150.1'},
+			{address: '192.168.84.81'},
+			{address: '100.102.248.24', tailscale: true},
+		],
+		port: 7780,
+		exclude: ['192.168.84.81'],
+		gateway: '192.168.86.1',
+	}
+	assert.equal(guestReachableUrl(bridges), 'https://192.168.84.81:7780')
+	assert.equal(guestDialAddress(bridges), '192.168.86.1')
+	// Another computer's guest does not own this server's address. It dials the LAN address directly.
+	assert.equal(guestDialAddress({
+		addresses: [{address: '192.168.84.81'}],
+		port: 7780,
+		exclude: ['192.168.84.50'],
+		gateway: '192.168.86.1',
+	}), '')
 })
 
 test('guestOwnAddresses and guestDefaultGateway read qemu-ga JSON', () => {
@@ -70,6 +102,9 @@ test('guestOwnAddresses and guestDefaultGateway read qemu-ga JSON', () => {
 		{version: 4, destination: '192.168.84.0', gateway: '0.0.0.0', mask: '255.255.252.0'},
 		{version: 4, destination: '0.0.0.0', gateway: '192.168.86.1', mask: '0.0.0.0'},
 	]), '192.168.86.1')
+	assert.equal(guestGatewayFromIpRoute('default via 192.168.86.1 dev enp1s0 proto dhcp src 192.168.84.81 metric 100\n'), '192.168.86.1')
+	assert.equal(guestGatewayFromIpRoute(''), '')
+	assert.equal(guestGatewayFromIpRoute('192.168.84.0/22 dev enp1s0 proto kernel scope link src 192.168.84.81\n'), '')
 })
 
 test('connectorKind matches Linux systemd guests', () => {
@@ -132,13 +167,20 @@ test('connectorCloudInit adds qemu-guest-agent and python without dropping catal
 
 test('Fedora cloud-init lets qemu-ga guest-exec open TCP before enroll', () => {
 	const fedora = connectorCloudInit({familyId: 'fedora', username: 'chris'})
-	assert.deepEqual(fedora.packages, ['qemu-guest-agent', 'python3'])
+	assert.deepEqual(fedora.packages, ['qemu-guest-agent', 'python3', 'policycoreutils', 'policycoreutils-python-utils'])
 	assert.deepEqual(fedora.commands[0], ['systemctl', 'enable', '--now', 'qemu-guest-agent'])
 	assert.deepEqual(fedora.commands[1], ['loginctl', 'enable-linger', 'chris'])
 	assert.deepEqual(fedora.commands[2], ['/usr/sbin/setsebool', '-P', 'virt_qemu_ga_run_unconfined', '1'])
-	assert.deepEqual(fedora.commands[3], ['systemctl', 'restart', 'qemu-guest-agent'])
+	assert.deepEqual(fedora.commands[3], ['/usr/sbin/semanage', 'permissive', '-a', 'virt_qemu_ga_t'])
+	assert.deepEqual(fedora.commands[4], ['systemctl', 'restart', 'qemu-guest-agent'])
+	for (const familyId of ['rocky', 'almalinux']) {
+		const seed = connectorCloudInit({familyId, username: 'chris'})
+		assert.ok(seed.packages.includes('policycoreutils-python-utils'), familyId)
+		assert.ok(seed.commands.some((c) => c[0] === '/usr/sbin/semanage' && c.includes('virt_qemu_ga_t')), familyId)
+	}
 	const debian = connectorCloudInit({familyId: 'debian', username: 'chris'})
 	assert.equal(debian.commands.some((c) => c.join(' ').includes('setsebool')), false)
+	assert.equal(debian.commands.some((c) => c.join(' ').includes('semanage')), false)
 })
 
 test('catalog package names are quoted, and a shell character is left out', () => {
@@ -149,6 +191,23 @@ test('catalog package names are quoted, and a shell character is left out', () =
 	const bad = connectorCloudInit({familyId: 'debian', cloudInit: {packages: ['ok;curl evil']}})
 	assert.equal(bad.commands.some((c) => c.join(' ').includes('curl') || c.join(' ').includes(';')), false)
 	assert.deepEqual(bad.packages, ['qemu-guest-agent', 'python3'])
+})
+
+test('omarchyGuestAgentSeedCommand plants a first-boot unit and takes no account', () => {
+	const seed = omarchyGuestAgentSeedCommand()
+	assert.equal(seed.path, 'bash')
+	assert.equal(seed.args[0], '-lc')
+	const script = seed.args[1]
+	assert.match(script, /\/run\/archiso/)
+	assert.match(script, /\/mnt\/usr\/lib\/systemd\/system/)
+	assert.match(script, /\/mnt\/usr\/bin\/qemu-ga/)
+	assert.match(script, /\/mnt\/etc\/systemd\/system\/modc-guest-agent\.service/)
+	assert.match(script, /\/mnt\/etc\/systemd\/system\/modc-guest-agent-install/)
+	assert.match(script, /pacman -Sy --needed --noconfirm qemu-guest-agent/)
+	assert.match(script, /systemctl enable --now qemu-guest-agent\.service/)
+	assert.match(script, /multi-user\.target\.wants/)
+	assert.equal(script.includes('chris'), false)
+	assert.equal(script.includes('password'), false)
 })
 
 test('guestConnectorReadyCommand waits until the account exists and the live ISO is gone', () => {
@@ -162,21 +221,37 @@ test('guestConnectorReadyCommand waits until the account exists and the live ISO
 	assert.match(missing.args[1], /exit 1/)
 })
 
-test('Alpine cloud-init installs qemu-ga, python3 and bash through OpenRC, without linger', () => {
+test('Alpine cloud-init installs the OpenRC guest agent before starting it', () => {
 	const alpine = connectorCloudInit({
 		familyId: 'alpine',
 		username: 'chris',
 		cloudInit: {packages: ['sudo'], shell: '/bin/ash', adminGroup: 'wheel'},
 	})
-	assert.deepEqual(alpine.packages, ['qemu-guest-agent', 'python3', 'bash', 'curl', 'runuser', 'sudo'])
+	// The Alpine cloud image runs runcmd before its packages module, and the OpenRC
+	// script is not part of qemu-guest-agent. The same command has to install it first.
+	assert.deepEqual(alpine.packages, ['qemu-guest-agent', 'qemu-guest-agent-openrc', 'python3', 'bash', 'curl', 'runuser', 'sudo'])
 	assert.equal(alpine.commands.some((c) => c[0] === 'systemctl'), false)
 	assert.equal(alpine.commands.some((c) => c[0] === 'loginctl'), false)
-	assert.ok(alpine.commands.some((c) => c[0] === 'rc-update' && c.includes('qemu-guest-agent')))
-	assert.ok(alpine.commands.some((c) => c[0] === 'rc-service' && c.includes('qemu-guest-agent') && c.includes('start')))
+	assert.equal(alpine.commands.some((c) => c[0] === 'bash'), false)
+	const start = alpine.commands.find((c) => c[0] === 'sh' && c[1] === '-c' && String(c[2]).includes('rc-service qemu-guest-agent start'))
+	assert.ok(start, 'starts qemu-ga with sh, which is already on the image')
+	const script = start[2]
+	const addAt = script.indexOf('apk add')
+	const openrcAt = script.indexOf('qemu-guest-agent-openrc')
+	const enableAt = script.indexOf('rc-update add qemu-guest-agent')
+	const startAt = script.indexOf('rc-service qemu-guest-agent start')
+	assert.ok(addAt >= 0 && openrcAt > addAt && enableAt > openrcAt && startAt > enableAt)
+	assert.match(script, /'sudo'/)
+	assert.equal(script.includes('sudo;rm'), false)
 	assert.equal(alpine.shell, '/bin/ash')
 	assert.equal(alpine.adminGroup, 'wheel')
+	const skipped = connectorCloudInit({familyId: 'alpine', cloudInit: {packages: ['ok', 'sudo;rm']}})
+	const skippedScript = skipped.commands.find((c) => c[0] === 'sh')[2]
+	assert.match(skippedScript, /'ok'/)
+	assert.equal(skippedScript.includes('sudo;rm'), false)
 	const debian = connectorCloudInit({familyId: 'debian', username: 'chris'})
 	assert.equal(debian.packages.includes('bash'), false)
+	assert.equal(debian.packages.includes('qemu-guest-agent-openrc'), false)
 	assert.deepEqual(debian.commands[0], ['systemctl', 'enable', '--now', 'qemu-guest-agent'])
 	assert.deepEqual(debian.commands[1], ['loginctl', 'enable-linger', 'chris'])
 })
@@ -195,6 +270,45 @@ test('guestConnectorPrep enables linger as argv and installs python only when it
 	assert.equal(python.args[1].includes('chris'), false)
 	assert.equal(prep[0].args.join(' ').includes('bash'), false)
 	assert.match(python.args[1], /apk add --no-cache python3/)
+})
+
+test('Devuan prep skips linger and still installs python through apt when it is missing', () => {
+	const prep = guestConnectorPrep({username: 'chris', osId: 'devuan'})
+	assert.equal(prep.some((cmd) => cmd.path === 'loginctl'), false)
+	const python = prep.find((cmd) => cmd.path === 'bash')
+	assert.ok(python)
+	assert.match(python.args[1], /apt-get install -y python3/)
+})
+
+test('Devuan enrolls as the user and starts from SysV init', () => {
+	const exec = guestConnectorExec({
+		os: 'linux',
+		osId: 'devuan',
+		username: 'chris',
+		source: '',
+		server: 'https://192.168.84.81:7780',
+		ca: 'a'.repeat(64),
+		token: 'tok',
+		allow: 'terminal,files,manage,backup,services',
+		caPem: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n',
+	})
+	const script = exec.args[1]
+	assert.equal(exec.path, 'bash')
+	assert.match(script, /runuser -u chris/)
+	assert.match(script, /--user-enroll-only/)
+	assert.match(script, /\/etc\/init\.d\/omarchy-connector/)
+	assert.match(script, /update-rc\.d omarchy-connector defaults/)
+	assert.match(script, /service omarchy-connector restart/)
+	assert.equal(script.includes('systemctl --user'), false)
+	assert.equal(script.includes('loginctl'), false)
+})
+
+test('install.sh accepts SysV when service is only in /usr/sbin', () => {
+	const sh = readFileSync(new URL('../connector/install.sh', import.meta.url), 'utf8')
+	const detect = sh.slice(sh.indexOf('OPENRC=0'), sh.indexOf('PLIST='))
+	assert.match(detect, /\/usr\/sbin\/service/)
+	assert.match(detect, /\/sbin\/service/)
+	assert.equal(detect.includes('systemd or OpenRC is required'), false)
 })
 
 test('Alpine prep skips linger and still installs python through apk when it is missing', () => {
@@ -228,7 +342,19 @@ test('guest-exec checks this server’s certificate and does not run on Windows'
 	assert.match(linux.args[5], /curl -fsSL --max-time 60 'https:\/\/example\.test\/main\/connector\/install\.sh'/)
 	const local = connectorInstallCommand({source: '/home/x/omarchy-server', server: 'https://10.1.2.3:7780', ca, token: 't', allow: 'terminal', caPem: pem})
 	assert.match(local.command, /curl -fsSL --cacert "\$d\/ca\.crt" --max-time 60 'https:\/\/10\.1\.2\.3:7780\/api\/connector\/install\.sh'/)
+	assert.equal(local.command.includes('--connect-to'), false)
+	assert.equal(local.command.includes('--dial'), false)
 	assert.equal(local.command.includes('-k'), false)
+	const dialed = connectorInstallCommand({source: '/home/x/omarchy-server', server: 'https://192.168.84.81:7780', ca, token: 't', allow: 'terminal', caPem: pem, dial: '192.168.86.1'})
+	assert.match(dialed.command, /--server 'https:\/\/192\.168\.84\.81:7780'/)
+	assert.match(dialed.command, /--connect-to '192\.168\.84\.81:7780:192\.168\.86\.1:7780'/)
+	assert.match(dialed.command, /--dial '192\.168\.86\.1'/)
+	assert.match(dialed.command, /--cacert "\$d\/ca\.crt"/)
+	assert.equal(dialed.command.includes('-k'), false)
+	assert.equal(dialed.command.includes('--insecure'), false)
+	const injected = connectorInstallCommand({source: '/home/x/omarchy-server', server: 'https://192.168.84.81:7780', ca, token: 't', allow: 'terminal', caPem: pem, dial: '192.168.86.1;rm'})
+	assert.equal(injected.command.includes('--dial'), false)
+	assert.equal(injected.command.includes('192.168.86.1;rm'), false)
 	assert.equal(local.command.includes('SkipCertificateCheck'), false)
 	assert.equal(local.input, pem)
 	assert.throws(() => connectorInstallCommand({source: '/home/x/omarchy-server', server: 'https://10.1.2.3:7780', ca, token: 't', allow: 'terminal'}))
@@ -289,10 +415,24 @@ test('a NixOS guest is bootstrapped with /bin/sh, a user profile python, and the
 	assert.match(script, /useradd/)
 	assert.match(script, /-G wheel/)
 	assert.match(script, /nix-env -iA nixos\.python3/)
+	assert.match(script, /export PATH="\$HOME\/\.nix-profile\/bin:\/run\/current-system\/sw\/bin:\$PATH"/)
 	assert.match(script, /99-modc-path\.conf/)
 	assert.match(script, /cidata/)
 	assert.match(script, /chpasswd -e/)
 	assert.equal(script.includes('secret-pw'), false)
+	const prep = guestConnectorPrep({username: 'test', osId: 'modc-nixos-24.11-amd64'})
+	assert.deepEqual(prep, [{path: 'loginctl', args: ['enable-linger', 'test']}])
+	const enroll = guestConnectorExec({
+		os: 'linux',
+		osId: 'modc-nixos-24.11-amd64',
+		username: 'test',
+		source: 'https://example.test',
+		server: 'https://192.168.84.81:7780',
+		ca: 'a'.repeat(64),
+		token: 'tok',
+		allow: 'terminal',
+	})
+	assert.match(enroll.args[5], /export PATH="\$HOME\/\.nix-profile\/bin:\/run\/current-system\/sw\/bin:\$PATH"/)
 	assert.equal(script.includes('/bin/bash'), false)
 	const missing = nixosGuestBootstrap({username: ''})
 	assert.match(missing.args[1], /exit 1/)

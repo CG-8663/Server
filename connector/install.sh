@@ -18,7 +18,7 @@ usage() {
 	cat <<'EOF'
 My Own Data Center connector installer
 
-  connector/install.sh --server <https://...> --ca <fingerprint> --token <code> [--allow <list>] [--source <url>] [--user-enroll-only]
+  connector/install.sh --server <https://...> --ca <fingerprint> --token <code> [--allow <list>] [--source <url>] [--dial <ip>] [--user-enroll-only]
   connector/install.sh --uninstall
   connector/install.sh -h|--help
 
@@ -28,6 +28,7 @@ Options:
   --token <code>        One-time pairing token from Machines -> Local swarm
   --allow <abilities>   Comma-separated abilities (terminal,desktop,manage,storage,backup,services,files,vms,containers)
   --source <url>        Base URL to download connector files from
+  --dial <ip>           TCP address to use when the server name does not hairpin (passt)
   --user-enroll-only    Skip packages, the storage helper and linger (already installed)
   --uninstall           Remove the connector from this computer
   -h, --help            Show this help
@@ -43,7 +44,7 @@ need_value() {
 }
 
 SOURCE="https://raw.githubusercontent.com/MyOwnDataCenter/server"
-SERVER="" CA="" TOKEN="" ALLOW="" UNINSTALL=0 USER_ENROLL_ONLY=0
+SERVER="" CA="" TOKEN="" ALLOW="" DIAL="" UNINSTALL=0 USER_ENROLL_ONLY=0
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--server) need_value "$1" "$#"; SERVER="$2"; shift 2 ;;
@@ -56,6 +57,8 @@ while [ $# -gt 0 ]; do
 		--allow=*) ALLOW="${1#--allow=}"; shift ;;
 		--source) need_value "$1" "$#"; SOURCE="$2"; shift 2 ;;
 		--source=*) SOURCE="${1#--source=}"; shift ;;
+		--dial) need_value "$1" "$#"; DIAL="$2"; shift 2 ;;
+		--dial=*) DIAL="${1#--dial=}"; shift ;;
 		--user-enroll-only | --user-enroll-only=*) USER_ENROLL_ONLY=1; shift ;;
 		--uninstall) UNINSTALL=1; shift ;;
 		-h | --help) usage; exit 0 ;;
@@ -100,13 +103,19 @@ case "$(uname -s)" in
 esac
 [ "$(id -u)" -ne 0 ] || die "Run this as your normal user, not with sudo (the connector works as you)."
 OPENRC=0
+SYSV=0
 if [ "$MAC" != 1 ]; then
 	if command -v systemctl >/dev/null; then
 		:
 	elif command -v rc-service >/dev/null || command -v openrc >/dev/null; then
 		OPENRC=1
+	# Devuan's user PATH has no /usr/sbin, so `service` looks missing until the absolute path is checked.
+	elif { command -v service >/dev/null || [ -x /usr/sbin/service ] || [ -x /sbin/service ]; } && [ -d /etc/init.d ]; then
+		SYSV=1
+		PATH="$PATH:/usr/sbin:/sbin"
+		export PATH
 	else
-		die "systemd or OpenRC is required."
+		die "systemd, OpenRC, or SysV init is required."
 	fi
 fi
 PLIST="$HOME/Library/LaunchAgents/org.myowndatacenter.connector.plist"
@@ -144,6 +153,10 @@ if [ "$UNINSTALL" = 1 ]; then
 	if [ "$OPENRC" = 1 ]; then
 		rc-service omarchy-connector stop 2>/dev/null || true
 		rc-update del omarchy-connector default 2>/dev/null || true
+	elif [ "$SYSV" = 1 ]; then
+		service omarchy-connector stop 2>/dev/null || true
+		update-rc.d omarchy-connector remove 2>/dev/null || true
+		rm -f /etc/init.d/omarchy-connector
 	else
 		systemctl --user disable --now omarchy-connector.service 2>/dev/null || true
 		rm -f "$UNIT"
@@ -170,6 +183,40 @@ fi
 
 [ -n "$SERVER" ] && [ -n "$CA" ] && [ -n "$TOKEN" ] || die "Use the command from your server: Machines → Local swarm → Add a computer."
 case "$SERVER" in https://*) ;; *) die "The server address must start with https://" ;; esac
+valid_ipv4() {
+	local o
+	case "$1" in
+		*.*.*.*) ;;
+		*) return 1 ;;
+	esac
+	local IFS=.
+	# shellcheck disable=SC2086
+	set -- $1
+	[ "$#" -eq 4 ] || return 1
+	for o in "$@"; do
+		case "$o" in
+			''|*[!0-9]*|0[0-9]*) return 1 ;;
+		esac
+		[ "$o" -le 255 ] || return 1
+	done
+}
+if [ -n "$DIAL" ] && ! valid_ipv4 "$DIAL"; then
+	die "The dial address is not valid"
+fi
+server_curl() {
+	if [ -n "$DIAL" ]; then
+		local rest="${SERVER#https://}"
+		rest="${rest%/}"
+		local host="${rest%:*}"
+		local port="${rest##*:}"
+		if [ "$port" = "$rest" ]; then
+			port=443
+		fi
+		curl --connect-to "${host}:${port}:${DIAL}:${port}" "$@"
+	else
+		curl "$@"
+	fi
+}
 [[ "$CA" =~ ^[0-9a-f]{64}$ ]] || die "That command looks cut off (the server fingerprint is missing). Copy it again."
 [[ "$ALLOW" =~ ^[a-z,]*$ ]] || die "Bad --allow list"
 # A Mac can have its terminal, files and power; the rest needs Linux (the connector agrees).
@@ -321,7 +368,7 @@ chmod 700 "$CONF"
 say "Checking your server ($SERVER)"
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-curl -fsSk --max-time 20 "${SERVER%/}/api/tls/ca.crt" -o "$tmp" || die "Couldn't reach $SERVER. Is this computer on the same network (or tailnet) as the server?"
+server_curl -fsSk --max-time 20 "${SERVER%/}/api/tls/ca.crt" -o "$tmp" || die "Couldn't reach $SERVER. Is this computer on the same network (or tailnet) as the server?"
 got=$("$PY" -c 'import ssl,sys,hashlib; print(hashlib.sha256(ssl.PEM_cert_to_DER_cert(open(sys.argv[1]).read())).hexdigest())' "$tmp") || die "The server didn't send a certificate."
 [ "$got" = "$CA" ] || die "That isn't your server (its certificate doesn't match the fingerprint in the command). Nothing was installed."
 install -m 600 "$tmp" "$CONF/server-ca.crt"
@@ -341,7 +388,7 @@ fetch_connector() {
 	local url="$1" dest="$2"
 	# Match the server literally. An IPv6 address is in brackets, which a glob would treat as a class.
 	case "$url" in
-		"$SERVER"*) curl -fsSL --cacert "$CONF/server-ca.crt" --max-time 60 "$url" -o "$dest" ;;
+		"$SERVER"*) server_curl -fsSL --cacert "$CONF/server-ca.crt" --max-time 60 "$url" -o "$dest" ;;
 		*) curl -fsSL --max-time 60 "$url" -o "$dest" ;;
 	esac
 }
@@ -382,8 +429,8 @@ if has containers && [ "$USER_ENROLL_ONLY" != 1 ] && [ "$MAC" != 1 ] && [ "$OPEN
 fi
 
 # Linger before the pairing code is used. A noninteractive sudo failure must leave that code unused.
-# Alpine OpenRC has no loginctl linger; the system service below is what keeps it running.
-if [ "$MAC" != 1 ] && [ "$OPENRC" != 1 ] && [ "$USER_ENROLL_ONLY" != 1 ]; then
+# Alpine OpenRC and Devuan SysV have no loginctl linger; their init scripts keep it running.
+if [ "$MAC" != 1 ] && [ "$OPENRC" != 1 ] && [ "$SYSV" != 1 ] && [ "$USER_ENROLL_ONLY" != 1 ]; then
 	if ! loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q 'Linger=yes'; then
 		if noninteractive; then
 			sudo -n loginctl enable-linger "$USER" || need_password "This computer needs a password to finish installing."
@@ -395,6 +442,9 @@ fi
 
 # 4. Join, with this one-time code.
 say "Joining your server"
+if [ -n "$DIAL" ]; then
+	export OMARCHY_SERVER_DIAL="$DIAL"
+fi
 name=$("$PY" "$DIR/agent.py" enroll "$SERVER" "$TOKEN" "$ALLOW") || die "Joining didn't work (see above)."
 
 # 5. Keep it running, as you, from now on.
@@ -446,6 +496,43 @@ EOF
 		as_root chmod +x /etc/init.d/omarchy-connector || need_password "This computer needs a password to finish installing."
 		as_root rc-update add omarchy-connector default || need_password "This computer needs a password to finish installing."
 		as_root rc-service omarchy-connector start || die "Couldn't start the connector (OpenRC)."
+	fi
+	say "Done. \"$name\" is now in your server's Machines → Local swarm."
+	exit 0
+fi
+if [ "$SYSV" = 1 ]; then
+	if [ "$USER_ENROLL_ONLY" != 1 ]; then
+		as_root tee /etc/init.d/omarchy-connector >/dev/null <<EOF || need_password "This computer needs a password to finish installing."
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          omarchy-connector
+# Required-Start:    \$network \$remote_fs
+# Required-Stop:     \$network \$remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: MODC connector
+### END INIT INFO
+USER=$USER
+DIR=$DIR
+PIDFILE=/run/omarchy-connector.pid
+case "\$1" in
+start)
+  uid=\$(id -u "\$USER")
+  mkdir -p "/run/user/\$uid"
+  chown "\$USER" "/run/user/\$uid"
+  start-stop-daemon --start --oknodo --background --make-pidfile --pidfile "\$PIDFILE" --chuid "\$USER" --exec /usr/bin/python3 -- "\$DIR/agent.py"
+  ;;
+stop)
+  start-stop-daemon --stop --oknodo --pidfile "\$PIDFILE" --retry 5
+  rm -f "\$PIDFILE"
+  ;;
+restart) "\$0" stop; "\$0" start ;;
+esac
+exit 0
+EOF
+		as_root chmod 0755 /etc/init.d/omarchy-connector || need_password "This computer needs a password to finish installing."
+		as_root update-rc.d omarchy-connector defaults || need_password "This computer needs a password to finish installing."
+		as_root service omarchy-connector restart || die "Couldn't start the connector (SysV)."
 	fi
 	say "Done. \"$name\" is now in your server's Machines → Local swarm."
 	exit 0

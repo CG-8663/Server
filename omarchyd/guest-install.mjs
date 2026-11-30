@@ -22,17 +22,47 @@ function httpsUrl(host, port) {
 	return address.includes(':') ? `https://[${address}]:${port}` : `https://${address}:${port}`
 }
 
+function ipv4(value) {
+	const text = String(value ?? '').trim()
+	if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(text)) return ''
+	const parts = text.split('.')
+	if (parts.some((part) => Number(part) > 255 || (part.length > 1 && part.startsWith('0')))) return ''
+	return text
+}
+
+// Passt gives the guest this server's LAN address and does not hairpin a connection back to it.
+// That address is on the certificate. The guest reaches the server at its default gateway.
+function passtDial({addresses = [], exclude = [], gateway} = {}) {
+	const skip = skipSet(exclude)
+	const offeredSet = new Set((Array.isArray(addresses) ? addresses : []).map((row) => String(row?.address ?? '').trim().toLowerCase()).filter(Boolean))
+	const gw = ipv4(gateway)
+	if (!gw || skip.has(gw)) return {shared: '', gateway: ''}
+	const shared = [...skip].find((address) => offeredSet.has(address) && !LOOPBACK.has(address) && ipv4(address))
+	if (!shared) return {shared: '', gateway: ''}
+	return {shared, gateway: gw}
+}
+
+export function guestDialAddress(input = {}) {
+	return passtDial(input).gateway
+}
+
 export function guestReachableUrl({addresses = [], port, exclude = [], gateway} = {}) {
 	const n = Number(port)
 	if (!Number.isInteger(n) || n < 1 || n > 65535) return ''
 	const skip = skipSet(exclude)
-	const rows = (Array.isArray(addresses) ? addresses : []).filter((row) => {
+	const offered = (Array.isArray(addresses) ? addresses : [])
+	const rows = offered.filter((row) => {
 		const address = String(row?.address ?? '').trim()
 		return address && !skip.has(address.toLowerCase())
 	})
+	const offeredSet = new Set(offered.map((row) => String(row?.address ?? '').trim().toLowerCase()).filter(Boolean))
+	const passt = passtDial({addresses, exclude, gateway})
+	if (passt.shared) return httpsUrl(passt.shared, n)
+	const sharesHostAddress = [...skip].some((address) => offeredSet.has(address) && !LOOPBACK.has(address))
+	const gw = String(gateway ?? '').trim()
+	if (sharesHostAddress && gw && !skip.has(gw.toLowerCase())) return httpsUrl(gw, n)
 	const lan = rows.find((row) => !row.tailscale)
 	if (lan) return httpsUrl(lan.address, n)
-	const gw = String(gateway ?? '').trim()
 	if (gw && !skip.has(gw.toLowerCase())) return httpsUrl(gw, n)
 	const chosen = rows[0]
 	if (chosen) return httpsUrl(chosen.address, n)
@@ -59,8 +89,20 @@ export function guestDefaultGateway(routes = []) {
 	return ''
 }
 
+// Some guest agents have no guest-network-get-routes. `ip route` still prints the passt gateway.
+export function guestGatewayFromIpRoute(text = '') {
+	const match = /(?:^|\n)\s*default via (\S+)/.exec(String(text ?? ''))
+	const gw = match?.[1] ?? ''
+	if (!gw || gw === '0.0.0.0') return ''
+	return gw
+}
+
 function isAlpine(osId = '', familyId = '') {
 	return /alpine/.test(String(osId).toLowerCase()) || String(familyId).toLowerCase() === 'alpine'
+}
+
+function isDevuan(osId = '', familyId = '') {
+	return /devuan/.test(String(osId).toLowerCase()) || String(familyId).toLowerCase() === 'devuan'
 }
 
 function isFedora(osId = '', familyId = '') {
@@ -81,6 +123,54 @@ function extraPackageCommand(names) {
 		`elif command -v apk >/dev/null 2>&1; then apk add --no-cache -- ${quoted}`,
 		'else exit 1; fi',
 	].join('; ')]
+}
+
+// Omarchy 4.5's installer never applies archinstall's packages, services, or
+// custom_commands. The live ISO starts qemu-ga; the installed system does not,
+// and a non-interactive cidata install reboots as soon as the installer exits.
+// While /run/archiso is up and /mnt is the written root, leave a first-boot unit
+// that installs and enables the agent. The script is fixed: no account, no password.
+export function omarchyGuestAgentSeedCommand() {
+	const script = [
+		'set -euo pipefail',
+		'if [ ! -d /run/archiso ]; then exit 0; fi',
+		'if [ ! -d /mnt/usr/lib/systemd/system ]; then exit 0; fi',
+		'if [ -x /mnt/usr/bin/qemu-ga ]; then exit 0; fi',
+		'install -d -m 0755 /mnt/etc/systemd/system/multi-user.target.wants',
+		"cat > /mnt/etc/systemd/system/modc-guest-agent-install << 'END'",
+		'#!/bin/bash',
+		'exec >>/var/log/modc-guest-agent.log 2>&1',
+		'n=0',
+		'while [ "$n" -lt 12 ]; do',
+		'  pacman -Sy --needed --noconfirm qemu-guest-agent && systemctl enable --now qemu-guest-agent.service && exit 0',
+		'  n=$((n + 1))',
+		'  sleep 5',
+		'done',
+		'exit 1',
+		'END',
+		'chmod 0755 /mnt/etc/systemd/system/modc-guest-agent-install',
+		"cat > /mnt/etc/systemd/system/modc-guest-agent.service << 'END'",
+		'[Unit]',
+		'Description=Install the QEMU guest agent',
+		'After=network-online.target',
+		'Wants=network-online.target',
+		'StartLimitIntervalSec=3600',
+		'StartLimitBurst=30',
+		'ConditionPathExists=!/usr/bin/qemu-ga',
+		'',
+		'[Service]',
+		'Type=oneshot',
+		'TimeoutStartSec=180',
+		'Restart=on-failure',
+		'RestartSec=10',
+		'ExecStart=/etc/systemd/system/modc-guest-agent-install',
+		'',
+		'[Install]',
+		'WantedBy=multi-user.target',
+		'END',
+		'ln -sfn ../modc-guest-agent.service /mnt/etc/systemd/system/multi-user.target.wants/modc-guest-agent.service',
+	].join('\n')
+	return {path: 'bash', args: ['-lc', script]}
 }
 
 export function guestConnectorReadyCommand({username} = {}) {
@@ -113,15 +203,24 @@ export function connectorCloudInit(img = {}) {
 	const python = img.familyId === 'arch' ? 'python' : 'python3'
 	const given = img.cloudInit && typeof img.cloudInit === 'object' ? img.cloudInit : {}
 	const extra = Array.isArray(given.packages) ? given.packages : []
-	const packages = alpine ? ['qemu-guest-agent', 'python3', 'bash', 'curl', 'runuser', ...extra] : ['qemu-guest-agent', python]
+	const safeExtra = extra.map((n) => String(n)).filter((n) => PACKAGE_NAME.test(n))
+	// Alpine's cloud.cfg runs runcmd before package_update_upgrade_install, and the OpenRC
+	// service file ships in qemu-guest-agent-openrc, not in qemu-guest-agent. Install and
+	// start in this command. sh is already on the image; bash is not.
+	const packages = alpine ? ['qemu-guest-agent', 'qemu-guest-agent-openrc', 'python3', 'bash', 'curl', 'runuser', ...safeExtra] : ['qemu-guest-agent', python, ...(fedora ? ['policycoreutils', 'policycoreutils-python-utils'] : [])]
+	const alpineInstall = `apk add --no-cache -- ${packages.map((n) => `'${n}'`).join(' ')} && rc-update add qemu-guest-agent default && rc-service qemu-guest-agent start`
 	const enableGa = alpine
-		? [['rc-update', 'add', 'qemu-guest-agent', 'default'], ['rc-service', 'qemu-guest-agent', 'start']]
+		? [['sh', '-c', alpineInstall]]
 		: [['systemctl', 'enable', '--now', 'qemu-guest-agent']]
 	const commands = [...enableGa]
 	const username = String(img.username ?? '').trim()
 	if (username && !alpine) commands.push(['loginctl', 'enable-linger', username])
 	if (fedora) {
+		// qemu-ga on Fedora is built without libselinux, so it never calls setexeccon.
+		// virt_qemu_ga_run_unconfined then leaves guest-exec in virt_qemu_ga_t, and
+		// name_connect to this server stays denied. A permissive domain is scoped to that type.
 		commands.push(['/usr/sbin/setsebool', '-P', 'virt_qemu_ga_run_unconfined', '1'])
+		commands.push(['/usr/sbin/semanage', 'permissive', '-a', 'virt_qemu_ga_t'])
 		commands.push(['systemctl', 'restart', 'qemu-guest-agent'])
 	}
 	if (!alpine && extra.length) {
@@ -145,8 +244,10 @@ const PYTHON_IF_MISSING = [
 
 export function guestConnectorPrep({username, osId} = {}) {
 	const cmds = []
-	if (!isAlpine(osId)) cmds.push({path: 'loginctl', args: ['enable-linger', String(username ?? '')]})
-	cmds.push({path: 'bash', args: ['-lc', PYTHON_IF_MISSING]})
+	// Alpine and Devuan have no systemd linger. Their init scripts keep the connector running.
+	if (!isAlpine(osId) && !isDevuan(osId)) cmds.push({path: 'loginctl', args: ['enable-linger', String(username ?? '')]})
+	// NixOS python lives in the user profile. apt/dnf/pacman are not on the image.
+	if (!isNixosGuest(osId)) cmds.push({path: 'bash', args: ['-lc', PYTHON_IF_MISSING]})
 	return cmds
 }
 
@@ -179,7 +280,8 @@ export function nixosGuestBootstrap({username} = {}) {
 		'  printf \'%s\\n\' "PATH=$home/.nix-profile/bin:/run/current-system/sw/bin:/usr/bin:/bin" > "$home/.config/environment.d/99-modc-path.conf"',
 		'  chown -R "$user" "$home/.config" || true',
 		'fi',
-		'runuser -u "$user" -- bash -lc \'command -v python3 >/dev/null 2>&1 || nix-env -iA nixos.python3\' || exit 1',
+		// The login PATH is built with an empty HOME, so it points at /.nix-profile and misses this profile.
+		'runuser -u "$user" -- bash -lc \'export PATH="$HOME/.nix-profile/bin:/run/current-system/sw/bin:$PATH"; command -v python3 >/dev/null 2>&1 || nix-env -iA nixos.python3\' || exit 1',
 		'mp=$(mktemp -d)',
 		'if mount -o ro /dev/disk/by-label/cidata "$mp" 2>/dev/null; then',
 		'  hash=$(awk -v u="$user" \'$0 ~ ("- name: " u) {f=1} f && $1=="passwd:" {gsub(/[\\047"]/,"",$2); print $2; exit}\' "$mp/user-data")',
@@ -187,7 +289,7 @@ export function nixosGuestBootstrap({username} = {}) {
 		'  if [ -n "$hash" ]; then printf \'%s:%s\\n\' "$user" "$hash" | chpasswd -e >/dev/null 2>&1 || true; unset hash; fi',
 		'fi',
 		'rm -rf "$mp"',
-		'id "$user" >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1',
+		'id "$user" >/dev/null 2>&1 && runuser -u "$user" -- bash -lc \'export PATH="$HOME/.nix-profile/bin:/run/current-system/sw/bin:$PATH"; command -v python3 >/dev/null 2>&1\'',
 	].join('\n')
 	return {path: '/bin/sh', args: ['-lc', script]}
 }
@@ -219,12 +321,65 @@ function installParts({source, server, ca, token, allow}) {
 
 // A public catalog is fetched with the system trust store. This server's own copy is fetched
 // with this server's certificate on stdin, never with verification turned off.
-export function connectorInstallCommand({source, server, ca, token, allow, caPem}) {
+function originHostPort(origin) {
+	const rest = String(origin ?? '').replace(/^https:\/\//i, '').replace(/\/+$/, '')
+	if (!rest || rest.startsWith('[')) return null
+	const colon = rest.lastIndexOf(':')
+	if (colon <= 0) return {host: rest, port: '443'}
+	return {host: rest.slice(0, colon), port: rest.slice(colon + 1)}
+}
+
+export function connectorInstallCommand({source, server, ca, token, allow, caPem, dial}) {
 	const {remote, script, args} = installParts({source, server, ca, token, allow})
-	if (remote) return {command: `curl -fsSL --max-time 60 ${sh(script)} | bash -s -- ${args}`, input: undefined}
+	const peer = ipv4(dial)
+	const where = originHostPort(String(server ?? '').replace(/\/+$/, ''))
+	const dialArgs = peer && where ? ` --dial ${sh(peer)}` : ''
+	const connect = peer && where ? ` --connect-to ${sh(`${where.host}:${where.port}:${peer}:${where.port}`)}` : ''
+	if (remote) return {command: `curl -fsSL --max-time 60 ${sh(script)} | bash -s -- ${args}${dialArgs}`, input: undefined}
 	if (typeof caPem !== 'string' || !caPem.includes('BEGIN CERTIFICATE')) throw new Error('This server’s certificate is required')
-	const command = [`d=$(mktemp -d)`, `trap 'rm -rf "$d"' EXIT`, `cat > "$d/ca.crt"`, `curl -fsSL --cacert "$d/ca.crt" --max-time 60 ${sh(script)} | bash -s -- ${args}`].join('; ')
+	const command = [`d=$(mktemp -d)`, `trap 'rm -rf "$d"' EXIT`, `cat > "$d/ca.crt"`, `curl -fsSL --cacert "$d/ca.crt"${connect} --max-time 60 ${sh(script)} | bash -s -- ${args}${dialArgs}`].join('; ')
 	return {command, input: caPem}
+}
+
+function devuanSysvFollowup(username) {
+	const user = String(username)
+	const dir = `/home/${user}/.local/share/omarchy-connector`
+	const script = [
+		'#!/bin/sh',
+		'### BEGIN INIT INFO',
+		'# Provides:          omarchy-connector',
+		'# Required-Start:    $network $remote_fs',
+		'# Required-Stop:     $network $remote_fs',
+		'# Default-Start:     2 3 4 5',
+		'# Default-Stop:      0 1 6',
+		'# Short-Description: MODC connector',
+		'### END INIT INFO',
+		`USER=${user}`,
+		`DIR=${dir}`,
+		'PIDFILE=/run/omarchy-connector.pid',
+		'case "$1" in',
+		'start)',
+		'  uid=$(id -u "$USER")',
+		'  mkdir -p "/run/user/$uid"',
+		'  chown "$USER" "/run/user/$uid"',
+		'  start-stop-daemon --start --oknodo --background --make-pidfile --pidfile "$PIDFILE" --chuid "$USER" --exec /usr/bin/python3 -- "$DIR/agent.py"',
+		'  ;;',
+		'stop)',
+		'  start-stop-daemon --stop --oknodo --pidfile "$PIDFILE" --retry 5',
+		'  rm -f "$PIDFILE"',
+		'  ;;',
+		'restart) "$0" stop; "$0" start ;;',
+		'esac',
+		'exit 0',
+	].join('\n')
+	return [
+		`cat > /etc/init.d/omarchy-connector <<'EOF'`,
+		script,
+		'EOF',
+		'chmod 0755 /etc/init.d/omarchy-connector',
+		'update-rc.d omarchy-connector defaults',
+		'service omarchy-connector restart',
+	].join('\n')
 }
 
 function alpineOpenrcFollowup(username) {
@@ -256,19 +411,21 @@ function alpineOpenrcFollowup(username) {
 	].join('\n')
 }
 
-export function guestConnectorExec({os, osId, username, source, server, ca, token, allow, caPem}) {
+export function guestConnectorExec({os, osId, username, source, server, ca, token, allow, caPem, dial}) {
 	if (os !== 'linux') throw new Error('This operating system can’t run the connector.')
 	if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(String(username ?? '')) || username === 'root') throw new Error('Use a lower-case username')
-	const built = connectorInstallCommand({source, server, ca, token, allow, caPem})
-	if (isAlpine(osId)) {
+	const built = connectorInstallCommand({source, server, ca, token, allow, caPem, dial})
+	if (isAlpine(osId) || isDevuan(osId)) {
 		const enroll = `${built.command} --user-enroll-only`
-		const exec = {path: 'bash', args: ['-lc', `runuser -u ${username} -- bash -lc ${sh(enroll)} && ${alpineOpenrcFollowup(username)}`]}
+		const followup = isDevuan(osId) ? devuanSysvFollowup(username) : alpineOpenrcFollowup(username)
+		const exec = {path: 'bash', args: ['-lc', `runuser -u ${username} -- bash -lc ${sh(enroll)} && ${followup}`]}
 		if (built.input) exec.input = built.input
 		return exec
 	}
 	// qemu-ga runuser has no login session, so systemctl --user needs the user bus explicitly.
 	const session = 'export XDG_RUNTIME_DIR=/run/user/$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path="$XDG_RUNTIME_DIR/bus"'
-	const exec = {path: 'runuser', args: ['-u', username, '--', 'bash', '-lc', `${session}; ${built.command} --user-enroll-only`]}
+	const profile = isNixosGuest(osId) ? 'export PATH="$HOME/.nix-profile/bin:/run/current-system/sw/bin:$PATH"; ' : ''
+	const exec = {path: 'runuser', args: ['-u', username, '--', 'bash', '-lc', `${profile}${session}; ${built.command} --user-enroll-only`]}
 	if (built.input) exec.input = built.input
 	return exec
 }
