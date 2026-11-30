@@ -971,11 +971,16 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 				<>
 					<div className="actions mx-power">
 						{c.status !== 'running' ? (
-							<button className="action" disabled={busy} onClick={() => run('containers.start', `${c.name} is starting`)}>
+							<button className="action" disabled={busy} onClick={() => run('containers.start', c.status === 'frozen' ? `${c.name} is running` : `${c.name} is starting`)}>
 								{busy ? <span className="spinner" /> : <Icon name="play" size={22} />}
-								Start
+								{c.status === 'frozen' ? 'Resume' : 'Start'}
 							</button>
-						) : null}
+						) : (
+							<button className="action" disabled={busy} onClick={() => run('containers.pause', `${c.name} is paused`)}>
+								<Icon name="pulse" size={22} />
+								Pause
+							</button>
+						)}
 						<button className="action" disabled={busy || c.status !== 'running'} onClick={() => run('containers.restart', `${c.name} is restarting`)}>
 							<Icon name="restart" size={22} />
 							Restart
