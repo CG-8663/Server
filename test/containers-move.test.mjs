@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict'
+import {mkdtemp, rm, writeFile} from 'node:fs/promises'
+import os from 'node:os'
+import {join} from 'node:path'
 import {test} from 'node:test'
 
 import {createContainers} from '../omarchyd/containers.mjs'
@@ -73,6 +76,7 @@ test('movePreview allows Live for a container when both computers can pause and 
 				if (verb === 'lxc-list') return JSON.stringify(id === A ? [WEB] : [])
 				if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
 				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
+				if (verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
 				throw new Error(`unexpected ${verb}`)
 			},
 		},
@@ -104,6 +108,7 @@ test('a live container move pauses it and starts it on the destination', async (
 					return JSON.stringify({data: slice.toString('base64'), bytes: slice.length})
 				}
 				if (verb === 'lxc-backup-put' || verb === 'lxc-restore-backup' || verb === 'lxc-delete' || verb === 'lxc-delete-backup') return JSON.stringify({ok: true})
+				if (verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
 				throw new Error(`unexpected ${verb}`)
 			},
 		},
@@ -136,6 +141,7 @@ test('a failed live container move wakes it on the source computer', async () =>
 				if (verb === 'lxc-backup-chunk') return JSON.stringify({data: blob.toString('base64'), bytes: blob.length})
 				if (verb === 'lxc-backup-put') return JSON.stringify({ok: true})
 				if (verb === 'lxc-restore-backup') throw new Error('import failed')
+				if (verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
 				throw new Error(`unexpected ${verb}`)
 			},
 		},
@@ -164,6 +170,7 @@ test('offline move keeps the container name and removes it from the source', asy
 					return JSON.stringify({data: slice.toString('base64'), bytes: slice.length})
 				}
 				if (verb === 'lxc-backup-put' || verb === 'lxc-restore-backup' || verb === 'lxc-delete' || verb === 'lxc-delete-backup') return JSON.stringify({ok: true})
+				if (verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
 				throw new Error(`unexpected ${verb}`)
 			},
 		},
@@ -193,10 +200,116 @@ test('a failed container import leaves the source in place', async () => {
 				if (verb === 'lxc-backup-chunk') return JSON.stringify({data: Buffer.from('expo').toString('base64'), bytes: 4})
 				if (verb === 'lxc-backup-put' || verb === 'lxc-delete-backup') return JSON.stringify({ok: true})
 				if (verb === 'lxc-restore-backup') throw new Error('import failed')
+				if (verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
 				throw new Error(`unexpected ${verb}`)
 			},
 		},
 	})
 	await assert.rejects(() => containers.procedures['containers.move'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'}), /import failed/)
 	assert.equal(calls.some((c) => c.verb === 'lxc-delete'), false)
+})
+
+test('moving a container off this server allows backups before it stops the container', async () => {
+	const order = []
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-move-allow-'))
+	const blob = Buffer.from('export-bytes')
+	try {
+		const containers = createContainers({
+			backupsDir: dir,
+			allowBackups: async () => {
+				order.push('allow')
+			},
+			run: async (args) => {
+				order.push(args[0])
+				if (args[0] === 'list') return JSON.stringify([WEB_RUNNING])
+				if (args[0] === 'export') {
+					await writeFile(args[2], blob)
+					return ''
+				}
+				return ''
+			},
+			connector: {
+				list: async () => [ready(B)],
+				call: async (id, verb, args) => {
+					order.push(verb)
+					if (verb === 'lxc-list') return '[]'
+					if (verb === 'lxc-status') return JSON.stringify({available: true})
+					if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
+					if (verb === 'lxc-allow-backups' || verb === 'lxc-backup-put' || verb === 'lxc-restore-backup' || verb === 'lxc-delete-backup') return JSON.stringify({ok: true})
+					if (verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
+				throw new Error(`unexpected ${verb}`)
+				},
+			},
+		})
+		const result = await containers.procedures['containers.move'].run({name: 'web', toHostId: B, mode: 'offline'})
+		assert.deepEqual(result, {name: 'web', hostId: B})
+		const allow = order.indexOf('allow')
+		const stop = order.indexOf('stop')
+		const exported = order.indexOf('export')
+		assert.equal(allow >= 0 && stop > allow && exported > stop, true)
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('a blocked backup leaves the container running', async () => {
+	const order = []
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-move-block-'))
+	const containers = createContainers({
+		backupsDir: dir,
+		allowBackups: async () => {
+			order.push('allow')
+			throw new Error('Unknown action: incus-allow-backups')
+		},
+		run: async (args) => {
+			order.push(args[0])
+			if (args[0] === 'list') return JSON.stringify([WEB_RUNNING])
+			if (args[0] === 'export') throw Object.assign(new Error('incus exited 1'), {stderr: 'Error: Fetch instance backup file: Project "user-1000" doesn\'t allow for backup creation'})
+			return ''
+		},
+		connector: {
+			list: async () => [ready(B)],
+			call: async (_id, verb) => {
+				order.push(verb)
+				if (verb === 'lxc-list') return '[]'
+				if (verb === 'lxc-status') return JSON.stringify({available: true})
+				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
+				if (verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
+				throw new Error(`unexpected ${verb}`)
+			},
+		},
+	})
+	await assert.rejects(
+		() => containers.procedures['containers.move'].run({name: 'web', toHostId: B, mode: 'offline'}),
+		/machines-add-lxc/,
+	)
+	assert.equal(order.includes('stop'), false)
+	assert.equal(order.includes('pause'), false)
+	assert.equal(order.includes('export'), false)
+})
+
+test('a computer that cannot allow backups is refused before the container stops', async () => {
+	const calls = []
+	const containers = createContainers({
+		run: async (args) => (args[0] === 'list' ? '[]' : ''),
+		connector: {
+			list: async () => [ready(A), ready(B)],
+			call: async (id, verb) => {
+				calls.push({id, verb})
+				if (verb === 'lxc-list') return JSON.stringify(id === A ? [WEB_RUNNING] : [])
+				if (verb === 'lxc-status') return JSON.stringify({available: true})
+				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
+				if (verb === 'lxc-allow-backups' && id === B) throw new Error('Run machines-add-lxc again on this computer so containers can be moved.')
+				if (verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
+				throw new Error(`unexpected ${verb}`)
+			},
+		},
+	})
+	await assert.rejects(
+		() => containers.procedures['containers.move'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'}),
+		/machines-add-lxc/,
+	)
+	assert.equal(calls.some((c) => c.verb === 'lxc-stop'), false)
+	assert.equal(calls.some((c) => c.verb === 'lxc-pause'), false)
+	assert.equal(calls.some((c) => c.verb === 'lxc-backup'), false)
 })
