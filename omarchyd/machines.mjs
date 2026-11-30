@@ -2537,12 +2537,20 @@ function domainXml(m, kvm, uuid = '') {
 		const password = input.password ? String(input.password) : ''
 		if (password && (password.length > 256 || /[\x00-\x1f\x7f]/.test(password))) throw new RpcError('BAD_REQUEST', 'That password can’t be used')
 		const img = (await images().catch(() => [])).find((i) => i.id === m.osId)
-		// A later edit changes the account, the hostname, and the keys. The catalog's desktop
-		// packages, its restart, and linger already ran on the first boot.
+		// A later edit changes the account, the hostname, and the keys. The shell and the
+		// account packages stay. A desktop's packages, its restart, and linger already ran
+		// on the first boot.
+		const catalog = img?.cloudInit && typeof img.cloudInit === 'object' ? img.cloudInit : {}
+		const desktop = catalog.graphical === true
 		const guestCloud = connectorCloudInit({
 			familyId: img?.familyId,
 			osId: m.osId,
-			cloudInit: {adminGroup: img?.adminGroup},
+			cloudInit: {
+				adminGroup: img?.adminGroup ?? catalog.adminGroup,
+				...(typeof catalog.shell === 'string' && catalog.shell ? {shell: catalog.shell} : {}),
+				...(!desktop && Array.isArray(catalog.packages) ? {packages: catalog.packages} : {}),
+				...(!desktop && Array.isArray(catalog.commands) ? {commands: catalog.commands} : {}),
+			},
 		})
 		return task(m, 'cloud-init', null, async () => {
 			const hash = password ? await hashPassword(password) : null
