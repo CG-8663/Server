@@ -4,6 +4,16 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.123',
+		date: '2026-11-30',
+		title: 'A container can move, and Files can make a folder',
+		fixed: [
+			'Moving a system container exports it before the copy. Why: if the export is refused, the container stays running instead of being left shut down.',
+			'A virtual machine that already joined points its connector back at this server when it starts. The account it already has stays.',
+			'Files can make a new folder in a machine’s home or a container’s home, from that row. A folder you pinned keeps New folder on that folder.',
+		],
+	},
+	{
 		version: '0.9.122',
 		date: '2026-11-30',
 		title: 'Task history names who asked, and Desktop keeps what you open',
