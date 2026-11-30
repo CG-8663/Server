@@ -6,6 +6,7 @@ import {join} from 'node:path'
 
 import {readJsonState, writeAtomic} from './atomic.mjs'
 import {RpcError} from './rpc.mjs'
+import {fromMachineFolder} from './toServerName.mjs'
 import {afterFailure, canResume, FOLDER_FROM_COMPUTER, FOLDER_TO_COMPUTER, jobToast, MISSING_FILE, resumeIds, TOAST_LIFE_MS, transferProgress} from './transferRules.mjs'
 
 const USER_ID = /^[A-Za-z0-9_-]{1,64}$/
@@ -166,7 +167,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 				if (item.state === 'sending' && item.path && item.size != null) return {kind: 'check', id: job.id, clipId: item.clipId, source: item.source, path: item.path, size: item.size}
 				item.state = 'sending'
 				await save(userId, book.jobs)
-				if (item.source && !item.clipId) return {kind: 'file', id: job.id, source: item.source, toDirectory: job.dest?.folder, mode: job.mode === 'move' ? 'move' : 'copy', auth: job.auth}
+				if (item.source && !item.clipId) return {kind: 'file', id: job.id, source: item.source, toDirectory: job.dest?.folder, mode: job.mode === 'move' ? 'move' : 'copy', collision: job.naming === 'copy' ? 'copy' : 'keep-both', auth: job.auth}
 				return {kind: 'paste', id: job.id, clipId: item.clipId, dest: job.dest, auth: job.auth}
 			})
 			if (step.kind === 'idle') return
@@ -203,7 +204,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			let result = null
 			let error = null
 			try {
-				result = step.kind === 'file' ? await moveFile(step.auth, {path: step.source, toDirectory: step.toDirectory, mode: step.mode, collision: 'keep-both'}) : await paste(step.auth, step.clipId, step.dest)
+				result = step.kind === 'file' ? await moveFile(step.auth, {path: step.source, toDirectory: step.toDirectory, mode: step.mode, collision: step.collision || 'keep-both'}) : await paste(step.auth, step.clipId, step.dest)
 			} catch (caught) {
 				error = caught
 			}
@@ -358,7 +359,13 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		})
 		return true
 	}
-	async function startFile(input, ctx) {
+	function onAnotherComputer(source) {
+		if (!source.startsWith('::computer/')) return false
+		const rest = source.slice('::computer/'.length)
+		const slash = rest.indexOf('/')
+		return slash > 0 && slash < rest.length - 1
+	}
+	async function enqueueFile(input, ctx, naming) {
 		const who = actor(ctx.auth)
 		const name = String(input?.name ?? '').trim()
 		if (!name) throw new RpcError('BAD_REQUEST', 'That transfer needs a destination')
@@ -396,12 +403,26 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 				cancel: false,
 				items: fresh,
 			}
+			if (naming === 'copy') row.naming = 'copy'
 			book.jobs.push(row)
 			await save(who, book.jobs)
 			return row
 		})
 		void pump(who)
 		return job ? publish(job) : null
+	}
+	async function startFile(input, ctx) {
+		return enqueueFile(input, ctx, null)
+	}
+	async function startToServer(input, ctx) {
+		const paths = Array.isArray(input?.paths) ? input.paths.map((value) => String(value ?? '')) : []
+		if (!paths.length) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		for (const source of paths) {
+			if (!source.startsWith('::computer/')) throw new RpcError('BAD_REQUEST', 'That file is already on this server')
+			if (!onAnotherComputer(source)) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		}
+		const folder = fromMachineFolder(input?.machine)
+		return enqueueFile({name: folder.split('/').pop(), to: folder, mode: 'copy', paths}, ctx, 'copy')
 	}
 	async function begin(input, ctx) {
 		const who = actor(ctx.auth)
@@ -540,6 +561,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			'transfers.list': {kind: 'query', run: list},
 			'transfers.start': {kind: 'mutation', run: start},
 			'transfers.startFile': {kind: 'mutation', run: startFile},
+			'transfers.toServer': {kind: 'mutation', run: startToServer},
 			'transfers.begin': {kind: 'mutation', run: begin},
 			'transfers.progress': {kind: 'mutation', run: progress},
 			'transfers.finish': {kind: 'mutation', run: finish},

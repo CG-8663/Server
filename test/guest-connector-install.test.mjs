@@ -597,6 +597,39 @@ test('creating testos-amd64 starts a connector install after the machine boots',
 	}
 })
 
+test('creating a machine with connector false skips the connector wait and remembers that', async () => {
+	const agent = fakeAgent()
+	const pairCalls = []
+	const {root, dataDir, call, run} = await openCreate({
+		qemuAgent: agent.qemuAgent,
+		connector: {
+			pair: async (input) => {
+				pairCalls.push(input)
+				return fakePair()
+			},
+			list: async () => [],
+		},
+	})
+	try {
+		const {id} = await call('machines.create', {...createSpec, name: 'Skip', osId: 'testos-amd64', connector: false})
+		const running = await until(async () => (await call('machines.list')).find((x) => x.id === id && x.state === 'running'))
+		assert.equal(running.state, 'running')
+		await new Promise((r) => setTimeout(r, 150))
+		const tasks = await call('machines.tasks')
+		assert.equal(tasks.some((row) => row.machineId === id && row.type === 'connector'), false)
+		assert.equal(pairCalls.length, 0)
+		assert.equal(agent.pingCount(), 0)
+		assert.equal(agent.execs.length, 0)
+		const saved = JSON.parse(await readFile(join(dataDir, 'machines', 'machines.json'), 'utf8'))
+		const rec = saved.machines.find((x) => x.id === id)
+		assert.equal(rec.skipConnector, true)
+		assert.match(run.userData, /qemu-guest-agent/)
+		assert.match(run.userData, /python3/)
+	} finally {
+		await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 20})
+	}
+})
+
 test('creating testos-amd64 pairs after the guest agent misses the first pings', async () => {
 	const execs = []
 	const pairCalls = []

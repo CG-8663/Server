@@ -449,6 +449,7 @@ export const ALLOWED = {
 	'transfers.list': 'query',
 	'transfers.start': 'mutation',
 	'transfers.startFile': 'mutation',
+	'transfers.toServer': 'mutation',
 	'transfers.begin': 'mutation',
 	'transfers.progress': 'mutation',
 	'transfers.finish': 'mutation',

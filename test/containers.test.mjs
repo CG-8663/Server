@@ -112,6 +112,82 @@ test('create launches the picked system with its limits, and refuses bad names a
 	)
 })
 
+test('create installs the connector only when connector is true and a username is given', async () => {
+	const f = statefulIncus()
+	const execs = []
+	const run = async (args, opts) => {
+		if (args[0] === 'exec') {
+			execs.push(args)
+			return ''
+		}
+		return f.run(args, opts)
+	}
+	const ct = createContainers({
+		run,
+		connectorEnrollTimeoutMs: 200,
+		connector: {
+			pair: async () => ({token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}),
+			list: async () => [{id: 'agent', containerOf: 'joined', online: true}],
+			caCertificate: async () => 'cert',
+		},
+	})
+	const p = ct.procedures
+	await p['containers.create'].run({name: 'plain', image: 'debian/12'})
+	await p['containers.create'].run({name: 'off', image: 'debian/12', connector: false})
+	await new Promise((r) => setTimeout(r, 150))
+	assert.equal(execs.length, 0, 'omitted and connector false do not install')
+	await p['containers.create'].run({name: 'joined', image: 'debian/12', connector: true, connectorUsername: 'joseph'})
+	const end = Date.now() + 3_000
+	while (Date.now() < end && !execs.some((args) => args.join(' ').includes('joseph'))) await new Promise((r) => setTimeout(r, 20))
+	assert.equal(execs.some((args) => args[1] === 'joined' && args.join(' ').includes('joseph')), true)
+})
+
+test('remote create installs the connector only when connector is true', async () => {
+	const hostId = 'abcdabcdabcd'
+	const calls = []
+	let launched = null
+	const mod = createContainers({
+		run: async (args) => {
+			if (args[0] === 'list') return '[]'
+			if (args[0] === 'image') return JSON.stringify([img('Debian', '12', 'debian/12')])
+			if (args[0] === 'query') return JSON.stringify({environment: {server_version: '6.8', project: 'user-1000'}})
+			return ''
+		},
+		connectorEnrollTimeoutMs: 200,
+		connector: {
+			list: async () => [{id: hostId, name: 'Garage', online: true, allowed: {containers: true}, on: {containers: true}}, {id: 'bbbbbbbbbbbb', containerOf: 'joined', online: true}],
+			pair: async () => ({token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}),
+			caCertificate: async () => 'cert',
+			call: async (id, name, args) => {
+				calls.push({id, name, args})
+				if (name === 'lxc-status') return JSON.stringify({available: true, version: '6'})
+				if (name === 'lxc-launch') {
+					launched = args.name
+					return JSON.stringify({name: args.name})
+				}
+				if (name === 'lxc-list') {
+					if (!launched) return []
+					return [{name: launched, type: 'container', status: 'Running', config: {'image.os': 'Debian'}}]
+				}
+				if (name === 'lxc-guest-exec') return {ok: true}
+				throw new Error(`unexpected ${name}`)
+			},
+		},
+	})
+	await mod.procedures['containers.create'].run({hostId, name: 'plain', image: 'debian/12', diskGiB: 8})
+	assert.equal(calls.some((c) => c.name === 'lxc-guest-exec'), false)
+	calls.length = 0
+	launched = null
+	await mod.procedures['containers.create'].run({hostId, name: 'joined', image: 'debian/12', diskGiB: 8, connector: true, connectorUsername: 'joseph'})
+	const end = Date.now() + 3_000
+	while (Date.now() < end && !calls.some((c) => c.name === 'lxc-guest-exec' && JSON.stringify(c.args).includes('joseph'))) await new Promise((r) => setTimeout(r, 20))
+	const guest = calls.filter((c) => c.name === 'lxc-guest-exec')
+	assert.equal(guest.length > 0, true)
+	assert.equal(guest[0].id, hostId)
+	assert.equal(guest[0].args.name, 'joined')
+	assert.match(JSON.stringify(guest), /joseph/)
+})
+
 test('a container that is still being created shows in the list, and a failed one shows why', async () => {
 	let finish
 	const f = fakeIncus()

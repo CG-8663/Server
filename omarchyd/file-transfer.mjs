@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os'
 import {basename, join} from 'node:path'
 
 import {RpcError} from './rpc.mjs'
+import {nextCopyName} from './toServerName.mjs'
 
 const COMPUTER = '::computer/'
 const MAX_FILES = 200
@@ -113,7 +114,52 @@ export function createFileTransfer({files, fleet}) {
 		}
 	}
 
-	async function copyFile(src, destDir, info) {
+	async function ensureServerDir(virtual) {
+		const parts = virtual.split('/').filter(Boolean)
+		let path = ''
+		for (const part of parts) {
+			path += `/${part}`
+			if (path === '/Home') continue
+			await files.procedures['files.createDirectory'].run({path}).catch((error) => {
+				if (error?.code !== 'CONFLICT') throw error
+			})
+		}
+	}
+
+	async function takenNames(dirVirtual) {
+		const {real} = await files.resolve(dirVirtual)
+		return new Set(await readdir(real))
+	}
+
+	async function writeServerCopy(dirVirtual, name, body) {
+		const taken = await takenNames(dirVirtual)
+		for (;;) {
+			const picked = nextCopyName(name, taken, false)
+			try {
+				return await files.saveNew(dirVirtual, picked, body, 'error')
+			} catch (error) {
+				if (error?.code !== 'CONFLICT') throw error
+				taken.add(picked)
+			}
+		}
+	}
+
+	async function makeServerCopyDir(parentVirtual, name) {
+		const taken = await takenNames(parentVirtual)
+		for (;;) {
+			const picked = nextCopyName(name, taken, true)
+			const path = `${parentVirtual}/${picked}`
+			try {
+				await files.procedures['files.createDirectory'].run({path})
+				return {kind: 'server', path}
+			} catch (error) {
+				if (error?.code !== 'CONFLICT') throw error
+				taken.add(picked)
+			}
+		}
+	}
+
+	async function copyFile(src, destDir, info, collision) {
 		const name = info.name
 		if ((info.size ?? 0) > MAX_BYTES) throw new RpcError('PRECONDITION_FAILED', 'That file is too large to copy from here.')
 		if (src.kind === 'server' && destDir.kind === 'server') {
@@ -134,6 +180,7 @@ export function createFileTransfer({files, fleet}) {
 			const pulled = await pullComputer(src.id, src.rel)
 			try {
 				if (pulled.size !== pulled.body.length) throw new RpcError('BAD_GATEWAY', 'The file arrived short')
+				if (collision === 'copy') return await writeServerCopy(destDir.path, name, pulled.body)
 				return await files.saveNew(destDir.path, name, pulled.body, 'keep-both')
 			} finally {
 				await rm(pulled.dir, {recursive: true, force: true}).catch(() => {})
@@ -163,9 +210,9 @@ export function createFileTransfer({files, fleet}) {
 		return true
 	}
 
-	async function copyNode(src, destDir, budget) {
+	async function copyNode(src, destDir, budget, collision) {
 		const info = await nodeOf(src)
-		if (!info.dir) return copyFile(src, destDir, info)
+		if (!info.dir) return copyFile(src, destDir, info, collision)
 		if (destDir.kind === 'server' && src.kind === 'server') {
 			return files.procedures['files.copy'].run({path: src.path, toDirectory: destDir.path, collision: 'keep-both'})
 		}
@@ -175,6 +222,8 @@ export function createFileTransfer({files, fleet}) {
 			const rel = destDir.rel ? `${destDir.rel}/${folderName}` : folderName
 			await fleet.mkdir(destDir.id, rel)
 			nextDir = {kind: 'computer', id: destDir.id, rel, path: `${COMPUTER}${destDir.id}/${rel}`}
+		} else if (collision === 'copy') {
+			nextDir = await makeServerCopyDir(destDir.path, folderName)
 		} else {
 			const made = await files.procedures['files.createDirectory'].run({path: `${destDir.path}/${folderName}`}).catch(async (error) => {
 				if (error?.code !== 'CONFLICT') throw error
@@ -188,7 +237,7 @@ export function createFileTransfer({files, fleet}) {
 			if (budget.n > MAX_FILES) throw new RpcError('PRECONDITION_FAILED', 'That folder is too large to copy from here.')
 			const child = src.kind === 'computer' ? childComputer(src, kid.name) : childServer(src.path, kid.name)
 			if (!child) continue
-			await copyNode(child, nextDir, budget)
+			await copyNode(child, nextDir, budget, collision)
 		}
 		return nextDir.path
 	}
@@ -201,13 +250,15 @@ export function createFileTransfer({files, fleet}) {
 		if (!from.rel && from.kind === 'computer') throw new RpcError('BAD_REQUEST', 'Choose a file')
 		// A move deletes the original afterwards. Home, Trash, Drives and a drive itself can't be moved.
 		if (!copy && from.kind === 'server' && /^\/(Home|Trash|External(\/[^/]+)?)\/*$/.test(from.path)) throw new RpcError('BAD_REQUEST', '[cannot-move]')
+		const collision = input?.collision === 'copy' ? 'copy' : input?.collision || 'keep-both'
 		if (from.kind === 'server' && to.kind === 'server') {
-			return files.procedures[copy ? 'files.copy' : 'files.move'].run({path: from.path, toDirectory: to.path, collision: input?.collision || 'keep-both'})
+			return files.procedures[copy ? 'files.copy' : 'files.move'].run({path: from.path, toDirectory: to.path, collision: collision === 'copy' ? 'keep-both' : collision})
 		}
 		if (from.kind === 'computer' && to.kind === 'computer' && from.id === to.id) {
 			return copy ? fleet.copy(from.id, from.rel, to.rel) : fleet.move(from.id, from.rel, to.rel)
 		}
-		const next = await copyNode(from, to, {n: 0})
+		if (collision === 'copy' && to.kind === 'server') await ensureServerDir(to.path)
+		const next = await copyNode(from, to, {n: 0}, collision)
 		if (!copy) await removeNode(from)
 		return next
 	}

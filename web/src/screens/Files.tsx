@@ -660,7 +660,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
   const machines = useMachines();
   const swarm = useQuery({
     queryKey: ["swarm.list"],
-    queryFn: () => query<{ id: string; name: string; online: boolean; guestOf?: string; allowed?: { files?: boolean }; on?: { files?: boolean } }[]>("swarm.list"),
+    queryFn: () => query<{ id: string; name: string; online: boolean; guestOf?: string; containerOf?: string; allowed?: { files?: boolean }; on?: { files?: boolean } }[]>("swarm.list"),
     enabled: owner,
     refetchInterval: 3000,
   });
@@ -776,6 +776,12 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
     return agent.name;
   };
   const computerName = computerHere ? computerLabel(computerHere.id) : "";
+  const machineNameFor = (id: string) => {
+    if (scope?.kind === "computer" && scope.id === id) return scope.name;
+    const agent = swarm.data?.find((a) => a.id === id);
+    if (agent?.containerOf) return agent.containerOf;
+    return computerLabel(id);
+  };
   const guestName = guestHere ? (machines.data?.find((m) => m.id === guestHere.id)?.name ?? "Virtual machine") : "";
   const computerKnown = computerHere ? swarm.data?.find((a) => a.id === computerHere.id) : undefined;
   const computerBrowsable = !computerHere
@@ -1002,6 +1008,26 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
         };
       }),
   ];
+  const toServerOf = (paths: string[]) => {
+    const places = paths.map((item) => parseComputerPlace(item));
+    const head = places[0];
+    if (!head?.rel || places.some((item) => !item?.rel || item.id !== head.id)) return null;
+    return head;
+  };
+  const sendToServer = (paths: string[]) => {
+    const head = toServerOf(paths);
+    if (!head) return;
+    void (async () => {
+      try {
+        await mutate("transfers.toServer", {machine: machineNameFor(head.id), paths});
+        void qc.invalidateQueries({queryKey: ["transfers.list"]});
+        void qc.invalidateQueries({queryKey: ["toasts.list"]});
+        setSelected(new Set());
+      } catch (e) {
+        toast(nice((e as Error).message), true);
+      }
+    })();
+  };
   const treePlace = (source: TreeSource, rel: string) => (source.kind === "server" ? rel : computerPlacePath(source.id, rel));
   const treeActions: TreeActions = {
     onOpenFolder: (source, p) => {
@@ -1027,6 +1053,11 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
       const place = treePlace(source, node.path);
       if (!place) return;
       rememberClip([place]);
+    },
+    onToServer: (source, node) => {
+      if (source.kind !== "computer") return;
+      const place = computerPlacePath(source.id, node.path);
+      if (place) sendToServer([place]);
     },
     onCut: (source, node) => {
       const place = treePlace(source, node.path);
@@ -1278,6 +1309,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
           onEnter={onRowEnter}
           expanded={openFolders.has(f.path)}
           onCopy={(file) => rememberClip([file.path])}
+          onToServer={(file) => sendToServer([file.path])}
           moreItems={overflowFor(f)}
           onMoreItem={runMore}
           clipboard={!!latestClip}
@@ -1303,6 +1335,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
       onLong={onRowLong}
       onMenu={onRowMenu}
       onCopy={(file) => rememberClip([file.path])}
+      onToServer={(file) => sendToServer([file.path])}
       moreItems={overflowFor(f)}
       onMoreItem={runMore}
       clipboard={!!latestClip}
@@ -1786,6 +1819,12 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
                     <Icon name="move" size={21} />
                     Move
                   </button>
+                  {toServerOf([...selected]) && (
+                    <button onClick={() => sendToServer([...selected])}>
+                      <Icon name="server" size={21} />
+                      To Server
+                    </button>
+                  )}
                   <button
                     onClick={() => rememberClip([...selected])}
                   >
@@ -1905,6 +1944,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
           onRename={() => setPrompt({ kind: "rename", entry: open })}
           onMove={() => setPicker({ mode: "move", paths: [open.path] })}
           onCopy={() => rememberClip([open.path])}
+          onToServer={parseComputerPlace(open.path)?.rel ? () => sendToServer([open.path]) : undefined}
           onNewFolder={() => {
             setPrompt({kind: "folder", parent: open.path});
             setOpen(null);
@@ -2122,6 +2162,7 @@ const FileRow = memo(function FileRow({
   onEnter,
   expanded,
   onCopy,
+  onToServer,
   clipboard,
   onPasteClipboard,
   onPasteBook,
@@ -2131,6 +2172,7 @@ const FileRow = memo(function FileRow({
   onEnter?: (f: FileEntry) => void;
   expanded?: boolean;
   onCopy?: (f: FileEntry) => void;
+  onToServer?: (f: FileEntry) => void;
   clipboard?: boolean;
   onPasteClipboard?: (f: FileEntry) => void;
   onPasteBook?: (f: FileEntry) => void;
@@ -2155,8 +2197,9 @@ const FileRow = memo(function FileRow({
     : `${bytes(f.size)} · ${ago(f.modified)}`;
   const canAct = (op: FileEntry["operations"][number]) => f.operations.includes(op);
   const showCopy = !selecting && !inTrash && !f.path.startsWith("/Trash/") && !!onCopy && (isDir(f) || canAct("copy"));
+  const showToServer = !selecting && !inTrash && !f.path.startsWith("/Trash/") && !!onToServer && !!parseComputerPlace(f.path)?.rel;
   const showPaste = !selecting && !inTrash && !f.path.startsWith("/Trash/") && isDir(f) && !!onPasteBook;
-  const reserved = (showCopy ? 1 : 0) + (showPaste ? 1 : 0) + (selecting ? 0 : 2);
+  const reserved = (showCopy ? 1 : 0) + (showToServer ? 1 : 0) + (showPaste ? 1 : 0) + (selecting ? 0 : 2);
   const {rowRef, nameRef, extra} = useExtraActions(reserved);
   const shown = moreItems.slice(0, extra);
   const rest = moreItems.slice(extra);
@@ -2202,6 +2245,21 @@ const FileRow = memo(function FileRow({
       </span>
       {!selecting && (
         <span className="file-acts">
+          {showToServer && onToServer && (
+            <button
+              type="button"
+              className="ftree-go"
+              aria-label={`To Server ${f.name}`}
+              title="To Server"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToServer(f);
+              }}
+            >
+              <Icon name="server" size={16} />
+            </button>
+          )}
           {showCopy && onCopy && (
             <button
               type="button"
@@ -2275,6 +2333,7 @@ function ItemSheet(p: {
   onRename: () => void;
   onMove: () => void;
   onCopy: () => void;
+  onToServer?: () => void;
   onNewFolder?: () => void;
   clipboard?: boolean;
   onPaste?: () => void;
@@ -2405,6 +2464,13 @@ function ItemSheet(p: {
           icon: "move",
           onClick: p.onMove,
           show: can("move"),
+        },
+        {
+          id: "to-server",
+          label: "To Server",
+          icon: "server",
+          onClick: () => p.onToServer?.(),
+          show: !!p.onToServer && !!parseComputerPlace(f.path)?.rel,
         },
         {
           id: "copy",

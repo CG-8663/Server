@@ -8,8 +8,9 @@ import {isOwner} from './isOwner'
 import {defaultCores, defaultMemoryGb, diskRange, hostMaxMemoryGb, machineUsernameHint, machineUsernameOk, nextDiskGb} from './machineForm'
 import {Icon} from './icons'
 import {osLook} from './osLook'
+import {linuxConnectorOs} from './swarm/guestLink'
 import {NIXOS_EXAMPLE_VM} from './nixos/example'
-import {Field, Sheet, SheetHeader, bytes, haptic} from './ui'
+import {Field, Row, Sheet, SheetHeader, Switch, bytes, haptic} from './ui'
 
 // Per-OS starting specs and floors.
 type Spec = {cores: number; memoryGb: number; diskSizeGb: number; minCores: number; minMemoryGb: number; minDiskSizeGb: number}
@@ -279,8 +280,10 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 	const [licenseKey, setLicenseKey] = useState('')
 	const [error, setError] = useState('')
 	const [nixosConfig, setNixosConfig] = useState('')
+	const [installConnector, setInstallConnector] = useState(true)
 
 	const nixosImage = os.familyId === 'nixos' || !!os.nixos
+	const canInstallConnector = linuxConnectorOs(os.id) && os.requiresCredentials
 	const needsPassword = os.requiresCredentials && !os.manualSetup
 	const windows = os.platform === 'windows'
 	const usernameOk = !os.requiresCredentials || machineUsernameOk(username, windows)
@@ -305,6 +308,7 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					...(os.requiresCredentials ? {username: username.trim(), ...(needsPassword ? {password} : {})} : {}),
 					...(os.requiresLicenseKey ? {licenseKey: licenseKey.trim().toUpperCase()} : {}),
 					...(nixosImage && nixosConfig.trim() ? {nixosConfig} : {}),
+					connector: canInstallConnector && installConnector,
 				},
 				done: `${name.trim()} is being created`,
 			})
@@ -412,6 +416,13 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 						</div>
 						<span className="hint">Optional. Saved on this server and mounted into the VM; the guest applies it on boot.</span>
 					</div>
+				) : null}
+				{canInstallConnector ? (
+					<div className="glass group" style={{borderRadius: 18, marginBottom: 16}}>
+						<Row icon="link" label="Install connector" sub="Joins this machine so its files can be used." trailing={<Switch on={installConnector} onChange={setInstallConnector} label="Install connector" disabled={action.isPending} />} />
+					</div>
+				) : !linuxConnectorOs(os.id) ? (
+					<p className="quiet" style={{margin: '0 4px 14px'}}>This operating system can’t run the connector. It runs on Linux with systemd or Alpine OpenRC.</p>
 				) : null}
 				{(() => {
 					const note = os.manualSetup

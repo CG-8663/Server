@@ -933,6 +933,7 @@ function domainXml(m, kvm, uuid = '') {
 			})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
+			if (input.connector === false) m.skipConnector = true
 			machines.push(m)
 			try {
 				await save()
@@ -1022,7 +1023,7 @@ function domainXml(m, kvm, uuid = '') {
 					busy.delete(id)
 					await save().catch(() => {})
 				}
-				if (!m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
+				if (input.connector !== false && !m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
 			})()
 			return {id}
 		}
@@ -1091,6 +1092,7 @@ function domainXml(m, kvm, uuid = '') {
 			const m = normalize({id, name, osId, cores, memoryGb, memoryMb: memoryGb * 1024, diskSizeGb, portForwards: [], createdAt: Date.now(), state: 'installing', options: {agent: true}, layout: layoutFor(kind === 'cloud' ? 'cloud' : kind === 'windows' || local?.platform === 'windows' ? 'windows' : 'iso', dir, img)})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
+			if (input.connector === false) m.skipConnector = true
 			machines.push(m)
 			try {
 				await save()
@@ -1155,7 +1157,7 @@ function domainXml(m, kvm, uuid = '') {
 					busy.delete(id)
 					await save().catch(() => {})
 				}
-				if (!m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
+				if (input.connector !== false && !m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
 			})()
 			return {id}
 		}
@@ -1547,7 +1549,8 @@ function domainXml(m, kvm, uuid = '') {
 	// NixOS images do not run cloud-init, so this wait is what creates the account and installs
 	// the connector. A restart drops the in-memory wait; starting the machine continues it.
 	function maybeResumeGuestConnector(m) {
-		if (!m || !isNixosGuest(m.osId, m.nixos)) return
+		if (!m || m.skipConnector) return
+		if (!isNixosGuest(m.osId, m.nixos)) return
 		const user = String(m.cloudInit?.username ?? '').trim()
 		if (!user || connectorKind(m.osId) === 'unsupported') return
 		if ((m.tasks ?? []).some((row) => row.type === 'connector' && row.status === 'running')) return
@@ -1626,7 +1629,10 @@ function domainXml(m, kvm, uuid = '') {
 				if (t.status === 'running') {
 					if (installed) endTask(m, t)
 					else if (enrolled) m.tasks = (m.tasks ?? []).filter((row) => row.id !== t.id)
-					else endTask(m, t, lastError || new Error('The guest agent didn’t come up in time'))
+					else {
+						endTask(m, t, lastError || new Error('The guest agent didn’t come up in time'))
+						void accountNotice(null, {text: `Couldn’t install the connector on ${m.name}.`, href: '#/machines', level: 'problem', expireAt: null})
+					}
 					await save().catch(() => {})
 				}
 			}

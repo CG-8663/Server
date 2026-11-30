@@ -47,6 +47,7 @@ export type TreeActions = {
 	/** Open a file. Server files come with their entry. */
 	onOpenFile: (source: TreeSource, node: TreeNodeRef) => void
 	onCopy?: (source: TreeSource, node: TreeNodeRef) => void
+	onToServer?: (source: TreeSource, node: TreeNodeRef) => void
 	onCut?: (source: TreeSource, node: TreeNodeRef) => void
 	onDelete?: (source: TreeSource, node: TreeNodeRef) => void
 	/** Make a folder inside this one. */
@@ -165,7 +166,8 @@ export function TreeFile({source, path, name, size, depth, entry, actions}: {sou
 	if (actions.onDownload && source.kind === 'server' && (entry?.operations as readonly string[] | undefined)?.includes('download')) extras.push({id: 'download', label: 'Download'})
 	if (actions.onRename) extras.push({id: 'rename', label: 'Rename'})
 	if (actions.onFavorite) extras.push({id: 'favorite', label: 'Favorite'})
-	const reserved = (actions.onCopy ? 1 : 0) + 2
+	const toServer = source.kind === 'computer' && !!actions.onToServer
+	const reserved = (actions.onCopy ? 1 : 0) + (toServer ? 1 : 0) + 2
 	const {rowRef, nameRef, extra} = useExtraActions(reserved)
 	const pick = (id: string) => {
 		if (id === 'cut') actions.onCut?.(source, node)
@@ -182,6 +184,7 @@ export function TreeFile({source, path, name, size, depth, entry, actions}: {sou
 				<span ref={nameRef} className="ftree-name">{name}</span>
 				{size != null && <span className="ftree-size">{bytes(size)}</span>}
 				<span className="ftree-acts">
+					{toServer && <Act label={`To Server ${name}`} title="To Server" icon="server" onClick={() => actions.onToServer?.(source, node)} />}
 					{actions.onCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, node)} />}
 					{extraButtons(name, extras.slice(0, extra), pick)}
 					<MoreMenu name={name} items={extras.slice(extra)} onPick={pick} />
@@ -208,7 +211,8 @@ export function TreeFolder({source, path, name, depth, entry, actions, icon = 'f
 	if (actions.onDownload && source.kind === 'server') extras.push({id: 'download-zip', label: 'Download zip'})
 	if (actions.onFavorite) extras.push({id: 'favorite', label: 'Favorite'})
 	if (actions.onShare && source.kind === 'server' && sharePath.startsWith('/Home/')) extras.push({id: 'share', label: 'Share on your home LAN'})
-	const reserved = (actions.onCopy ? 1 : 0) + (actions.paste ? 1 : 0) + 2
+	const toServer = source.kind === 'computer' && !!actions.onToServer
+	const reserved = (actions.onCopy ? 1 : 0) + (toServer ? 1 : 0) + (actions.paste ? 1 : 0) + 2
 	const {rowRef, nameRef, extra} = useExtraActions(reserved)
 	const pick = (id: string) => {
 		if (id === 'new-folder') actions.onNewFolder?.(source, node)
@@ -229,6 +233,7 @@ export function TreeFolder({source, path, name, depth, entry, actions, icon = 'f
 					{sub && <span className="ftree-size">{sub}</span>}
 				</button>
 				<span className="ftree-acts">
+					{toServer && <Act label={`To Server ${name}`} title="To Server" icon="server" onClick={() => actions.onToServer?.(source, node)} />}
 					{actions.onCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, node)} />}
 					{extraButtons(name, extras.slice(0, extra), pick)}
 					{actions.paste && (

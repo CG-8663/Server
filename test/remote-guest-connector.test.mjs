@@ -172,6 +172,23 @@ test('starting a NixOS guest continues the connector install', async () => {
 	}
 })
 
+test('starting a NixOS guest that skipped the connector at create does not install it', async () => {
+	const {root, machines, calls} = await openRemote({
+		osId: 'modc-nixos-24.11-amd64',
+		extra: {nixos: true, skipConnector: true, cloudInit: {username: 'test', hostname: 'nixos-server'}},
+		connectorAgentWaitMs: 2_000,
+	})
+	try {
+		assert.equal(await machines.procedures['machines.start'].run({id: ID}), true)
+		await new Promise((r) => setTimeout(r, 200))
+		const tasks = await machines.procedures['machines.tasks'].run()
+		assert.equal(tasks.some((row) => row.type === 'connector'), false)
+		assert.equal(calls.some((c) => c.name === 'vm-ga-ping' || c.name === 'vm-ga-exec'), false)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('starting a NixOS guest that already has a connector does not open another connector task', async () => {
 	const {root, machines, calls} = await openRemote({
 		osId: 'modc-nixos-24.11-amd64',

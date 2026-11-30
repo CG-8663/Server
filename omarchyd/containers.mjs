@@ -312,6 +312,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (!NAME.test(n)) throw new RpcError('BAD_REQUEST', 'Use lowercase letters, numbers and dashes for the name (up to 63, starting with a letter).')
 		return n
 	}
+	const connectorAccount = (value) => {
+		const user = String(value ?? '').trim()
+		if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(user) || user === 'root') throw new RpcError('BAD_REQUEST', 'Use a lower-case username: letters, numbers, - and _ (not root)')
+		return user
+	}
 	const expire = (map) => {
 		for (const [k, v] of map) if (v.error && now() - v.at > 10 * 60_000) map.delete(k)
 	}
@@ -609,6 +614,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		const nixos = isNixosOs(osId)
 		if (input.nixosConfig && !nixos) throw new RpcError('BAD_REQUEST', 'NixOS configuration is only for NixOS images.')
+		const wantConnector = input.connector === true && connectorKind(osId) !== 'unsupported'
+		const connectorUsername = wantConnector ? connectorAccount(input.connectorUsername) : ''
 		const config = limits({cpus: input.cpus ?? 1, memoryMiB: input.memoryMiB ?? 1024, ...(input.cpuAllowance !== undefined ? {cpuAllowance: input.cpuAllowance} : {}), ...(input.swap !== undefined ? {swap: input.swap} : {})})
 		const diskGiB = intIn(input.diskGiB ?? 8, 1, 4096, 'Use 1 to 4096 GB of disk')
 		if (input.autostart) config.push('boot.autostart=true')
@@ -659,6 +666,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					120_000,
 				)
 			}
+			if (wantConnector) await installConnector({name: n, hostId, username: connectorUsername})
 			return {name: n, hostId, ...(nixos ? {nixos: true} : {})}
 		}
 		if (nixos) {
@@ -704,7 +712,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 						'readonly=true',
 					])
 				}
-				if (cred.password || cred.key) background(jobs, n, 'setting up', () => firstSetup(n, cred))
+				if (cred.password || cred.key) {
+					if (wantConnector) await firstSetup(n, cred)
+					else background(jobs, n, 'setting up', () => firstSetup(n, cred))
+				}
+				if (wantConnector) await installConnector({name: n, username: connectorUsername})
 			},
 			{...meta, ...(nixos ? {nixos: true} : {})},
 		)
@@ -1329,7 +1341,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 
 	/** Install the Linux connector inside a running system container (owner; via incus exec). */
-	async function installConnector(input = {}) {
+	async function installConnector(input = {}, ctx) {
 		if (!connector?.pair || !connector?.list) throw new RpcError('PRECONDITION_FAILED', 'The local swarm isn’t ready yet.')
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
@@ -1361,7 +1373,17 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				return ''
 			}
 		}
-		background(jobs, n, 'installing connector', () =>
+		const noted = (work) => Promise.resolve().then(work).then(
+			(value) => {
+				void accountNotice(ctx?.auth, {text: `${n} joined`, href: '#/machines', level: 'note', expireAt: now() + TOAST_LIFE_MS})
+				return value
+			},
+			(error) => {
+				void accountNotice(ctx?.auth, {text: `Couldn’t install the connector on ${n}.`, href: '#/machines', level: 'problem', expireAt: null})
+				throw error
+			},
+		)
+		background(jobs, n, 'installing connector', () => noted(() =>
 			installLxcConnector({
 				name: n,
 				username,
@@ -1373,7 +1395,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				excludeAddresses: (c.addresses ?? []).map((a) => a.address),
 				enrollTimeoutMs: connectorEnrollTimeoutMs,
 			}),
-		)
+		))
 		return {status: 'started'}
 	}
 
