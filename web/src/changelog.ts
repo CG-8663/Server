@@ -4,6 +4,20 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.122',
+		date: '2026-11-30',
+		title: 'Task history names who asked, and Desktop keeps what you open',
+		added: [
+			'Task history names the account that asked for an action. An older action, or one nobody asked for, stays blank. Why: the record should say who asked, and it should not pretend someone approved it.',
+		],
+		fixed: [
+			'The list of copies, uploads, and pastes stays on the global file manager. A folder opened on its own, or Files opened inside a machine, does not show that list.',
+			'A system container’s in-page terminal stays only while it starts or the connector installs. After that, Terminal is one button.',
+			'Adding a container from a machine’s own list keeps it on that machine. Adding one from Machines still asks where it should run.',
+			'An app opened from Desktop shows on Desktop. Why: a key or a click puts the focus back on Desktop first, so the app does not open on the hidden screen.',
+		],
+	},
+	{
 		version: '0.9.121',
 		date: '2026-11-30',
 		title: 'A new guest installs its connector, and Files is one list',
