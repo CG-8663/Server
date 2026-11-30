@@ -444,6 +444,7 @@ export const ALLOWED = {
 	'clips.fleetList': 'query',
 	'toasts.list': 'query',
 	'toasts.add': 'mutation',
+	'toasts.keep': 'mutation',
 	'toasts.dismiss': 'mutation',
 	'transfers.list': 'query',
 	'transfers.start': 'mutation',

@@ -3,6 +3,13 @@
 // A short note used to leave after 2.6s. A quarter longer, so it can be read.
 export const TOAST_NOTE_MS = 3_250
 
+// A long press is half a second. Letting go then leaves the toast up for 15 seconds.
+// While the pointer is down or resting on it, the server is asked to hold it for a minute
+// so a refresh does not drop it before the person lets go.
+export const TOAST_LONG_PRESS_MS = 500
+export const TOAST_LINGER_MS = 15_000
+export const TOAST_HOLD_MS = 60_000
+
 export function toastExpireAt(at: number, error = false): number | null {
 	if (error) return null
 	return at + TOAST_NOTE_MS
@@ -41,4 +48,35 @@ export function toastRemaining(row: {at: number; expireAt: number | null}, now: 
 	if (left <= 0) return 0
 	if (left >= span) return 1
 	return left / span
+}
+
+// Where the countdown line starts, and how many milliseconds it has left to shrink to nothing.
+export function toastBar(row: {at: number; expireAt: number | null}, now: number): {from: number; ms: number} | null {
+	if (row.expireAt == null) return null
+	const ms = row.expireAt - now
+	if (!(ms > 0)) return null
+	const span = row.expireAt - row.at
+	if (!(span > 0)) return null
+	return {from: Math.min(1, ms / span), ms}
+}
+
+// The moment a paused toast should disappear. `extra` is the linger after a long press.
+export function toastAfterHold(remaining: number, extra: number, now: number): number {
+	return now + Math.max(0, remaining) + Math.max(0, extra)
+}
+
+// A local hold wins over the server's time, including when the person lets go and the
+// hold gets shorter than the minute we asked the server to keep.
+export function applyToastHolds(rows: readonly ToastRecord[], holds: Readonly<Record<string, number>>): readonly ToastRecord[] {
+	let next: ToastRecord[] | null = null
+	rows.forEach((row, index) => {
+		const held = holds[row.id]
+		if (held == null || row.expireAt == null || held === row.expireAt) {
+			if (next) next.push(row)
+			return
+		}
+		if (!next) next = rows.slice(0, index)
+		next.push({...row, expireAt: held})
+	})
+	return next ?? rows
 }

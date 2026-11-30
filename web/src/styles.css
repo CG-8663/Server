@@ -3097,6 +3097,9 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	font-weight: 560;
 	animation: drop 0.5s var(--spring);
 	overflow: hidden;
+	touch-action: manipulation;
+	user-select: none;
+	-webkit-touch-callout: none;
 }
 .toast-ttl {
 	position: absolute;
@@ -3107,7 +3110,7 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	border-radius: 1px;
 	background: color-mix(in oklab, var(--fg) 25%, transparent);
 	transform-origin: left center;
-	transform: scaleX(var(--toast-ttl, 0));
+	transform: scaleX(1);
 	pointer-events: none;
 }
 .toast.problem .toast-ttl,
@@ -9758,6 +9761,9 @@ html.ac-paused .ac :is(.ac-body, .ac-shadow) { animation-play-state: paused !imp
 	gap: 4px;
 	overflow: hidden;
 	padding-bottom: 2px;
+	touch-action: manipulation;
+	user-select: none;
+	-webkit-touch-callout: none;
 }
 .ac-say-open,
 .ac-say-text,

@@ -113,6 +113,29 @@ export function createToasts({dataDir, now = () => Date.now()} = {}) {
 		})
 		return pub(row)
 	}
+	async function keep(input, ctx) {
+		const who = actor(ctx.auth)
+		const id = String(input?.id ?? '')
+		if (!TOAST_ID.test(id)) throw new RpcError('BAD_REQUEST', 'That toast isn’t there')
+		const expireAt = Number(input?.expireAt)
+		const at = now()
+		if (!Number.isSafeInteger(expireAt) || expireAt <= at || expireAt > at + 120_000) throw new RpcError('BAD_REQUEST', 'That toast can’t be held that long')
+		let row = null
+		await withFile(who, async () => {
+			const book = await load(who)
+			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
+			const found = book.toasts.find((item) => item.id === id)
+			if (!found) throw new RpcError('NOT_FOUND', 'That toast isn’t there')
+			if (found.expireAt == null) {
+				row = found
+				return
+			}
+			found.expireAt = expireAt
+			row = found
+			await writeAtomic(fileOf(who), JSON.stringify({toasts: book.toasts}, null, '\t'))
+		})
+		return pub(row)
+	}
 	async function dismiss(input, ctx) {
 		const who = actor(ctx.auth)
 		const id = String(input?.id ?? '')
@@ -132,6 +155,7 @@ export function createToasts({dataDir, now = () => Date.now()} = {}) {
 		procedures: {
 			'toasts.list': {kind: 'query', run: list},
 			'toasts.add': {kind: 'mutation', run: add},
+			'toasts.keep': {kind: 'mutation', run: keep},
 			'toasts.dismiss': {kind: 'mutation', run: dismiss},
 		},
 		resetAll,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {TOAST_NOTE_MS, liveToasts, toastExpireAt, toastRemaining, toastSurface} from '../web/src/toasts/view.ts'
+import {TOAST_LINGER_MS, TOAST_NOTE_MS, applyToastHolds, liveToasts, toastAfterHold, toastBar, toastExpireAt, toastRemaining, toastSurface} from '../web/src/toasts/view.ts'
 
 const toast = (over) => ({
 	id: 'a',
@@ -43,6 +43,22 @@ test('a note lasts a quarter longer than it used to, and an error waits until it
 	assert.equal(TOAST_NOTE_MS, 3_250)
 	assert.equal(toastExpireAt(1_000, false), 4_250)
 	assert.equal(toastExpireAt(1_000, true), null)
+})
+
+test('a hold replaces the server time, and letting go can make it shorter', () => {
+	const row = toast({id: 'a', at: 0, expireAt: 10_000})
+	const held = applyToastHolds([row], {a: 70_000})
+	assert.equal(held[0].expireAt, 70_000)
+	const released = applyToastHolds([{...row, expireAt: 70_000}], {a: 8_000})
+	assert.equal(released[0].expireAt, 8_000)
+	assert.equal(applyToastHolds([row], {})[0], row)
+})
+
+test('the countdown line starts at the time left, and a long press adds 15 seconds', () => {
+	assert.deepEqual(toastBar({at: 0, expireAt: 10_000}, 2_500), {from: 0.75, ms: 7_500})
+	assert.equal(toastBar({at: 0, expireAt: null}, 0), null)
+	assert.equal(toastAfterHold(7_500, 0, 3_000), 10_500)
+	assert.equal(toastAfterHold(7_500, TOAST_LINGER_MS, 3_000), 25_500)
 })
 
 test('toastRemaining empties from create to expiry and is null when untimed', () => {
