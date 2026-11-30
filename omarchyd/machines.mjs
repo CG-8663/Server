@@ -813,6 +813,11 @@ function domainXml(m, kvm, uuid = '') {
 			}
 		})
 		if (persist) await save().catch(() => {})
+		// A deleted virtual machine leaves its connector enrolled. Drop those once the registry is known.
+		// A damaged machines.json stays empty in memory and must not be treated as "no machines".
+		if (loaded && typeof connector?.releaseAbsentGuests === 'function') {
+			await connector.releaseAbsentGuests(new Set(machines.map((row) => row.id))).catch((error) => console.error('[omarchyd] guest connectors', error?.message ?? error))
+		}
 		return rows
 	}
 
@@ -1428,6 +1433,10 @@ function domainXml(m, kvm, uuid = '') {
 		throw new RpcError('BAD_GATEWAY', `${m.name} was not deleted because it could not be removed from libvirt`)
 	}
 
+	async function releaseGuestConnectors(id) {
+		if (typeof connector?.releaseGuests !== 'function') return
+		await connector.releaseGuests(id).catch((error) => console.error('[omarchyd] guest connector', error?.message ?? error))
+	}
 	async function uninstall(input, ctx) {
 		await ready
 		const m = find(input?.id)
@@ -1445,6 +1454,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (Array.isArray(swarm) && !swarm.some((a) => a?.id === hostOf(m))) {
 				machines = machines.filter((x) => x.id !== m.id)
 				await save()
+				await releaseGuestConnectors(m.id)
 				return true
 			}
 			const {hostId, hostName, agent} = await hostAgent(m)
@@ -1457,6 +1467,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			machines = machines.filter((x) => x.id !== m.id)
 			await save()
+			await releaseGuestConnectors(m.id)
 			return true
 		}
 		const live = await readDomainState(m)
@@ -1471,6 +1482,7 @@ function domainXml(m, kvm, uuid = '') {
 		await rm(join(vmsDir, m.id), {recursive: true, force: true})
 		machines = machines.filter((x) => x.id !== m.id)
 		await save()
+		await releaseGuestConnectors(m.id)
 		// The sticks it had attached: their udev rules go too (as when a stick is detached).
 		await usbReleased?.(m.usbDevices ?? [])
 		return true

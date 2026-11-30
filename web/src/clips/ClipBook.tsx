@@ -156,6 +156,7 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 	const book = useQuery({queryKey: ['clips.list'], queryFn: () => query<Book>('clips.list')})
 	const machines = useQuery({queryKey: ['machines.list'], queryFn: () => query<Machine[]>('machines.list'), enabled: owner && !here})
 	const computers = useQuery({queryKey: ['swarm.list'], queryFn: () => query<Agent[]>('swarm.list'), enabled: owner && !here})
+	const containers = useQuery({queryKey: ['containers.list'], queryFn: () => query<{name: string; status: string}[]>('containers.list'), enabled: owner && !here})
 	const [open, setOpen] = useState<Clip | null>(null)
 	const [text, setText] = useState('')
 	const [type, setType] = useState<ClipTypeFilter | null>(null)
@@ -213,10 +214,12 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 					name: agent.name,
 					online: agent.online,
 					guestOf: agent.guestOf,
+					containerOf: agent.containerOf,
 					allowed: agent.allowed,
 					on: agent.on,
 				})),
 				machines: (machines.data ?? []).filter((machine) => machine.id && machine.id !== 'desktop').map((machine) => ({id: machine.id, name: machine.name})),
+				containers: (containers.data ?? []).map((container) => ({name: container.name, status: container.status})),
 			})
 	const chosen = clips.filter((clip) => selected.has(clip.id)).sort((a, b) => b.at - a.at)
 	const selection = batchPlan(chosen.map(asRow), targets)

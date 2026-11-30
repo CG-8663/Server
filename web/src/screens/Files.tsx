@@ -24,7 +24,7 @@ import {
 import { useBootstrap, useDisk, useMachines, useUser } from "../data";
 import { isOwner } from "../isOwner";
 import { ComputerFolder } from "../fleet/ComputerFolder";
-import { computerPlacePath, containerPlacePath, filePlaces, filesParent, parseComputerPlace, parseContainerPlace, parseGuestPlace, SERVER_FILES, withinScope, type FilesScope } from "../fleet/filePlaces";
+import { computerPlacePath, containerPlacePath, filePlaces, fileStillHosted, filesParent, parseComputerPlace, parseContainerPlace, parseGuestPlace, SERVER_FILES, withinScope, type FilesScope } from "../fleet/filePlaces";
 import { ClipPasteSheet } from "../clips/ClipPasteSheet";
 import { PasteMenu } from "../clips/PasteMenu";
 import { fileClipInput, latestFileClip } from "../clips/view";
@@ -38,6 +38,7 @@ import { useDesktop } from "../desktop/Desktop";
 import { canQuickTransfer, QuickTransferSheet, type TransferTarget } from "./QuickTransfer";
 import { TransferJobs } from "../transfers/TransferJobs";
 import { openTerminalWith } from "../terminalEvent";
+import { isFileComputer } from "../swarm/guestLink";
 import { safeSession } from "../safeStorage";
 import { FileRoots, PlaceList, TreeChildren, type FileRoot, type TreeActions, type TreeMachine, type TreeSource } from "../fleet/FileTree";
 import { clipImage, clipText } from "../clips";
@@ -821,6 +822,15 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
   });
   const found = asFileSearch(search.data);
   const favSet = useMemo(() => new Set((favorites.data ?? []).map(favoritePath)), [favorites.data]);
+  const hostLive = {
+    agentsKnown: !!owner && swarm.isSuccess,
+    agents: swarm.data ?? [],
+    machinesKnown: machines.isSuccess,
+    machineIds: new Set((machines.data ?? []).map((m) => m.id)),
+    containersKnown: !!owner && containerRows.isSuccess,
+    containerNames: new Set((containerRows.data ?? []).map((c) => c.name)),
+  };
+  const stillHosted = (path: string) => fileStillHosted(path, hostLive);
   const shareMap = useMemo(
     () => new Map((shares.data ?? []).map((s) => [s.path, s])),
     [shares.data],
@@ -913,6 +923,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
 
   const recentQuery = recents;
   const recentSource: FileEntry[] = (recents.data ?? []).filter((f) => {
+    if (!stillHosted(f.path)) return false;
     if (scope?.kind === "computer") return f.path.startsWith(`::computer/${scope.id}/`);
     if (scope?.kind === "container") return f.path.startsWith(`::container/${scope.hostId}/${scope.name}`);
     if (scope?.kind === "server") return !f.path.startsWith("::");
@@ -925,15 +936,17 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
       : path === "::recents"
         ? recentSource
         : path === "::favorites"
-          ? (favorites.data ?? []).map(
-              (p) =>
-                (typeof p === "string" ? {
+          ? (favorites.data ?? []).flatMap(
+              (p) => {
+                const entry = (typeof p === "string" ? {
                   name: baseName(p) || p,
                   path: p,
                   type: "directory",
                   modified: 0,
                   operations: ["favorite"],
-                } : p) as FileEntry,
+                } : p) as FileEntry;
+                return stillHosted(entry.path) ? [entry] : [];
+              },
             )
           : (listing.data?.files ?? []);
   const folderListing = !!path && !path.startsWith("::") && !searching;
@@ -1116,7 +1129,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
   const agentsAll = swarm.data ?? [];
   const treeMachines: TreeMachine[] = [
     ...agentsAll
-      .filter((a) => !a.guestOf && !a.containerOf)
+      .filter((a) => isFileComputer(a))
       .map((a) => {
         const filesOn = !!(a.allowed?.files && a.on?.files);
         return {
@@ -1466,6 +1479,7 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
   const favoriteRows = (favorites.data ?? [])
     .map((item) => (typeof item === "string" ? ({name: baseName(item) || item, path: item, type: "directory", modified: 0, operations: ["favorite"]} as FileEntry) : item))
     .filter((f) => {
+      if (!stillHosted(f.path)) return false;
       if (scope?.kind === "computer") return f.path.startsWith(`::computer/${scope.id}/`);
       if (scope?.kind === "server") return !f.path.startsWith("::");
       return true;

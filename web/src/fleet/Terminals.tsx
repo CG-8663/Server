@@ -8,7 +8,7 @@ import {queryProblem, useBrowserOnline} from '../connection'
 import {useBootstrap, useMachines, useUser} from '../data'
 import {Icon, type IconName} from '../icons'
 import {isOwner} from '../isOwner'
-import {guestAgent, isGuestAgent} from '../swarm/guestLink'
+import {guestAgent, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
 import {swarmGaugeItems, type SwarmMetrics} from '../swarm/gauges'
 import {agentMay, useSwarm, type Agent} from '../swarm/Swarm'
 import {FilterBar} from '../FilterBar'
@@ -79,7 +79,7 @@ export function Terminals() {
 		() =>
 			fleetList({
 				server: {name: serverName},
-				computers: agents.filter((a) => !isGuestAgent(a)).map((a) => ({id: a.id, name: a.name, online: a.online, allowed: a.allowed, on: a.on})),
+				computers: agents.filter((a) => !isGuestAgent(a) && !isContainerAgent(a)).map((a) => ({id: a.id, name: a.name, online: a.online, allowed: a.allowed, on: a.on})),
 				guests: list.map((m) => {
 					const agent = guestAgent(agents, m.id)
 					return guestFleetInput({id: m.id, name: m.name, state: m.state, connector: !!agent, backup: !!(agent?.allowed.backup && agent.on.backup)})
