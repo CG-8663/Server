@@ -3,6 +3,7 @@
 import {execFile} from 'node:child_process'
 import {lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink, unlink, writeFile} from 'node:fs/promises'
 import {randomBytes} from 'node:crypto'
+import {AsyncLocalStorage} from 'node:async_hooks'
 import http from 'node:http'
 import {fileURLToPath} from 'node:url'
 import net from 'node:net'
@@ -94,8 +95,12 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const catalogUrl = storeDir ? fileUrl(join(storeDir, 'machines', 'catalog.json')) : undefined
 	// Filled in once usb exists: removing an app or machine takes its attached sticks' udev rules out.
 	let usbReleased = async () => {}
+	// The account a machines.* request came from, for the machine's task history. It follows the
+	// request through its awaits, so machines.mjs needs no account passed into each action.
+	const taskAsker = new AsyncLocalStorage()
 	const machines = createMachines({
 		dataDir,
+		taskActor: () => taskAsker.getStore() ?? null,
 		files,
 		usbReleased: (devices) => usbReleased(devices),
 		...(catalogUrl ? {catalogUrl} : {}),
@@ -266,6 +271,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	let clips
 	let toasts
 	let transfers
+	// Runs a machines.* procedure with its asker's account name on hand for the task history.
+	const askedBy = ([name, p]) => [name, {...p, run: (input, ctx) => taskAsker.run(accounts.getUser(ctx?.auth?.userId)?.name ?? null, () => p.run(input, ctx))}]
 	const ownerOnly = (auth, what = 'change the desktop’s theme') => {
 		if (accounts.getUser(auth.userId)?.role === 'member') throw new RpcError('FORBIDDEN', `Only the server’s owner can ${what}`)
 	}
@@ -660,7 +667,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 							: name === 'machines.create'
 								? [name, {kind: p.kind, run: (input, ctx) => (input?.nixosConfig ? ownerOnly(ctx.auth, 'manage a NixOS configuration') : null, p.run(input, ctx))}]
 								: [name, p],
-			),
+			).map(askedBy),
 		),
 		...Object.fromEntries(
 			Object.entries(apps.procedures).map(([name, p]) =>

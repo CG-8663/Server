@@ -949,6 +949,7 @@ export function TaskTable({tasks}: {tasks: Task[]}) {
 				<span role="columnheader">Start time</span>
 				<span role="columnheader">End time</span>
 				<span role="columnheader">Description</span>
+				<span role="columnheader">By</span>
 				<span role="columnheader">Status</span>
 			</div>
 			{tasks.length === 0 && <div className="mx-tr empty" role="row"><span role="cell">No tasks yet.</span></div>}
@@ -960,6 +961,7 @@ export function TaskTable({tasks}: {tasks: Task[]}) {
 						{TASK_LABEL[t.type] ?? t.type}
 						{t.detail ? ` · ${t.detail}` : ''}
 					</span>
+					<span role="cell">{t.by ?? ''}</span>
 					<span role="cell" className="mx-status">{t.status === 'running' ? <span className="spinner" /> : t.status === 'ok' ? 'OK' : (t.message ?? 'Error')}</span>
 				</div>
 			))}

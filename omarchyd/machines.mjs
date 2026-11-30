@@ -127,7 +127,7 @@ function catalogInstallKind(img) {
 	return 'cloud'
 }
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null}) {
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -1516,9 +1516,11 @@ function domainXml(m, kvm, uuid = '') {
 	}
 
 	// ---- administration (the settings a Proxmox user expects) ----------------------------------------
-	// Task history: every action on a machine, with when it ran and how it ended.
+	// Task history: every action on a machine, with when it ran, how it ended, and the account that
+	// asked for it. `by` is absent when nobody asked: a scheduled backup, or work that follows a restart.
 	function beginTask(m, type, detail) {
-		const t = {id: randomBytes(4).toString('hex'), type, ...(detail ? {detail} : {}), status: 'running', startedAt: Date.now()}
+		const by = String(taskActor() ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 64)
+		const t = {id: randomBytes(4).toString('hex'), type, ...(detail ? {detail} : {}), ...(by ? {by} : {}), status: 'running', startedAt: Date.now()}
 		m.tasks = [t, ...(m.tasks ?? [])].slice(0, 100)
 		return t
 	}

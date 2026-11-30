@@ -8256,7 +8256,7 @@ html.page-locked .auth {
 	grid-template-columns: 52px minmax(0, 1.4fr) auto 50px 90px 70px 18px;
 }
 .mx-table.tasks .mx-tr {
-	grid-template-columns: 150px 150px minmax(0, 1fr) minmax(60px, 0.6fr);
+	grid-template-columns: 150px 150px minmax(0, 1fr) minmax(60px, 0.4fr) minmax(60px, 0.6fr);
 }
 .mx-tr + .mx-tr {
 	border-top: 1px solid var(--line);

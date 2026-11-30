@@ -167,9 +167,9 @@ export async function startFakeserverd({
 		portForwards: [],
 		snapshots: [{name: 'fresh-install', description: 'Right after setup', createdAt: now - 86_400_000 * 2}],
 		tasks: [
-			{id: 't3', type: 'start', status: 'ok', startedAt: now - 3_600_000, endedAt: now - 3_598_000},
+			{id: 't3', type: 'start', by: 'Chris', status: 'ok', startedAt: now - 3_600_000, endedAt: now - 3_598_000},
 			{id: 't2', type: 'snapshot', detail: 'fresh-install', status: 'ok', startedAt: now - 86_400_000 * 2, endedAt: now - 86_400_000 * 2 + 4000},
-			{id: 't1', type: 'create', status: 'ok', startedAt: now - 86_400_000 * 3, endedAt: now - 86_400_000 * 3 + 90_000},
+			{id: 't1', type: 'create', by: 'Chris', status: 'ok', startedAt: now - 86_400_000 * 3, endedAt: now - 86_400_000 * 3 + 90_000},
 		],
 		guestIps: [],
 	})
