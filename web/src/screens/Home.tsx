@@ -9,7 +9,7 @@ import {containerState, useContainers, useContainerStatus} from '../containers/C
 import {computerFleetInput, containerFleetId, containerFleetInput, fleetList, guestFleetInput, SERVER_FLEET_ID, type FleetMember} from '../fleet/list'
 import {openFleetMember} from '../fleet/openMember'
 import {usePins} from '../fleet/PinButton'
-import {pinKey, type DashboardPin} from '../fleet/pins'
+import {pinKey, visiblePins, type DashboardPin} from '../fleet/pins'
 import {gpuGaugeItems} from '../gauges'
 import {Icon, type IconName} from '../icons'
 import {containerAgent, guestAgent, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
@@ -147,8 +147,11 @@ export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 
 			}),
 		[serverName, swarm.data, machines.data, containerRows],
 	)
-	const machinePins = pins.filter((p) => p.kind === 'machine' || p.kind === 'vm')
-	const appPins = pins.filter((p) => p.kind === 'app')
+	const containersListed = containerStatus.isSuccess && containerStatus.data?.available === true && containersQ.isSuccess
+	const fleetReady = swarm.isSuccess && machines.isSuccess && containerStatus.isSuccess
+	const shownPins = visiblePins(pins, fleetReady ? new Set(members.map((m) => m.id)) : null, containersListed)
+	const machinePins = shownPins.filter((p) => p.kind === 'machine' || p.kind === 'vm')
+	const appPins = shownPins.filter((p) => p.kind === 'app')
 
 	const summary = apps.isLoading
 		? 'Checking on your apps…'

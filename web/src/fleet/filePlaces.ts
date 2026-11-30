@@ -61,6 +61,39 @@ export function parseGuestPlace(path: string): {id: string} | null {
 	return {id}
 }
 
+const GUEST_ID = /^[a-f0-9]{8}$/
+const CONTAINER_NAME = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
+
+export type FileHost = {id: string; guestOf?: string; containerOf?: string}
+
+/**
+ * A favorite or a recent file on another computer. True while its computer is still here.
+ * Unknown lists stay true so a slow load does not clear the shelf.
+ */
+export function fileStillHosted(path: string, live: {
+	agentsKnown: boolean
+	agents: readonly FileHost[]
+	machinesKnown: boolean
+	machineIds: ReadonlySet<string>
+	containersKnown: boolean
+	containerNames: ReadonlySet<string>
+}): boolean {
+	const place = parseComputerPlace(path)
+	if (!place) return true
+	if (!live.agentsKnown) return true
+	const agent = live.agents.find((row) => row.id === place.id)
+	if (!agent) return false
+	if (typeof agent.guestOf === 'string' && GUEST_ID.test(agent.guestOf)) {
+		if (!live.machinesKnown) return true
+		return live.machineIds.has(agent.guestOf)
+	}
+	if (typeof agent.containerOf === 'string' && CONTAINER_NAME.test(agent.containerOf)) {
+		if (!live.containersKnown) return true
+		return live.containerNames.has(agent.containerOf)
+	}
+	return true
+}
+
 export function parseComputerPlace(path: string): {id: string; rel: string} | null {
 	if (!path.startsWith(COMPUTER_PLACE)) return null
 	const rest = path.slice(COMPUTER_PLACE.length)

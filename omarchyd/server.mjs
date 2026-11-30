@@ -83,10 +83,15 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	}
 	if (badSecurity) console.error('[omarchyd] security.json is empty or invalid and was left unchanged')
 	let security = {lockAfterRemote: true, ...saved}
-	const files = createFiles({home, dataDir})
+	let connector
+	const files = createFiles({
+		home,
+		dataDir,
+		// Null until the swarm has loaded. A missing id means that computer is gone, so its favorites go too.
+		enrolledIds: () => connector?.enrolledIds?.() ?? null,
+	})
 	const defaultStores = storeDir ? [{url: fileUrl(storeDir)}] : undefined
 	const catalogUrl = storeDir ? fileUrl(join(storeDir, 'machines', 'catalog.json')) : undefined
-	let connector
 	// Filled in once usb exists: removing an app or machine takes its attached sticks' udev rules out.
 	let usbReleased = async () => {}
 	const machines = createMachines({
@@ -100,6 +105,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			list: () => connector.procedures['swarm.list'].run(),
 			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
 			progress: (id) => connector.progress(id),
+			releaseGuests: (id) => connector?.releaseGuests?.(id),
+			releaseAbsentGuests: (ids) => connector?.releaseAbsentGuests?.(ids),
 		},
 		...machineOptions,
 	})
@@ -115,6 +122,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			list: () => connector.procedures['swarm.list'].run(),
 			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
 			caCertificate: () => connector.caCertificate(),
+			releaseContainers: (name) => connector?.releaseContainers?.(name),
+			releaseAbsentContainers: (names) => connector?.releaseAbsentContainers?.(names),
 		},
 		...containerOptions,
 	})

@@ -409,34 +409,65 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		startedAt: p.startedAt ?? null,
 	})
 
-	async function list() {
-		// This server's own Incus can be missing. A joined computer's containers still list.
+	// complete is true only when this server's Incus answered and every joined computer did too.
+	// A container name is not unique across computers, and the connector remembers the name only.
+	async function gatherContainers() {
+		let localOk = true
 		let rows
 		try {
 			rows = await localList()
 		} catch (error) {
+			localOk = false
 			if (!connector?.call) throw error
 			rows = []
 		}
-		if (!connector?.call) return rows.sort((a, b) => a.name.localeCompare(b.name))
-		for (const agent of await listedAgents()) {
-			if (!agent.online) continue
-			try {
-				const remoteRaw = await remoteContainerCall(connector, agent.id, 'lxc-list', {}, 30_000)
-				for (const c of parseRemoteContainerList(remoteRaw)) {
-					const j = jobs.get(String(c?.name ?? ''))
-					rows.push({...containerFrom(c), hostId: agent.id, job: j && !j.error ? j.what : null, error: j?.error ?? null})
+		let remotesOk = true
+		if (connector?.call) {
+			for (const agent of await listedAgents()) {
+				if (!agent.online) {
+					remotesOk = false
+					continue
 				}
-			} catch {
-				/* skip unreachable hosts */
+				try {
+					const remoteRaw = await remoteContainerCall(connector, agent.id, 'lxc-list', {}, 30_000)
+					for (const c of parseRemoteContainerList(remoteRaw)) {
+						const j = jobs.get(String(c?.name ?? ''))
+						rows.push({...containerFrom(c), hostId: agent.id, job: j && !j.error ? j.what : null, error: j?.error ?? null})
+					}
+				} catch {
+					remotesOk = false
+				}
+			}
+			for (const [n, p] of pending) {
+				if (!p.hostId || p.hostId === 'server') continue
+				if (rows.some((r) => r.name === n && r.hostId === p.hostId)) continue
+				rows.push(pendingRow(n, p, p.hostId))
 			}
 		}
-		for (const [n, p] of pending) {
-			if (!p.hostId || p.hostId === 'server') continue
-			if (rows.some((r) => r.name === n && r.hostId === p.hostId)) continue
-			rows.push(pendingRow(n, p, p.hostId))
+		return {complete: localOk && remotesOk, rows}
+	}
+	async function releaseAbsentContainerConnectors(rows) {
+		if (typeof connector?.releaseAbsentContainers !== 'function') return
+		const names = new Set()
+		for (const row of rows) if (typeof row?.name === 'string' && row.name) names.add(row.name)
+		await connector.releaseAbsentContainers(names).catch((error) => console.error('[omarchyd] container connectors', error?.message ?? error))
+	}
+	async function releaseContainerConnector(n) {
+		if (typeof connector?.releaseContainers !== 'function') return
+		let found
+		try {
+			found = await gatherContainers()
+		} catch {
+			return
 		}
-		return rows.sort((a, b) => a.name.localeCompare(b.name))
+		if (!found.complete || found.rows.some((row) => row.name === n)) return
+		await connector.releaseContainers(n).catch((error) => console.error('[omarchyd] container connector', error?.message ?? error))
+	}
+	async function list() {
+		// This server's own Incus can be missing. A joined computer's containers still list.
+		const found = await gatherContainers()
+		if (found.complete) await releaseAbsentContainerConnectors(found.rows)
+		return found.rows.sort((a, b) => a.name.localeCompare(b.name))
 	}
 
 	async function containerHost(n, preferredHostId) {
@@ -743,6 +774,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const hostId = await containerHost(n, input.hostId)
 		if (pending.get(n)?.error) {
 			pending.delete(n)
+			await releaseContainerConnector(n)
 			return {ok: true}
 		}
 		notBusy(n)
@@ -752,10 +784,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			await remoteAgent(hostId)
 			await remoteContainerCall(connector, hostId, 'lxc-delete', {name: n}, 120_000)
 			samples.delete(n)
+			await releaseContainerConnector(n)
 			return {ok: true}
 		}
 		await incus(['delete', n, '--force'], {timeout: 120_000})
 		samples.delete(n)
+		await releaseContainerConnector(n)
 		return {ok: true}
 	}
 
