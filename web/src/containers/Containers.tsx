@@ -1034,17 +1034,17 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 
 					{showEmbeddedContainerTerminal(c) ? (
 						<EmbeddedConsole name={c.name} hostId={c.hostId} onFull={() => setTerm('console')} />
-					) : c.status === 'running' ? (
-						<div style={{display: 'flex', gap: 8, flexWrap: 'wrap'}}>
-							<button type="button" className="btn small" onClick={() => setTerm('console')}>
-								<Icon name="terminal" size={15} /> Terminal
+					) : c.status === 'running' && !(agent?.online && agentMay(agent, 'terminal')) ? (
+						<div className="primary-row">
+							<button type="button" className="btn primary" onClick={() => setTerm('console')}>
+								<Icon name="terminal" size={20} /> Terminal
 							</button>
 						</div>
-					) : (
+					) : c.status !== 'running' ? (
 						<div className="glass" style={{padding: 16, minWidth: 0}}>
 							<span className="quiet">Start {c.name} to open Terminal.</span>
 						</div>
-					)}
+					) : null}
 					{agentTerm !== null && agent && (
 						<Suspense fallback={null}>
 							<TerminalScreen agent={{id: agent.id, name: c.name}} overSheet input={agentTerm || undefined} onClose={() => setAgentTerm(null)} />

@@ -21,4 +21,8 @@ test('the in-page terminal is for startup and connector install, and comes down 
 	assert.match(page, /showEmbeddedContainerTerminal\(c\)/)
 	assert.match(page, /\{showEmbeddedContainerTerminal\(c\) && \(\s*<EmbeddedConsole name=\{c\.name\} hostId=\{c\.hostId\}/)
 	assert.match(page, /\{showEmbeddedContainerTerminal\(c\) \? \(\s*<EmbeddedConsole name=\{c\.name\} hostId=\{c\.hostId\}/)
+	const terminalChoice = page.slice(page.indexOf('showEmbeddedContainerTerminal(c) ?'), page.indexOf('{agentTerm !== null'))
+	assert.match(terminalChoice, /c\.status === 'running' && !\(agent\?\.online && agentMay\(agent, 'terminal'\)\)/)
+	assert.match(terminalChoice, /className="btn primary"/)
+	assert.doesNotMatch(terminalChoice, /btn small/)
 })
