@@ -4,6 +4,34 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.119',
+		date: '2026-11-30',
+		title: 'Guest connectors leave with the machine, and phone text stays readable',
+		added: [
+			'Pause and Resume work on a container that runs on another computer, and its CPU and network graph keeps updating while you are looking. Force off works on a virtual machine that runs on another computer.',
+		],
+		fixed: [
+			'Deleting a virtual machine or a system container removes the connector that was enrolled for it. A connector left behind by one that is already gone is removed the next time the list is complete.',
+			'On the phone, a title or a short line on the wallpaper stays readable as the page scrolls. It keeps the theme colour while that colour is clear, and eases to the card colour when the picture behind it is hard to read.',
+		],
+	},
+	{
+		version: '0.9.118',
+		date: '2026-11-29',
+		title: 'Apps that stall because one part stopped start that part again',
+		fixed: [
+			'An app could show Running and keep saying it is still starting, because one of its parts had stopped while the rest ran (Immich’s cache, after a restart of the computer). Within a minute, this server now starts the part that stopped. Why: the computer only brings back some kinds of app parts by itself at startup, and the app counted as running if any part was.',
+		],
+	},
+	{
+		version: '0.9.117',
+		date: '2026-11-29',
+		title: 'Cloud Connect: a new setup no longer stops at “Secure gateway ready”',
+		fixed: [
+			'Setting up Cloud Connect on myowndatacenter.com could stop at “Waiting for your installation to report the secure gateway is ready.” Why: the website waits for this server’s sign-in self-test before switching to MODC sign-in, but the server only sent it once remote access was already on. It now sends it while remote access is still off. Nothing opens until the website turns remote access on.',
+		],
+	},
+	{
 		version: '0.9.116',
 		date: '2026-11-29',
 		title: 'The same actions on a joined computer, and a way to move',
