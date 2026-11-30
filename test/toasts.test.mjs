@@ -40,6 +40,24 @@ test('a toast belongs to one account, and dismiss removes it', async () => {
 	}
 })
 
+test('holding a toast moves its deadline, and an error that waits is left alone', async () => {
+	const b = await boot(() => 1_000)
+	try {
+		const note = await b.toasts.procedures['toasts.add'].run({text: 'Copied', href: null, expireAt: 4_000, level: 'note'}, b.ctx(owner))
+		const problem = await b.toasts.procedures['toasts.add'].run({text: 'Couldn’t copy', href: null, expireAt: null, level: 'problem'}, b.ctx(owner))
+		const held = await b.toasts.procedures['toasts.keep'].run({id: note.id, expireAt: 20_000}, b.ctx(owner))
+		assert.equal(held.expireAt, 20_000)
+		const again = await b.toasts.procedures['toasts.keep'].run({id: note.id, expireAt: 6_000}, b.ctx(owner))
+		assert.equal(again.expireAt, 6_000)
+		const stayed = await b.toasts.procedures['toasts.keep'].run({id: problem.id, expireAt: 20_000}, b.ctx(owner))
+		assert.equal(stayed.expireAt, null)
+		await assert.rejects(() => b.toasts.procedures['toasts.keep'].run({id: note.id, expireAt: 1_000 + 120_001}, b.ctx(owner)), /held/)
+		await assert.rejects(() => b.toasts.procedures['toasts.keep'].run({id: note.id, expireAt: 20_000}, b.ctx(member)), /isn’t there/)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
 test('a toast whose time has passed is hidden, and one that waits is still there after a restart', async () => {
 	const root = await mkdtemp(join(tmpdir(), 'toasts-'))
 	try {

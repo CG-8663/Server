@@ -8,6 +8,8 @@ import {
 	copyPlan,
 	displayMachine,
 	fileClipInput,
+	fileFolderClips,
+	latestFileClip,
 	filterClips,
 	formatClipWhen,
 	guestHere,
@@ -176,7 +178,7 @@ test('a batch is text joined together, or files and pictures into one folder, an
 	assert.equal(joinClipText(['  Hello  ', '', 'CPU 4%']), 'Hello\n\nCPU 4%')
 	const files = batchPlan([file, picture, folder], [server, computer])
 	assert.equal(files.kind, 'folder')
-	assert.deepEqual(files.targets.map((item) => item.name), ['Quito'])
+	assert.deepEqual(files.targets.map((item) => item.name), ['Quito', 'nix'])
 	assert.equal(files.problem, null)
 	const picturesOnly = batchPlan([picture, file], [server, computer])
 	assert.deepEqual(picturesOnly.targets.map((item) => item.id), ['server', 'computer0001'])
@@ -191,9 +193,19 @@ test('a batch is text joined together, or files and pictures into one folder, an
 	const noClipboard = batchPlan([text], [computer])
 	assert.equal(noClipboard.problem, 'This machine can’t take text on its own clipboard yet.')
 	const folderAway = batchPlan([folder], [computer])
-	assert.equal(folderAway.problem, 'A folder can be saved on this server. Another computer can’t take a whole folder yet.')
+	assert.equal(folderAway.problem, null)
+	assert.deepEqual(folderAway.targets.map((item) => item.id), ['computer0001'])
 	const remoteFolder = batchPlan([row({id: 'r', kind: 'file', dir: true, scope: 'swarm'})], [server, computer])
-	assert.deepEqual(remoteFolder.targets, [])
-	assert.equal(remoteFolder.problem, 'This server can’t take a whole folder from another computer yet.')
+	assert.equal(remoteFolder.problem, null)
+	assert.deepEqual(remoteFolder.targets.map((item) => item.id), ['server', 'computer0001'])
 	assert.equal(batchPlan([], [server]).kind, 'empty')
+})
+
+test('paste sees a file or folder only when it is the newest clip', () => {
+	const older = {kind: 'file', at: 1, id: 'a'}
+	const newerText = {kind: 'text', at: 2, id: 'b'}
+	const newerFile = {kind: 'file', at: 3, id: 'c'}
+	assert.equal(latestFileClip([older, newerText]), null)
+	assert.equal(latestFileClip([newerFile, older, newerText])?.id, 'c')
+	assert.deepEqual(fileFolderClips([newerText, older, newerFile]).map((clip) => clip.id), ['c', 'a'])
 })

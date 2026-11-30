@@ -1,4 +1,5 @@
 import http from 'node:http'
+import {Readable} from 'node:stream'
 // My Own Data Center server: a same-origin backend for the PWA.
 //
 // Why it exists: omarchyd's browser login binds its token to an HttpOnly cookie on
@@ -24,7 +25,7 @@ import {viewerBackpressure} from '../omarchyd/backpressure.mjs'
 import {createBackendClient, BackendError} from './backend.mjs'
 import {hashId, newSessionId} from './store.mjs'
 import {createRemoteGate} from './remote-gate.mjs'
-import {createQuickTransfer, cleanUploadName, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
+import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 
 export const VERSION = '0.9.120'
 
@@ -139,6 +140,9 @@ export const ALLOWED = {
 	'containers.stats': 'query',
 	'containers.backups': 'query',
 	'containers.files': 'query',
+	'containers.rename': 'mutation',
+	'containers.trash': 'mutation',
+	'containers.mkdir': 'mutation',
 	'containers.setResources': 'mutation',
 	'containers.setOptions': 'mutation',
 	'containers.clone': 'mutation',
@@ -149,7 +153,6 @@ export const ALLOWED = {
 	'containers.backup': 'mutation',
 	'containers.restoreBackup': 'mutation',
 	'containers.deleteBackup': 'mutation',
-	'containers.copyToServer': 'mutation',
 	'containers.setRootPassword': 'mutation',
 	'containers.templateFiles': 'query',
 	'containers.importTemplate': 'mutation',
@@ -202,6 +205,8 @@ export const ALLOWED = {
 	'swarm.services.logs': 'query',
 	'swarm.services.control': 'mutation',
 	'swarm.files.list': 'query',
+	'swarm.files.read': 'query',
+	'swarm.files.write': 'mutation',
 	'swarm.files.mkdir': 'mutation',
 	'swarm.files.rename': 'mutation',
 	'swarm.files.trash': 'mutation',
@@ -419,6 +424,7 @@ export const ALLOWED = {
 	'files.list': 'query',
 	'files.search': 'query',
 	'files.recents': 'query',
+	'files.touchRecent': 'mutation',
 	'files.favorites': 'query',
 	'files.addFavorite': 'mutation',
 	'files.removeFavorite': 'mutation',
@@ -464,16 +470,22 @@ export const ALLOWED = {
 	'clips.fleetList': 'query',
 	'toasts.list': 'query',
 	'toasts.add': 'mutation',
+	'toasts.keep': 'mutation',
 	'toasts.dismiss': 'mutation',
 	'transfers.list': 'query',
 	'transfers.start': 'mutation',
+	'transfers.startFile': 'mutation',
+	'transfers.toServer': 'mutation',
+	'transfers.begin': 'mutation',
+	'transfers.progress': 'mutation',
+	'transfers.finish': 'mutation',
 	'transfers.resume': 'mutation',
 	'transfers.cancel': 'mutation',
 	'transfers.dismiss': 'mutation',
 }
 
 // Long-running mutations: omarchyd answers when the operation finishes.
-export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.update', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'containers.move'])
+export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.rename', 'containers.trash', 'containers.mkdir', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.update', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'containers.move'])
 export const timeoutFor = (path) => (SLOW.has(path) ? 30 * 60 * 1000 : 20_000)
 
 // An IPv6 address in a URL needs brackets; req.hostname and URL.hostname may already have them.
@@ -1367,15 +1379,15 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		try {
 			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/download?${params}`, {
 				headers: {authorization: `Bearer ${await accessTokenFor(req.sid, session)}`},
-				signal: AbortSignal.timeout(180_000),
+				signal: AbortSignal.timeout(30 * 60_000),
 			})
-			const buf = Buffer.from(await r.arrayBuffer())
 			res.status(r.status)
 			for (const h of ['content-type', 'content-disposition', 'cache-control']) {
 				const v = r.headers.get(h)
 				if (v) res.set(h, v)
 			}
-			res.end(buf)
+			if (!r.body) return res.end()
+			return Readable.fromWeb(r.body).pipe(res)
 		} catch {
 			res.status(502).json({error: {code: 'UNAVAILABLE', message: 'Couldn’t download the file from that container'}})
 		}
@@ -1392,18 +1404,12 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const params = new URLSearchParams({name, path})
 		if (hostId) params.set('hostId', hostId)
 		try {
-			let size = 0
-			const chunks = []
-			for await (const c of req) {
-				size += c.length
-				if (size > 100 * 1024 * 1024) return res.status(413).json({error: {code: 'BAD_REQUEST', message: 'Files larger than 100 MB can’t be uploaded this way'}})
-				chunks.push(c)
-			}
 			const r = await fetchImpl(`${backend.baseUrl}/api/containers/files/upload?${params}`, {
 				method: 'POST',
 				headers: {authorization: `Bearer ${await accessTokenFor(req.sid, session)}`, 'content-type': 'application/octet-stream'},
-				body: Buffer.concat(chunks),
-				signal: AbortSignal.timeout(180_000),
+				body: Readable.toWeb(req),
+				duplex: 'half',
+				signal: AbortSignal.timeout(30 * 60_000),
 			})
 			res.status(r.status).json(await r.json().catch(() => ({})))
 		} catch {
@@ -2091,15 +2097,18 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const session = requireSession(req, res)
 		if (!session) return
 		const {kind, path, name, size, theme, background} = req.body ?? {}
-		if ((kind !== 'download' && kind !== 'upload') || typeof path !== 'string' || !path.startsWith('/') || path.length > 4096 || path.includes('\0'))
-			return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Choose a file or a folder'}})
-		// This server's own files only (Home and its drives), never the Trash or another computer.
-		if (!/^\/(Home|External)(\/|$)/.test(path) || /(^|\/)\.\.?(\/|$)/.test(path)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Only files on this server can be shared this way'}})
-		if (kind === 'upload') {
+		const place = kind === 'download' || kind === 'upload' ? transferPlace(path) : null
+		if (!place) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Choose a file or a folder'}})
+		if (kind === 'upload' && place.where === 'server') {
 			// The folder must exist and take new files, as this person.
 			const listing = await authedCall(req, 'files.list', 'query', {path, limit: 1}).catch(() => null)
 			if (!listing || listing.type !== 'directory' || !listing.operations?.includes('writable'))
 				return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Files can’t be added to this folder'}})
+		}
+		if (kind === 'upload' && place.where === 'computer') {
+			const listing = await authedCall(req, 'swarm.files.list', 'query', {id: place.id, path: place.remote}).catch(() => null)
+			const items = listing?.items ?? listing?.entries
+			if (!Array.isArray(items)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Files can’t be added to this folder'}})
 		}
 		const shown = typeof name === 'string' && name.trim() ? name.trim().slice(0, 240) : path.split('/').pop() || 'File'
 		const t = transfers.create({kind, path, name: shown, size: kind === 'download' ? Number(size) : null, sid: req.sid, accountId: session.accountId, theme, bg: background})
@@ -3418,7 +3427,96 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const s = transferOf(req)
 		return s && s.kind === 'download' ? {sid: s.sid, paths: [s.path]} : null
 	})
-	app.get('/t/:token/file', (req, res) => (transferHeaders(res), transferFile(req, res)))
+	// A joined computer's file uses the same link. This server asks that machine for the bytes.
+	const sendComputerFile = async (req, res, share, place) => {
+		try {
+			if (!store.getSession(share.sid)) return res.status(401).json({error: {code: 'UNAUTHORIZED', message: 'Signed out'}})
+			const token = await fileUrlToken(share.sid)
+			const auth = await browserAuth(share.sid)
+			const url = new URL(`${getClient().baseUrl}/api/swarm/files/download`)
+			url.searchParams.set('id', place.id)
+			url.searchParams.set('path', place.remote)
+			url.searchParams.set('token', token)
+			const upstream = await fetchImpl(url, {headers: {cookie: auth.cookie}, signal: AbortSignal.timeout(60_000)})
+			if (upstream.status === 401) {
+				forgetUrlToken(share.sid)
+				await upstream.body?.cancel?.().catch(() => {})
+				return res.status(409).json({error: {code: 'CONSOLE_SESSION_REQUIRED', message: 'Sign out and back in to use this'}})
+			}
+			res.status(upstream.status)
+			for (const h of PASS_HEADERS) {
+				const v = upstream.headers.get(h)
+				if (v) res.setHeader(h, v)
+			}
+			res.setHeader('Cache-Control', 'private, no-store')
+			res.setHeader('X-Content-Type-Options', 'nosniff')
+			if (!upstream.body) return res.end()
+			const {Readable} = await import('node:stream')
+			const body = Readable.fromWeb(upstream.body)
+			req.on('close', () => body.destroy())
+			body.on('error', () => res.destroy())
+			body.pipe(res)
+		} catch (error) {
+			sendError(res, error)
+		}
+	}
+	app.get('/t/:token/file', (req, res) => {
+		transferHeaders(res)
+		const s = transferOf(req)
+		const place = s && s.kind === 'download' ? transferPlace(s.path) : null
+		if (place?.where === 'computer') return sendComputerFile(req, res, s, place)
+		return transferFile(req, res)
+	})
+	const spareUploadName = (name, taken) => {
+		if (!taken.has(name)) return name
+		const dot = name.lastIndexOf('.')
+		const stem = dot > 0 ? name.slice(0, dot) : name
+		const ext = dot > 0 ? name.slice(dot) : ''
+		for (let n = 2; n < 1000; n++) {
+			const next = `${stem} (${n})${ext}`
+			if (!taken.has(next)) return next
+		}
+		return null
+	}
+	const sendComputerUpload = async (req, res, share, place) => {
+		try {
+			const name = cleanUploadName(req.query.name)
+			if (!name) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'That file name can’t be used'}})
+			if (!store.getSession(share.sid)) return res.status(401).json({error: {code: 'UNAUTHORIZED', message: 'Signed out'}})
+			const chunks = []
+			let size = 0
+			for await (const chunk of req) {
+				size += chunk.length
+				if (size > 20 * 1024 * 1024) return res.status(413).json({error: {code: 'BAD_REQUEST', message: 'Files larger than 20 MB can’t be transferred through the swarm'}})
+				chunks.push(chunk)
+			}
+			const listing = await authedCall({sid: share.sid}, 'swarm.files.list', 'query', {id: place.id, path: place.remote})
+			const items = listing?.items ?? listing?.entries ?? []
+			const saved = spareUploadName(name, new Set(items.map((item) => item?.name).filter(Boolean)))
+			if (!saved) return res.status(409).json({error: {code: 'UPLOAD_FAILED', message: 'A file with that name already exists'}})
+			const auth = await browserAuth(share.sid)
+			const url = new URL(`${getClient().baseUrl}/api/swarm/files/upload`)
+			url.searchParams.set('id', place.id)
+			url.searchParams.set('path', `${place.remote.replace(/\/$/, '')}/${saved}`)
+			const upstream = await fetchImpl(url, {
+				method: 'POST',
+				headers: {authorization: `Bearer ${auth.token}`, cookie: auth.cookie, 'content-type': 'application/octet-stream', 'content-length': String(size)},
+				body: Buffer.concat(chunks),
+				signal: AbortSignal.timeout(60_000),
+			})
+			const text = await upstream.text()
+			let body = {}
+			try {
+				body = JSON.parse(text)
+			} catch {
+				/* the machine's answer was not JSON */
+			}
+			if (!upstream.ok) return res.status(upstream.status).json({error: {code: 'UPLOAD_FAILED', message: body.error ?? `Upload failed (HTTP ${upstream.status})`}})
+			res.json({ok: true, path: body.path ?? `${place.path}/${saved}`})
+		} catch (error) {
+			sendError(res, error)
+		}
+	}
 	app.get('/t/:token/background', async (req, res) => {
 		transferHeaders(res)
 		const s = transferOf(req)
@@ -3448,6 +3546,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		transferHeaders(res)
 		// Only the portal's own script sends this header; another site would need a CORS preflight, which is refused.
 		if (req.headers['x-modc-transfer'] !== '1') return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Refused'}})
+		const s = transferOf(req)
+		const place = s && s.kind === 'upload' ? transferPlace(s.path) : null
+		if (place?.where === 'computer') return sendComputerUpload(req, res, s, place)
 		transferUpload(req, res)
 	})
 	// This server's tools for a Hermes agent on another computer or in the cloud (Settings › Assistant ›

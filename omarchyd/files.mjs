@@ -2,6 +2,7 @@
 // (~/.local/share/Trash) that Omarchy's own file manager uses, so browser and desktop agree.
 // Every path is resolved and checked to stay inside those folders, symlinks included.
 import {constants as fsc, createReadStream, createWriteStream} from 'node:fs'
+import JSZip from 'jszip'
 import {Readable} from 'node:stream'
 import {cp, link, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile} from 'node:fs/promises'
 import {basename, dirname, extname, join, resolve as pathResolve, sep} from 'node:path'
@@ -25,7 +26,6 @@ const MIME = {
 }
 const typeFor = (name) => MIME[extname(name).slice(1).toLowerCase()] ?? 'application/octet-stream'
 const SEARCH_BUDGET_MS = 8000
-const RECENTS_BUDGET_MS = 30000
 const RECENT_LIMIT = 30
 
 // Freedesktop Trash DeletionDate is local YYYY-MM-DDThh:mm:ss, with no zone suffix.
@@ -149,6 +149,7 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 	const trashFiles = join(trashRoot, 'files')
 	const trashInfo = join(trashRoot, 'info')
 	const favoritesFile = join(dataDir, 'favorites.json')
+	const openedFile = join(dataDir, 'opened.json')
 	const lock = createKeyedLock()
 	let homeReal = null
 	const roots = async () => (homeReal ??= await realpath(home))
@@ -344,6 +345,7 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		await rename(real, target)
 		const next = await toVirtual(target)
 		await retargetFavorites(fromVirtual, next)
+		await retargetOpened(fromVirtual, next)
 		await follow(fromVirtual, next)
 		return next
 	}
@@ -395,6 +397,7 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		const next = await toVirtual(target)
 		if (!copy) {
 			await retargetFavorites(fromVirtual, next)
+			await retargetOpened(fromVirtual, next)
 			await follow(fromVirtual, next)
 		}
 		return next
@@ -528,41 +531,89 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		)
 		return {files: rows.filter(Boolean), truncated: !walked.complete}
 	}
-	function considerRecent(top, row) {
-		if (top.length < RECENT_LIMIT) {
-			top.push(row)
-			return
-		}
-		let min = 0
-		for (let i = 1; i < top.length; i++) if (top[i].s.mtimeMs < top[min].s.mtimeMs) min = i
-		if (row.s.mtimeMs > top[min].s.mtimeMs) top[min] = row
+	// Recents are what this person opened, newest first. A file's modification time does not put it here.
+	const validOpened = (value) =>
+		Array.isArray(value) &&
+		value.every((row) => {
+			if (typeof row === 'string') return true
+			return !!row && typeof row === 'object' && typeof row.path === 'string' && (row.directory === undefined || typeof row.directory === 'boolean')
+		})
+	let openedDamagedLogged = false
+	function asOpened(row) {
+		if (typeof row === 'string') return {path: row, directory: false}
+		return {path: row.path, directory: row.directory === true}
 	}
-	// Recents keeps a bounded top while it walks. Stats for one directory run together so a Home
-	// with tens of thousands of files is not cut off after the first 20,000 entries.
-	async function recents() {
-		const top = []
-		const deadline = Date.now() + RECENTS_BUDGET_MS
-		const queue = [await roots()]
-		while (queue.length) {
-			if (Date.now() >= deadline) break
-			const dir = queue.shift()
-			const items = await readdir(dir, {withFileTypes: true, encoding: 'buffer'}).catch(() => [])
-			const files = []
-			for (const d of items) {
-				const name = shownName(d.name)
-				if (!visible(name) || name === 'node_modules') continue
-				const r = childPath(dir, d.name)
-				if (d.isDirectory()) queue.push(r)
-				else if (d.isFile()) files.push(r)
-			}
-			const stats = await mapPool(files, STAT_CONCURRENCY, async (r) => {
-				const s = await stat(r).catch(() => null)
-				return s ? {r, s} : null
-			})
-			for (const row of stats) if (row) considerRecent(top, row)
+	async function readOpened() {
+		const res = await readJsonState(openedFile, openedDamagedLogged ? {validate: validOpened, log: null} : {validate: validOpened})
+		if (res.damaged) {
+			openedDamagedLogged = true
+			return {list: [], damaged: true}
 		}
-		top.sort((a, b) => b.s.mtimeMs - a.s.mtimeMs)
-		return Promise.all(top.map(async ({r, s}) => entry(await toVirtual(r), r, s)))
+		openedDamagedLogged = false
+		return {list: res.status === 'ok' ? res.value.map(asOpened) : [], damaged: false}
+	}
+	async function retargetOpened(fromVirtual, toVirtual) {
+		if (typeof fromVirtual !== 'string' || typeof toVirtual !== 'string' || fromVirtual === toVirtual) return
+		await lock('opened', async () => {
+			const {list, damaged} = await readOpened()
+			if (damaged) return
+			let changed = false
+			const next = list.map((row) => {
+				if (row.path === fromVirtual || row.path.startsWith(`${fromVirtual}/`)) {
+					changed = true
+					return {path: toVirtual + row.path.slice(fromVirtual.length), directory: row.directory}
+				}
+				return row
+			})
+			if (changed) await writeAtomic(openedFile, JSON.stringify(next))
+		})
+	}
+	async function touchRecent({path, directory} = {}) {
+		if (typeof path !== 'string' || !path) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		const dir = directory === true
+		if (path.startsWith('::')) {
+			if (!computerFavoritePath(path)) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		} else await resolve(path)
+		return lock('opened', async () => {
+			const {list, damaged} = await readOpened()
+			if (damaged) throw new RpcError('PRECONDITION_FAILED', 'opened.json is damaged and was left unchanged. Repair or remove it before saving.')
+			const next = [{path, directory: dir}, ...list.filter((row) => row.path !== path)].slice(0, RECENT_LIMIT)
+			await writeAtomic(openedFile, JSON.stringify(next))
+			return true
+		})
+	}
+	async function recents() {
+		return lock('opened', async () => {
+			const {list, damaged} = await readOpened()
+			if (damaged) return []
+			const keep = []
+			const rows = []
+			for (const row of list) {
+				if (computerFavoritePath(row.path)) {
+					keep.push(row)
+					rows.push({
+						name: basename(row.path),
+						path: row.path,
+						type: row.directory ? 'directory' : 'application/octet-stream',
+						modified: 0,
+						operations: row.directory
+							? ['copy', 'move', 'rename', 'trash', 'favorite', 'writable']
+							: ['copy', 'move', 'rename', 'trash', 'favorite'],
+					})
+					continue
+				}
+				try {
+					const {real} = await resolve(row.path)
+					const item = await entry(row.path, real)
+					keep.push({path: row.path, directory: item.type === 'directory'})
+					rows.push(item)
+				} catch (error) {
+					if (!(error instanceof RpcError) || error.code !== 'NOT_FOUND') keep.push(row)
+				}
+			}
+			if (keep.length !== list.length) await writeAtomic(openedFile, JSON.stringify(keep))
+			return rows
+		})
 	}
 
 	const validFavorites = (value) => Array.isArray(value) && value.every((p) => typeof p === 'string')
@@ -667,9 +718,94 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 	}
 
 	// ---- HTTP: view, download, upload -------------------------------------------------------
+	const ZIP_FILES = 5000
+	const ZIP_BYTES = 2 * 1024 * 1024 * 1024
+	function zipLeaf(name, used) {
+		if (!used.has(name)) {
+			used.add(name)
+			return name
+		}
+		const dot = name.lastIndexOf('.')
+		const stem = dot > 0 ? name.slice(0, dot) : name
+		const ext = dot > 0 ? name.slice(dot) : ''
+		for (let n = 2; n < 1000; n++) {
+			const candidate = `${stem} (${n})${ext}`
+			if (!used.has(candidate)) {
+				used.add(candidate)
+				return candidate
+			}
+		}
+		throw new RpcError('CONFLICT', 'Too many items share that name')
+	}
+	function spendZip(budget, size) {
+		budget.files += 1
+		budget.bytes += size
+		if (budget.files > ZIP_FILES || budget.bytes > ZIP_BYTES) {
+			const error = new Error('That download is too large')
+			error.status = 413
+			throw error
+		}
+	}
+	async function addZipFile(zip, real, name, size, budget) {
+		spendZip(budget, size)
+		zip.file(name, createReadStream(real))
+	}
+	async function addZipDir(zip, virtual, prefix, budget) {
+		const {real} = await resolve(virtual)
+		const names = (await readdir(real)).filter((name) => visible(name))
+		if (!names.length && prefix) zip.folder(prefix)
+		for (const name of names) {
+			const child = `${virtual.replace(/\/+$/, '')}/${name}`
+			const {real: childReal} = await resolve(child)
+			const st = await stat(childReal).catch(() => null)
+			if (!st) continue
+			const inside = prefix ? `${prefix}/${name}` : name
+			if (st.isDirectory()) await addZipDir(zip, child, inside, budget)
+			else if (st.isFile()) await addZipFile(zip, childReal, inside, st.size, budget)
+		}
+	}
+	async function serveZip(res, paths) {
+		const zip = new JSZip()
+		const budget = {files: 0, bytes: 0}
+		let downloadName = 'files.zip'
+		try {
+			if (paths.length === 1) {
+				const {real} = await resolve(paths[0])
+				const st = await stat(real)
+				if (!st.isDirectory()) return false
+				downloadName = `${basename(paths[0]) || 'folder'}.zip`
+				await addZipDir(zip, paths[0], basename(paths[0]) || 'folder', budget)
+			} else {
+				const used = new Set()
+				for (const virtual of paths) {
+					const {real} = await resolve(virtual)
+					const st = await stat(real).catch(() => null)
+					if (!st) return endPlain(res, 404, 'Not found')
+					const leaf = zipLeaf(basename(virtual) || 'file', used)
+					if (st.isDirectory()) await addZipDir(zip, virtual, leaf, budget)
+					else if (st.isFile()) await addZipFile(zip, real, leaf, st.size, budget)
+					else return endPlain(res, 400, 'That isn’t a regular file')
+				}
+			}
+		} catch (error) {
+			if (res.headersSent) return
+			if (error?.status === 413) return endPlain(res, 413, 'That download is too large')
+			if (error instanceof RpcError && error.code === 'NOT_FOUND') return endPlain(res, 404, 'Not found')
+			return endPlain(res, 404, 'Not found')
+		}
+		res.writeHead(200, {
+			'content-type': 'application/zip',
+			'content-disposition': contentDisposition(downloadName, false),
+			'x-content-type-options': 'nosniff',
+		})
+		const stream = zip.generateNodeStream({type: 'nodebuffer', streamFiles: true, compression: 'DEFLATE'})
+		return pipeline(stream, res).catch(() => res.destroy())
+	}
 	async function serveFile(req, res, url, kind) {
 		const paths = url.searchParams.getAll('path')
-		if (paths.length !== 1) return endPlain(res, 501, 'Downloading several items or a folder isn’t supported yet')
+		if (paths.length === 0) return endPlain(res, 404, 'Not found')
+		if (kind === 'download' && paths.length > 1) return serveZip(res, paths)
+		if (paths.length !== 1) return endPlain(res, 400, 'Open one file at a time')
 		let real
 		try {
 			;({real} = await resolve(paths[0]))
@@ -678,7 +814,10 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		}
 		const st = await stat(real).catch(() => null)
 		if (!st) return endPlain(res, 404, 'Not found')
-		if (st.isDirectory()) return endPlain(res, 501, 'Downloading a folder isn’t supported yet')
+		if (st.isDirectory()) {
+			if (kind !== 'download') return endPlain(res, 400, 'That isn’t a regular file')
+			return serveZip(res, paths)
+		}
 		if (!st.isFile()) return endPlain(res, 400, 'That isn’t a regular file')
 		const name = basename(real)
 		const type = typeFor(name)
@@ -913,6 +1052,7 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 			'files.list': {kind: 'query', run: guard((i) => list(i))},
 			'files.search': {kind: 'query', run: guard((i) => search(i ?? {}))},
 			'files.recents': {kind: 'query', run: guard(() => recents())},
+			'files.touchRecent': {kind: 'mutation', run: guard((i) => touchRecent(i ?? {}))},
 			'files.favorites': {
 				kind: 'query',
 				run: guard(async () => {

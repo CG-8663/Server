@@ -10,8 +10,8 @@ export type TransferTarget = { kind: "download" | "upload"; path: string; name: 
 
 const THEME_VARS = ["--bg", "--bg-solid", "--fg", "--fg-2", "--muted", "--glass", "--glass-2", "--line", "--sheet", "--accent", "--accent-text", "--on-accent"];
 
-/** Paths quick transfer can use: this server's own files. */
-export const canQuickTransfer = (path: string) => /^\/(Home|External)(\/|$)/.test(path);
+/** A file on this server or on a joined computer. The link names it; this server fetches it. */
+export const canQuickTransfer = (path: string) => /^\/(Home|External)(\/|$)/.test(path) || /^::computer\/[^/]+(?:\/[^/]+)*$/.test(path);
 
 // The look of the app right now, for the portal: its colours and the picture behind it.
 function themeSnapshot(): { theme: Record<string, string>; background: string | null } {

@@ -112,6 +112,82 @@ test('create launches the picked system with its limits, and refuses bad names a
 	)
 })
 
+test('create installs the connector only when connector is true and a username is given', async () => {
+	const f = statefulIncus()
+	const execs = []
+	const run = async (args, opts) => {
+		if (args[0] === 'exec') {
+			execs.push(args)
+			return ''
+		}
+		return f.run(args, opts)
+	}
+	const ct = createContainers({
+		run,
+		connectorEnrollTimeoutMs: 200,
+		connector: {
+			pair: async () => ({token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}),
+			list: async () => [{id: 'agent', containerOf: 'joined', online: true}],
+			caCertificate: async () => 'cert',
+		},
+	})
+	const p = ct.procedures
+	await p['containers.create'].run({name: 'plain', image: 'debian/12'})
+	await p['containers.create'].run({name: 'off', image: 'debian/12', connector: false})
+	await new Promise((r) => setTimeout(r, 150))
+	assert.equal(execs.length, 0, 'omitted and connector false do not install')
+	await p['containers.create'].run({name: 'joined', image: 'debian/12', connector: true, connectorUsername: 'joseph'})
+	const end = Date.now() + 3_000
+	while (Date.now() < end && !execs.some((args) => args.join(' ').includes('joseph'))) await new Promise((r) => setTimeout(r, 20))
+	assert.equal(execs.some((args) => args[1] === 'joined' && args.join(' ').includes('joseph')), true)
+})
+
+test('remote create installs the connector only when connector is true', async () => {
+	const hostId = 'abcdabcdabcd'
+	const calls = []
+	let launched = null
+	const mod = createContainers({
+		run: async (args) => {
+			if (args[0] === 'list') return '[]'
+			if (args[0] === 'image') return JSON.stringify([img('Debian', '12', 'debian/12')])
+			if (args[0] === 'query') return JSON.stringify({environment: {server_version: '6.8', project: 'user-1000'}})
+			return ''
+		},
+		connectorEnrollTimeoutMs: 200,
+		connector: {
+			list: async () => [{id: hostId, name: 'Garage', online: true, allowed: {containers: true}, on: {containers: true}}, {id: 'bbbbbbbbbbbb', containerOf: 'joined', online: true}],
+			pair: async () => ({token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}),
+			caCertificate: async () => 'cert',
+			call: async (id, name, args) => {
+				calls.push({id, name, args})
+				if (name === 'lxc-status') return JSON.stringify({available: true, version: '6'})
+				if (name === 'lxc-launch') {
+					launched = args.name
+					return JSON.stringify({name: args.name})
+				}
+				if (name === 'lxc-list') {
+					if (!launched) return []
+					return [{name: launched, type: 'container', status: 'Running', config: {'image.os': 'Debian'}}]
+				}
+				if (name === 'lxc-guest-exec') return {ok: true}
+				throw new Error(`unexpected ${name}`)
+			},
+		},
+	})
+	await mod.procedures['containers.create'].run({hostId, name: 'plain', image: 'debian/12', diskGiB: 8})
+	assert.equal(calls.some((c) => c.name === 'lxc-guest-exec'), false)
+	calls.length = 0
+	launched = null
+	await mod.procedures['containers.create'].run({hostId, name: 'joined', image: 'debian/12', diskGiB: 8, connector: true, connectorUsername: 'joseph'})
+	const end = Date.now() + 3_000
+	while (Date.now() < end && !calls.some((c) => c.name === 'lxc-guest-exec' && JSON.stringify(c.args).includes('joseph'))) await new Promise((r) => setTimeout(r, 20))
+	const guest = calls.filter((c) => c.name === 'lxc-guest-exec')
+	assert.equal(guest.length > 0, true)
+	assert.equal(guest[0].id, hostId)
+	assert.equal(guest[0].args.name, 'joined')
+	assert.match(JSON.stringify(guest), /joseph/)
+})
+
 test('NixOS image import falls back to a tarball when sqfs2tar is missing', async () => {
 	const calls = []
 	const run = async (args) => {
@@ -323,8 +399,14 @@ function statefulIncus() {
 			await writeFile(rest[1], 'backup')
 		}
 		if (cmd === 'config' && rest[0] === 'set') for (const kv of rest.slice(2)) cts.get(rest[1]).config[kv.split('=')[0]] = kv.slice(kv.indexOf('=') + 1)
-		if (cmd === 'exec' && rest.some((a) => a.includes('cd "$1"'))) return 'd\t0\tetc\nf\t12\thello.txt\n'
-		if (cmd === 'file' && rest[0] === 'pull') return Buffer.from('hello')
+		if (cmd === 'file' && rest[0] === 'pull') {
+			const dest = rest.at(-1)
+			if (dest && dest !== '-') {
+				const {writeFile} = await import('node:fs/promises')
+				await writeFile(dest, 'hello')
+			}
+			return Buffer.from('hello')
+		}
 		return ''
 	}
 	return {run, calls, cts}
@@ -390,7 +472,7 @@ test('creating a container installs the connector as this server’s Linux accou
 			caCertificate: async () => '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----',
 		},
 	})
-	const created = await ct.procedures['containers.create'].run({name: 'db', image: 'debian/12', rootPassword: 'correct horse battery'})
+	const created = await ct.procedures['containers.create'].run({name: 'db', image: 'debian/12', rootPassword: 'correct horse battery', connector: true, connectorUsername: 'owneracct'})
 	assert.deepEqual(created, {name: 'db'})
 	const end = Date.now() + 3_000
 	let row = null
@@ -401,7 +483,7 @@ test('creating a container installs the connector as this server’s Linux accou
 	}
 	assert.equal(row?.error ?? null, null)
 	assert.equal(row?.pending ?? false, false)
-	assert.equal(pairCalls.some((p) => p.containerOf === 'db'), true, 'create installs the connector without a username field')
+	assert.equal(pairCalls.some((p) => p.containerOf === 'db'), true, 'create installs the connector for the account it was given')
 	const execs = f.calls.filter((c) => c.args[0] === 'exec').map((c) => c.args.join(' '))
 	const chpasswdAt = execs.findIndex((line) => line.includes('chpasswd'))
 	const accountAt = execs.findIndex((line) => line.includes('useradd') && line.includes('owneracct'))
@@ -475,15 +557,31 @@ test('files: list a folder, copy a file to the server, and refuse paths that cli
 		await mkdir(join(home, 'Downloads'))
 		const f = statefulIncus()
 		const files = {resolve: async (v) => ({real: join(home, v.replace(/^\/Home/, ''))})}
-		const p = createContainers({run: f.run, files}).procedures
+		const asked = []
+		const fileRequest = async (_method, urlPath, opts = {}) => {
+			asked.push(urlPath)
+			const guest = new URL(urlPath, 'http://incus').searchParams.get('path')
+			if (guest === '/root') return {status: 200, headers: {'x-incus-type': 'directory'}, body: Buffer.from(JSON.stringify(['etc', 'hello.txt']))}
+			if (opts.headersOnly && guest === '/root/etc') return {status: 200, headers: {'x-incus-type': 'directory'}, body: Buffer.alloc(0)}
+			if (opts.headersOnly && guest === '/root/hello.txt') return {status: 200, headers: {'x-incus-type': 'file', 'content-length': '12'}, body: Buffer.alloc(0)}
+			return {status: 404, headers: {}, body: Buffer.alloc(0)}
+		}
+		const ct = createContainers({run: f.run, files, fileRequest})
+		const p = ct.procedures
 		const dir = await p['containers.files'].run({name: 'web', path: '/root'})
-		assert.deepEqual(dir.entries, [{name: 'etc', type: 'folder', size: null}, {name: 'hello.txt', type: 'file', size: 12}])
-		assert.deepEqual(f.calls.at(-1).args.slice(-2), ['sh', '/root'], 'the path is an argument, not part of the script')
+		assert.deepEqual(dir.entries, [
+			{name: 'etc', type: 'folder', size: null, dir: true},
+			{name: 'hello.txt', type: 'file', size: 12, dir: false},
+		])
+		assert.equal(asked.some((url) => url.includes('path=%2Froot')), true)
+		assert.equal(f.calls.some((call) => call.args[0] === 'exec'), false)
 		await assert.rejects(p['containers.files'].run({name: 'web', path: '/root/../etc'}), /full path/)
-		const res = await p['containers.copyToServer'].run({name: 'web', path: '/root/hello.txt'})
+		const res = await ct.copyOutTo({hostId: 'server', name: 'web', path: '/root/hello.txt'}, '/Home/Downloads')
 		assert.equal(res.path, '/Home/Downloads/hello.txt')
 		assert.equal(await readFile(join(home, 'Downloads/hello.txt'), 'utf8'), 'hello')
-		await assert.rejects(p['containers.copyToServer'].run({name: 'web', path: '/root/hello.txt'}), /already in/)
+		const again = await ct.copyOutTo({hostId: 'server', name: 'web', path: '/root/hello.txt'}, '/Home/Downloads')
+		assert.equal(again.path, '/Home/Downloads/hello (copy 1).txt')
+		assert.equal(await readFile(join(home, 'Downloads/hello (copy 1).txt'), 'utf8'), 'hello')
 	} finally {
 		await rm(home, {recursive: true, force: true})
 	}

@@ -1,8 +1,6 @@
 // Files: the server as a NAS. Browse, preview, upload, download, organise, share on the network.
 import {
-  lazy,
   memo,
-  Suspense,
   useCallback,
   useEffect,
   useId,
@@ -26,33 +24,48 @@ import {
 import { useBootstrap, useDisk, useMachines, useUser } from "../data";
 import { isOwner } from "../isOwner";
 import { ComputerFolder } from "../fleet/ComputerFolder";
-import { FittingCrumbs } from "../fleet/FittingCrumbs";
-import { computerPlacePath, filePlaces, fileStillHosted, filesParent, parseComputerPlace, parseGuestPlace, scopeRoot, SERVER_FILES, withinScope, type FilesScope } from "../fleet/filePlaces";
-import { fileClipInput } from "../clips/view";
-import { NuEntries, type NuItem } from "../fleet/NuEntries";
+import { computerPlacePath, containerPlacePath, filePlaces, fileStillHosted, filesParent, parseComputerPlace, parseContainerPlace, parseGuestPlace, SERVER_FILES, withinScope, type FilesScope } from "../fleet/filePlaces";
+import { ClipPasteSheet } from "../clips/ClipPasteSheet";
+import { PasteMenu } from "../clips/PasteMenu";
+import { fileClipInput, latestFileClip } from "../clips/view";
+import { MORE_ICONS, MoreMenu, type MoreItem } from "../fleet/MoreMenu";
+import { useExtraActions } from "../fleet/useExtraActions";
 import { queryProblem, useBrowserOnline } from "../connection";
 import { Icon, type IconName } from "../icons";
 import { Card, CardHead, Sheet, SheetHeader, bytes, haptic, scrollPhoneToTop, useConfirm, usePortalRoot, useToast } from "../ui";
 import { SearchField } from "./Apps";
 import { useDesktop } from "../desktop/Desktop";
 import { canQuickTransfer, QuickTransferSheet, type TransferTarget } from "./QuickTransfer";
+import { TransferJobs } from "../transfers/TransferJobs";
 import { openTerminalWith } from "../terminalEvent";
-import { containerAgent, isFileComputer } from "../swarm/guestLink";
-import { safeLocal, safeSession } from "../safeStorage";
-import { MachineTrees, TreeChildren, type TreeActions, type TreeMachine } from "../fleet/FileTree";
-import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, readStoredFilesPath, searchMatchNote, selectionAfterQuery, viewerAfterPathChange, type BatchKind } from "./filesRules";
+import { isFileComputer } from "../swarm/guestLink";
+import { safeSession } from "../safeStorage";
+import { FileRoots, PlaceList, TreeChildren, type FileRoot, type TreeActions, type TreeMachine, type TreeSource } from "../fleet/FileTree";
+import { clipImage, clipText } from "../clips";
+import { FileViewer } from "./viewer/FileViewer";
+import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, pasteTransfer, readStoredFilesPath, searchMatchNote, selectionAfterQuery, type BatchKind, type PasteDest } from "./filesRules";
 import { canSubmitNamePrompt, collectUploadDirs, type DirectoryHandleLike, emptyFolderUploadHint, type FavoriteItem, favoritePath, fileKindLabel, filesSearching, filterUnsyncedPhotos, photosAlreadyThere, folderPickerRoots, handleFileDragEnter, handleFileDragOver, handleFileDrop, isServedFilePlace, pickDirectoryFromWindow, readDirectoryHandle, readDroppedEntries, reduceUploadMkdir, sharePasswordAction, sharePasswordLabel, shouldActivateRowOnKey, showFolderEmpty, UPLOAD_REFRESH_KEYS, uploadRelBlocked, type UploadBatch, type UploadMkdirState } from "../filesHelpers";
-
-const FileViewer = lazy(() =>
-  import("./viewer/FileViewer").then((m) => ({ default: m.FileViewer })),
-);
 
 // ---- helpers --------------------------------------------------------------------
 const isDir = (f: FileEntry) => f.type === "directory";
+function pasteDestFor(source: TreeSource, folder: string): PasteDest {
+  if (source.kind === "container") return {kind: "container", hostId: source.hostId, name: source.name, folder};
+  if (source.kind === "computer") return {kind: "computer", id: source.id, folder};
+  return {kind: "server", folder};
+}
+function offeredToServer(path: string): boolean {
+  if (parseComputerPlace(path)?.rel) return true;
+  const box = parseContainerPlace(path);
+  return !!box && box.path !== "/";
+}
 function folderOf(filePath: string): string {
   const i = filePath.lastIndexOf("/");
   if (i <= 0) return "/Home";
   return filePath.slice(0, i);
+}
+function withinPin(root: string, next: string | null): boolean {
+  if (!next) return false;
+  return next === root || next.startsWith(`${root}/`);
 }
 // A pipe or socket is not a file. serveFile refuses it; the row must not offer Download or View.
 const offersFile = (f: FileEntry) =>
@@ -84,25 +97,29 @@ function Shelf({title, empty, rows}: {title: string; empty: string; rows: {key: 
           <ul>
             {rows.map((row) => (
               <li key={row.key}>
-                <div className="nu-recent-row">
+                <div
+                  className="nu-recent-row"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => row.onOpen?.()}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter" && e.key !== " ") return;
+                    e.preventDefault();
+                    row.onOpen?.();
+                  }}
+                >
                   <div className="nu-recent-meta">
                     <b>{row.name}</b>
                     <span>{row.sub}</span>
                   </div>
                   <div className="nu-recent-actions">
-                    <button type="button" aria-pressed={row.favorite} aria-label={row.favorite ? `Unfavorite ${row.name}` : `Favorite ${row.name}`} onClick={row.onFavorite}>
+                    <button type="button" aria-pressed={row.favorite} aria-label={row.favorite ? `Unfavorite ${row.name}` : `Favorite ${row.name}`} onClick={(e) => (e.stopPropagation(), row.onFavorite())}>
                       <Icon name={row.favorite ? "star-filled" : "star"} size={16} />
                     </button>
-                    <button type="button" onClick={row.onOpenLocation}>
+                    <button type="button" onClick={(e) => (e.stopPropagation(), row.onOpenLocation())}>
                       <Icon name="folder" size={16} />
                       Open Location
                     </button>
-                    {row.onOpen && (
-                      <button type="button" onClick={row.onOpen}>
-                        <Icon name="file" size={16} />
-                        Open
-                      </button>
-                    )}
                   </div>
                 </div>
               </li>
@@ -286,6 +303,7 @@ function useFileAction() {
       qc.invalidateQueries({ queryKey: ["files.fleetRecents"] });
       qc.invalidateQueries({ queryKey: ["swarm.files.list"] });
       qc.invalidateQueries({ queryKey: ["swarm.files.recents"] });
+      qc.invalidateQueries({ queryKey: ["containers.files"] });
       qc.invalidateQueries({ queryKey: ["files.shares"] });
       qc.invalidateQueries({ queryKey: ["files.search"] });
     }
@@ -399,6 +417,43 @@ export function uploadOne(
   });
 }
 
+function containerUploadTarget(dir: string, rel: string | undefined, fileName: string) {
+  const box = parseContainerPlace(dir);
+  if (!box) return null;
+  const leaf = rel || fileName;
+  if (!leaf || leaf.split("/").some((part) => !part || part === "." || part === "..")) return null;
+  const guest = box.path === "/" ? `/${leaf}` : `${box.path}/${leaf}`;
+  return {box, guest};
+}
+
+export function uploadContainerFile(
+  item: UploadItem,
+  dir: string,
+  onProgress: (loaded: number) => void,
+): Promise<void> {
+  const target = containerUploadTarget(dir, item.rel, item.file.name);
+  if (!target) return Promise.reject(new Error("Choose a folder"));
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/containers/files/upload?name=${enc(target.box.name)}&path=${enc(target.guest)}${target.box.hostId === "server" ? "" : `&hostId=${enc(target.box.hostId)}`}`);
+    xhr.setRequestHeader("x-omarchy-server", "1");
+    xhr.setRequestHeader("content-type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => onProgress(e.loaded);
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) return resolve();
+      let message = `Upload failed (${xhr.status})`;
+      try {
+        message = JSON.parse(xhr.responseText)?.error?.message ?? message;
+      } catch {
+        /* not JSON */
+      }
+      reject(new Error(message));
+    };
+    xhr.onerror = () => reject(new Error("Connection lost"));
+    xhr.send(item.file);
+  });
+}
+
 function useUploads(onDone: () => void) {
   const [uploads, setUploads] = useState<Upload[]>([]);
   const toast = useToast();
@@ -412,6 +467,74 @@ function useUploads(onDone: () => void) {
     );
     const dirs = collectUploadDirs(items, extraDirs);
     if (!items.length && !dirs.length) return;
+    const boxed = parseContainerPlace(dir);
+    if (boxed) {
+      haptic(8);
+      const ids = items.map(() => Math.random());
+      if (items.length) {
+        setUploads((u) => [
+          ...u,
+          ...items.map((it, i) => ({
+            id: ids[i],
+            name: it.rel ?? it.file.name,
+            loaded: 0,
+            total: it.file.size,
+            state: "uploading" as const,
+          })),
+        ]);
+      }
+      let mkdirState: UploadMkdirState = { failed: [], shown: false };
+      for (const d of dirs) {
+        if (mkdirState.failed.some((f) => d === f || d.startsWith(`${f}/`))) continue;
+        const target = containerUploadTarget(dir, d, d);
+        let message: string | null = target ? null : "Choose a folder";
+        if (target) {
+          try {
+            await mutate("containers.mkdir", {
+              name: boxed.name,
+              path: target.guest,
+              ...(boxed.hostId !== "server" ? {hostId: boxed.hostId} : {}),
+            });
+          } catch (e) {
+            message = (e as Error).message;
+          }
+        }
+        const step = reduceUploadMkdir(mkdirState, d, message);
+        mkdirState = { failed: step.failed, shown: step.shown };
+        if (step.toast) toast(`${d}: ${nice(step.toast)}`, true);
+      }
+      if (!items.length) {
+        onDone();
+        if (!mkdirState.failed.length) toast(dirs.length === 1 ? "Folder created" : `${dirs.length} folders created`);
+        return;
+      }
+      let next = 0;
+      let failed = 0;
+      const worker = async () => {
+        while (next < items.length) {
+          const i = next++;
+          const it = items[i];
+          if (uploadRelBlocked(it.rel, mkdirState.failed)) {
+            setUploads((u) => u.map((x) => (x.id === ids[i] ? { ...x, state: "error", error: "Skipped" } : x)));
+            continue;
+          }
+          try {
+            await uploadContainerFile(it, dir, (loaded) =>
+              setUploads((u) => u.map((x) => (x.id === ids[i] ? { ...x, loaded } : x))),
+            );
+            setUploads((u) => u.map((x) => (x.id === ids[i] ? { ...x, state: "done", loaded: x.total } : x)));
+          } catch (e) {
+            failed++;
+            setUploads((u) => u.map((x) => (x.id === ids[i] ? { ...x, state: "error", error: (e as Error).message } : x)));
+            if (failed <= 3) toast(`${it.rel ?? it.file.name}: ${nice((e as Error).message)}`, true);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(3, items.length) }, worker));
+      onDone();
+      window.setTimeout(() => setUploads((u) => (u.some((x) => x.state !== "done") ? u : [])), 2500);
+      return;
+    }
     haptic(8);
     const ids = items.map(() => Math.random());
     if (items.length) {
@@ -448,6 +571,18 @@ function useUploads(onDone: () => void) {
       if (!dirFailed) toast(dirs.length === 1 ? "Folder created" : `${dirs.length} folders created`);
       return;
     }
+    let jobId: string | null = null;
+    let sent = 0;
+    try {
+      const started = await mutate<{id?: string} | null>("transfers.begin", {
+        kind: "upload",
+        name: dir.split("/").pop() || "Home",
+        total: items.length,
+      });
+      jobId = started?.id ?? null;
+    } catch {
+      jobId = null;
+    }
     // Three at a time, so a folder of hundreds of files doesn't swamp the connection.
     let next = 0;
     let failed = 0;
@@ -464,6 +599,11 @@ function useUploads(onDone: () => void) {
             setUploads((u) => u.map((x) => (x.id === ids[i] ? { ...x, loaded } : x))),
           );
           setUploads((u) => u.map((x) => (x.id === ids[i] ? { ...x, state: "done", loaded: x.total } : x)));
+          sent += 1;
+          if (jobId) {
+            const done = sent;
+            void mutate("transfers.progress", {id: jobId, done, total: items.length, step: it.rel ?? it.file.name}).catch(() => {});
+          }
         } catch (e) {
           failed++;
           setUploads((u) => u.map((x) => (x.id === ids[i] ? { ...x, state: "error", error: (e as Error).message } : x)));
@@ -472,8 +612,14 @@ function useUploads(onDone: () => void) {
       }
     };
     await Promise.all(Array.from({ length: Math.min(3, items.length) }, worker));
+    if (jobId) {
+      await mutate("transfers.finish", {
+        id: jobId,
+        ok: failed === 0,
+        error: failed ? `${failed === 1 ? "1 file" : `${failed} files`} didn’t upload` : undefined,
+      }).catch(() => {});
+    }
     onDone();
-    if (failed > 3) toast(`${failed} files didn’t upload`, true);
     window.setTimeout(() => setUploads((u) => (u.some((x) => x.state !== "done") ? u : [])), 2500);
   };
   const clear = () => setUploads((u) => u.filter((x) => x.state === "uploading"));
@@ -498,7 +644,7 @@ type Place = {
   sub?: string;
 };
 
-export function Files({ initialPath, windowId, scope }: { initialPath?: string; windowId?: string; scope?: FilesScope } = {}) {
+export function Files({ initialPath, windowId, scope, pinned = false }: { initialPath?: string; windowId?: string; scope?: FilesScope; pinned?: boolean } = {}) {
   const portalRoot = usePortalRoot();
   const boot = useBootstrap();
   const user = useUser();
@@ -508,22 +654,22 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const act = useFileAction();
   const disk = useDisk();
   const storageId = windowId ?? (scope ? `machine:${scope.kind === "computer" ? scope.id : "server"}` : undefined);
+  const pinRoot = pinned ? (initialPath ?? null) : null;
   const [nav, setNav] = useState(() => {
-    const start = withinScope(scope, readStoredFilesPath(storageId, initialPath ?? (scope ? scopeRoot(scope) : undefined), (key) => safeSession.get(key)));
-    return {entries: [start] as (string | null)[], index: 0};
+    const start = withinScope(scope, readStoredFilesPath(storageId, initialPath ?? (scope ? null : undefined), (key) => safeSession.get(key)));
+    const next = pinRoot && !withinPin(pinRoot, start) ? pinRoot : start;
+    return {entries: [next] as (string | null)[], index: 0};
   });
   const path = nav.entries[nav.index] ?? null;
   const [listLimit, setListLimit] = useState(FILES_LIST_PAGE);
-  const [sort, setSort] = useState<"name" | "modified" | "size">("name");
-  const [grid, setGrid] = useState(
-    () => safeLocal.get("omarchy-server:files-grid") === "1",
-  );
   const [q, setQ] = useState("");
   const searching = filesSearching(q);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [open, setOpen] = useState<FileEntry | null>(null);
   // The full-window viewer: the files you can step through, and where you started.
-  const [viewing, setViewing] = useState<{ files: FileEntry[]; index: number } | null>(null);
+  const [preview, setPreview] = useState<FileEntry | null>(null);
+  const [pasteBook, setPasteBook] = useState(false);
+  const [pasteDest, setPasteDest] = useState<PasteDest>({kind: "here"});
   const [picker, setPicker] = useState<{
     mode: "move" | "copy";
     paths: string[];
@@ -531,11 +677,33 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const [prompt, setPrompt] = useState<{
     kind: "folder" | "rename";
     entry?: FileEntry;
+    parent?: string;
   } | null>(null);
   // The folder whose network sharing is open (share it, or see and change how it's shared).
   const [shareFor, setShareFor] = useState<{ path: string; name: string } | null>(null);
   // Quick transfer (desktop layout): a QR code for a phone, and the right-click menu on empty space.
-  const deskMode = !!useDesktop();
+  const desk = useDesktop();
+  const deskMode = !!desk;
+  const slideSeq = useRef(0);
+  const [slides, setSlides] = useState<{id: string; path: string; name: string}[]>([]);
+  const noteRecent = (filePath: string, directory: boolean) => {
+    void mutate("files.touchRecent", {path: filePath, directory})
+      .then(() => qc.invalidateQueries({queryKey: ["files.recents"]}))
+      .catch(() => {});
+  };
+  const openFolder = (folderPath: string, name?: string) => {
+    const next = withinScope(scope, folderPath);
+    if (!next) return;
+    const label = name || titleOf(next);
+    noteRecent(next, true);
+    haptic(5);
+    if (desk) {
+      desk.open("files", {path: next, name: label, pinned: true}, {newWindow: true});
+      return;
+    }
+    const id = `slide-${++slideSeq.current}`;
+    setSlides((cur) => [...cur, {id, path: next, name: label}]);
+  };
   const [transfer, setTransfer] = useState<TransferTarget | null>(null);
   const [blankMenu, setBlankMenu] = useState<{ x: number; y: number } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -551,8 +719,6 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     long: (_f: FileEntry) => {},
   });
   const onRowActivate = useCallback((f: FileEntry) => rowApi.current.activate(f), []);
-  const onRowDownload = useCallback((f: FileEntry) => rowApi.current.download([f.path]), []);
-  const onRowMore = useCallback((f: FileEntry) => rowApi.current.more(f), []);
   const onRowMenu = useCallback((f: FileEntry) => rowApi.current.menu(f), []);
   const onRowLong = useCallback((f: FileEntry) => rowApi.current.long(f), []);
   const [openFolders, setOpenFolders] = useState<Set<string>>(() => new Set());
@@ -569,6 +735,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const refresh = () => {
     for (const key of UPLOAD_REFRESH_KEYS) qc.invalidateQueries({ queryKey: [...key] });
     qc.invalidateQueries({ queryKey: ["files.search"] });
+    qc.invalidateQueries({ queryKey: ["containers.files"] });
   };
   const { uploads, start: upload, clear: clearUploads } = useUploads(refresh);
 
@@ -589,7 +756,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     setSelected((current) => selectionAfterQuery(current, previous, q));
   }, [q]);
 
-  const listing = useListing(path, sort, listLimit);
+  const listing = useListing(path, "name", listLimit);
   const searchPath =
     path && (path === "/Home" || path === "/Trash" || path.startsWith("/Home/") || path.startsWith("/Trash/"))
       ? path
@@ -598,17 +765,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const recents = useQuery({
     queryKey: ["files.recents"],
     queryFn: () => query<FileEntry[]>("files.recents"),
-    enabled: scope?.kind === "server" || (!scope && !owner),
-  });
-  const fleetRecents = useQuery({
-    queryKey: ["files.fleetRecents"],
-    queryFn: () => query<FileEntry[]>("files.fleetRecents"),
-    enabled: !scope && owner,
-  });
-  const computerRecents = useQuery({
-    queryKey: ["swarm.files.recents", scope?.kind === "computer" ? scope.id : ""],
-    queryFn: () => query<{files: {name: string; path: string; size: number; mtime: number; dir: boolean}[]}>("swarm.files.recents", {id: scope?.kind === "computer" ? scope.id : ""}),
-    enabled: scope?.kind === "computer" && owner,
+    enabled: !pinned,
   });
   const favorites = useQuery({
     queryKey: ["files.favorites"],
@@ -617,20 +774,19 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const machines = useMachines();
   const swarm = useQuery({
     queryKey: ["swarm.list"],
-    queryFn: () => query<{ id: string; name: string; online: boolean; guestOf?: string; containerOf?: string; enrolledAt?: number; allowed?: { files?: boolean }; on?: { files?: boolean } }[]>("swarm.list"),
+    queryFn: () => query<{ id: string; name: string; online: boolean; guestOf?: string; containerOf?: string; allowed?: { files?: boolean }; on?: { files?: boolean } }[]>("swarm.list"),
     enabled: owner,
     refetchInterval: 3000,
   });
-  // A deleted virtual machine or container leaves its connector enrolled. That connector is not a computer.
-  const containers = useQuery({
+  const containerRows = useQuery({
     queryKey: ["containers.list"],
-    queryFn: () => query<{name: string; status: string; pending?: boolean}[]>("containers.list"),
-    enabled: owner,
-    refetchInterval: 8000,
+    queryFn: () => query<{name: string; status: string; hostId?: string}[]>("containers.list"),
+    enabled: owner && !scope,
+    refetchInterval: 15_000,
   });
   const computerFiles = filePlaces(
     (swarm.data ?? [])
-      .filter((a) => isFileComputer(a))
+      .filter((a) => !a.guestOf)
       .map((a) => ({
       id: a.id,
       name: a.name,
@@ -648,6 +804,10 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     queryFn: () => query<SmbShare[]>("files.shares"),
     retry: false,
     enabled: owner,
+  });
+  const clipBook = useQuery({
+    queryKey: ["clips.list"],
+    queryFn: () => query<{clips: {id: string; kind: string; at: number; name?: string; label?: string}[]}>("clips.list"),
   });
   const search = useQuery({
     queryKey: ["files.search", q, searchPath],
@@ -667,8 +827,8 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     agents: swarm.data ?? [],
     machinesKnown: machines.isSuccess,
     machineIds: new Set((machines.data ?? []).map((m) => m.id)),
-    containersKnown: !!owner && containers.isSuccess,
-    containerNames: new Set((containers.data ?? []).map((c) => c.name)),
+    containersKnown: !!owner && containerRows.isSuccess,
+    containerNames: new Set((containerRows.data ?? []).map((c) => c.name)),
   };
   const stillHosted = (path: string) => fileStillHosted(path, hostLive);
   const shareMap = useMemo(
@@ -676,54 +836,24 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     [shares.data],
   );
 
-  const go = (p: string | null, how: "push" | "replace" = "push") => {
+  const go = (p: string | null) => {
     const next = withinScope(scope, p);
+    if (pinRoot && !withinPin(pinRoot, next)) return;
     haptic(5);
     setQ("");
     scrollPhoneToTop();
-    setNav((n) => {
-      if (how === "replace") {
-        const entries = n.entries.slice(0, n.index);
-        entries.push(next);
-        return {entries, index: entries.length - 1};
-      }
-      const base = n.entries.slice(0, n.index + 1);
-      if (base[base.length - 1] === next) return n;
-      return {entries: [...base, next], index: base.length};
-    });
-  };
-  const up = () => {
-    if (!path) return;
-    const parent = withinScope(scope, filesParent(path));
-    if (parent === path) return;
-    // No history yet, so Back walks up. Replacing keeps the next Back moving upward.
-    go(parent, "replace");
-  };
-  const back = () => {
-    if (nav.index > 0) {
-      haptic(5);
-      setQ("");
-      scrollPhoneToTop();
-      setNav((n) => ({...n, index: n.index > 0 ? n.index - 1 : 0}));
-      return;
-    }
-    up();
-  };
-  const forward = () => {
-    if (nav.index >= nav.entries.length - 1) return;
-    haptic(5);
-    setQ("");
-    scrollPhoneToTop();
-    setNav((n) => ({...n, index: Math.min(n.entries.length - 1, n.index + 1)}));
+    setNav({entries: [next], index: 0});
   };
   const inTrash = !!path && (path === "/Trash" || path.startsWith("/Trash/"));
   const selecting = selected.size > 0;
+  const containerHere = path ? parseContainerPlace(path) : null;
   // Where uploads go: the folder you're in (if My Own Data Center says it's writable), or Home from the start page.
+  // A container folder uploads through Incus. It is not a folder on this server.
   const writableHere =
     !!path && !path.startsWith("::") && !inTrash && listing.data?.operations?.includes("writable") !== false && !listing.error;
-  const uploadDir = path === SERVER_FILES ? "/Home" : writableHere ? path : null;
+  const uploadDir = path === SERVER_FILES ? "/Home" : containerHere ? path : writableHere ? path : null;
   const canUpload = !!uploadDir;
-  const uploadHint = !searching && !inTrash && !!path && !path.startsWith("::") ? emptyFolderUploadHint(canUpload) : null;
+  const uploadHint = !searching && !inTrash && !!path && (!path.startsWith("::") || !!containerHere) ? emptyFolderUploadHint(canUpload) : null;
   const finePointer = typeof matchMedia !== "undefined" && matchMedia("(pointer: fine)").matches;
   // iPhone/iPad Safari can't pick a whole folder; computers can.
   const canPickFolder = finePointer && ("showDirectoryPicker" in window || "webkitdirectory" in HTMLInputElement.prototype);
@@ -751,16 +881,11 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   };
   const activate = (f: FileEntry) => {
     if (selecting) return toggle(f);
-    if (isDir(f)) return go(f.path);
+    if (isDir(f)) return openFolder(f.path, f.name);
+    noteRecent(f.path, false);
     haptic(6);
     if (inTrash || f.path.startsWith("/Trash/")) return setOpen(f);
-    if (!offersFile(f)) return setOpen(f);
-    viewFile(f);
-  };
-  const viewFile = (f: FileEntry) => {
-    const files = items.filter((x) => !isDir(x));
-    const index = files.findIndex((x) => x.path === f.path);
-    setViewing(index < 0 ? { files: [f], index: 0 } : { files, index });
+    setPreview(f);
   };
 
   const places: Place[] = [
@@ -779,10 +904,15 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     const agent = swarm.data?.find((a) => a.id === id);
     if (!agent) return "Computer";
     if (agent.guestOf) return machines.data?.find((m) => m.id === agent.guestOf)?.name ?? agent.name;
-    if (agent.containerOf) return agent.containerOf;
     return agent.name;
   };
   const computerName = computerHere ? computerLabel(computerHere.id) : "";
+  const machineNameFor = (id: string) => {
+    if (scope?.kind === "computer" && scope.id === id) return scope.name;
+    const agent = swarm.data?.find((a) => a.id === id);
+    if (agent?.containerOf) return agent.containerOf;
+    return computerLabel(id);
+  };
   const guestName = guestHere ? (machines.data?.find((m) => m.id === guestHere.id)?.name ?? "Virtual machine") : "";
   const computerKnown = computerHere ? swarm.data?.find((a) => a.id === computerHere.id) : undefined;
   const computerBrowsable = !computerHere
@@ -791,28 +921,11 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       ? !!(computerKnown.online && computerKnown.allowed?.files && computerKnown.on?.files)
       : !swarm.isFetched;
 
-  const recentQuery = scope?.kind === "computer" ? computerRecents : !scope && owner ? fleetRecents : recents;
-  const recentSource: FileEntry[] = (
-    scope?.kind === "computer"
-      ? (computerRecents.data?.files ?? []).flatMap((row) => {
-          const next = computerPlacePath(scope.id, row.path);
-          if (!next) return [];
-          const entry: FileEntry = {
-            name: row.name,
-            path: next,
-            type: row.dir ? "directory" : "application/octet-stream",
-            size: row.size,
-            modified: row.mtime,
-            operations: ["favorite", "copy", "move"],
-          };
-          return [entry];
-        })
-      : !scope && owner
-        ? (fleetRecents.data ?? [])
-        : (recents.data ?? [])
-  ).filter((f) => {
+  const recentQuery = recents;
+  const recentSource: FileEntry[] = (recents.data ?? []).filter((f) => {
     if (!stillHosted(f.path)) return false;
     if (scope?.kind === "computer") return f.path.startsWith(`::computer/${scope.id}/`);
+    if (scope?.kind === "container") return f.path.startsWith(`::container/${scope.hostId}/${scope.name}`);
     if (scope?.kind === "server") return !f.path.startsWith("::");
     return true;
   });
@@ -823,16 +936,18 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       : path === "::recents"
         ? recentSource
         : path === "::favorites"
-          ? (favorites.data ?? []).flatMap((p) => {
-              const entry = (typeof p === "string" ? {
-                name: baseName(p) || p,
-                path: p,
-                type: "directory",
-                modified: 0,
-                operations: ["favorite"],
-              } : p) as FileEntry;
-              return stillHosted(entry.path) ? [entry] : [];
-            })
+          ? (favorites.data ?? []).flatMap(
+              (p) => {
+                const entry = (typeof p === "string" ? {
+                  name: baseName(p) || p,
+                  path: p,
+                  type: "directory",
+                  modified: 0,
+                  operations: ["favorite"],
+                } : p) as FileEntry;
+                return stillHosted(entry.path) ? [entry] : [];
+              },
+            )
           : (listing.data?.files ?? []);
   const folderListing = !!path && !path.startsWith("::") && !searching;
   const activeQ = searching
@@ -890,7 +1005,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     if (!ok) return;
     await finishBatch(paths, "trash", async (p) => {
       await act("files.trash", { path: p });
-      setViewing((v) => viewerAfterPathChange(v, p, null));
+      setPreview((current) => (current?.path === p ? null : current));
     });
   };
   const deleteForever = async (paths: string[]) => {
@@ -907,7 +1022,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     if (!ok) return;
     await finishBatch(paths, "delete", async (p) => {
       await act("files.delete", { path: p });
-      setViewing((v) => viewerAfterPathChange(v, p, null));
+      setPreview((current) => (current?.path === p ? null : current));
     });
   };
   const restore = async (paths: string[]) => {
@@ -930,6 +1045,39 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   };
   const download = (paths: string[]) => {
     haptic(6);
+    const computer = paths.length === 1 ? parseComputerPlace(paths[0]) : null;
+    const box = paths.length === 1 ? parseContainerPlace(paths[0]) : null;
+    if (box) {
+      const a = document.createElement("a");
+      a.href = `/api/containers/files/download?name=${enc(box.name)}&path=${enc(box.path)}${box.hostId === "server" ? "" : `&hostId=${enc(box.hostId)}`}`;
+      a.download = "";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast(box.path.endsWith("/") ? "Downloading as a zip" : "Downloading");
+      return;
+    }
+    if (computer) {
+      void (async () => {
+        try {
+          const res = await query<{ data?: string; name?: string }>("swarm.files.read", { id: computer.id, path: computer.rel });
+          if (!res.data) throw new Error("That file has nothing to download");
+          const raw = Uint8Array.from(atob(res.data), (c) => c.charCodeAt(0));
+          const url = URL.createObjectURL(new Blob([raw]));
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = res.name || baseName(paths[0]);
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          toast("Downloading");
+        } catch (e) {
+          toast((e as Error).message, true);
+        }
+      })();
+      return;
+    }
     const a = document.createElement("a");
     a.href = downloadUrl(paths);
     a.download = "";
@@ -954,9 +1102,15 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
   const serverName = "Host server";
   const heading =
     path === null
-      ? "Files"
+      ? scope?.kind === "computer" || scope?.kind === "container"
+        ? scope.name
+        : scope?.kind === "server"
+          ? serverName
+          : "Files"
       : guestHere
         ? guestName
+        : containerHere
+          ? containerHere.path.split("/").filter(Boolean).pop() || containerHere.name
         : computerHere
           ? computerHere.rel.split("/").filter(Boolean).pop() || computerName
           : path === SERVER_FILES
@@ -966,56 +1120,13 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
             : path === "::favorites"
               ? "Favorites"
               : titleOf(path);
-  const crumbs: {name: string; path: string | null}[] = [];
-  const pushComputer = (id: string, label: string, rel: string) => {
-    const root = computerPlacePath(id);
-    if (root) crumbs.push({name: label, path: root});
-    const parts = rel.split("/").filter(Boolean);
-    for (let i = 0; i < parts.length; i++) {
-      const next = computerPlacePath(id, parts.slice(0, i + 1).join("/"));
-      if (next) crumbs.push({name: parts[i], path: next});
-    }
-  };
-  const pushServer = (from: string | null) => {
-    crumbs.push({name: serverName, path: SERVER_FILES});
-    if (!from || from === SERVER_FILES || parseComputerPlace(from)) return;
-    if (from === "::recents" || from === "::favorites") {
-      crumbs.push({name: heading, path: from});
-      return;
-    }
-    if (from.startsWith("::")) return;
-    const parts = from.split("/").filter(Boolean);
-    for (let i = 0; i < parts.length; i++) {
-      const p = `/${parts.slice(0, i + 1).join("/")}`;
-      crumbs.push({name: titleOf(p), path: p});
-    }
-  };
-  if (scope?.kind === "computer") pushComputer(scope.id, scope.name, computerHere?.id === scope.id ? computerHere.rel : "");
-  else if (scope?.kind === "server") pushServer(path);
-  else {
-    crumbs.push({name: "Files", path: null});
-    if (path && guestHere) crumbs.push({name: guestName, path});
-    else if (path && computerHere) pushComputer(computerHere.id, computerName, computerHere.rel);
-    else if (path) pushServer(path);
-  }
-  const parentPath = path ? withinScope(scope, filesParent(path)) : null;
-  const canBack = nav.index > 0 || (!!path && parentPath !== path);
-  const canForward = nav.index < nav.entries.length - 1;
-  const onServer = !!path && !computerHere && !guestHere;
+  const onServer = !!path && !computerHere && !guestHere && !containerHere;
   const machineRoot = path === null && !searching;
+  const latestClip = latestFileClip(clipBook.data?.clips ?? []);
+  const folderOpen = !searching && !selecting && !inTrash && ((!!path && path.startsWith("/") && !path.startsWith("/Trash")) || !!(computerHere && computerBrowsable));
   const serverPlacesView = path === SERVER_FILES && !searching;
-  const setFileMode = (next: boolean) => {
-    haptic(5);
-    safeLocal.set("omarchy-server:files-grid", next ? "1" : "0");
-    setGrid(next);
-  };
-  const rootItems: NuItem[] = [
-    {key: "server", name: serverName, modified: boot.server?.device || "Entrypoint", icon: "server", onOpen: () => go(SERVER_FILES)},
-    ...(owner ? [] : computerFiles.places.map((p) => ({key: `${p.kind}:${p.id}`, name: p.name, icon: p.kind === "guest" ? ("machine" as const) : ("devices" as const), onOpen: () => go(p.path)}))),
-  ];
-  // Computers, then virtual machines and containers that still exist. A connector left by a deleted one stays out.
+  // Connected computers and the virtual machines running on this server, each a tree of its files.
   const agentsAll = swarm.data ?? [];
-  const linkedAgents = agentsAll.map((a) => ({...a, enrolledAt: a.enrolledAt ?? 0}));
   const treeMachines: TreeMachine[] = [
     ...agentsAll
       .filter((a) => isFileComputer(a))
@@ -1044,49 +1155,316 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           note: !agent ? "Install the connector to browse" : !agent.online ? "Connector offline" : !filesOn ? "Files is off · Machines" : "Virtual machine",
         };
       }),
-    ...(containers.data ?? [])
-      .filter((c) => !c.pending && c.status === "running")
-      .map((c) => {
-        const agent = containerAgent(linkedAgents, c.name);
-        const filesOn = !!(agent?.allowed?.files && agent?.on?.files);
-        return {
-          key: `container:${c.name}`,
-          name: c.name,
-          kind: "container" as const,
-          agentId: agent?.id,
-          ready: !!agent?.online && filesOn,
-          note: !agent ? "Install the connector to browse" : !agent.online ? "Connector offline" : !filesOn ? "Files is off · Machines" : "Container",
-        };
-      }),
   ];
+  const toServerOf = (paths: string[]) => {
+    const places = paths.map((item) => parseComputerPlace(item));
+    const head = places[0];
+    if (head?.rel && places.every((item) => item?.rel && item.id === head.id)) return {machine: machineNameFor(head.id), paths};
+    const boxes = paths.map((item) => parseContainerPlace(item));
+    const box = boxes[0];
+    if (box && box.path !== "/" && boxes.every((item) => item && item.hostId === box.hostId && item.name === box.name && item.path !== "/")) return {machine: box.name, paths};
+    return null;
+  };
+  const sendToServer = (paths: string[]) => {
+    const head = toServerOf(paths);
+    if (!head) return;
+    void (async () => {
+      try {
+        await mutate("transfers.toServer", {machine: head.machine, paths});
+        void qc.invalidateQueries({queryKey: ["transfers.list"]});
+        void qc.invalidateQueries({queryKey: ["toasts.list"]});
+        setSelected(new Set());
+      } catch (e) {
+        toast(nice((e as Error).message), true);
+      }
+    })();
+  };
+  const treePlace = (source: TreeSource, rel: string) => {
+    if (source.kind === "server") return rel;
+    if (source.kind === "container") return containerPlacePath(source.hostId, source.name, rel);
+    return computerPlacePath(source.id, rel);
+  };
   const treeActions: TreeActions = {
     onOpenFolder: (source, p) => {
-      if (source.kind === "server") return go(p);
+      if (source.kind === "server") return openFolder(p);
+      if (source.kind === "container") {
+        const next = containerPlacePath(source.hostId, source.name, p);
+        if (next) openFolder(next, p.split("/").filter(Boolean).pop());
+        return;
+      }
       const next = computerPlacePath(source.id, p);
-      if (next) go(next);
+      if (next) openFolder(next, p.split("/").filter(Boolean).pop());
     },
     onOpenFile: (source, node) => {
       if (source.kind === "server") return node.entry ? openShown(node.entry) : undefined;
-      const next = computerPlacePath(source.id, node.path.split("/").slice(0, -1).join("/"));
-      if (next) go(next);
+      if (source.kind === "container") {
+        const place = containerPlacePath(source.hostId, source.name, node.path);
+        if (!place) return;
+        setPreview({
+          name: node.name,
+          path: place,
+          type: "application/octet-stream",
+          size: node.size ?? 0,
+          modified: 0,
+          operations: [],
+        });
+        return;
+      }
+      const place = computerPlacePath(source.id, node.path);
+      if (!place) return;
+      noteRecent(place, false);
+      setPreview({
+        name: node.name,
+        path: place,
+        type: "application/octet-stream",
+        size: node.size ?? 0,
+        modified: 0,
+        operations: ["copy", "move", "rename", "trash", "favorite"],
+      });
+    },
+    onCopy: (source, node) => {
+      const place = treePlace(source, node.path);
+      if (!place) return;
+      rememberClip([place]);
+    },
+    onToServer: (source, node) => {
+      if (source.kind === "container") {
+        const place = containerPlacePath(source.hostId, source.name, node.path);
+        if (place) sendToServer([place]);
+        return;
+      }
+      if (source.kind !== "computer") return;
+      const place = computerPlacePath(source.id, node.path);
+      if (place) sendToServer([place]);
+    },
+    onCut: (source, node) => {
+      const place = treePlace(source, node.path);
+      if (!place) return;
+      setPicker({mode: "move", paths: [place]});
+      rememberClip([place], true);
+    },
+    onNewFolder: (source, node) => {
+      const place = treePlace(source, node.path);
+      if (!place) return;
+      setPrompt({kind: "folder", parent: place});
+    },
+    onDelete: (source, node) => {
+      if (source.kind === "server") {
+        if (node.entry) void trashItems([node.entry.path]);
+        return;
+      }
+      if (source.kind === "container") {
+        const guest = node.path;
+        void (async () => {
+          const ok = await confirm({
+            title: `Move “${node.name}” to Trash?`,
+            body: "It moves to /.Trash in this container. You can open that folder to get it back.",
+            confirm: "Move to Trash",
+            danger: true,
+            icon: "trash",
+          });
+          if (!ok) return;
+          try {
+            await mutate("containers.trash", {name: source.name, path: guest, ...(source.hostId !== "server" ? {hostId: source.hostId} : {})});
+            toast("Moved to Trash");
+          } catch (e) {
+            toast(nice((e as Error).message), true);
+          } finally {
+            qc.invalidateQueries({queryKey: ["containers.files", source.hostId, source.name]});
+          }
+        })();
+        return;
+      }
+      if (source.kind !== "computer") return;
+      const remote = node.path.startsWith("/") ? node.path : `/Home/${node.path}`;
+      void (async () => {
+        const ok = await confirm({
+          title: `Move “${node.name}” to Trash?`,
+          body: "You can restore them from Trash later.",
+          confirm: "Move to Trash",
+          danger: true,
+          icon: "trash",
+        });
+        if (!ok) return;
+        try {
+          await mutate("swarm.files.trash", {id: source.id, path: remote});
+          toast("Moved to Trash");
+        } catch (e) {
+          toast(nice((e as Error).message), true);
+        } finally {
+          qc.invalidateQueries({queryKey: ["swarm.files.list", source.id]});
+        }
+      })();
+    },
+    onRename: (source, node) => {
+      const place = node.entry?.path ?? treePlace(source, node.path);
+      if (!place) return;
+      setPrompt({
+        kind: "rename",
+        entry: node.entry ?? {
+          name: node.name,
+          path: place,
+          type: node.dir ? "directory" : "application/octet-stream",
+          modified: 0,
+          operations: ["rename"],
+        },
+      });
+    },
+    onFavorite: (source, node) => {
+      if (source.kind === "container") return;
+      const place = node.entry?.path ?? treePlace(source, node.path);
+      if (place) toggleFavorite(place);
+    },
+    onDownload: (source, node) => {
+      if (source.kind === "container") {
+        const place = containerPlacePath(source.hostId, source.name, node.path);
+        if (place) download([place]);
+        return;
+      }
+      if (source.kind !== "server") return;
+      const place = node.entry?.path ?? (node.path.startsWith("/") ? node.path : null);
+      if (place) download([place]);
+    },
+    onShare: owner
+      ? (source, node) => {
+          if (source.kind !== "server") return;
+          const place = node.entry?.path ?? (node.path.startsWith("/") ? node.path : "");
+          if (!place.startsWith("/Home/")) return;
+          setShareFor({path: place, name: node.name});
+        }
+      : undefined,
+    paste: {
+      clipboard: !!latestClip,
+      onClipboard: (source, folder) => {
+        if (!latestClip) return;
+        if (source.kind === "container") {
+          void pasteClip(latestClip, {kind: "container", hostId: source.hostId, name: source.name, folder});
+          return;
+        }
+        void pasteClip(latestClip, pasteDestFor(source, folder));
+      },
+      onClipBook: (source, folder) => {
+        if (source.kind === "container") setPasteDest({kind: "container", hostId: source.hostId, name: source.name, folder});
+        else setPasteDest(pasteDestFor(source, folder));
+        setPasteBook(true);
+      },
     },
   };
+  const servedPlaces = places.filter((p) => isServedFilePlace(p.path)).map((p) => ({key: p.path, name: p.label, path: p.path, icon: p.icon}));
+  const serverRoot: FileRoot = {
+    key: "server",
+    name: serverName,
+    note: boot.server?.device || "This server",
+    icon: "server",
+    ready: true,
+    startOpen: scope?.kind === "server",
+    onOpen: () => openFolder(SERVER_FILES, serverName),
+    places: servedPlaces,
+  };
+  const filesReady = (agent: {online: boolean; allowed?: {files?: boolean}; on?: {files?: boolean}} | undefined) =>
+    !!(agent?.online && agent.allowed?.files && agent.on?.files);
+  const containerRoots: FileRoot[] = (scope ? [] : containerRows.data ?? []).flatMap((row) => {
+    const hostId = row.hostId || "server";
+    const agent = agentsAll.find((a) => a.containerOf === row.name && !a.guestOf && filesReady(a));
+    if (agent) {
+      const place = computerPlacePath(agent.id);
+      if (!place) return [];
+      const root: FileRoot = {
+        key: `computer:${agent.id}`,
+        name: row.name,
+        note: "Home folder",
+        icon: "server",
+        ready: true,
+        onOpen: () => openFolder(place, row.name),
+        tree: {source: {kind: "computer", id: agent.id}, path: ""},
+      };
+      return [root];
+    }
+    if (row.status !== "running") return [];
+    const place = containerPlacePath(hostId, row.name, "/");
+    if (!place) return [];
+    const root: FileRoot = {
+      key: `container:${hostId}:${row.name}`,
+      name: row.name,
+      note: "Container",
+      icon: "server",
+      ready: true,
+      onOpen: () => openFolder(place, row.name),
+      tree: {source: {kind: "container", name: row.name, hostId}, path: "/"},
+    };
+    return [root];
+  });
+  const machineRoots: FileRoot[] = treeMachines.map((m) => ({
+    key: m.key,
+    name: m.name,
+    note: m.note,
+    icon: m.kind === "vm" ? "machine" : "devices",
+    ready: !!(m.ready && m.agentId),
+    onOpen: () => {
+      if (!m.agentId) return;
+      const next = computerPlacePath(m.agentId);
+      if (next) openFolder(next, m.name);
+    },
+    tree: m.agentId ? {source: {kind: "computer", id: m.agentId}, path: ""} : undefined,
+  }));
+  const scopedComputer = scope?.kind === "computer" ? treeMachines.find((m) => m.agentId === scope.id) : undefined;
+  const fileRoots: FileRoot[] =
+    scope?.kind === "computer"
+      ? [
+          {
+            key: scope.id,
+            name: scope.name,
+            note: scopedComputer?.note,
+            icon: scopedComputer?.kind === "vm" ? "machine" : "devices",
+            ready: true,
+            startOpen: true,
+            onOpen: () => {
+              const next = computerPlacePath(scope.id);
+              if (next) openFolder(next, scope.name);
+            },
+            tree: {source: {kind: "computer", id: scope.id}, path: ""},
+          },
+        ]
+      : scope?.kind === "container"
+        ? [
+            {
+              key: `container:${scope.hostId}:${scope.name}`,
+              name: scope.name,
+              note: "This container",
+              icon: "server",
+              ready: true,
+              startOpen: true,
+              onOpen: () => {
+                const next = containerPlacePath(scope.hostId, scope.name);
+                if (next) openFolder(next, scope.name);
+              },
+              tree: {source: {kind: "container", name: scope.name, hostId: scope.hostId}, path: "/"},
+            },
+          ]
+      : scope?.kind === "server"
+        ? [serverRoot]
+        : owner
+          ? [serverRoot, ...machineRoots, ...containerRoots]
+          : [serverRoot];
   const placeLabel = (filePath: string) => {
     const computer = parseComputerPlace(filePath);
     if (computer) return computerLabel(computer.id);
+    const box = parseContainerPlace(filePath);
+    if (box) return box.name;
     const guest = parseGuestPlace(filePath);
     if (guest) return machines.data?.find((m) => m.id === guest.id)?.name ?? "Virtual machine";
     return serverName;
   };
   const openLocation = (filePath: string) => {
-    if (parseComputerPlace(filePath) || parseGuestPlace(filePath)) return go(filesParent(filePath));
-    go(folderOf(filePath));
+    const parent = parseComputerPlace(filePath) || parseGuestPlace(filePath) || parseContainerPlace(filePath) ? filesParent(filePath) : folderOf(filePath);
+    if (parent) openFolder(parent);
+    else go(null);
   };
   const openShown = (f: FileEntry) => {
-    if (f.path.startsWith("::")) return;
-    if (isDir(f)) return go(f.path);
-    if (offersFile(f) && !f.path.startsWith("/Trash/")) return viewFile(f);
-    setOpen(f);
+    if (isDir(f)) return openFolder(f.path, f.name);
+    noteRecent(f.path, false);
+    if (f.path.startsWith("/Trash/")) return setOpen(f);
+    setPreview(f);
   };
   const shelfRow = (f: FileEntry) => ({
     key: f.path,
@@ -1094,7 +1472,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     sub: `${f.size != null ? bytes(f.size) : "–"} · ${placeLabel(f.path)}`,
     favorite: favSet.has(f.path),
     onOpenLocation: () => openLocation(f.path),
-    onOpen: f.path.startsWith("::") ? undefined : () => openShown(f),
+    onOpen: () => openShown(f),
     onFavorite: () => toggleFavorite(f.path),
   });
   const recentRows = recentSource.map(shelfRow);
@@ -1107,87 +1485,108 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       return true;
     })
     .map(shelfRow);
-  const placeItems: NuItem[] = places
-    .filter((p) => isServedFilePlace(p.path))
-    .map((p) => ({
-      key: p.path,
-      name: p.label,
-      icon: p.icon,
-      onOpen: () =>
-        p.path === PHOTOS
-          ? mutate("files.createDirectory", {path: PHOTOS})
-              .catch(() => {})
-              .finally(() => go(PHOTOS))
-          : go(p.path),
-    }));
-  const bar = (
-    <div className="nu-bar">
-      <h1 className="sr-only">{heading}</h1>
-      <button type="button" className="nu-nav" aria-label="Back" onClick={back} disabled={!canBack}>
-        <Icon name="back" size={16} />
-      </button>
-      <button type="button" className="nu-nav" aria-label="Forward" onClick={forward} disabled={!canForward}>
-        <Icon name="chevron" size={16} />
-      </button>
-      <FittingCrumbs crumbs={crumbs} onOpen={(next) => go(next)} />
-      {owner && path && path.startsWith("/Home/") && (
-        <button
-          className="nu-nav"
-          aria-label="Share this folder on your home LAN"
-          title="Share on your home LAN"
-          aria-pressed={shareMap.has(path)}
-          onClick={() => (haptic(5), setShareFor({path, name: titleOf(path)}))}
-        >
-          <Icon name="folder-share" size={16} />
-        </button>
-      )}
-      {path && !path.startsWith("::") && (
-        <button
-          type="button"
-          className="nu-nav"
-          aria-label={`Sort by ${sort === "name" ? "date" : sort === "modified" ? "size" : "name"}`}
-          onClick={() => {
-            haptic(5);
-            const next = sort === "name" ? "modified" : sort === "modified" ? "size" : "name";
-            setSort(next);
-            toast(`Sorted by ${next === "modified" ? "date" : next}`);
-          }}
-        >
-          <Icon name="sort" size={16} />
-        </button>
-      )}
-      <div className="nu-modes" role="group" aria-label="View">
-        <button type="button" aria-label="List" aria-pressed={!grid} onClick={() => setFileMode(false)}>
-          <Icon name="list" size={16} />
-        </button>
-        <button type="button" aria-label="Grid" aria-pressed={grid} onClick={() => setFileMode(true)}>
-          <Icon name="grid" size={16} />
-        </button>
-      </div>
-    </div>
-  );
 
   rowApi.current.activate = activate;
-  rowApi.current.download = download;
-  rowApi.current.more = (f) => {
-    haptic(6);
-    setOpen(f);
-  };
-  rowApi.current.menu = (f) => setOpen(f);
+  rowApi.current.menu = () => {};
   rowApi.current.long = (f) => {
     if (!f.operations.length) return;
     haptic(15);
     setSelected((s) => new Set(s).add(f.path));
   };
   const showParent = searching;
-  // In the list view a folder opens in place, as a tree; its arrow (or the sidebar) goes into it.
-  const treeRows = !grid && !selecting && !searching && !inTrash && !!path && !path.startsWith("::");
+  const trashEntry = (f: FileEntry) => {
+    const boxed = parseContainerPlace(f.path);
+    if (boxed) {
+      if (boxed.path === "/") return;
+      void (async () => {
+        const ok = await confirm({
+          title: `Move “${f.name}” to Trash?`,
+          body: "It moves to /.Trash in this container. You can open that folder to get it back.",
+          confirm: "Move to Trash",
+          danger: true,
+          icon: "trash",
+        });
+        if (!ok) return;
+        try {
+          await mutate("containers.trash", {name: boxed.name, path: boxed.path, ...(boxed.hostId !== "server" ? {hostId: boxed.hostId} : {})});
+          toast("Moved to Trash");
+          setOpen(null);
+          setPreview((current) => (current?.path === f.path ? null : current));
+        } catch (e) {
+          toast(nice((e as Error).message), true);
+        } finally {
+          qc.invalidateQueries({queryKey: ["containers.files", boxed.hostId, boxed.name]});
+        }
+      })();
+      return;
+    }
+    const computer = parseComputerPlace(f.path);
+    if (!computer) {
+      void trashItems([f.path]);
+      return;
+    }
+    void (async () => {
+      const ok = await confirm({
+        title: `Move “${f.name}” to Trash?`,
+        body: "You can restore them from Trash later.",
+        confirm: "Move to Trash",
+        danger: true,
+        icon: "trash",
+      });
+      if (!ok) return;
+      try {
+        await mutate("swarm.files.trash", {id: computer.id, path: computer.rel ? `/Home/${computer.rel}` : "/Home"});
+        toast("Moved to Trash");
+        setOpen(null);
+      } catch (e) {
+        toast(nice((e as Error).message), true);
+      } finally {
+        qc.invalidateQueries({queryKey: ["swarm.files.list", computer.id]});
+      }
+    })();
+  };
+  const overflowFor = (f: FileEntry): MoreItem[] => {
+    const can = (op: FileEntry["operations"][number]) => f.operations.includes(op);
+    const computer = f.path.startsWith("::computer/");
+    if (inTrash || f.path.startsWith("/Trash/")) {
+      const trashed: MoreItem[] = [];
+      if (can("restore")) trashed.push({id: "restore", label: "Restore"});
+      if (can("delete")) trashed.push({id: "delete", label: "Delete forever"});
+      return trashed;
+    }
+    const items: MoreItem[] = [];
+    if (isDir(f) && (computer || can("writable"))) items.push({id: "new-folder", label: "New folder"});
+    if (!isDir(f) && (computer || can("move"))) items.push({id: "cut", label: "Cut"});
+    if (computer || can("trash")) items.push({id: "trash", label: "Move to Trash"});
+    if (!computer && !isDir(f) && offersFile(f)) items.push({id: "download", label: "Download"});
+    if (computer || can("rename")) items.push({id: "rename", label: "Rename"});
+    if (isDir(f) && (computer || can("move"))) items.push({id: "move", label: "Move"});
+    if (!computer && isDir(f) && f.path.startsWith("/") && !f.path.startsWith("/Trash")) items.push({id: "download-zip", label: "Download zip"});
+    if (computer || can("favorite") || favSet.has(f.path)) items.push({id: "favorite", label: favSet.has(f.path) ? "Unfavorite" : "Favorite"});
+    if (!computer && owner && isDir(f) && f.path.startsWith("/Home/") && (can("share") || shareMap.has(f.path)))
+      items.push({id: "share", label: shareMap.has(f.path) ? "Shared on your LAN" : "Share on your home LAN"});
+    return items;
+  };
+  const runMore = (id: string, f: FileEntry) => {
+    if (id === "new-folder") setPrompt({kind: "folder", parent: f.path});
+    else if (id === "cut" || id === "move") {
+      setPicker({mode: "move", paths: [f.path]});
+      rememberClip([f.path], true);
+    } else if (id === "trash") trashEntry(f);
+    else if (id === "rename") setPrompt({kind: "rename", entry: f});
+    else if (id === "download" || id === "download-zip") download([f.path]);
+    else if (id === "favorite") toggleFavorite(f.path);
+    else if (id === "share") toggleShare(f);
+    else if (id === "restore") void restore([f.path]);
+    else if (id === "delete") void deleteForever([f.path]);
+  };
+  // In the list view the triangle opens a folder in place. Open puts that folder in the sheet, or in a new window on the desktop.
+  const treeRows = !selecting && !searching && !inTrash && !!path && !path.startsWith("::");
   const renderRow = (f: FileEntry) =>
     treeRows && isDir(f) ? (
       <div key={f.path} className={`file-tree-row${openFolders.has(f.path) ? " open" : ""}`}>
         <FileRow
           f={f}
-          grid={false}
           selected={false}
           selecting={false}
           favorite={favSet.has(f.path)}
@@ -1195,12 +1594,20 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           inTrash={false}
           showParent={showParent}
           activate={toggleFolder}
-          onMore={onRowMore}
-          onDownload={onRowDownload}
-          onFavorite={(f) => toggleFavorite(f.path)}
           onLong={onRowLong}
           onMenu={onRowMenu}
           onEnter={onRowEnter}
+          expanded={openFolders.has(f.path)}
+          onCopy={(file) => rememberClip([file.path])}
+          onToServer={(file) => sendToServer([file.path])}
+          moreItems={overflowFor(f)}
+          onMoreItem={runMore}
+          clipboard={!!latestClip}
+          onPasteClipboard={(file) => latestClip && void pasteClip(latestClip, {kind: "server", folder: file.path})}
+          onPasteBook={(file) => {
+            setPasteDest({kind: "server", folder: file.path});
+            setPasteBook(true);
+          }}
         />
         {openFolders.has(f.path) && <TreeChildren source={{ kind: "server" }} path={f.path} depth={1} actions={treeActions} />}
       </div>
@@ -1208,7 +1615,6 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     <FileRow
       key={f.path}
       f={f}
-      grid={grid}
       selected={selected.has(f.path)}
       selecting={selecting}
       favorite={favSet.has(f.path)}
@@ -1216,11 +1622,18 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       inTrash={inTrash}
       showParent={showParent}
       activate={onRowActivate}
-      onMore={onRowMore}
-      onDownload={onRowDownload}
-      onFavorite={(f) => toggleFavorite(f.path)}
       onLong={onRowLong}
       onMenu={onRowMenu}
+      onCopy={(file) => rememberClip([file.path])}
+      onToServer={(file) => sendToServer([file.path])}
+      moreItems={overflowFor(f)}
+      onMoreItem={runMore}
+      clipboard={!!latestClip}
+      onPasteClipboard={(file) => latestClip && void pasteClip(latestClip, {kind: "server", folder: file.path})}
+      onPasteBook={(file) => {
+        setPasteDest({kind: "server", folder: file.path});
+        setPasteBook(true);
+      }}
     />
   );
 
@@ -1244,9 +1657,26 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
     const batch = await droppedItems(e.dataTransfer).catch((): UploadBatch => ({ files: [], dirs: [] }));
     if (batch.files.length || batch.dirs.length) upload(batch, uploadDir);
   };
-  // Ordinary Copy fills the book. The destination picker still opens from the Copy action.
-  // A keyboard copy only fills the book. Success stays quiet; a refusal is the toast.
+  // Copy puts the file or folder in the clip book. A refusal is the toast.
   const rememberClip = (paths: string[], cut = false) => {
+    const boxes = paths.map((item) => parseContainerPlace(item));
+    const box = boxes[0];
+    if (box && box.path !== "/" && boxes.every((item) => item && item.path !== "/" && item.hostId === box.hostId && item.name === box.name)) {
+      const guest = boxes.map((item) => item!.path);
+      mutate("clips.addFile", {
+        scope: "container",
+        id: box.hostId,
+        container: box.name,
+        ...(guest.length === 1 ? {path: guest[0]} : {paths: guest}),
+        ...(cut ? {cut: true} : {}),
+      })
+        .then(() => {
+          toast("Added to the clip book");
+          qc.invalidateQueries({queryKey: ["clips.list"]});
+        })
+        .catch((err: Error) => toast(err.message, true));
+      return true;
+    }
     const places = paths.map((item) => parseComputerPlace(item));
     const head = places[0];
     const sameComputer = !!head && places.every((item) => item && item.rel && item.id === head.id);
@@ -1257,9 +1687,28 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
         : fileClipInput("server", undefined, paths, cut);
     if (!input) return false;
     mutate("clips.addFile", input)
-      .then(() => qc.invalidateQueries({ queryKey: ["clips.list"] }))
+      .then(() => {
+        toast("Added to the clip book");
+        qc.invalidateQueries({ queryKey: ["clips.list"] });
+      })
       .catch((err: Error) => toast(err.message, true));
     return true;
+  };
+  const pasteClip = async (clip: {id: string; name?: string; label?: string}, dest: PasteDest = pasteDest) => {
+    setPasteBook(false);
+    const input = pasteTransfer(
+      {id: clip.id, name: (clip.label || clip.name || "File").trim()},
+      dest,
+      {computer: computerHere, container: containerHere ?? (scope?.kind === "container" && path === null ? {hostId: scope.hostId, name: scope.name, path: "/"} : null), folder: path, label: path ? placeLabel(path) : serverName},
+    );
+    if (!input) return;
+    try {
+      await mutate("transfers.start", input);
+      void qc.invalidateQueries({queryKey: ["transfers.list"]});
+      void qc.invalidateQueries({queryKey: ["toasts.list"]});
+    } catch (e) {
+      toast(nice((e as Error).message), true);
+    }
   };
   const onClipKey = (e: React.KeyboardEvent) => {
     if (e.altKey || e.repeat || !(e.ctrlKey || e.metaKey)) return;
@@ -1334,42 +1783,62 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           (e.target.value = "")
         )}
       />
-      {bar}
+      <h1 className="sr-only">{heading}</h1>
       <SearchField
         value={q}
         onChange={setQ}
         placeholder={path === null ? "Search all files" : `Search files`}
       />
-      {canUpload && !searching && !selecting && (
+      {(folderOpen || (canUpload && !searching && !selecting)) && (
         <div className="files-actions">
-          {path === PHOTOS && (
-            <button className="btn primary" onClick={() => photoInput.current?.click()} disabled={listing.isLoading}>
-              <Icon name="restart" size={18} />
-              Sync photos
+          {folderOpen && latestClip && (
+            <button className="btn" onClick={() => void pasteClip(latestClip, {kind: "here"})}>
+              Paste
             </button>
           )}
-          <button className={`btn${path === PHOTOS ? "" : " primary"}`} onClick={() => fileInput.current?.click()}>
-            <Icon name="upload" size={18} />
-            {path === SERVER_FILES ? "Upload to Home" : "Upload"}
-          </button>
-          {canPickFolder && (
-            <button className="btn" onClick={pickFolder}>
-              <Icon name="folder-share" size={18} />
-              Upload folder
+          {folderOpen && (
+            <button
+              className="btn"
+              onClick={() => {
+                setPasteDest({kind: "here"});
+                setPasteBook(true);
+              }}
+            >
+              Paste from Clip Book
             </button>
           )}
-          {path && !path.startsWith("::") && (
-            <button className="btn" onClick={() => setPrompt({ kind: "folder" })}>
-              <Icon name="folder-plus" size={18} />
-              New folder
-            </button>
+          {canUpload && !searching && !selecting && (
+            <>
+              {path === PHOTOS && (
+                <button className="btn primary" onClick={() => photoInput.current?.click()} disabled={listing.isLoading}>
+                  <Icon name="restart" size={18} />
+                  Sync photos
+                </button>
+              )}
+              <button className={`btn${path === PHOTOS ? "" : " primary"}`} onClick={() => fileInput.current?.click()}>
+                <Icon name="upload" size={18} />
+                {path === SERVER_FILES ? "Upload to Home" : "Upload"}
+              </button>
+              {canPickFolder && (
+                <button className="btn" onClick={pickFolder}>
+                  <Icon name="folder-share" size={18} />
+                  Upload folder
+                </button>
+              )}
+              {path && !path.startsWith("::") && (
+                <button className="btn" onClick={() => setPrompt({ kind: "folder" })}>
+                  <Icon name="folder-plus" size={18} />
+                  New folder
+                </button>
+              )}
+              {finePointer && <span className="drop-hint">or drop files here</span>}
+            </>
           )}
-          {finePointer && <span className="drop-hint">or drop files here</span>}
         </div>
       )}
 
       <div className="nu-body">
-        {!scope && <aside className="nu-side" aria-label="Places">
+        {!scope && !pinned && <aside className="nu-side" aria-label="Places">
           <h3>Places</h3>
           <button type="button" className="nu-place" aria-current={path === null ? "page" : undefined} onClick={() => go(null)}>
             <span className="dot" />
@@ -1393,21 +1862,21 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           ))}
         </aside>}
         <div className="nu-main">
-      <Shelf title="Favorites" empty={favorites.isLoading ? "Loading…" : "No favorites yet."} rows={favoriteRows} />
-      <Shelf title="Recent" empty={recentQuery.isLoading ? "Loading…" : "No recent files."} rows={recentRows} />
+      {!pinned && <TransferJobs kinds={["file", "upload", "clip"]} presentation="shelf" onOpenFolder={(folder) => go(folder)} />}
+      {!pinned && <Shelf title="Favorites" empty={favorites.isLoading ? "Loading…" : "No favorites yet."} rows={favoriteRows} />}
+      {!pinned && <Shelf title="Recent" empty={recentQuery.isLoading ? "Loading…" : "No recent files."} rows={recentRows} />}
       {machineRoot && (
         <>
-          <NuEntries items={rootItems} grid={grid} />
+          <FileRoots roots={fileRoots} actions={treeActions} />
           <div className="nu-status">
-            {rootItems.length} item{rootItems.length === 1 ? "" : "s"}
+            {fileRoots.length} item{fileRoots.length === 1 ? "" : "s"}
           </div>
-          {owner && <MachineTrees machines={treeMachines} actions={treeActions} />}
         </>
       )}
 
       {serverPlacesView && (
         <>
-          <NuEntries items={placeItems} grid={grid} />
+          <PlaceList places={servedPlaces} actions={treeActions} />
           {disk.data && (
             <Card className="storage-card">
               <CardHead
@@ -1434,7 +1903,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
                 />
               </span>
               {(disk.data.drives ?? []).map((d) => (
-                <button key={d.folder} type="button" className="storage-drive" onClick={() => go(d.folder)}>
+                <button key={d.folder} type="button" className="storage-drive" onClick={() => openFolder(d.folder, d.name)}>
                   <Icon name="disk" size={16} />
                   <span className="name">{d.name}</span>
                   <span className="muted">
@@ -1444,7 +1913,6 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
               ))}
             </Card>
           )}
-          {owner && <MachineTrees machines={treeMachines} actions={treeActions} />}
           {(shares.data?.length ?? 0) > 0 && (
             <section>
               <div className="section-head">
@@ -1487,7 +1955,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
             </section>
           )}
           <div className="nu-status">
-            {placeItems.length} item{placeItems.length === 1 ? "" : "s"}
+            {servedPlaces.length} item{servedPlaces.length === 1 ? "" : "s"}
           </div>
         </>
       )}
@@ -1505,39 +1973,14 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       )}
 
       {computerHere && computerBrowsable && (
-        <ComputerFolder
-          id={computerHere.id}
-          rel={computerHere.rel}
-          grid={grid}
-          favoriteOf={(rel) => {
-            const next = computerPlacePath(computerHere.id, rel)
-            return !!next && favSet.has(next)
-          }}
-          onToggleFavorite={(rel) => {
-            const next = computerPlacePath(computerHere.id, rel)
-            if (next) toggleFavorite(next)
-          }}
-          onOpen={(rel) => {
-            const next = computerPlacePath(computerHere.id, rel)
-            if (next) go(next)
-          }}
-          onMove={(rel) => {
-            const next = computerPlacePath(computerHere.id, rel);
-            if (next) setPicker({mode: "move", paths: [next]});
-          }}
-          onCopy={(rel) => {
-            const next = computerPlacePath(computerHere.id, rel);
-            if (next) setPicker({mode: "copy", paths: [next]});
-            const input = fileClipInput("swarm", computerHere.id, [rel]);
-            if (!input) return;
-            mutate("clips.addFile", input)
-              .then(() => qc.invalidateQueries({ queryKey: ["clips.list"] }))
-              .catch((err: Error) => toast(err.message, true));
-          }}
-        />
+        <ComputerFolder id={computerHere.id} rel={computerHere.rel} actions={treeActions} />
       )}
 
-      {(path !== null || searching) && !computerHere && !guestHere && !serverPlacesView && (
+      {containerHere && (
+        <TreeChildren source={{kind: "container", name: containerHere.name, hostId: containerHere.hostId}} path={containerHere.path} depth={0} actions={treeActions} />
+      )}
+
+      {(path !== null || searching) && !computerHere && !guestHere && !containerHere && !serverPlacesView && (
         <>
           {inTrash && (listing.data?.files.length ?? 0) > 0 && !selecting && (
             <button
@@ -1607,11 +2050,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
               </b>
               {uploadHint && <span>{uploadHint}</span>}
             </div>
-          ) : items.length === 0 ? null : grid && !searching ? (
-            <div className="file-grid screen-list glass">
-              {items.map((f) => renderRow(f))}
-            </div>
-          ) : (
+          ) : items.length === 0 ? null : (
             <div
               className="glass group screen-list"
               style={
@@ -1692,12 +2131,14 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
                     <Icon name="move" size={21} />
                     Move
                   </button>
+                  {toServerOf([...selected]) && (
+                    <button onClick={() => sendToServer([...selected])}>
+                      <Icon name="server" size={21} />
+                      To Server
+                    </button>
+                  )}
                   <button
-                    onClick={() => {
-                      const paths = [...selected];
-                      setPicker({ mode: "copy", paths });
-                      rememberClip(paths);
-                    }}
+                    onClick={() => rememberClip([...selected])}
                   >
                     <Icon name="copy" size={21} />
                     Copy
@@ -1722,47 +2163,110 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
       )}
 
 
-      {viewing && (
-        <Suspense
-          fallback={
-            <main className="screen center">
-              <span className="spinner" role="status" aria-label="Loading" />
-            </main>
+      {preview && (
+        <FileViewer
+          files={items.some((file) => !isDir(file) && file.path === preview.path) ? items.filter((file) => !isDir(file)) : [preview]}
+          index={Math.max(0, items.filter((file) => !isDir(file)).findIndex((file) => file.path === preview.path))}
+          onClose={() => setPreview(null)}
+          onDownload={(file) => download([file.path])}
+          onChanged={() => {
+            qc.invalidateQueries({ queryKey: ["files.list"] });
+            qc.invalidateQueries({ queryKey: ["swarm.files.list"] });
+          }}
+          onFavorite={(file) => toggleFavorite(file.path)}
+          isFavorite={(file) => favSet.has(file.path)}
+          onCopyFile={(file) => rememberClip([file.path])}
+          onCopyText={(text) => {
+            void clipText(text, "desktop")
+              .then(() => {
+                qc.invalidateQueries({ queryKey: ["clips.list"] });
+                toast("Added to the clip book");
+              })
+              .catch((e: Error) => toast(e.message, true));
+          }}
+          onClipRegion={(blob) => {
+            void clipImage(blob)
+              .then(() => {
+                qc.invalidateQueries({ queryKey: ["clips.list"] });
+                toast("Added to the clip book");
+              })
+              .catch((e: Error) => toast(e.message, true));
+          }}
+          onRename={(file) => setPrompt({ kind: "rename", entry: file })}
+          onMove={(file) => {
+            setPicker({ mode: "move", paths: [file.path] });
+            rememberClip([file.path], true);
+          }}
+          onShare={(file) => {
+            void (async () => {
+              try {
+                const computer = parseComputerPlace(file.path);
+                let blob: Blob | null = null;
+                if (computer) {
+                  const res = await query<{ data?: string }>("swarm.files.read", { id: computer.id, path: computer.rel });
+                  if (!res.data) throw new Error("That file has nothing to share");
+                  blob = new Blob([Uint8Array.from(atob(res.data), (c) => c.charCodeAt(0))], { type: file.type || "application/octet-stream" });
+                } else if (typeof navigator.canShare === "function" && (file.size ?? 0) < 200e6) {
+                  blob = await fetch(downloadUrl([file.path]), { credentials: "same-origin" }).then((r) => {
+                    if (!r.ok) throw new Error("Couldn’t load the file");
+                    return r.blob();
+                  });
+                }
+                if (blob && typeof navigator.canShare === "function") {
+                  const shared = new File([blob], file.name, { type: file.type === "directory" ? "application/zip" : file.type || blob.type });
+                  if (navigator.canShare({ files: [shared] })) {
+                    await navigator.share({ files: [shared], title: file.name });
+                    return;
+                  }
+                }
+                download([file.path]);
+              } catch (e) {
+                if ((e as Error).name !== "AbortError") toast((e as Error).message, true);
+              }
+            })();
+          }}
+          onQrShare={
+            deskMode
+              ? (file) => {
+                  if (!canQuickTransfer(file.path)) return;
+                  setTransfer({ kind: "download", path: file.path, name: file.name, size: file.size });
+                }
+              : undefined
           }
-        >
-          <FileViewer
-            files={viewing.files}
-            index={viewing.index}
-            onClose={() => setViewing(null)}
-            onInfo={(f) => setOpen(f)}
-            onDownload={(f) => download([f.path])}
-            isFavorite={(f) => favSet.has(f.path)}
-            onFavorite={(f) => toggleFavorite(f.path)}
-            onChanged={() => {
-              qc.invalidateQueries({ queryKey: ["files.list"] });
-              qc.invalidateQueries({ queryKey: ["files.recents"] });
-            }}
-          />
-        </Suspense>
+          onSelect={(file) => {
+            setPreview(null);
+            setSelected((current) => new Set(current).add(file.path));
+          }}
+          onTrash={(file) => trashEntry(file)}
+        />
       )}
+      <ClipPasteSheet open={pasteBook} onClose={() => setPasteBook(false)} onPaste={(clip) => void pasteClip(clip)} />
 
       {open && (
         <ItemSheet
           f={open}
-          onView={viewing ? undefined : () => (setOpen(null), viewFile(open))}
+          onView={() => (setOpen(null), setPreview(open))}
           inTrash={inTrash || open.path.startsWith("/Trash/")}
           favorite={favSet.has(open.path)}
           shared={shareMap.get(open.path)}
           canShare={owner}
           onClose={() => setOpen(null)}
           onSelect={() => (setOpen(null), rowApi.current.long(open))}
-          onOpenFolder={() => (setOpen(null), go(open.path))}
           onDownload={() => download([open.path])}
           onRename={() => setPrompt({ kind: "rename", entry: open })}
           onMove={() => setPicker({ mode: "move", paths: [open.path] })}
-          onCopy={() => {
-            setPicker({ mode: "copy", paths: [open.path] });
-            rememberClip([open.path]);
+          onCopy={() => rememberClip([open.path])}
+          onToServer={offeredToServer(open.path) ? () => sendToServer([open.path]) : undefined}
+          onNewFolder={() => {
+            setPrompt({kind: "folder", parent: open.path});
+            setOpen(null);
+          }}
+          clipboard={!!latestClip}
+          onPaste={() => latestClip && void pasteClip(latestClip, {kind: "server", folder: open.path})}
+          onPasteBook={() => {
+            setPasteDest({kind: "server", folder: open.path});
+            setOpen(null);
+            setPasteBook(true);
           }}
           onFavorite={() => toggleFavorite(open.path)}
           onShare={() => toggleShare(open)}
@@ -1770,7 +2274,7 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           quickTransfer={deskMode && canQuickTransfer(open.path)}
           onQrShare={() => (setOpen(null), setTransfer({ kind: "download", path: open.path, name: open.name, size: open.size }))}
           onQrUpload={() => (setOpen(null), setTransfer({ kind: "upload", path: open.path, name: open.name }))}
-          onTrash={() => trashItems([open.path])}
+          onTrash={() => trashEntry(open)}
           onRestore={() => restore([open.path])}
           onDelete={() => deleteForever([open.path])}
         />
@@ -1785,20 +2289,52 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           requireChange={prompt.kind === "rename"}
           onClose={() => setPrompt(null)}
           onSubmit={async (name) => {
-            if (prompt.kind === "folder")
-              await act(
-                "files.createDirectory",
-                { path: `${path}/${name}` },
-                "Folder created",
-              );
+            if (prompt.kind === "folder") {
+              const parent = prompt.parent ?? path;
+              const computer = parent ? parseComputerPlace(parent) : null;
+              const boxed = parent ? parseContainerPlace(parent) : null;
+              if (boxed)
+                await act(
+                  "containers.mkdir",
+                  {name: boxed.name, path: boxed.path === "/" ? `/${name}` : `${boxed.path}/${name}`, ...(boxed.hostId !== "server" ? {hostId: boxed.hostId} : {})},
+                  "Folder created",
+                );
+              else if (computer)
+                await act(
+                  "swarm.files.mkdir",
+                  {id: computer.id, path: computer.rel ? `${computer.rel}/${name}` : name},
+                  "Folder created",
+                );
+              else if (parent && !parent.startsWith("::"))
+                await act(
+                  "files.createDirectory",
+                  { path: `${parent}/${name}` },
+                  "Folder created",
+                );
+            }
             else {
               const from = prompt.entry!.path;
-              const next = await act(
-                "files.rename",
-                { path: from, newName: name },
-                "Renamed",
-              );
-              setViewing((v) => viewerAfterPathChange(v, from, typeof next === "string" ? next : null));
+              const computer = parseComputerPlace(from);
+              const boxed = parseContainerPlace(from);
+              if (boxed)
+                await act(
+                  "containers.rename",
+                  {name: boxed.name, path: boxed.path, newName: name, ...(boxed.hostId !== "server" ? {hostId: boxed.hostId} : {})},
+                  "Renamed",
+                );
+              else if (computer)
+                await act(
+                  "swarm.files.rename",
+                  {id: computer.id, path: `/Home/${computer.rel}`, newName: name},
+                  "Renamed",
+                );
+              else
+                await act(
+                  "files.rename",
+                  { path: from, newName: name },
+                  "Renamed",
+                );
+              setPreview((current) => (current?.path === from ? null : current));
               setOpen(null);
             }
             setPrompt(null);
@@ -1810,39 +2346,32 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
         <FolderPicker
           mode={picker.mode}
           count={picker.paths.length}
-          start={path && !inTrash && (path.startsWith("::computer/") || !path.startsWith("::")) ? path : "/Home"}
-          places={computerFiles.places.map((p) => ({path: p.path, name: p.name}))}
+          start={path && !inTrash && (path.startsWith("::computer/") || path.startsWith("::container/") || !path.startsWith("::")) ? path : "/Home"}
+          places={[
+            ...computerFiles.places.map((p) => ({path: p.path, name: p.name})),
+            ...(scope?.kind === "container" ? [{path: containerPlacePath(scope.hostId, scope.name, "/") || "", name: scope.name}] : []),
+            ...containerRoots.filter((root) => root.tree?.source.kind === "container").flatMap((root) => {
+              const source = root.tree?.source;
+              if (!source || source.kind !== "container") return [];
+              const place = containerPlacePath(source.hostId, source.name, "/");
+              return place ? [{path: place, name: root.name}] : [];
+            }),
+          ].filter((place) => place.path)}
           exclude={picker.paths}
           onClose={() => setPicker(null)}
           onPick={async (dir) => {
-            const cross = picker.paths.some((p) => p.startsWith("::computer/")) || dir.startsWith("::computer/");
-            const verb = picker.mode === "move" ? "files.move" : "files.copy";
-            let ok = 0;
-            for (const p of picker.paths) {
+            const paths = picker.paths.filter((p) => {
               const fromParent = p.startsWith("::") ? filesParent(p) : parentOf(p);
-              if (fromParent === dir && picker.mode === "move") continue;
-              try {
-                const next = cross
-                  ? await act("files.transfer", {path: p, toDirectory: dir, mode: picker.mode})
-                  : await act(verb, {
-                      path: p,
-                      toDirectory: dir,
-                      collision: "keep-both",
-                    });
-                if (picker.mode === "move")
-                  setViewing((v) => viewerAfterPathChange(v, p, typeof next === "string" ? next : null));
-                ok++;
-              } catch {
-                // useFileAction already showed this call's error.
-              }
-            }
-            if (ok)
-              toast(
-                `${ok === 1 ? "1 item" : `${ok} items`} ${picker.mode === "move" ? "moved" : "copied"} to ${pickerTitle(dir, computerFiles.places)}`,
-              );
+              return !(fromParent === dir && picker.mode === "move");
+            });
+            if (picker.mode === "move")
+              setPreview((current) => (current && paths.includes(current.path) ? null : current));
             setPicker(null);
             setSelected(new Set());
             setOpen(null);
+            if (!paths.length) return;
+            const name = pickerTitle(dir, computerFiles.places);
+            await act("transfers.startFile", {name, mode: picker.mode, paths, to: dir});
           }}
         />
       )}
@@ -1874,6 +2403,12 @@ export function Files({ initialPath, windowId, scope }: { initialPath?: string; 
           onClose={() => setShareFor(null)}
         />
       )}
+      {slides.map((slide, i) => (
+        <Sheet key={slide.id} open tall onClose={() => setSlides((cur) => cur.slice(0, i))} label={slide.name}>
+          <SheetHeader title={slide.name} onClose={() => setSlides((cur) => cur.slice(0, i))} />
+          <Files initialPath={slide.path} windowId={slide.id} scope={scope} pinned />
+        </Sheet>
+      ))}
     </div>
   );
 }
@@ -1925,7 +2460,6 @@ function useLongPress(onLong: (f: FileEntry) => void, onMenu?: (f: FileEntry) =>
 
 const FileRow = memo(function FileRow({
   f,
-  grid,
   selected,
   selecting,
   favorite,
@@ -1933,16 +2467,28 @@ const FileRow = memo(function FileRow({
   inTrash,
   showParent,
   activate,
-  onMore,
-  onDownload,
-  onFavorite,
   onLong,
   onMenu,
   onEnter,
+  expanded,
+  onCopy,
+  onToServer,
+  clipboard,
+  onPasteClipboard,
+  onPasteBook,
+  moreItems,
+  onMoreItem,
 }: {
   onEnter?: (f: FileEntry) => void;
+  expanded?: boolean;
+  onCopy?: (f: FileEntry) => void;
+  onToServer?: (f: FileEntry) => void;
+  clipboard?: boolean;
+  onPasteClipboard?: (f: FileEntry) => void;
+  onPasteBook?: (f: FileEntry) => void;
+  moreItems: MoreItem[];
+  onMoreItem: (id: string, f: FileEntry) => void;
   f: FileEntry;
-  grid: boolean;
   selected: boolean;
   selecting: boolean;
   favorite: boolean;
@@ -1950,9 +2496,6 @@ const FileRow = memo(function FileRow({
   inTrash: boolean;
   showParent: boolean;
   activate: (f: FileEntry) => void;
-  onMore: (f: FileEntry) => void;
-  onDownload: (f: FileEntry) => void;
-  onFavorite: (f: FileEntry) => void;
   onLong: (f: FileEntry) => void;
   onMenu: (f: FileEntry) => void;
 }) {
@@ -1962,49 +2505,17 @@ const FileRow = memo(function FileRow({
       ? `Folder · ${ago(f.modified)}`
       : "Folder"
     : `${bytes(f.size)} · ${ago(f.modified)}`;
-  const canFavorite = !selecting && !inTrash && !f.path.startsWith("/Trash/") && (f.operations.includes("favorite") || favorite);
-  const favoriteBtn = canFavorite ? (
-    <button
-      type="button"
-      className="icon-btn tile-fav"
-      aria-pressed={favorite}
-      aria-label={favorite ? `Unfavorite ${f.name}` : `Favorite ${f.name}`}
-      title={favorite ? "Unfavorite" : "Favorite"}
-      onPointerDown={(e) => e.stopPropagation()}
-      onClick={(e) => {
-        e.stopPropagation();
-        onFavorite(f);
-      }}
-    >
-      <Icon name={favorite ? "star-filled" : "star"} size={16} />
-    </button>
-  ) : null;
-  if (grid)
-    return (
-      <div
-        className={`file-tile${selected ? " sel" : ""}`}
-        role="button"
-        tabIndex={0}
-        aria-pressed={selecting ? selected : undefined}
-        onClick={() => activate(f)}
-        onKeyDown={(e) => {
-          if (!shouldActivateRowOnKey(e)) return;
-          e.preventDefault();
-          activate(f);
-        }}
-        {...press(f)}
-      >
-        <span className="tile-art">
-          <FileIcon f={f} size={isDir(f) ? 64 : 92} />
-          {selecting && <Icon name={selected ? "checked" : "unchecked"} size={22} className="tile-check" />}
-          {favoriteBtn}
-        </span>
-        <span className="name">{f.name}</span>
-        <span className="sub">{isDir(f) ? "Folder" : bytes(f.size)}</span>
-      </div>
-    );
+  const canAct = (op: FileEntry["operations"][number]) => f.operations.includes(op);
+  const showCopy = !selecting && !inTrash && !f.path.startsWith("/Trash/") && !!onCopy && (isDir(f) || canAct("copy"));
+  const showToServer = !selecting && !inTrash && !f.path.startsWith("/Trash/") && !!onToServer && offeredToServer(f.path);
+  const showPaste = !selecting && !inTrash && !f.path.startsWith("/Trash/") && isDir(f) && !!onPasteBook;
+  const reserved = (showCopy ? 1 : 0) + (showToServer ? 1 : 0) + (showPaste ? 1 : 0) + (selecting ? 0 : 2);
+  const {rowRef, nameRef, extra} = useExtraActions(reserved);
+  const shown = moreItems.slice(0, extra);
+  const rest = moreItems.slice(extra);
   return (
     <div
+      ref={rowRef}
       className={`row file-row${selected ? " sel" : ""}`}
       role="button"
       tabIndex={0}
@@ -2018,73 +2529,101 @@ const FileRow = memo(function FileRow({
       {...press(f)}
     >
       {selecting && <Icon name={selected ? "checked" : "unchecked"} size={24} className={`check${selected ? " on" : ""}`} />}
+      {onEnter && (
+        <button
+          type="button"
+          className="file-tree-chev"
+          aria-expanded={!!expanded}
+          aria-label={expanded ? `Collapse ${f.name}` : `Expand ${f.name}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            activate(f);
+          }}
+        >
+          <Icon name="chevron" size={16} />
+        </button>
+      )}
       <FileIcon f={f} />
-      {onEnter && <Icon name="chevron" size={16} className="file-tree-chev" />}
       <span className="main">
-        <b>
+        <b ref={nameRef}>
           {f.name}
           {favorite && <Icon name="star-filled" size={13} className="fav" />}
           {shared && <Icon name="folder-share" size={14} className="shared" />}
         </b>
         <span>{showParent ? parentOf(f.path) : sub}</span>
       </span>
-      {!selecting && !inTrash && !f.path.startsWith("/Trash/") && offersDownload([{ directory: isDir(f) }]) && offersFile(f) && (
-        <button
-          className="icon-btn row-dl"
-          style={{ alignSelf: "center" }}
-          aria-label={`Download ${f.name}`}
-          title="Download"
-          onClick={(e) => {
-            e.stopPropagation();
-            onDownload(f);
-          }}
-        >
-          <Icon name="download" size={18} />
-        </button>
-      )}
-      {!selecting && !inTrash && !f.path.startsWith("/Trash/") && (f.operations.includes("favorite") || favorite) && (
-        <button
-          className="icon-btn"
-          style={{ alignSelf: "center", background: "transparent" }}
-          aria-pressed={favorite}
-          aria-label={favorite ? `Unfavorite ${f.name}` : `Favorite ${f.name}`}
-          title={favorite ? "Unfavorite" : "Favorite"}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            onFavorite(f);
-          }}
-        >
-          <Icon name={favorite ? "star-filled" : "star"} size={18} />
-        </button>
-      )}
       {!selecting && (
-        <button
-          className="icon-btn"
-          style={{ alignSelf: "center", background: "transparent" }}
-          aria-label={`More for ${f.name}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            onMore(f);
-          }}
-        >
-          <Icon name="dots" size={18} />
-        </button>
-      )}
-      {onEnter && (
-        <button
-          className="icon-btn"
-          style={{ alignSelf: "center", background: "transparent" }}
-          aria-label={`Go into ${f.name}`}
-          title="Go into folder"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            onEnter(f);
-          }}
-        >
-          <Icon name="back" size={18} style={{ transform: "rotate(180deg)" }} />
-        </button>
+        <span className="file-acts">
+          {showToServer && onToServer && (
+            <button
+              type="button"
+              className="ftree-go"
+              aria-label={`To Server ${f.name}`}
+              title="To Server"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onToServer(f);
+              }}
+            >
+              <Icon name="server" size={16} />
+            </button>
+          )}
+          {showCopy && onCopy && (
+            <button
+              type="button"
+              className="ftree-go"
+              aria-label={`Copy ${f.name}`}
+              title="Copy"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCopy(f);
+              }}
+            >
+              <Icon name="copy" size={16} />
+            </button>
+          )}
+          {shown.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="ftree-go"
+              aria-label={`${item.label} ${f.name}`}
+              title={item.label}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onMoreItem(item.id, f);
+              }}
+            >
+              <Icon name={MORE_ICONS[item.id] ?? "dots"} size={16} />
+            </button>
+          ))}
+          {showPaste && onPasteBook && (
+            <PasteMenu
+              name={f.name}
+              clipboard={!!clipboard && !!onPasteClipboard}
+              onClipboard={() => onPasteClipboard?.(f)}
+              onClipBook={() => onPasteBook(f)}
+            />
+          )}
+          <MoreMenu name={f.name} items={rest} onPick={(id) => onMoreItem(id, f)} />
+          <button
+            type="button"
+            className="ftree-go"
+            aria-label={`Open ${f.name}`}
+            title="Open"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              (onEnter ?? activate)(f);
+            }}
+          >
+            <Icon name="open" size={16} />
+          </button>
+        </span>
       )}
     </div>
   );
@@ -2099,12 +2638,16 @@ function ItemSheet(p: {
   canShare?: boolean;
   onClose: () => void;
   onSelect: () => void;
-  onOpenFolder: () => void;
   onView?: () => void;
   onDownload: () => void;
   onRename: () => void;
   onMove: () => void;
   onCopy: () => void;
+  onToServer?: () => void;
+  onNewFolder?: () => void;
+  clipboard?: boolean;
+  onPaste?: () => void;
+  onPasteBook?: () => void;
   onFavorite: () => void;
   onShare: () => void;
   onShareInfo: (s: SmbShare) => void;
@@ -2177,6 +2720,13 @@ function ItemSheet(p: {
           show: isDir(f),
         },
         {
+          id: "new-folder",
+          label: "New folder",
+          icon: "folder-plus",
+          onClick: () => p.onNewFolder?.(),
+          show: isDir(f) && can("writable") && !!p.onNewFolder,
+        },
+        {
           id: "share-out",
           label: "Share",
           icon: "share",
@@ -2195,7 +2745,7 @@ function ItemSheet(p: {
           label: "Share via QR code",
           icon: "share",
           onClick: () => p.onQrShare?.(),
-          show: !!p.quickTransfer && !isDir(f) && offersFile(f),
+          show: !!p.quickTransfer && !isDir(f) && (offersFile(f) || f.path.startsWith("::computer/")),
         },
         {
           id: "qr-upload",
@@ -2224,6 +2774,13 @@ function ItemSheet(p: {
           icon: "move",
           onClick: p.onMove,
           show: can("move"),
+        },
+        {
+          id: "to-server",
+          label: "To Server",
+          icon: "server",
+          onClick: () => p.onToServer?.(),
+          show: !!p.onToServer && offeredToServer(f.path),
         },
         {
           id: "copy",
@@ -2278,12 +2835,20 @@ function ItemSheet(p: {
           </button>
         </div>
       )}
-      {isDir(f) && !p.inTrash && (
+      {isDir(f) && !p.inTrash && (p.onPaste || p.onPasteBook) && (
         <div className="primary-row">
-          <button className="btn primary" onClick={p.onOpenFolder}>
-            <Icon name="folder" size={20} />
-            Open folder
-          </button>
+          {p.clipboard && p.onPaste && (
+            <button className="btn" onClick={p.onPaste}>
+              <Icon name="clipboard" size={20} />
+              Paste
+            </button>
+          )}
+          {p.onPasteBook && (
+            <button className="btn" onClick={p.onPasteBook}>
+              <Icon name="clipboard" size={20} />
+              Paste from Clip Book
+            </button>
+          )}
         </div>
       )}
       {p.canShare && p.shared && (
@@ -2502,11 +3067,21 @@ function FolderPicker({
   const [dir, setDir] = useState(start);
   const [busy, setBusy] = useState(false);
   const here = parseComputerPlace(dir);
-  const listing = useListing(here ? null : dir, "name");
+  const boxed = parseContainerPlace(dir);
+  const listing = useListing(here || boxed ? null : dir, "name");
   const computerList = useQuery({
     queryKey: ["swarm.files.list", here?.id ?? "", here?.rel ?? ""],
     queryFn: () => query<{entries: {name: string; dir: boolean}[]}>("swarm.files.list", {id: here?.id, path: here?.rel ?? ""}),
     enabled: !!here,
+  });
+  const containerList = useQuery({
+    queryKey: ["containers.files", boxed?.hostId ?? "", boxed?.name ?? "", boxed?.path ?? "/"],
+    queryFn: () => query<{entries: {name: string; type: string}[]}>("containers.files", {
+      name: boxed?.name,
+      path: boxed?.path || "/",
+      ...(boxed && boxed.hostId !== "server" ? {hostId: boxed.hostId} : {}),
+    }),
+    enabled: !!boxed,
   });
   const serverFolders = (listing.data?.files ?? [])
     .filter((f) => isDir(f) && !exclude.includes(f.path))
@@ -2517,11 +3092,18 @@ function FolderPicker({
     if (!next || exclude.includes(next)) return [];
     return [{path: next, name: entry.name}];
   });
-  const folders = here ? computerFolders : serverFolders;
-  const loading = here ? computerList.isLoading : listing.isLoading;
-  const failed = here ? computerList.error : listing.error;
+  const containerFolders = (containerList.data?.entries ?? []).flatMap((entry) => {
+    if (entry.type !== "folder" || !boxed) return [];
+    const guest = boxed.path === "/" ? `/${entry.name}` : `${boxed.path}/${entry.name}`;
+    const next = containerPlacePath(boxed.hostId, boxed.name, guest);
+    if (!next || exclude.includes(next)) return [];
+    return [{path: next, name: entry.name}];
+  });
+  const folders = boxed ? containerFolders : here ? computerFolders : serverFolders;
+  const loading = boxed ? containerList.isLoading : here ? computerList.isLoading : listing.isLoading;
+  const failed = boxed ? containerList.error : here ? computerList.error : listing.error;
   const blocked = exclude.some((p) => dir === p || dir.startsWith(`${p}/`));
-  const upTo = here ? filesParent(dir) : dir.split("/").filter(Boolean).length > 1 ? parentOf(dir) : null;
+  const upTo = boxed || here ? filesParent(dir) : dir.split("/").filter(Boolean).length > 1 ? parentOf(dir) : null;
   const roots = [
     ...folderPickerRoots().map((path) => ({path, name: titleOf(path)})),
     ...places.filter((place) => isServedFilePlace(place.path)),
@@ -2581,7 +3163,7 @@ function FolderPicker({
           )}
           {loading && (
             <div className="row static">
-              <span className="spinner" />
+              <span className="spinner" role="status" aria-label="Loading" />
             </div>
           )}
           {folders.map((f) => (

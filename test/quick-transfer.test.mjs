@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {cleanBackground, cleanTheme, cleanUploadName, createQuickTransfer} from '../server/quick-transfer.mjs'
+import {cleanBackground, cleanTheme, cleanUploadName, createQuickTransfer, transferPlace} from '../server/quick-transfer.mjs'
 
 test('quick transfer links end after 10 minutes, when stopped, or when their maker signs out', () => {
 	let t = 1_000_000
@@ -20,6 +20,15 @@ test('quick transfer links end after 10 minutes, when stopped, or when their mak
 	assert.equal(q.revoke(c, 'S1'), true)
 	assert.equal(q.get(c), null)
 	assert.throws(() => q.create({kind: 'delete', path: '/Home', sid: 'S1'}))
+})
+
+test('a transfer link names a server file or a file on a joined computer', () => {
+	assert.deepEqual(transferPlace('/Home/a.txt'), {where: 'server', path: '/Home/a.txt'})
+	assert.deepEqual(transferPlace('/External/drive'), {where: 'server', path: '/External/drive'})
+	assert.deepEqual(transferPlace('::computer/agent-1/notes.txt'), {where: 'computer', id: 'agent-1', remote: '/Home/notes.txt', path: '::computer/agent-1/notes.txt'})
+	assert.deepEqual(transferPlace('::computer/agent-1/Docs/a.txt'), {where: 'computer', id: 'agent-1', remote: '/Home/Docs/a.txt', path: '::computer/agent-1/Docs/a.txt'})
+	assert.deepEqual(transferPlace('::computer/agent-1'), {where: 'computer', id: 'agent-1', remote: '/Home', path: '::computer/agent-1'})
+	for (const path of ['/Trash/x', '/etc/passwd', '/Home/../etc', 'Home/Documents', '::computer/../x', '::computer/agent-1/../secret', '::guest/abc/file', '']) assert.equal(transferPlace(path), null, path)
 })
 
 test('portal theme, background and upload names are cleaned', () => {

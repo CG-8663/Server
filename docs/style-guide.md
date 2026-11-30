@@ -35,7 +35,7 @@ Secondary text, placeholders, and hints are at least 4.5:1 on the page, the soli
 Prefer the existing piece over a new one with the same job.
 
 - A machine uses the machine page. A virtual machine uses that page.
-- A file list uses the file manager. A shorter list still has the path bar, favorites, and recent files.
+- A file list uses the file manager. The list is a tree. Open on a folder opens that folder on its own, pinned to it: the slide-up sheet on a phone, a new window on the desktop. That view cannot leave the folder. A deeper folder opens the same way. More is a flyout of the actions that do not fit on the row. There is no path bar and no grid. Recent files are the ones this person opened. Open, copy, move, rename, trash, download, share, save, and share with a QR code are the same actions on this server and on a joined computer. The QR link names the file. This server fetches it from the machine that holds it. A second, smaller set of actions for a joined computer is a defect.
 - A measure on Home uses the gauge. On a machine, the account's saved drawing shows the same readings as one line, three lines, or gauges. That account chooses which readings are shown. Temperatures keep their own defaults. Another account is unchanged. A shell uses the terminal. A yes-or-no uses the confirm sheet. A short form uses a sheet.
 - An application uses the app row and the app page.
 
@@ -77,11 +77,13 @@ Leave out what cannot be done. A virtual machine does not host another virtual m
 
 ### System containers
 
-A system container is a Machines row hosted on this server. Add says Container. Status is Online, Offline, or Paused. The page keeps Incus power, resources, ports, snapshots, export backups, templates, and options. Incus export backups are named as what they are; they are not connector folder backups. Offer Install connector when the image can run Linux with systemd or Alpine OpenRC. With a connector online, Terminal, Pin, Files, and folder backups follow the grants. Apps (the App Store) are not offered on system containers. Desktop is never offered. Storage (host disks) and nested virtual machines are never offered.
+A system container is a Machines row hosted on this server. Add says Container. Status is Online, Offline, or Paused. The page keeps Incus power, resources, ports, snapshots, export backups, templates, and options. Incus export backups are named as what they are; they are not connector folder backups. Offer Install connector when the image can run Linux with systemd or Alpine OpenRC. Files is the shared file manager. With a connector online and files allowed, that manager reads the connector’s home. Otherwise a running container is read through Incus. Terminal, Pin, and folder backups follow the grants once the connector is online. Apps (the App Store) are not offered on system containers. Desktop is never offered. Storage (host disks) and nested virtual machines are never offered.
 
 ### Without a connector
 
-The host can power the guest and can open its screen while it is running. Show gauges only from measurements the host actually has. An unreadable guest is not listed in the file manager, and the machine page does not invent files. Terminal stays unavailable until a shell exists. Offer Install connector when the guest can run Linux with systemd or Alpine OpenRC. When the operating system cannot run the connector, say that on the machine. Do not offer the guest as a place to install an application until its connector is online and the guest is running.
+A virtual machine stays out of the file manager until its connector can read files. The host can power the guest and can open its screen while it is running. Show gauges only from measurements the host actually has. The machine page does not invent files. Terminal stays unavailable until a shell exists. Offer Install connector when the guest can run Linux with systemd or Alpine OpenRC. When the operating system cannot run the connector, say that on the machine. Do not offer the guest as a place to install an application until its connector is online and the guest is running.
+
+A running system container is listed in that same file manager. The server reads it through Incus while its connector is absent or files are not allowed, and through the connector’s home when that connector is online and files are allowed. The container page does not grow a second file list, and it does not grow its own upload, download, or copy-to-Downloads buttons. A clip that started on an Incus path stays on that path. A virtual machine without a connector is still not listed.
 
 ### With a connector
 
@@ -133,7 +135,7 @@ The catalog of containers. The person can see which machine will receive the ins
 
 ### Files
 
-One manager. Places for this server and for machines whose files can be read. A machine that cannot be read is not listed. Move, copy, and the clip book cross those machines. Recent files and favorites belong to each machine that can do file work. The global lists add those collections together. A recent file shows its size and can open its folder. Opening the file itself is there when the bytes are on this server. A file's origin is the machine it came from.
+One manager. Places for this server, for machines whose files can be read, and for a running system container. A virtual machine that cannot be read is not listed. A running system container is listed: the connector’s home when its connector is online and files are allowed, otherwise the container through Incus. Move, copy, and the clip book cross those places. To Server copies a file or folder from a joined computer, a virtual machine, or a container onto this server. It is one transfer on the shared transfer list. Do not add a page-local file list for a container that has no connector. Recent files and favorites belong to each machine that can do file work. The global lists add those collections together. A recent file shows its size and can open its folder. Opening the file itself is there when the bytes are on this server. A file's origin is the machine it came from.
 
 An opened place with no entries is an empty folder. Do not add a sentence about a missing permission. The way to grant files, or to install the connector, is a control on that machine.
 
@@ -171,9 +173,9 @@ Settings lists the providers that person added, from the top, with Add at the to
 
 A **notification** is news for the whole server, such as a software update. It shows in the bell. It is not a toast.
 
-A **toast** is feedback about something this signed-in person did or that belongs to their work — a VM starting, Copied, an install, a clip transfer, and the like. Every toast is stored for that account and appears on each of their signed-in sessions. When the floating assistant character is visible and not covered, toasts appear as a list in one speech bubble above the character; each row can be dismissed or opened on its own. When the character is hidden or covered, that same list sits at the top of the page. Timed toasts drop when their time ends; others wait until dismiss. Toasts never go on the bell. Notifications never go in the toast list or the speech bubble.
+A **toast** is feedback about something this signed-in person did or that belongs to their work — a VM starting, Copied, an install, a clip transfer, and the like. Every toast is stored for that account and appears on each of their signed-in sessions. When the floating assistant character is visible and not covered, toasts appear as a list in one speech bubble above the character; each row can be dismissed or opened on its own. When the character is hidden or covered, that same list sits at the top of the page. Timed toasts drop when their time ends; others wait until dismiss. Resting the pointer on a timed toast pauses its countdown. A long press pauses it too, and letting go leaves that toast up for another 15 seconds. A tap opens or dismisses it. Toasts never go on the bell. Notifications never go in the toast list or the speech bubble.
 
-A clip names the machine it was copied from. The book is newest first. One row filters it: All, then text, picture, file, or folder, then missing, offline, or available. Copy puts the clip on this device. Send to this machine is offered only when that machine can take the clip. Both stay small. Several clips can be checked and sent or deleted together. The selection bar sits at the top of the list and stays at the top of the screen while that list scrolls. Text is joined onto one clipboard. Files, pictures, and folders go into one folder. A whole folder from another computer stays where it is. Text and files are not sent together. A row can send or delete without opening the clip. Delete asks in a small confirm. A file transfer is watched on the global Clip book. Clip book can be pinned to the dock or placed on the desktop.
+A clip names the machine it was copied from. The book is newest first. One row filters it: All, then text, picture, file, or folder, then missing, offline, or available. Copy puts the clip on this device. Send to this machine is offered only when that machine can take the clip. Both stay small. Several clips can be checked and sent or deleted together. The selection bar sits at the top of the list and stays at the top of the screen while that list scrolls. Text is joined onto one clipboard. Files, pictures, and folders go into one folder. A whole folder from another computer stays where it is. Text and files are not sent together. A row can send or delete without opening the clip. Delete asks in a small confirm. A move, an upload, or a paste of a file or folder is watched at the top of the global file manager, on the phone and on the desktop. A folder opened on its own does not show that list. That paste is a clip send, so Clip book watches it too. A virtual machine or container move is watched on Machines. The list stays closed until it is opened. Its title shows how many are in progress and how many failed. Opening one shows its detail and the actions that are still possible. A finished or failed transfer can be deleted from the list. Clip book can be pinned to the dock or placed on the desktop.
 
 ## Pages, panels, sheets, windows, and pop-ups
 
@@ -187,7 +189,7 @@ A named section of a machine: USB, snapshots, backups, monitor, history. It is s
 
 ### Sheet
 
-A short task over a page: add a computer, install a connector, confirm a destructive action, a few fields. It closes back to the page. A confirm may sit on top of a sheet. A sheet does not hold a file manager or a machine page.
+A short task over a page: add a computer, install a connector, confirm a destructive action, a few fields. It closes back to the page. A confirm may sit on top of a sheet. A folder opened from the file manager uses the sheet on a phone, and that sheet stays inside the folder. A sheet does not hold a machine page.
 
 ### Window
 

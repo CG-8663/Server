@@ -1,7 +1,7 @@
 // Shared by the transfer runner and the clip book screen. One copy, so the two cannot drift.
 
 export const TRANSIENT_TRIES = 3
-export const TOAST_LIFE_MS = 8_000
+export const TOAST_LIFE_MS = 10_000
 export const FOLDER_TO_COMPUTER = 'A folder can be saved on this server. Another computer can’t take a whole folder yet.'
 export const FOLDER_FROM_COMPUTER = 'This server can’t take a whole folder from another computer yet.'
 export const MISSING_FILE = /does-not-exist|isn’t in your home|isn't in your home|no such file/i
@@ -26,7 +26,8 @@ export function resumeIds(items) {
 	const list = Array.isArray(items) ? items : []
 	return list
 		.filter((item) => item.state === 'waiting' || item.state === 'sending' || (item.state === 'failed' && item.reason === 'transient'))
-		.map((item) => item.clipId)
+		.map((item) => item.clipId || item.source)
+		.filter(Boolean)
 }
 
 export function canResume(state, items) {

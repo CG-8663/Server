@@ -42,6 +42,8 @@ export type GuestFleetInput = {
 	state: string
 	hostId?: string
 	connector?: boolean
+	/** The guest connector has Backups allowed and switched on. */
+	backup?: boolean
 }
 
 export type ContainerFleetInput = {
@@ -91,7 +93,7 @@ function guestAbilities(row: GuestFleetInput): FleetAbility[] {
 		grant('storage', false, `Storage stays on the computer that hosts ${name}.`),
 		grant('terminal', on, `Install the connector on ${name} before a terminal can open there.`),
 		grant('desktop', on, `Install the connector on ${name} before its desktop can be opened.`),
-		grant('backups', false, `Backups from ${name} aren’t available yet.`),
+		grant('backups', on && !!row.backup, on ? `${name} hasn’t granted Backups.` : `Install the connector on ${name} before folder backups can run there.`),
 	]
 }
 
@@ -130,7 +132,7 @@ export function computerFleetInput(row: ComputerFleetInput): ComputerFleetInput 
 }
 
 export function guestFleetInput(row: GuestFleetInput): GuestFleetInput {
-	return {id: row.id, name: row.name, state: row.state, hostId: row.hostId, connector: !!row.connector}
+	return {id: row.id, name: row.name, state: row.state, hostId: row.hostId, connector: !!row.connector, backup: !!row.backup}
 }
 
 export function containerFleetInput(row: ContainerFleetInput): ContainerFleetInput {

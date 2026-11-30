@@ -80,7 +80,10 @@ export function Terminals() {
 			fleetList({
 				server: {name: serverName},
 				computers: agents.filter((a) => !isGuestAgent(a) && !isContainerAgent(a)).map((a) => ({id: a.id, name: a.name, online: a.online, allowed: a.allowed, on: a.on})),
-				guests: list.map((m) => guestFleetInput({id: m.id, name: m.name, state: m.state, connector: !!guestAgent(agents, m.id)})),
+				guests: list.map((m) => {
+					const agent = guestAgent(agents, m.id)
+					return guestFleetInput({id: m.id, name: m.name, state: m.state, connector: !!agent, backup: !!(agent?.allowed.backup && agent.on.backup)})
+				}),
 			}),
 		[serverName, agents, list],
 	)
@@ -93,7 +96,7 @@ export function Terminals() {
 	})
 	const alerts = alertsQ.data ?? []
 	const machineById = new Map(list.map((m) => [m.id, m]))
-	const agentById = new Map(agents.filter((a) => !isGuestAgent(a) && !isContainerAgent(a)).map((a) => [a.id, a]))
+	const agentById = new Map(agents.filter((a) => !isGuestAgent(a)).map((a) => [a.id, a]))
 	const capable = terminalRows({members, agents, machineById, agentById, alerts, serverShell, serverMetrics: serverGauges.metrics})
 
 	const [queryText, setQueryText] = useState('')

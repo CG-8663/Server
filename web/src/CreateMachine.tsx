@@ -10,8 +10,9 @@ import {isOwner} from './isOwner'
 import {defaultCores, defaultMemoryGb, diskRange, hostMaxMemoryGb, machineUsernameHint, machineUsernameOk, nextDiskGb} from './machineForm'
 import {Icon} from './icons'
 import {osLook} from './osLook'
+import {linuxConnectorOs} from './swarm/guestLink'
 import {NIXOS_EXAMPLE_VM} from './nixos/example'
-import {Field, Sheet, SheetHeader, bytes, haptic} from './ui'
+import {Field, Row, Sheet, SheetHeader, Switch, bytes, haptic} from './ui'
 
 // Per-OS starting specs and floors.
 type Spec = {cores: number; memoryGb: number; diskSizeGb: number; minCores: number; minMemoryGb: number; minDiskSizeGb: number}
@@ -269,14 +270,21 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 	const [licenseKey, setLicenseKey] = useState('')
 	const [error, setError] = useState('')
 	const [nixosConfig, setNixosConfig] = useState('')
+	const [installConnector, setInstallConnector] = useState(true)
 
 	const nixosImage = os.familyId === 'nixos' || !!os.nixos
-	const needsPassword = os.requiresCredentials && !os.manualSetup
+	const connectorOs = linuxConnectorOs(os.id)
+	const wantsConnector = connectorOs && installConnector
 	const windows = os.platform === 'windows'
-	const usernameOk = !os.requiresCredentials || machineUsernameOk(username, windows)
+	const accountOk = machineUsernameOk(username, windows)
+	const passwordOk = password.length >= 1 && password.length <= 256 && !/[\u0000-\u001f\u007f]/.test(password)
+	const needsAccount = os.requiresCredentials || wantsConnector
+	const needsPassword = (os.requiresCredentials && !os.manualSetup) || wantsConnector
+	const usernameOk = !needsAccount || accountOk
 	const licenseOk = !os.requiresLicenseKey || /^[A-Z0-9]{5}(?:-[A-Z0-9]{5}){4}$/i.test(licenseKey.trim())
 	const nameTaken = taken.has(name.trim().toLowerCase())
-	const canCreate = !!name.trim() && !nameTaken && usernameOk && (!needsPassword || password !== '') && licenseOk && !action.isPending
+	const connectorNeedsAccount = wantsConnector && (!accountOk || !passwordOk)
+	const canCreate = !!name.trim() && !nameTaken && usernameOk && (!needsPassword || passwordOk) && licenseOk && !action.isPending
 
 	const create = async () => {
 		setError('')
@@ -292,9 +300,10 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					diskSizeGb,
 					arch: os.arch,
 					...(host.id !== 'server' ? {hostId: host.id} : {}),
-					...(os.requiresCredentials ? {username: username.trim(), ...(needsPassword ? {password} : {})} : {}),
+					...(needsAccount ? {username: username.trim(), ...(needsPassword ? {password} : {})} : {}),
 					...(os.requiresLicenseKey ? {licenseKey: licenseKey.trim().toUpperCase()} : {}),
 					...(nixosImage && nixosConfig.trim() ? {nixosConfig} : {}),
+					connector: wantsConnector,
 				},
 				done: `${name.trim()} is being created`,
 			})
@@ -342,7 +351,7 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					<MachineStepper label="Memory" value={memoryGb} unit="GB" min={Math.min(profile.minMemoryGb, maxMemoryGb)} max={Math.max(maxMemoryGb, 1)} onChange={setMemoryGb} />
 					<MachineStepper label="Disk" value={diskSizeGb} unit="GB" min={disk.min} max={disk.max} next={(v, d) => nextDiskGb(v, d, disk)} onChange={setDisk} />
 				</div>
-				{os.requiresCredentials && (
+				{(os.requiresCredentials || wantsConnector) && (
 					<>
 						<Field
 							id="vm-user"
@@ -352,7 +361,7 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 							spellCheck={false}
 							value={username}
 							onChange={(e) => setUsername(e.target.value)}
-							error={!usernameOk && username !== '' ? machineUsernameHint(windows) : undefined}
+							error={!accountOk && username !== '' ? machineUsernameHint(windows) : undefined}
 						/>
 						{needsPassword && (
 							<Field
@@ -365,7 +374,9 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 								hint={
 									windows
 										? 'Used to sign in to Windows. It’s kept only in the installer’s answer file, which is deleted the first time you shut down or restart this machine here.'
-										: `Used to sign in to ${os.name}. Only a scrambled (hashed) copy goes into the machine; This server doesn’t keep it.`
+										: os.requiresCredentials
+											? `Used to sign in to ${os.name}. Only a scrambled (hashed) copy goes into the machine; This server doesn’t keep it.`
+											: 'The connector installs as this account.'
 								}
 							/>
 						)}
@@ -403,6 +414,13 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 						<span className="hint">Optional. Saved on this server and mounted into the VM; the guest applies it on boot.</span>
 					</div>
 				) : null}
+				{connectorOs ? (
+					<div className="glass group" style={{borderRadius: 18, marginBottom: 16}}>
+						<Row icon="link" label="Install connector" sub="Joins this machine so its files can be used." trailing={<Switch on={installConnector} onChange={setInstallConnector} label="Install connector" disabled={action.isPending} />} />
+					</div>
+				) : (
+					<p className="quiet" style={{margin: '0 4px 14px'}}>This operating system can’t run the connector. It runs on Linux with systemd or Alpine OpenRC.</p>
+				)}
 				{(() => {
 					const note = os.manualSetup
 						? 'This ISO boots its own installer. When the machine is running, open Desktop and install it there; afterwards it starts from its own disk.'
@@ -425,6 +443,9 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					</p>
 				)}
 			</div>
+			{connectorNeedsAccount ? (
+				<p className="quiet" style={{margin: '0 4px 10px'}}>Enter an account and password. The connector installs as that account.</p>
+			) : null}
 			<button className="btn primary block" onClick={create} disabled={!canCreate}>
 				{action.isPending ? <span className="spinner" /> : <Icon name="sparkle" size={20} />}
 				{action.isPending ? 'Creating…' : 'Create machine'}

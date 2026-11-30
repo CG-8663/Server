@@ -19,6 +19,7 @@ import {Apps} from './screens/Apps'
 import {Connect, Login} from './screens/Auth'
 import {Home} from './screens/Home'
 import {Desktop} from './desktop/Desktop'
+import {TransferDetailHost} from './transfers/TransferJobs'
 import {resetDeskConfig} from './desktop/config'
 import {OPEN_SETTINGS} from './desktop/settingsPage'
 import {safeSession} from './safeStorage'
@@ -435,6 +436,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 				</Suspense>
 				</ScreenErrorBoundary>
 			)}
+			<TransferDetailHost />
 			<NotificationsSheet
 				open={bellOpen}
 				notes={notes}

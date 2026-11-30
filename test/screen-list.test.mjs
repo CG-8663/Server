@@ -27,7 +27,6 @@ test('the screen body lists use screen-list', () => {
 	const files = [
 		'../web/src/fleet/MachineManager.tsx',
 		'../web/src/fleet/Terminals.tsx',
-		'../web/src/fleet/NuEntries.tsx',
 		'../web/src/screens/Apps.tsx',
 		'../web/src/screens/Files.tsx',
 		'../web/src/screens/Store.tsx',

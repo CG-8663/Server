@@ -12,12 +12,18 @@
 // owner's own templates (a container saved as an image). Small app recipes are the App Store's job.
 
 import {spawn} from 'node:child_process'
+import {Readable} from 'node:stream'
+import JSZip from 'jszip'
+import {accountNotice} from './toasts.mjs'
+import {incusSocketPath, incusSocketRequest, listIncusDirectory, parseContainerPath, statIncusPath} from './incus-files.mjs'
+import {nextCopyName} from './toServerName.mjs'
+import {TOAST_LIFE_MS} from './transferRules.mjs'
 import {createHash} from 'node:crypto'
 import {createReadStream, createWriteStream, existsSync} from 'node:fs'
-import {mkdir, mkdtemp, open, readdir, rm, stat, statfs, writeFile as writeFs} from 'node:fs/promises'
+import {copyFile, mkdir, mkdtemp, open, readFile as readFs, readdir, rm, stat, statfs, writeFile as writeFs} from 'node:fs/promises'
 import {pipeline} from 'node:stream/promises'
 import os from 'node:os'
-import {basename, join} from 'node:path'
+import {basename, dirname, join, resolve, sep} from 'node:path'
 
 import {nixCacheConfText, readNixCache} from './nix-cache.mjs'
 import {checkLink, fileNameFor, listDownloads, startDownload} from './download.mjs'
@@ -316,7 +322,7 @@ export function execIncus(bin, args, {timeout = 60_000, input, binary = false, o
  * @param {{pair?: Function, list?: Function, call?: Function, caCertificate?: Function}} [o.connector] local swarm for connector install and remote Incus
  * @param {string} [o.dataDir] MODC data dir (NixOS config shares live under `{dataDir}/nixos-configs/`)
  */
-export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch} = {}) {
+export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null} = {}) {
 	// Containers that don't exist yet (being created, cloned or restored), and work on existing ones
 	// (backing up, saving as a template, first-time setup). A failure stays visible for 10 minutes.
 	const pending = new Map() // name -> {what, from?, error?, at}
@@ -337,10 +343,24 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			throw new RpcError('INTERNAL_SERVER_ERROR', message(error))
 		}
 	}
+	let cachedFileRequest = fileRequest
+	const localFileRequest = (method, urlPath, opts) => {
+		if (!cachedFileRequest) {
+			const socket = incusSocketPath()
+			if (!socket) throw new RpcError('PRECONDITION_FAILED', 'CONTAINERS_NOT_SET_UP: Incus isn’t installed on this server yet.')
+			cachedFileRequest = incusSocketRequest(socket)
+		}
+		return cachedFileRequest(method, urlPath, opts)
+	}
 	const name = (v) => {
 		const n = String(v ?? '')
 		if (!NAME.test(n)) throw new RpcError('BAD_REQUEST', 'Use lowercase letters, numbers and dashes for the name (up to 63, starting with a letter).')
 		return n
+	}
+	const connectorAccount = (value) => {
+		const user = String(value ?? '').trim()
+		if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(user) || user === 'root') throw new RpcError('BAD_REQUEST', 'Use a lower-case username: letters, numbers, - and _ (not root)')
+		return user
 	}
 	const expire = (map) => {
 		for (const [k, v] of map) if (v.error && now() - v.at > 10 * 60_000) map.delete(k)
@@ -564,8 +584,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		} catch (error) {
 			if (!(error instanceof RpcError) || error.code === 'PRECONDITION_FAILED') throw error
 			const msg = String(error.message ?? '')
-			if (/isn’t a folder|No such backup/.test(msg)) throw new RpcError('NOT_FOUND', msg)
-			if (/8 to 128|SSH public key|isn’t allowed|grow but not shrink|1024|snapshot name|full path|100 MB|Use 1 to|CPU share|CPU priority|more memory|under 2000|Tags are/.test(msg)) throw new RpcError('BAD_REQUEST', msg)
+			if (/isn’t a folder|isn’t in|No such backup|No such file/.test(msg)) throw new RpcError('NOT_FOUND', msg)
+			if (/8 to 128|SSH public key|isn’t allowed|grow but not shrink|1024|snapshot name|full path|100 MB|can’t be copied|Use 1 to|CPU share|CPU priority|more memory|under 2000|Tags are/.test(msg)) throw new RpcError('BAD_REQUEST', msg)
 			throw error
 		}
 	}
@@ -748,6 +768,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		const nixos = isNixosOs(osId)
 		if (input.nixosConfig && !nixos) throw new RpcError('BAD_REQUEST', 'NixOS configuration is only for NixOS images.')
+		const wantConnector = input.connector === true && connectorKind(osId) !== 'unsupported'
+		const connectorUsername = wantConnector ? connectorAccount(input.connectorUsername) : ''
 		const config = limits({cpus: input.cpus ?? 1, memoryMiB: input.memoryMiB ?? 1024, ...(input.cpuAllowance !== undefined ? {cpuAllowance: input.cpuAllowance} : {}), ...(input.swap !== undefined ? {swap: input.swap} : {})})
 		const diskGiB = intIn(input.diskGiB ?? 8, 1, 4096, 'Use 1 to 4096 GB of disk')
 		if (input.autostart) config.push('boot.autostart=true')
@@ -798,7 +820,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					120_000,
 				)
 			}
-			await autoInstallConnector(n, hostId, osId)
+			if (wantConnector) await installConnector({name: n, hostId, username: connectorUsername})
 			return {name: n, hostId, ...(nixos ? {nixos: true} : {})}
 		}
 		if (nixos) {
@@ -846,8 +868,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 							'readonly=true',
 						])
 					}
-					if (cred.password || cred.key) await firstSetup(n, cred)
-					await autoInstallConnector(n, 'server', osId)
+					if (cred.password || cred.key) {
+						if (wantConnector) await firstSetup(n, cred)
+						else background(jobs, n, 'setting up', () => firstSetup(n, cred))
+					}
+					if (wantConnector) await installConnector({name: n, username: connectorUsername})
 				} catch (error) {
 					jobs.set(n, {what: 'creating', at: now(), error: error?.message ?? String(error)})
 					throw error
@@ -1150,29 +1175,39 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 	}
-	async function backup(input = {}) {
+	async function backup(input = {}, ctx) {
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
 		const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
 		const file = `${n}--${stamp}.tar.gz`
+		const noted = (work) => Promise.resolve().then(work).then(
+			(value) => {
+				void accountNotice(ctx?.auth, {text: `Backup of ${n} is ready`, href: '#/machines', level: 'note', expireAt: now() + TOAST_LIFE_MS})
+				return value
+			},
+			(error) => {
+				void accountNotice(ctx?.auth, {text: `Backup of ${n} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null})
+				throw error
+			},
+		)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
 			notBusy(n)
-			background(jobs, n, 'backing up', () => remoteDo(hostId, 'lxc-backup', {name: n, file}, 30 * 60_000))
+			background(jobs, n, 'backing up', () => noted(() => remoteDo(hostId, 'lxc-backup', {name: n, file}, 30 * 60_000)))
 			return {file}
 		}
 		const dir = needBackups()
 		notBusy(n)
 		await mkdir(dir, {recursive: true, mode: 0o700})
 		// Like Proxmox's backups: the container as it is now, without its snapshots.
-		background(jobs, n, 'backing up', async () => {
+		background(jobs, n, 'backing up', () => noted(async () => {
 			try {
 				await incus(['export', n, join(dir, file), '--instance-only'], {timeout: 60 * 60_000})
 			} catch (error) {
 				await rm(join(dir, file), {force: true})
 				throw error
 			}
-		})
+		}))
 		return {file}
 	}
 	async function restoreBackup(input = {}) {
@@ -1270,49 +1305,344 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (!p.startsWith('/') || p.includes('\0') || p.split('/').includes('..')) throw new RpcError('BAD_REQUEST', 'Use a full path inside the container, like /root')
 		return p.replace(/\/+$/, '') || '/'
 	}
+	async function requireRunning(n, hostId) {
+		const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)
+		if (!row) throw new RpcError('NOT_FOUND', 'No such container')
+		if (row.status !== 'running') throw new RpcError('PRECONDITION_FAILED', 'Start the container first.')
+		return row
+	}
 	async function listDir(input = {}) {
 		const n = name(input.name)
-		const path = insidePath(input.path ?? '/root')
+		const path = insidePath(input.path ?? '/')
 		const hostId = await containerHost(n, input.hostId)
+		await requireRunning(n, hostId)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
 			const parsed = remoteJson(await remoteDo(hostId, 'lxc-list-dir', {name: n, path}, 30_000)) ?? {}
 			return {path: parsed.path ?? path, entries: Array.isArray(parsed.entries) ? parsed.entries : []}
 		}
-		// The path is passed as an argument to the script, never pasted into it.
-		const script = 'cd "$1" || exit 3; for f in * .[!.]* ..?*; do [ -e "$f" ] || [ -L "$f" ] || continue; if [ -d "$f" ]; then t=d; elif [ -L "$f" ]; then t=l; else t=f; fi; s=$(wc -c < "$f" 2>/dev/null || echo 0); printf "%s\\t%s\\t%s\\n" "$t" "$s" "$f"; done'
-		let out
-		try {
-			out = String(await run(['exec', n, '--', 'sh', '-c', script, 'sh', path], {timeout: 30_000}))
-		} catch (error) {
-			if (error?.code === 3 || /exited 3/.test(String(error?.message))) throw new RpcError('NOT_FOUND', `${path} isn’t a folder in ${n}`)
-			throw new RpcError('INTERNAL_SERVER_ERROR', message(error))
-		}
-		const entries = out
-			.split('\n')
-			.filter(Boolean)
-			.map((line) => {
-				const [t, s, ...rest] = line.split('\t')
-				return {name: rest.join('\t'), type: t === 'd' ? 'folder' : t === 'l' ? 'link' : 'file', size: t === 'd' ? null : Number(s.trim()) || 0}
-			})
-			.sort((a, b) => Number(b.type === 'folder') - Number(a.type === 'folder') || a.name.localeCompare(b.name))
+		const entries = await listIncusDirectory(localFileRequest, n, path)
 		return {path, entries}
 	}
-	/** Read a file out of a container (for a download), up to 100 MB. */
-	async function readFile(n, path, hostId) {
+	async function statFile(place) {
+		const parsed = typeof place === 'string' ? parseContainerPath(place) : place
+		if (!parsed) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		if (parsed.path === '/') return {dir: true, name: parsed.name, size: 0, type: 'folder'}
+		const hostId = parsed.hostId === 'server' ? 'server' : await containerHost(parsed.name, parsed.hostId)
+		await requireRunning(parsed.name, hostId)
+		if (hostId !== 'server') {
+			const listed = await listDir({name: parsed.name, hostId, path: parsed.path === '/' ? '/' : parsed.path.replace(/\/[^/]+$/, '') || '/'})
+			const leaf = parsed.path.split('/').filter(Boolean).pop()
+			const found = listed.entries.find((entry) => entry.name === leaf)
+			if (!found) throw new RpcError('NOT_FOUND', `${parsed.path} isn’t in ${parsed.name}`)
+			const dir = found.type === 'folder' || found.dir === true
+			return {dir, name: found.name, size: found.size ?? 0, type: found.type || (dir ? 'folder' : 'file')}
+		}
+		return statIncusPath(localFileRequest, parsed.name, parsed.path)
+	}
+	const SKIP_GUEST = new Set(['socket', 'fifo', 'device', 'char', 'block'])
+	const STAGE_CHUNK = 256 * 1024
+	function refuseSpecial(info) {
+		if (SKIP_GUEST.has(info?.type)) throw new RpcError('BAD_REQUEST', 'That file can’t be copied')
+	}
+	async function pullGuestTree(n, guestPath, dest, recursive) {
+		const info = await statIncusPath(localFileRequest, n, guestPath)
+		refuseSpecial(info)
+		if (!info.dir || !recursive) {
+			await mkdir(dirname(dest), {recursive: true})
+			await incus(['file', 'pull', `${n}${guestPath}`, dest], {timeout: 30 * 60_000})
+			return dest
+		}
+		await mkdir(dest, {recursive: true})
+		const walk = async (guest, disk) => {
+			const entries = await listIncusDirectory(localFileRequest, n, guest)
+			for (const entry of entries) {
+				if (SKIP_GUEST.has(entry.type)) continue
+				const childGuest = guest === '/' ? `/${entry.name}` : `${guest}/${entry.name}`
+				const childDisk = join(disk, entry.name)
+				if (entry.dir) {
+					await mkdir(childDisk, {recursive: true})
+					await walk(childGuest, childDisk)
+				} else {
+					await incus(['file', 'pull', `${n}${childGuest}`, childDisk], {timeout: 30 * 60_000})
+				}
+			}
+		}
+		await walk(guestPath, dest)
+		return dest
+	}
+	async function unzipTree(zipPath, dest) {
+		const zip = await JSZip.loadAsync(await readFs(zipPath))
+		const root = resolve(dest)
+		await mkdir(root, {recursive: true})
+		for (const entry of Object.values(zip.files)) {
+			const rel = String(entry.name || '').replace(/\\/g, '/')
+			if (!rel || rel.split('/').includes('..')) continue
+			const target = resolve(root, rel)
+			if (target !== root && !target.startsWith(root + sep)) continue
+			if (entry.dir) {
+				await mkdir(target, {recursive: true})
+				continue
+			}
+			await mkdir(dirname(target), {recursive: true})
+			await writeFs(target, await entry.async('nodebuffer'))
+		}
+	}
+	async function fetchRemotePayload(host, n, guestPath, destFile) {
+		await remoteAgent(host)
+		let token = ''
+		try {
+			const staged = remoteJson(await remoteDo(host, 'lxc-file-stage', {name: n, path: guestPath}, 30 * 60_000)) ?? {}
+			token = String(staged.token ?? '')
+			if (!/^[0-9a-f]{16}$/.test(token)) throw new RpcError('BAD_GATEWAY', 'The file didn’t arrive')
+			const size = Number(staged.size)
+			if (!Number.isFinite(size) || size < 0) throw new RpcError('BAD_GATEWAY', 'The file didn’t arrive')
+			await mkdir(dirname(destFile), {recursive: true})
+			const fh = await open(destFile, 'w')
+			try {
+				let offset = 0
+				while (offset < size) {
+					const length = Math.min(STAGE_CHUNK, size - offset)
+					const chunk = remoteJson(await remoteDo(host, 'lxc-file-chunk', {token, offset, length}, 60_000)) ?? {}
+					const raw = Buffer.from(String(chunk.data ?? ''), 'base64')
+					if (!raw.length) throw new RpcError('BAD_GATEWAY', 'The file arrived short')
+					await fh.write(raw, 0, raw.length, offset)
+					offset += raw.length
+				}
+			} finally {
+				await fh.close()
+			}
+			return {dir: staged.dir === true, name: staged.name || guestPath.split('/').filter(Boolean).pop() || n, size}
+		} finally {
+			if (token) await remoteDo(host, 'lxc-file-drop', {token}, 30_000).catch(() => {})
+		}
+	}
+	async function pullToDisk(place, dest, recursive = false) {
+		const parsed = typeof place === 'string' ? parseContainerPath(place) : place
+		if (!parsed) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		const hostId = parsed.hostId === 'server' ? 'server' : await containerHost(parsed.name, parsed.hostId)
+		await requireRunning(parsed.name, hostId)
+		if (hostId !== 'server') {
+			const tmp = await mkdtemp(join(os.tmpdir(), 'incus-stage-'))
+			const payload = join(tmp, 'payload')
+			try {
+				const staged = await fetchRemotePayload(hostId, parsed.name, parsed.path, payload)
+				if (staged.dir) {
+					if (!recursive) throw new RpcError('BAD_REQUEST', 'Choose a file')
+					await unzipTree(payload, dest)
+				} else {
+					await mkdir(dirname(dest), {recursive: true})
+					await copyFile(payload, dest)
+				}
+			} finally {
+				await rm(tmp, {recursive: true, force: true})
+			}
+			return dest
+		}
+		return pullGuestTree(parsed.name, parsed.path, dest, recursive)
+	}
+	async function zipDirectory(root, folderName) {
+		const zip = new JSZip()
+		const add = async (dir, prefix) => {
+			const names = await readdir(dir).catch(() => [])
+			if (!names.length && prefix) zip.folder(prefix)
+			for (const child of names) {
+				const full = join(dir, child)
+				const st = await stat(full).catch(() => null)
+				if (!st) continue
+				const inside = prefix ? `${prefix}/${child}` : child
+				if (st.isDirectory()) await add(full, inside)
+				else if (st.isFile()) zip.file(inside, createReadStream(full))
+			}
+		}
+		await add(root, folderName)
+		return zip.generateNodeStream({type: 'nodebuffer', streamFiles: true, compression: 'DEFLATE'})
+	}
+	async function openDownload(n, path, hostId) {
 		const wanted = name(n)
 		const p = insidePath(path)
 		const host = await containerHost(wanted, hostId)
+		await requireRunning(wanted, host)
 		if (host !== 'server') {
-			await remoteAgent(host)
-			const parsed = remoteJson(await remoteDo(host, 'lxc-pull-file', {name: wanted, path: p}, 120_000)) ?? {}
-			const data = Buffer.from(String(parsed.data ?? ''), 'base64')
-			if (data.length > FILE_LIMIT) throw new RpcError('BAD_REQUEST', 'Files larger than 100 MB can’t be downloaded this way')
-			return {name: parsed.name || p.split('/').pop() || 'file', data}
+			const info = await statFile({hostId: host, name: wanted, path: p})
+			refuseSpecial(info)
+			const tmp = await mkdtemp(join(os.tmpdir(), 'incus-dl-'))
+			const cleanup = () => rm(tmp, {recursive: true, force: true})
+			try {
+				const payload = join(tmp, 'payload')
+				const staged = await fetchRemotePayload(host, wanted, p, payload)
+				const folder = info.dir || staged.dir
+				return {name: folder ? `${info.name}.zip` : info.name, stream: createReadStream(payload), type: folder ? 'application/zip' : 'application/octet-stream', cleanup}
+			} catch (error) {
+				await cleanup()
+				throw error
+			}
 		}
-		const data = await incus(['file', 'pull', `${wanted}${p}`, '-'], {timeout: 120_000, binary: true})
-		if (data.length > FILE_LIMIT) throw new RpcError('BAD_REQUEST', 'Files larger than 100 MB can’t be downloaded this way')
-		return {name: p.split('/').pop() || 'file', data}
+		const info = await statIncusPath(localFileRequest, wanted, p)
+		refuseSpecial(info)
+		const tmp = await mkdtemp(join(os.tmpdir(), 'incus-dl-'))
+		const cleanup = () => rm(tmp, {recursive: true, force: true})
+		try {
+			if (info.dir) {
+				const tree = join(tmp, 'tree')
+				await pullGuestTree(wanted, p, tree, true)
+				return {name: `${info.name}.zip`, stream: await zipDirectory(tree, info.name), type: 'application/zip', cleanup}
+			}
+			const dest = join(tmp, 'file')
+			await pullGuestTree(wanted, p, dest, false)
+			return {name: info.name, stream: createReadStream(dest), type: 'application/octet-stream', cleanup}
+		} catch (error) {
+			await cleanup()
+			throw error
+		}
+	}
+	const GUEST_TOOLS = {
+		mv: ['/bin/mv', '--'],
+		cp: ['/bin/cp', '-a', '--'],
+		mkdir: ['/bin/mkdir', '-p', '--'],
+		rm: ['/bin/rm', '-r', '--'],
+	}
+	function placeOf(place) {
+		const parsed = typeof place === 'string' ? parseContainerPath(place) : place
+		if (!parsed?.name || !parsed.path) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		return parsed
+	}
+	async function guestTool(n, hostId, tool, paths) {
+		const guestPaths = paths.map((value) => insidePath(value))
+		if (tool === 'rm' && guestPaths.some((value) => value === '/')) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		if (!GUEST_TOOLS[tool]) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			await remoteDo(hostId, 'lxc-file-tool', {name: n, tool, paths: guestPaths}, 120_000)
+			return
+		}
+		await incus(['exec', n, '--', ...GUEST_TOOLS[tool], ...guestPaths], {timeout: 120_000})
+	}
+	function leafName(guestPath) {
+		return guestPath.split('/').filter(Boolean).pop() || 'file'
+	}
+	function joinedGuest(folder, leaf) {
+		const dir = insidePath(folder)
+		return dir === '/' ? `/${leaf}` : `${dir}/${leaf}`
+	}
+	async function renamePath(input = {}) {
+		const n = name(input.name)
+		const from = insidePath(input.path)
+		if (from === '/') throw new RpcError('BAD_REQUEST', 'Choose a file')
+		const next = String(input.newName ?? '')
+		if (!next || /[/\\\0]/.test(next) || next === '.' || next === '..') throw new RpcError('BAD_REQUEST', 'Use a file name')
+		const parent = from.replace(/\/[^/]+$/, '') || '/'
+		const dest = parent === '/' ? `/${next}` : `${parent}/${next}`
+		const hostId = await containerHost(n, input.hostId)
+		await requireRunning(n, hostId)
+		await guestTool(n, hostId, 'mv', [from, dest])
+		return {path: dest}
+	}
+	async function makeDir(input = {}) {
+		const n = name(input.name)
+		const path = insidePath(input.path)
+		const hostId = await containerHost(n, input.hostId)
+		await requireRunning(n, hostId)
+		await guestTool(n, hostId, 'mkdir', [path])
+		return {path}
+	}
+	async function trashPath(input = {}) {
+		const n = name(input.name)
+		const from = insidePath(input.path)
+		if (from === '/' || from === '/.Trash' || from.startsWith('/.Trash/')) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		const hostId = await containerHost(n, input.hostId)
+		await requireRunning(n, hostId)
+		await guestTool(n, hostId, 'mkdir', ['/.Trash'])
+		const dest = `/.Trash/${leafName(from)}`
+		await guestTool(n, hostId, 'mv', [from, dest])
+		return {path: dest}
+	}
+	async function removeGuest(place) {
+		const parsed = placeOf(place)
+		if (parsed.path === '/' || parsed.path === '/.Trash') throw new RpcError('BAD_REQUEST', 'Choose a file')
+		const hostId = parsed.hostId === 'server' ? 'server' : await containerHost(parsed.name, parsed.hostId)
+		await requireRunning(parsed.name, hostId)
+		await guestTool(parsed.name, hostId, 'rm', [parsed.path])
+		return true
+	}
+	async function copyInside(place, folder, {cut = false} = {}) {
+		const parsed = placeOf(place)
+		if (parsed.path === '/') throw new RpcError('BAD_REQUEST', 'Choose a file')
+		const hostId = parsed.hostId === 'server' ? 'server' : await containerHost(parsed.name, parsed.hostId)
+		await requireRunning(parsed.name, hostId)
+		const target = joinedGuest(folder, leafName(parsed.path))
+		if (target === parsed.path) throw new RpcError('BAD_REQUEST', 'That file is already there')
+		await guestTool(parsed.name, hostId, cut ? 'mv' : 'cp', [parsed.path, target])
+		return {path: target}
+	}
+	async function carry(place, dest, {cut = false} = {}) {
+		const from = placeOf(place)
+		const hostId = dest?.hostId && dest.hostId !== 'server' ? await containerHost(dest.name, dest.hostId) : 'server'
+		const n = name(dest?.name)
+		const folder = insidePath(dest?.folder)
+		const same = (from.hostId || 'server') === hostId && from.name === n
+		if (same) return copyInside(from, folder, {cut})
+		const info = await statFile(from)
+		const tmp = await mkdtemp(join(os.tmpdir(), 'incus-carry-'))
+		const disk = join(tmp, 'item')
+		try {
+			await pullToDisk(from, disk, info.dir)
+			const target = joinedGuest(folder, info.name)
+			await pushFromDisk(n, target, disk, hostId, info.dir)
+			if (cut) await removeGuest(from)
+			return {path: target}
+		} finally {
+			await rm(tmp, {recursive: true, force: true})
+		}
+	}
+	async function pushServerFile(serverPath, dest) {
+		if (!files?.inspect || !files?.resolve) throw new RpcError('PRECONDITION_FAILED', 'Server file storage isn’t available')
+		const info = await files.inspect(serverPath)
+		const {real} = await files.resolve(serverPath)
+		const hostId = dest?.hostId && dest.hostId !== 'server' ? dest.hostId : undefined
+		const target = joinedGuest(dest?.folder, info.name)
+		await pushFromDisk(name(dest?.name), target, real, hostId, !!info.dir)
+		return {path: target}
+	}
+	async function copyOutTo(place, serverDir) {
+		if (!files?.resolve) throw new RpcError('PRECONDITION_FAILED', 'Server file storage isn’t available')
+		const parsed = placeOf(place)
+		const info = await statFile(parsed)
+		const folder = String(serverDir || '').replace(/\/+$/, '')
+		const {real} = await files.resolve(folder, {mustExist: true})
+		const taken = new Set(await readdir(real).catch(() => []))
+		const picked = nextCopyName(info.name, taken, info.dir)
+		const dest = `${folder}/${picked}`
+		const {real: destReal} = await files.resolve(dest, {mustExist: false})
+		await pullToDisk(parsed, destReal, info.dir)
+		return {path: dest}
+	}
+	async function pushFromDisk(n, path, diskPath, hostId, recursive = false) {
+		const wanted = name(n)
+		const p = insidePath(path)
+		const host = await containerHost(wanted, hostId)
+		await requireRunning(wanted, host)
+		if (host !== 'server') {
+			const data = await readFs(diskPath)
+			if (data.length > FILE_LIMIT) throw new RpcError('BAD_REQUEST', 'Files larger than 100 MB can’t be uploaded this way')
+			return writeFile(wanted, p, data, host)
+		}
+		const args = ['file', 'push']
+		if (recursive) args.push('-r')
+		args.push(diskPath, `${wanted}${p}`, '--uid', '0', '--gid', '0')
+		if (!recursive) args.push('--mode', '0644')
+		await incus(args, {timeout: 30 * 60_000})
+		return {path: p}
+	}
+	async function acceptUpload(n, path, stream, hostId) {
+		const tmp = await mkdtemp(join(os.tmpdir(), 'incus-up-'))
+		const disk = join(tmp, 'file')
+		try {
+			await pipeline(stream, createWriteStream(disk))
+			return await pushFromDisk(n, path, disk, hostId, false)
+		} finally {
+			await rm(tmp, {recursive: true, force: true})
+		}
 	}
 	/** Write an uploaded file into a container (as root). */
 	async function writeFile(n, path, data, hostId) {
@@ -1327,20 +1657,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		await incus(['file', 'push', '-', `${wanted}${p}`, '--uid', '0', '--gid', '0', '--mode', '0644'], {timeout: 120_000, input: data})
 		return {path: p}
-	}
-	/** Copy a file from a container into one of the server's folders (Files' own paths, like /Home/Downloads). */
-	async function copyToServer(input = {}) {
-		if (!files?.resolve) throw new RpcError('PRECONDITION_FAILED', 'Server file storage isn’t available')
-		const n = name(input.name)
-		const file = await readFile(n, input.path, input.hostId)
-		const dir = String(input.serverDir || '/Home/Downloads').replace(/\/+$/, '')
-		const {real: realDir} = await files.resolve(dir, {mustExist: true})
-		if (!(await stat(realDir).catch(() => null))?.isDirectory()) throw new RpcError('BAD_REQUEST', 'Pick a folder on the server')
-		const safe = file.name.replace(/[/\\\0]/g, '_')
-		const {real} = await files.resolve(`${dir}/${safe}`, {mustExist: false})
-		const {writeFile: write} = await import('node:fs/promises')
-		await write(real, file.data, {flag: 'wx'}).catch((e) => Promise.reject(e?.code === 'EEXIST' ? new RpcError('CONFLICT', `${safe} is already in ${dir}`) : e))
-		return {path: `${dir}/${safe}`}
 	}
 
 	// ---- your own templates from a file -----------------------------------------------------------
@@ -1488,7 +1804,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 
 	/** Install the Linux connector inside a running system container (owner; via incus exec). */
-	async function installConnector(input = {}) {
+	async function installConnector(input = {}, ctx) {
 		if (!connector?.pair || !connector?.list) throw new RpcError('PRECONDITION_FAILED', 'The local swarm isn’t ready yet.')
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
@@ -1500,8 +1816,37 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const username = String(input?.username ?? '').trim()
 		if (!username) throw new RpcError('PRECONDITION_FAILED', 'Give the container account to install as.')
 		notBusy(n)
-		const execRun = await execRunFor(hostId, n)
-		background(jobs, n, 'installing connector', () =>
+		let execRun = run
+		if (hostId !== 'server') {
+			await remoteAgent(hostId)
+			if (typeof connector.prepareAgent === 'function') await connector.prepareAgent(hostId)
+			// The browser names the container. The connector runs incus exec of the installer's own argv.
+			execRun = async (args, opts = {}) => {
+				if (args[0] !== 'exec' || args[2] !== '--' || args[1] !== n || typeof args[3] !== 'string') {
+					const error = new Error('Unknown action')
+					error.code = 1
+					throw error
+				}
+				await remoteContainerCall(connector, hostId, 'lxc-guest-exec', {
+					name: n,
+					path: args[3],
+					args: args.slice(4),
+					...(opts.input !== undefined ? {input: opts.input} : {}),
+				}, Math.max(Number(opts.timeout) || 0, 10 * 60_000))
+				return ''
+			}
+		}
+		const noted = (work) => Promise.resolve().then(work).then(
+			(value) => {
+				void accountNotice(ctx?.auth, {text: `${n} joined`, href: '#/machines', level: 'note', expireAt: now() + TOAST_LIFE_MS})
+				return value
+			},
+			(error) => {
+				void accountNotice(ctx?.auth, {text: `Couldn’t install the connector on ${n}.`, href: '#/machines', level: 'problem', expireAt: null})
+				throw error
+			},
+		)
+		background(jobs, n, 'installing connector', () => noted(() =>
 			installLxcConnector({
 				name: n,
 				username,
@@ -1513,7 +1858,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				excludeAddresses: (c.addresses ?? []).map((a) => a.address),
 				enrollTimeoutMs: connectorEnrollTimeoutMs,
 			}),
-		)
+		))
 		return {status: 'started'}
 	}
 
@@ -1685,7 +2030,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		await remoteDo(host, 'lxc-delete-backup', {file}, 30_000).catch(() => {})
 	}
-	async function move(input = {}) {
+	let transferJobs = null
+	function bindJobs(next) {
+		transferJobs = next || null
+	}
+	async function move(input = {}, ctx) {
 		const mode = String(input.mode ?? '')
 		if (mode !== 'offline' && mode !== 'live') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
 		const n = name(input.name)
@@ -1716,7 +2065,23 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const file = `${n}--${stamp}.tar.gz`
 		let backedUp = false
 		let restored = false
+		let jobId = null
+		const note = async (step) => {
+			if (!jobId || !transferJobs?.progress) return
+			await transferJobs.progress(ctx?.auth, jobId, 0, 0, step).catch(() => {})
+		}
+		const settle = async (ok, error) => {
+			if (!jobId || !transferJobs?.finish) return
+			const id = jobId
+			jobId = null
+			await transferJobs.finish(ctx?.auth, id, ok, error ? String(error.message || error) : undefined).catch(() => {})
+		}
 		try {
+			if (transferJobs?.begin) {
+				const started = await transferJobs.begin(ctx?.auth, n).catch(() => null)
+				jobId = started?.id || null
+			}
+			await note('Saving a copy')
 			if (source === 'server') {
 				const dir = needBackups()
 				await mkdir(dir, {recursive: true, mode: 0o700})
@@ -1725,7 +2090,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				await remoteDo(source, 'lxc-backup', {name: n, file}, 30 * 60_000)
 			}
 			backedUp = true
+			await note('Sending it')
 			await relayContainerBackup(source, dest, file)
+			await note('Opening it there')
 			if (dest === 'server') await incus(['import', join(needBackups(), file), n], {timeout: 60 * 60_000})
 			else await remoteDo(dest, 'lxc-restore-backup', {file, as: n}, 30 * 60_000)
 			restored = true
@@ -1733,11 +2100,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			frozen = false
 			if (source === 'server') await incus(['delete', n, '--force'])
 			else await remoteDo(source, 'lxc-delete', {name: n}, 120_000)
+			await settle(true)
 			return {name: n, hostId: dest}
 		} catch (error) {
 			if (restored && dest !== 'server') await remoteDo(dest, 'lxc-delete', {name: n}, 120_000).catch(() => {})
 			if (restored && dest === 'server') await incus(['delete', n, '--force']).catch(() => {})
 			if (frozen) await wake(source).catch(() => {})
+			await settle(false, error)
 			throw error instanceof RpcError ? error : new RpcError('BAD_GATEWAY', String(error?.message ?? error).slice(0, 300))
 		} finally {
 			if (backedUp) {
@@ -1755,9 +2124,20 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	}
 
 	return {
+		bindJobs,
 		shellFor,
-		readFile,
 		writeFile,
+		statFile,
+		pullToDisk,
+		pushFromDisk,
+		acceptUpload,
+		openDownload,
+		copyOutTo,
+		copyInside,
+		carry,
+		pushServerFile,
+		removeGuest,
+		parseContainerPath,
 		procedures: {
 			'containers.status': {kind: 'query', run: status},
 			'containers.hostStatus': {kind: 'query', run: hostStatus},
@@ -1767,6 +2147,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			'containers.stats': {kind: 'query', run: stats},
 			'containers.backups': {kind: 'query', run: (input) => backups(input ?? {})},
 			'containers.files': {kind: 'query', run: listDir},
+			'containers.rename': {kind: 'mutation', run: renamePath},
+			'containers.trash': {kind: 'mutation', run: trashPath},
+			'containers.mkdir': {kind: 'mutation', run: makeDir},
 			'containers.create': {kind: 'mutation', run: create},
 			'containers.start': {kind: 'mutation', run: power('start')},
 			'containers.pause': {kind: 'mutation', run: power('pause')},
@@ -1789,7 +2172,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			'containers.backup': {kind: 'mutation', run: backup},
 			'containers.restoreBackup': {kind: 'mutation', run: restoreBackup},
 			'containers.deleteBackup': {kind: 'mutation', run: deleteBackup},
-			'containers.copyToServer': {kind: 'mutation', run: copyToServer},
 			'containers.setRootPassword': {kind: 'mutation', run: setRootPassword},
 			'containers.installConnector': {kind: 'mutation', run: installConnector},
 			'containers.templateFiles': {kind: 'query', run: templateFiles},

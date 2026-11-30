@@ -21,9 +21,9 @@ export function batchToast(succeeded: number, failed: number, kind: BatchKind): 
   return succeeded === 1 ? "Restored" : `${succeeded} items restored`;
 }
 
-// Download is one regular file. A folder or several paths would be a zip, which is not served.
+// One file downloads as itself. A folder, or more than one item, downloads as a zip.
 export function offersDownload(items: readonly { directory: boolean }[]): boolean {
-  return items.length === 1 && items[0].directory === false;
+  return items.length > 0;
 }
 
 export function actionsForItems<T extends { id: string }>(
@@ -68,7 +68,7 @@ export function nice(msg: string): string {
 }
 
 export const PHONE_FILES_PATH_KEY = "omarchy-server:files-path";
-export const FILES_LIST_PAGE = 300;
+export const FILES_LIST_PAGE = 1000;
 
 export function filesPathStorageKey(windowId?: string | null): string {
   return windowId ? `${PHONE_FILES_PATH_KEY}:${windowId}` : PHONE_FILES_PATH_KEY;
@@ -150,4 +150,41 @@ export function copyTextOrToast(
       () => copied(),
       () => fallback(value),
     );
+}
+
+export type PasteDest = {kind: "here"} | {kind: "server"; folder: string} | {kind: "computer"; id: string; folder: string} | {kind: "container"; hostId: string; name: string; folder: string};
+
+// A paste of a file or folder is a clip send. The transfer list runs it, so the request returns
+// before a large folder has finished copying.
+export function pasteTransfer(
+  clip: {id: string; name: string},
+  dest: PasteDest,
+  here: {computer: {id: string; rel: string} | null; container?: {hostId: string; name: string; path: string} | null; folder: string | null; label: string},
+): {name: string; dest: {folder: string; computer?: string; container?: string; containerName?: string}; clips: [{id: string; name: string}]} | null {
+  const clipName = clip.name.trim();
+  if (!clip.id || !clipName) return null;
+  let target: {folder: string; computer?: string; container?: string; containerName?: string} | null = null;
+  let place = here.label;
+  const leaf = (folder: string) => folder.split("/").filter(Boolean).pop() || here.label;
+  if (dest.kind === "computer") {
+    target = {computer: dest.id, folder: dest.folder};
+    place = leaf(dest.folder);
+  } else if (dest.kind === "container") {
+    target = {container: dest.hostId, containerName: dest.name, folder: dest.folder};
+    place = leaf(dest.folder);
+  } else if (dest.kind === "server") {
+    target = {folder: dest.folder};
+    place = leaf(dest.folder);
+  } else if (here.container) {
+    target = {container: here.container.hostId, containerName: here.container.name, folder: here.container.path};
+    place = leaf(here.container.path);
+  } else if (here.computer) {
+    target = {computer: here.computer.id, folder: here.computer.rel};
+    place = leaf(here.computer.rel);
+  } else if (here.folder?.startsWith("/")) {
+    target = {folder: here.folder};
+    place = leaf(here.folder);
+  }
+  if (!target || !place.trim()) return null;
+  return {name: place, dest: target, clips: [{id: clip.id, name: clipName}]};
 }

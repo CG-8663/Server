@@ -7,7 +7,7 @@ import {useAssistantActivity, useAssistantAnimationState, type CharacterState} f
 import {assistantIconBadge} from '../assistantLive'
 import {useAssistantTurn} from '../assistantTurn'
 import {Icon} from '../icons'
-import {ToastRow, useAccountToasts, useToastClock} from '../toasts/account'
+import {ToastRow, useAccountToasts} from '../toasts/account'
 import {toastSurface} from '../toasts/view'
 import {Row, Segmented, Switch, haptic} from '../ui'
 import {AssistantCharacter, DEFAULT_LOOK, lookName, NAME_MAX, useAssistantLook, type AssistantLook} from './AssistantCharacter'
@@ -154,8 +154,7 @@ export function AssistantCharacterWidget({onOpen}: {onOpen: () => void}) {
 		setLook({...look, position: {...look.position, [kind]: {x: clamp(fx, 0, 1), y: clamp(fy, 0, 1)}}})
 	}
 	const keySave = useRef(0)
-	const {rows, claimBubble, dismiss, open} = useAccountToasts()
-	const now = useToastClock(rows)
+	const {rows, claimBubble, dismiss, open, keep} = useAccountToasts()
 	const covered = useCharacterCovered()
 	const showBubble = look.floating && rows.length > 0 && toastSurface({floating: true, covered}) === 'bubble'
 	useLayoutEffect(() => {
@@ -266,7 +265,7 @@ export function AssistantCharacterWidget({onOpen}: {onOpen: () => void}) {
 			<div className={`ac-say${sayLeft ? '' : ' on-right'}`}>
 				<div className="ac-say-list">
 					{rows.map((row) => (
-						<ToastRow key={row.id} row={row} now={now} onOpen={open} onDismiss={dismiss} variant="bubble" />
+						<ToastRow key={row.id} row={row} onOpen={open} onDismiss={dismiss} onKeep={keep} variant="bubble" />
 					))}
 				</div>
 			</div>

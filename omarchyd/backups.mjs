@@ -13,6 +13,8 @@
 //   (the same user namespace the apps use) to read and restore them with the right owners.
 // - Everything here is owner-only (server.mjs wraps the procedures).
 import {spawn} from 'node:child_process'
+import {accountNotice, noticeOwner} from './toasts.mjs'
+import {TOAST_LIFE_MS} from './transferRules.mjs'
 import {createHash, randomBytes} from 'node:crypto'
 import {access, chmod, mkdir, readFile, readdir, rename, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
@@ -188,6 +190,16 @@ export function defaultSpawn(cmd, args, {env, input, onLine, timeout = 6 * 60 * 
 }
 
 export function createBackups({dataDir, home = os.homedir(), serverDataDir = join(home, '.config', 'omarchy-server'), files, apps, swarm = null, run = defaultSpawn, fetchImpl = globalThis.fetch, arch = os.arch() === 'arm64' ? 'arm64' : 'amd64', resticPath = null, unshare = true, now = () => Date.now(), timers = true, gdriveOptions = {}}) {
+	const backupNotice = (auth, name, ok, error) => {
+		const lead = ok ? (name ? `Backup of ${name} finished` : 'Backup finished') : (name ? `Backup of ${name} didn’t finish` : 'Backup didn’t finish')
+		const detail = !ok && error ? String(error).replace(/\s+/g, ' ').trim().slice(0, 160) : ''
+		return accountNotice(auth, {
+			text: detail ? `${lead}. ${detail}` : lead,
+			href: '#/machines',
+			level: ok ? 'note' : 'problem',
+			expireAt: ok ? now() + TOAST_LIFE_MS : null,
+		})
+	}
 	const dir = join(dataDir, 'backups')
 	const configFile = join(dir, 'config.json')
 	const secretFile = join(dir, 'secrets.json')
@@ -643,7 +655,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return {added: summary?.data_added ?? 0, files: summary?.total_files_processed ?? 0, ...(warning ? {warning} : {})}
 	}
 
-	async function runBackup(reason = 'manual') {
+	async function runBackup(reason = 'manual', auth = null) {
 		await ready
 		if (job) throw new RpcError('CONFLICT', 'A backup is already running')
 		// Claim it before the first await, so a second request in the meantime is refused too.
@@ -813,6 +825,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				await saveHistory().catch(() => {})
 			}
 		})()
+		void done.then(() => backupNotice(auth, null, !!entry.ok, entry.error))
 		return {id: entry.id, done}
 	}
 
@@ -1067,7 +1080,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return (await computers()).find((x) => x.id === a.id)
 	}
 
-	async function runComputer(id, reason = 'manual') {
+	async function runComputer(id, reason = 'manual', auth = null) {
 		await ready
 		const a = await agentOf(id)
 		const c = computerConfig(a.id)
@@ -1174,6 +1187,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				await saveHistory().catch(() => {})
 			}
 		})()
+		void done.then(() => backupNotice(auth, a.name, !!entry.ok, entry.error))
 		return {id: entry.id, done}
 	}
 
@@ -1356,7 +1370,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				const c = computerConfig(a.id)
 				if (!c.enabled || !a.on || !a.online || computerJobs.has(a.id)) continue
 				const slot = latestSlot(c.schedule, now())
-				if (computerDue(c, slot, now())) started.push(runComputer(a.id, 'scheduled').catch(() => {}))
+				if (computerDue(c, slot, now())) started.push(runComputer(a.id, 'scheduled', noticeOwner()).catch(() => {}))
 			}
 			await Promise.all(started)
 		}
@@ -1365,7 +1379,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (hasGdrive() && config.gdrive.quotaPausedUntil && now() < config.gdrive.quotaPausedUntil && !config.nas) return
 		const slot = latestSlot(config.schedule, now())
 		if (!slot || lastServerActivity() >= slot) return
-		await runBackup('scheduled').catch(() => {})
+		await runBackup('scheduled', noticeOwner()).catch(() => {})
 	}
 	ready.then(() => {
 		if (timers) {
@@ -2030,8 +2044,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return status()
 	}
 
-	async function runNow() {
-		const {id} = await runBackup('manual')
+	async function runNow(_input, ctx) {
+		const {id} = await runBackup('manual', ctx?.auth)
 		return {id}
 	}
 
@@ -2086,7 +2100,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			'backups.computers': {kind: 'query', run: computers},
 			'backups.computerFolders': {kind: 'mutation', run: computerFolders},
 			'backups.setComputer': {kind: 'mutation', run: setComputer},
-			'backups.runComputer': {kind: 'mutation', run: async (input) => ({id: (await runComputer(String(input?.id ?? ''), 'manual')).id})},
+			'backups.runComputer': {kind: 'mutation', run: async (input, ctx) => ({id: (await runComputer(String(input?.id ?? ''), 'manual', ctx?.auth)).id})},
 			'backups.computerSnapshots': {kind: 'query', run: computerSnapshots},
 			'backups.restoreComputer': {kind: 'mutation', run: async (input) => ({started: (await restoreComputer(input)).started})},
 			'backups.gdrive.status': {kind: 'query', run: (input) => gdriveStatus({refreshQuota: input?.refresh === true})},

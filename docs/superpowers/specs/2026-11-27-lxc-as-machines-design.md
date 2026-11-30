@@ -19,9 +19,9 @@ Application containers (App Store / compose) stay out of the machine list. That 
 - LXC is a first-class Machines row (hosted on this server, filtered with Virtual).
 - The LXC detail page keeps its own layout for Incus power, resources, ports, snapshots, export backups, templates, and options.
 - One connector binary detects LXC and reports a reduced ability set. Install and pair from the LXC page via the host (`incus exec`), same idea as guest connector install.
-- Files app, clip book, transfers, and Apps use existing swarm paths once the connector is online with the right grants.
-- Without a connector, the page stays useful (host Files/Terminal/export backups), like a limited guest before enroll.
-- Do not build a parallel Incus-backed `::container/…` transfer stack in this work.
+- Files app, clip book, transfers, and Apps use the connector’s home once the connector is online and files are granted.
+- Without a connector, the page stays useful (Incus power, export backups, and the shared file manager through Incus while the container is running).
+- Incus file access is the source behind that one manager. It is specified in `docs/superpowers/specs/2026-11-29-to-server-file-source-design.md`. Do not add a second file manager or a second transfer list.
 
 ## Fleet model
 
@@ -87,9 +87,11 @@ LXC is a selectable row; the right pane is this LXC frame. Back to host works li
 
 ## Files, clip book, transfers, Apps
 
-- **With connector online and Files granted:** LXC is a Files place; move/copy/`files.transfer` use existing swarm computer paths; clip book uses existing `swarm` scope; recents/favorites follow that machine.
-- **Without connector:** page-local Incus Files only (browse, upload, download, copy to Downloads). No Files place, no clip book, no cross-machine transfer. Copy says Install connector unlocks parity.
-- No new `::container/…` or `lxc` clip scope in this work.
+File access for a system container is specified in `docs/superpowers/specs/2026-11-29-to-server-file-source-design.md`. That spec replaces the file-access rules that used to live here. Do not treat the older rule as current.
+
+- **With connector online and Files granted:** the container is a Files place at the connector’s home (`::computer/…`). Move, copy, and the clip book use that computer place.
+- **Without a connector, while the container is running:** the same file manager reads the container through Incus (`::container/…`). Upload, download, rename, trash, and To Server are that manager’s actions. A clip of an Incus path stays on Incus.
+- Do not put back a page-local Incus file list, a copy-to-Downloads button on the container page, or a rule that a container without a connector has no Files place and no clip book.
 - Apps: offered as an install target only when the connector is online, same rules as other Linux machines.
 
 ## Assistant
@@ -121,7 +123,7 @@ Founder-approved edits to `docs/vision.md` and `docs/style-guide.md`:
 ## Out of scope
 
 - Privileged Incus / `incus-admin` / device passthrough as a path to fake Desktop or Storage.
-- Dual Incus + swarm file stacks for transfers.
+- A second file manager or a second transfer system. Incus is a source behind the one manager (see the 2026-11-29 spec), not a separate screen.
 - A separate LXC-only connector package.
 - Changing application-container (Apps) semantics.
 - Per-member Incus tenancy.

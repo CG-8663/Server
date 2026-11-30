@@ -161,6 +161,7 @@ test('creating a container on a joined computer installs the connector as that c
 	const hostId = 'abcdabcdabcd'
 	const calls = []
 	let execs = 0
+	let launched = null
 	const mod = createContainers({
 		user: 'owneracct',
 		connectorEnrollTimeoutMs: 400,
@@ -182,8 +183,14 @@ test('creating a container on a joined computer installs the connector as that c
 			call: async (id, name, args) => {
 				calls.push({id, name, args})
 				if (name === 'lxc-status') return JSON.stringify({available: true, version: '6'})
-				if (name === 'lxc-list') return '[]'
-				if (name === 'lxc-launch') return JSON.stringify({name: args.name})
+				if (name === 'lxc-list') {
+					if (!launched) return []
+					return [{name: launched, type: 'container', status: 'Running', config: {'image.os': 'Debian'}}]
+				}
+				if (name === 'lxc-launch') {
+					launched = args.name
+					return JSON.stringify({name: args.name})
+				}
 				if (name === 'lxc-first-setup') return JSON.stringify({ok: true})
 				if (name === 'lxc-guest-exec') {
 					execs += 1
@@ -200,6 +207,8 @@ test('creating a container on a joined computer installs the connector as that c
 		image: 'debian/12',
 		diskGiB: 8,
 		rootPassword: 'correct-horse',
+		connector: true,
+		connectorUsername: 'garageuser',
 	})
 	const setupAt = calls.findIndex((c) => c.name === 'lxc-first-setup')
 	const execAt = calls.findIndex((c) => c.name === 'lxc-guest-exec')
@@ -618,11 +627,25 @@ test('files on a remote container are listed, pulled and pushed on that computer
 	try {
 		await mkdir(join(home, 'Downloads'))
 		const files = {resolve: async (v) => ({real: join(home, v.replace(/^\/Home/, ''))})}
+		const staged = new Map()
 		const {mod, p, calls, hostId} = remoteBox({
 			files,
 			call: async (_id, name, args) => {
 				if (name === 'lxc-list-dir') return JSON.stringify({path: args.path, entries: [{name: 'hello.txt', type: 'file', size: 5}]})
-				if (name === 'lxc-pull-file') return JSON.stringify({name: 'hello.txt', data: Buffer.from('hello').toString('base64')})
+				if (name === 'lxc-file-stage') {
+					const token = '0123456789abcdef'
+					staged.set(token, Buffer.from('hello'))
+					return JSON.stringify({token, size: 5, name: 'hello.txt', dir: false})
+				}
+				if (name === 'lxc-file-chunk') {
+					const buf = staged.get(args.token)
+					const slice = buf.subarray(args.offset, args.offset + args.length)
+					return JSON.stringify({data: slice.toString('base64'), bytes: slice.length, eof: args.offset + slice.length >= buf.length})
+				}
+				if (name === 'lxc-file-drop') {
+					staged.delete(args.token)
+					return JSON.stringify({ok: true})
+				}
 				if (name === 'lxc-push-file') return JSON.stringify({path: args.path})
 				return undefined
 			},
@@ -630,9 +653,11 @@ test('files on a remote container are listed, pulled and pushed on that computer
 		const dir = await p['containers.files'].run({name: 'edge', hostId, path: '/root'})
 		assert.deepEqual(dir.entries, [{name: 'hello.txt', type: 'file', size: 5}])
 		await assert.rejects(() => p['containers.files'].run({name: 'edge', hostId, path: '/root/../etc'}), /full path/)
-		const copied = await p['containers.copyToServer'].run({name: 'edge', hostId, path: '/root/hello.txt'})
+		const copied = await mod.copyOutTo({name: 'edge', hostId, path: '/root/hello.txt'}, '/Home/Downloads')
 		assert.equal(copied.path, '/Home/Downloads/hello.txt')
 		assert.equal(await readFile(join(home, 'Downloads/hello.txt'), 'utf8'), 'hello')
+		assert.equal(calls.some((c) => c.name === 'lxc-pull-file'), false)
+		assert.equal(calls.some((c) => c.name === 'lxc-file-drop'), true)
 		await mod.writeFile('edge', '/root/up.txt', Buffer.from('xyz'), hostId)
 		const push = calls.find((c) => c.name === 'lxc-push-file')
 		assert.equal(push.args.path, '/root/up.txt')
@@ -726,9 +751,11 @@ test('the container page sends sign-in, ports, backups and files to the hosting 
 	assert.match(ui, /not stored/)
 	assert.match(ui, /containers\.addPort[\s\S]{0,280}hostId/)
 	assert.match(ui, /containers\.backup[\s\S]{0,180}hostId/)
-	assert.match(ui, /containers\.files[\s\S]{0,220}hostId/)
-	assert.match(ui, /files\/download\?[\s\S]{0,320}hostId/)
-	assert.match(ui, /files\/upload\?[\s\S]{0,320}hostId/)
+	assert.match(ui, /kind: 'container'[\s\S]{0,240}hostId/)
+	assert.doesNotMatch(ui, /Browse files/)
+	const filesUi = await readFile(new URL('../web/src/screens/Files.tsx', import.meta.url), 'utf8')
+	assert.match(filesUi, /containers\/files\/download\?[\s\S]{0,320}hostId/)
+	assert.match(filesUi, /containers\/files\/upload\?[\s\S]{0,320}hostId/)
 	assert.match(ui, /this server/)
 	assert.match(ui, /hosts this container|hostLabel/)
 	assert.doesNotMatch(ui, /Virtual machines/)

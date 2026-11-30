@@ -11,6 +11,8 @@
 // against the publisher's checksum file, then copied per machine. cloud-init sets up the account
 // on first boot; only a SHA-512 crypt hash of the password is written, never the password.
 import {writeAtomic} from './atomic.mjs'
+import {accountNotice} from './toasts.mjs'
+import {TOAST_LIFE_MS} from './transferRules.mjs'
 import {createKeyedLock} from './locks.mjs'
 import {execFile} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
@@ -998,6 +1000,7 @@ function domainXml(m, kvm, uuid = '') {
 			})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
+			if (input.connector === false) m.skipConnector = true
 			machines.push(m)
 			try {
 				await save()
@@ -1087,7 +1090,7 @@ function domainXml(m, kvm, uuid = '') {
 					busy.delete(id)
 					await save().catch(() => {})
 				}
-				if (!m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
+				if (input.connector !== false && !m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
 			})()
 			return {id}
 		}
@@ -1156,6 +1159,7 @@ function domainXml(m, kvm, uuid = '') {
 			const m = normalize({id, name, osId, cores, memoryGb, memoryMb: memoryGb * 1024, diskSizeGb, portForwards: [], createdAt: Date.now(), state: 'installing', options: {agent: true}, layout: layoutFor(kind === 'cloud' ? 'cloud' : kind === 'windows' || local?.platform === 'windows' ? 'windows' : 'iso', dir, img)})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
+			if (input.connector === false) m.skipConnector = true
 			machines.push(m)
 			try {
 				await save()
@@ -1220,7 +1224,7 @@ function domainXml(m, kvm, uuid = '') {
 					busy.delete(id)
 					await save().catch(() => {})
 				}
-				if (!m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
+				if (input.connector !== false && !m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
 			})()
 			return {id}
 		}
@@ -1621,7 +1625,8 @@ function domainXml(m, kvm, uuid = '') {
 	// qemu-ga only after the seed's install command, and a restart of this server drops the
 	// in-memory wait. Starting either continues it. Debian and Ubuntu are left alone.
 	function maybeResumeGuestConnector(m) {
-		if (!m || (!isNixosGuest(m.osId, m.nixos) && !/alpine/i.test(String(m.osId ?? '')))) return
+		if (!m || m.skipConnector) return
+		if (!isNixosGuest(m.osId, m.nixos) && !/alpine/i.test(String(m.osId ?? ''))) return
 		const user = String(m.cloudInit?.username ?? '').trim()
 		if (!user || connectorKind(m.osId) === 'unsupported') return
 		if ((m.tasks ?? []).some((row) => row.type === 'connector' && row.status === 'running')) return
@@ -1705,7 +1710,10 @@ function domainXml(m, kvm, uuid = '') {
 				if (t.status === 'running') {
 					if (installed) endTask(m, t)
 					else if (enrolled) m.tasks = (m.tasks ?? []).filter((row) => row.id !== t.id)
-					else endTask(m, t, lastError || new Error('The guest agent didn’t come up in time'))
+					else {
+						endTask(m, t, lastError || new Error('The guest agent didn’t come up in time'))
+						void accountNotice(null, {text: `Couldn’t install the connector on ${m.name}.`, href: '#/machines', level: 'problem', expireAt: null})
+					}
 					await save().catch(() => {})
 				}
 			}
@@ -1713,7 +1721,7 @@ function domainXml(m, kvm, uuid = '') {
 		runWait().catch(() => {})
 	}
 
-	async function installConnector(input = {}) {
+	async function installConnector(input = {}, ctx) {
 		await ready
 		const m = find(input?.id)
 		// qemu-ga is root: sudoPassword is accepted and discarded, never saved.
@@ -1781,14 +1789,20 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			throw new Error('The connector didn’t join in time')
 		}
+		const who = ctx?.auth?.userId ? ctx.auth : null
+		const joined = () => accountNotice(who, {text: `${m.name} joined`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS})
 		const existing = (m.tasks ?? []).find((row) => row.type === 'connector' && row.status === 'running')
 		if (existing) {
 			await poll()
+			void joined()
 			return {status: 'started', os, taskId: existing.id}
 		}
 		const work = task(m, 'connector', null, poll)
 		const taskId = m.tasks[0].id
-		work.catch(() => {})
+		work.then(
+			() => joined(),
+			() => {},
+		)
 		return {status: 'started', os, taskId}
 	}
 
@@ -2740,7 +2754,10 @@ function domainXml(m, kvm, uuid = '') {
 			} finally {
 				busy.delete(m.id)
 			}
-		}).catch(() => {})
+		}).then(
+			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS}),
+			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null}),
+		)
 		return {backupId: id}
 	}
 	function remoteCopyLayout(source, {cloneFrom}) {
@@ -2948,7 +2965,10 @@ function domainXml(m, kvm, uuid = '') {
 			} finally {
 				busy.delete(m.id)
 			}
-		}).catch(() => {})
+		}).then(
+			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS}),
+			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null}),
+		)
 		return {backupId: id}
 	}
 	async function deleteBackup(input = {}, ctx) {
@@ -3603,6 +3623,10 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		await remoteCall(host, 'vm-backup-delete', {backupId})
 	}
+	let transferJobs = null
+	function bindJobs(next) {
+		transferJobs = next || null
+	}
 	async function move(input = {}, ctx) {
 		assertOwner(ctx)
 		const m = find(input.id)
@@ -3628,14 +3652,33 @@ function domainXml(m, kvm, uuid = '') {
 		busy.set(m.id, {state: 'moving', progress: 0})
 		let relayed = false
 		let suspended = false
+		let jobId = null
+		const note = async (step) => {
+			if (!jobId || !transferJobs?.progress) return
+			await transferJobs.progress(ctx.auth, jobId, 0, 0, step).catch(() => {})
+		}
+		const settle = async (ok, error) => {
+			if (!jobId || !transferJobs?.finish) return
+			const id = jobId
+			jobId = null
+			await transferJobs.finish(ctx.auth, id, ok, error ? String(error.message || error) : undefined).catch(() => {})
+		}
 		try {
+			if (transferJobs?.begin) {
+				const started = await transferJobs.begin(ctx.auth, m.name).catch(() => null)
+				jobId = started?.id || null
+			}
 			if (wasRunning) {
+				await note('Pausing it')
 				await guestPower(source, 'suspend')
 				suspended = true
 			}
+			await note('Saving a copy')
 			await createMoveBackup(m, backupId)
+			await note('Sending it')
 			await relayBackup(source, dest, backupId)
 			relayed = true
+			await note('Opening it there')
 			await importMoveBackup(m, dest, backupId)
 			retargetLayout(m)
 			m.hostId = dest
@@ -3660,6 +3703,7 @@ function domainXml(m, kvm, uuid = '') {
 				await remoteCall(source, 'vm-undefine', {guestId: m.id}).catch(() => {})
 			}
 			suspended = false
+			await settle(true)
 			return {id: m.id, hostId: dest}
 		} catch (error) {
 			if (suspended) await guestPower(source, 'resume').catch(() => {})
@@ -3671,6 +3715,7 @@ function domainXml(m, kvm, uuid = '') {
 					await remoteCall(dest, 'vm-undefine', {guestId: m.id}).catch(() => {})
 				}
 			}
+			await settle(false, error)
 			throw error instanceof RpcError ? error : engineFailure(error, m.name, 'move')
 		} finally {
 			await dropMoveBackup(source, backupId).catch(() => {})
@@ -3681,6 +3726,7 @@ function domainXml(m, kvm, uuid = '') {
 	}
 
 	return {
+		bindJobs,
 		ready,
 		usage,
 		uninstallAll,

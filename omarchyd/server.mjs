@@ -24,7 +24,7 @@ import {createContainers} from './containers.mjs'
 import {createOmarchyTheme} from './omarchy-theme.mjs'
 import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createClips} from './clips.mjs'
-import {createToasts} from './toasts.mjs'
+import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, terminalUpgradePlan} from './connector.mjs'
 import {createStorage} from './storage.mjs'
@@ -321,9 +321,9 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'omarchy.plugins': {kind: 'query', run: (input) => themeCall(() => omarchyPlugins.list(input ?? {}))},
 		// Local swarm (connector.mjs): owner only.
 		...Object.fromEntries(
-			['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.wake', 'swarm.pair', 'swarm.reauthorize', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.remove', 'swarm.rename', 'swarm.setAbilities', 'swarm.action', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'swarm.storage.setSleep', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.list', 'swarm.files.recents', 'swarm.files.mkdir', 'swarm.files.rename', 'swarm.files.trash', 'swarm.files.copyToServer', 'swarm.files.copyFromServer'].map((name) => [
+			['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.wake', 'swarm.pair', 'swarm.reauthorize', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.remove', 'swarm.rename', 'swarm.setAbilities', 'swarm.action', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'swarm.storage.setSleep', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.list', 'swarm.files.read', 'swarm.files.write', 'swarm.files.recents', 'swarm.files.mkdir', 'swarm.files.rename', 'swarm.files.trash', 'swarm.files.copyToServer', 'swarm.files.copyFromServer'].map((name) => [
 				name,
-				{kind: ['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.services.list', 'swarm.services.logs', 'swarm.files.list', 'swarm.files.recents'].includes(name) ? 'query' : 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'manage the local swarm'), connector.procedures[name].run(input))},
+				{kind: ['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.services.list', 'swarm.services.logs', 'swarm.files.list', 'swarm.files.read', 'swarm.files.recents'].includes(name) ? 'query' : 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'manage the local swarm'), connector.procedures[name].run(input))},
 			]),
 		),
 		'omarchy.installPlugin': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'install Omarchy plugins'), themeCall(() => omarchyPlugins.install(input)))},
@@ -781,6 +781,13 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		dataDir,
 		files,
 		fleet: connector.files,
+		incus: {
+			stat: (place) => containers.statFile(place),
+			copyOut: (place, folder) => containers.copyOutTo(place, folder),
+			remove: (place) => containers.removeGuest(place),
+			carry: (place, dest, opts) => containers.carry(place, dest, opts),
+			pushServer: (serverPath, dest) => containers.pushServerFile(serverPath, dest),
+		},
 		readers: {
 			writeClipboard: (text) => clipboardWrite.run(text),
 			server: () => sampler.get(),
@@ -813,6 +820,13 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	Object.assign(procedures, clips.procedures)
 	toasts = createToasts({dataDir})
 	Object.assign(procedures, toasts.procedures)
+	bindAccountNotice(
+		(auth, input) => toasts.procedures['toasts.add'].run(input, {auth}),
+		() => {
+			const owner = accounts.listAccounts().find((account) => account.role === 'owner')
+			return owner ? {userId: owner.userId, role: owner.role} : null
+		},
+	)
 	transfers = createTransfers({
 		dataDir,
 		toasts,
@@ -831,8 +845,27 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	void transfers.kick()
 	forwardInstall = (target, payload) => connector.forwardAppInstall(target, payload)
 	remoteApps = () => connector.remoteApps()
-	const transfer = createFileTransfer({files, fleet: connector.files})
+	const transfer = createFileTransfer({
+		files,
+		fleet: connector.files,
+		incus: {
+			stat: (place) => containers.statFile(place),
+			pull: (place, dest, recursive) => containers.pullToDisk(place, dest, recursive),
+			carry: (place, dest, opts) => containers.carry(place, dest, opts),
+		},
+	})
 	const crossesComputers = (input) => [input?.path, input?.toDirectory].some((p) => typeof p === 'string' && p.startsWith('::'))
+	transfers.useMover(async (auth, input) => {
+		if (crossesComputers(input)) ownerOnly(auth, 'move files between computers')
+		return transfer.transfer(input)
+	})
+	const guestJobs = {
+		begin: (auth, name) => transfers.procedures['transfers.begin'].run({kind: 'guest', name}, {auth}),
+		progress: (auth, id, done, total, step) => transfers.procedures['transfers.progress'].run({id, done, total, step}, {auth}),
+		finish: (auth, id, ok, error) => transfers.procedures['transfers.finish'].run({id, ok, error}, {auth}),
+	}
+	machines.bindJobs(guestJobs)
+	containers.bindJobs(guestJobs)
 	Object.assign(procedures, {
 		'files.transfer': {
 			kind: 'mutation',
@@ -1274,32 +1307,41 @@ WantedBy=graphical-session.target
 				})
 				return res.end(file.data)
 			}
-			// Owner-only file download/upload for this server's containers (Incus), up to 100 MB.
+			// Owner-only file download for a container. Local files stream from disk; a folder is zipped after it is on disk.
 			if (url.pathname === '/api/containers/files/download' && req.method === 'GET') {
 				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
 				ownerOnly(auth, 'download files from containers')
-				const file = await containers.readFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', url.searchParams.get('hostId'))
+				let opened
+				try {
+					opened = await containers.openDownload(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', url.searchParams.get('hostId'))
+				} catch (error) {
+					const status = error?.code === 'NOT_FOUND' ? 404 : error?.code === 'BAD_REQUEST' ? 400 : error?.code === 'PRECONDITION_FAILED' ? 409 : 500
+					return sendJson(res, status, {error: error?.message || 'Download failed'})
+				}
 				res.writeHead(200, {
-					'content-type': 'application/octet-stream',
-					'content-length': file.data.length,
-					'content-disposition': contentDisposition(file.name),
+					'content-type': opened.type || 'application/octet-stream',
+					'content-disposition': contentDisposition(opened.name),
 					'cache-control': 'no-store',
 				})
-				return res.end(file.data)
+				let cleaned = false
+				const done = () => {
+					if (cleaned) return
+					cleaned = true
+					void opened.cleanup()
+				}
+				opened.stream.on('error', () => {
+					done()
+					res.destroy()
+				})
+				res.on('close', done)
+				return opened.stream.pipe(res)
 			}
 			if (url.pathname === '/api/containers/files/upload' && req.method === 'POST') {
 				const auth = accounts.authenticate(req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
 				ownerOnly(auth, 'upload files to containers')
-				let size = 0
-				const chunks = []
-				for await (const c of req) {
-					size += c.length
-					if (size > 100 * 1024 * 1024) return sendJson(res, 413, {error: 'Files larger than 100 MB can’t be uploaded this way'})
-					chunks.push(c)
-				}
-				return sendJson(res, 200, await containers.writeFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', Buffer.concat(chunks), url.searchParams.get('hostId')))
+				return sendJson(res, 200, await containers.acceptUpload(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', req, url.searchParams.get('hostId')))
 			}
 			if (url.pathname === '/api/swarm/files/upload' && req.method === 'POST') {
 				const auth = accounts.authenticate(req)

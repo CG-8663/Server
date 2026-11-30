@@ -145,15 +145,21 @@ class FilesJailTest(unittest.TestCase):
         self.assertNotIn("omarchy-connector", [row["name"] for row in nested["entries"]])
         self.assertFalse(nested["truncated"])
 
-    def test_list_stops_at_200(self):
+    def test_list_pages_at_1000(self):
         folder = os.path.join(self.home, "many")
         os.mkdir(folder)
-        for n in range(205):
-            with open(os.path.join(folder, f"f{n:03d}.txt"), "w", encoding="utf-8") as fh:
+        for n in range(1005):
+            with open(os.path.join(folder, f"f{n:04d}.txt"), "w", encoding="utf-8") as fh:
                 fh.write("x")
         listed = agent.files_list({"path": "many"}, **self.roots)
-        self.assertEqual(len(listed["entries"]), 200)
+        self.assertEqual(len(listed["entries"]), 1000)
         self.assertTrue(listed["truncated"])
+        self.assertEqual(listed["next"], 1000)
+        rest = agent.files_list({"path": "many", "offset": listed["next"]}, **self.roots)
+        self.assertEqual(len(rest["entries"]), 5)
+        self.assertFalse(rest["truncated"])
+        self.assertNotIn("next", rest)
+        self.assertEqual(rest["entries"][0]["name"], "f1000.txt")
 
     def test_stat_reports_a_directory(self):
         os.mkdir(os.path.join(self.home, "docs"))

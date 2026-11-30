@@ -21,6 +21,7 @@ import {containerAgent, isContainerAgent, isGuestAgent, linuxConnectorOs} from '
 import {agentMay, ConnectorControls, useSwarm} from '../swarm/Swarm'
 import {NixosConfigPanel} from '../nixos/NixosConfigPanel'
 import {isNixosOs, NIXOS_EXAMPLE_LXC} from '../nixos/example'
+import {machineUsernameOk} from '../machineForm'
 import {Group, PortalRoot, Row, Sheet, SheetHeader, Spark, StatusPill, Switch, haptic, useConfirm, useToast} from '../ui'
 
 const MachineFiles = lazy(() => import('../screens/Files').then((m) => ({default: m.Files})))
@@ -64,8 +65,6 @@ type Distro = {os: string; name: string; releases: {alias: string; release: stri
 type Template = {alias: string; name: string; os: string; release: string; size: number; from: string}
 type Backup = {file: string; name: string; createdAt: string; size: number}
 type Stats = Record<string, {cpu: number[]; rxKBs: number[]; txKBs: number[]}>
-type Entry = {name: string; type: 'folder' | 'file' | 'link'; size: number | null}
-
 const OS_COLOR: Record<string, string> = {
 	debian: '#d70a53',
 	ubuntu: '#e95420',
@@ -468,6 +467,10 @@ function CreateContainer({
 		}
 	}
 	const action = useContainerAction()
+	const signedIn = useUser()
+	const suggestedAccount = (signedIn.data?.name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20)
+	const [installConnector, setInstallConnector] = useState(true)
+	const [connectorUsername, setConnectorUsername] = useState(suggestedAccount === 'root' ? '' : suggestedAccount)
 	const [image, setImage] = useState<{id: string; label: string; os: string} | null>(null)
 	const [name, setName] = useState('')
 	const [cpus, setCpus] = useState('1')
@@ -478,6 +481,7 @@ function CreateContainer({
 	const [sshKey, setSshKey] = useState('')
 	const [nixosConfig, setNixosConfig] = useState('')
 	const nixosImage = image ? isNixosOs(image.os) : false
+	const canInstallConnector = !!image && linuxConnectorOs(image.os)
 	const nameProblem = nameProblemOf(name, existing)
 	const pick = (id: string, label: string, os: string, suggested: string) => (haptic(6), setImage({id, label, os}), setName(name || suggested))
 	const remote = host?.id !== SERVER_FLEET_ID
@@ -495,6 +499,8 @@ function CreateContainer({
 					autostart,
 					rootPassword: password || undefined,
 					sshKey: sshKey.trim() || undefined,
+					connector: canInstallConnector && installConnector,
+					...(canInstallConnector && installConnector ? {connectorUsername: connectorUsername.trim()} : {}),
 					...(host && host.id !== SERVER_FLEET_ID ? {hostId: host.id} : {}),
 					...(nixosImage && nixosConfig.trim() ? {nixosConfig} : {}),
 				},
@@ -601,6 +607,16 @@ function CreateContainer({
 						on={autostart}
 						onChange={setAutostart}
 					/>
+					{canInstallConnector ? (
+						<>
+							<SwitchRow label="Install connector" sub="Joins this container so its files can be used." on={installConnector} onChange={setInstallConnector} />
+							{installConnector ? (
+								<TextField id="ct-connector-user" label="Account inside the container" value={connectorUsername} onChange={(v) => setConnectorUsername(v.toLowerCase())} hint="A lower-case Linux username. Created if it isn’t there yet. Not root." placeholder="joseph" />
+							) : null}
+						</>
+					) : (
+						<p className="quiet">This operating system can’t run the connector. It runs on Linux with systemd or Alpine OpenRC.</p>
+					)}
 					<TextField id="ct-pw" label="Root password (optional)" type="password" value={password} onChange={setPassword} hint={remote ? 'Applied on that computer and not stored.' : 'For signing in on this container or over SSH. It isn’t stored by My Own Data Center.'} />
 					<TextField id="ct-key" label="SSH public key (optional)" value={sshKey} onChange={setSshKey} placeholder="ssh-ed25519 AAAA… you@laptop" area hint={remote ? 'Applied on that computer and not stored. Install an SSH server inside to use it.' : 'Added for root. Install an SSH server inside to use it.'} />
 					{nixosImage ? (
@@ -618,7 +634,7 @@ function CreateContainer({
 							}
 						/>
 					) : null}
-					<button type="button" className="btn block" style={{marginTop: 8}} disabled={!!nameProblem || action.isPending} onClick={create}>
+					<button type="button" className="btn block" style={{marginTop: 8}} disabled={!!nameProblem || action.isPending || (canInstallConnector && installConnector && !machineUsernameOk(connectorUsername, false))} onClick={create}>
 						{action.isPending ? <span className="spinner" /> : <Icon name="plus" size={18} />} Create container
 					</button>
 				</div>
@@ -803,86 +819,6 @@ function Backups({c, busy, all}: {c: Container; busy: boolean; all: Container[]}
 	)
 }
 
-function Files({c}: {c: Container}) {
-	const [path, setPath] = useState('/root')
-	const [show, setShow] = useState(false)
-	const toast = useToast()
-	const qc = useQueryClient()
-	const input = useRef<HTMLInputElement>(null)
-	const [uploading, setUploading] = useState(false)
-	const fileHost = c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {}
-	const dir = useQuery({queryKey: ['containers.files', c.name, path, c.hostId], queryFn: () => query<{path: string; entries: Entry[]}>('containers.files', {name: c.name, path, ...fileHost}), enabled: show && c.status === 'running', retry: false})
-	const join = (name: string) => `${path === '/' ? '' : path}/${name}`
-	const up = () => setPath(path.split('/').slice(0, -1).join('/') || '/')
-	if (c.status !== 'running')
-		return (
-			<Group title="Files">
-				<p className="quiet" style={{padding: '4px 12px'}}>Start {c.name} to browse its files.</p>
-			</Group>
-		)
-	if (!show)
-		return (
-			<Group title="Files">
-				<Row icon="folder" label="Browse files" sub="Download from it, upload to it, or copy into the server’s Downloads" onClick={() => setShow(true)} />
-			</Group>
-		)
-	const upload = async (file: File) => {
-		setUploading(true)
-		try {
-			const r = await fetch(`/api/containers/files/upload?${new URLSearchParams({name: c.name, path: join(file.name), ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {})})}`, {method: 'POST', credentials: 'same-origin', headers: {'content-type': 'application/octet-stream'}, body: file})
-			if (!r.ok) {
-				const err = await r.json().catch(() => null)
-				throw new Error(err?.error?.message || err?.error || `Upload failed (${r.status})`)
-			}
-			toast(`Uploaded ${file.name}`)
-			qc.invalidateQueries({queryKey: ['containers.files', c.name, path]})
-		} catch (e) {
-			toast((e as Error).message, true)
-		} finally {
-			setUploading(false)
-		}
-	}
-	const toServer = async (name: string) => {
-		try {
-			const res = await mutate<{path: string}>('containers.copyToServer', {name: c.name, path: join(name), ...fileHost})
-			toast(`Copied to ${res.path.replace(/^\/Home\//, '')}`)
-		} catch (e) {
-			toast(plain(e as Error), true)
-		}
-	}
-	return (
-		<Group title={`Files · ${path}`}>
-			{path !== '/' && <Row icon="back" label="Up a folder" onClick={up} />}
-			{dir.isLoading && <div className="skeleton" style={{height: 60, margin: 12, borderRadius: 12}} />}
-			{dir.isError && <p className="quiet" style={{padding: '4px 12px'}}>{plain(dir.error as Error)}</p>}
-			{(dir.data?.entries ?? []).slice(0, 300).map((e) =>
-				e.type === 'folder' ? (
-					<Row key={e.name} icon="folder" label={e.name} onClick={() => setPath(join(e.name))} />
-				) : (
-					<Row
-						key={e.name}
-						icon="file"
-						label={e.name}
-						sub={e.size !== null ? bytes(e.size) : e.type}
-						trailing={
-							<span style={{display: 'inline-flex', gap: 6}}>
-								<a className="btn small" aria-label={`Download ${e.name}`} href={`/api/containers/files/download?${new URLSearchParams({name: c.name, path: join(e.name), ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {})})}`} download={e.name}>
-									<Icon name="download" size={14} />
-								</a>
-								<button type="button" className="btn small" aria-label={`Copy ${e.name} to the server’s Downloads`} onClick={() => toServer(e.name)}>
-									<Icon name="copy" size={14} />
-								</button>
-							</span>
-						}
-					/>
-				),
-			)}
-			<input ref={input} type="file" hidden onChange={(e) => (e.target.files?.[0] && upload(e.target.files[0]), (e.target.value = ''))} />
-			<Row icon="upload" label={uploading ? 'Uploading…' : `Upload into ${path}`} disabled={uploading} onClick={() => input.current?.click()} />
-		</Group>
-	)
-}
-
 function NotesAndTags({c, busy, run}: {c: Container; busy: boolean; run: (path: string, done?: string, extra?: Record<string, unknown>) => void}) {
 	const [notes, setNotes] = useState(c.notes)
 	const [tags, setTags] = useState(c.tags.join(', '))
@@ -948,15 +884,8 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 	const canInstall = owner && c.status === 'running' && !agent && linux && swarm.isFetched
 	useEffect(() => {
 		if (agent) setInstalling(false)
-	}, [agent])
-	useEffect(() => {
-		if (!installing || agent || c.job === 'installing connector') return
-		// Job finished without an agent: clear the spinner and show the list error if any.
-		if (c.error && /connector/i.test(c.error)) {
-			toast(c.error, true)
-			setInstalling(false)
-		}
-	}, [agent, c.error, c.job, installing, toast])
+		else if (installing && c.job !== 'installing connector' && c.error && /connector/i.test(c.error)) setInstalling(false)
+	}, [agent, c.error, c.job, installing])
 	const runInstall = (username: string) => {
 		haptic(6)
 		setInstalling(true)
@@ -1211,15 +1140,15 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 							)},
 							{id: 'files', label: 'Files', body: (
 					agent && agent.online && agentMay(agent, 'files') ? (
-						<div className="ct-col" style={{display: 'grid', gap: 12, minWidth: 0}}>
-							<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-								<MachineFiles scope={{kind: 'computer', id: agent.id, name: c.name}} windowId={`container:${containerFleetId(c)}`} />
-							</Suspense>
-							<p className="quiet">Host files (Incus) stay available below while the connector is online.</p>
-							<Files c={c} />
-						</div>
+						<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
+							<MachineFiles scope={{kind: 'computer', id: agent.id, name: c.name}} windowId={`container:${containerFleetId(c)}`} />
+						</Suspense>
+					) : c.status === 'running' ? (
+						<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
+							<MachineFiles scope={{kind: 'container', name: c.name, hostId: c.hostId && c.hostId !== SERVER_FLEET_ID ? c.hostId : 'server'}} windowId={`container:${containerFleetId(c)}`} />
+						</Suspense>
 					) : (
-						<Files c={c} />
+						<p className="quiet">Start the container to see its files.</p>
 					)
 							)},
 							...(c.nixos

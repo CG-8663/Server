@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'
 
-const {nice, readStoredFilesPath, filesPathToStore, PHONE_FILES_PATH_KEY, filesListMoreLeft, FILES_LIST_PAGE, asFileSearch, searchMatchNote, viewerAfterPathChange, copyTextOrToast} = await import('../web/src/screens/filesRules.ts')
+const {nice, readStoredFilesPath, filesPathToStore, PHONE_FILES_PATH_KEY, filesListMoreLeft, FILES_LIST_PAGE, asFileSearch, searchMatchNote, viewerAfterPathChange, copyTextOrToast, pasteTransfer} = await import('../web/src/screens/filesRules.ts')
 const {nextGridCell} = await import('../web/src/screens/viewer/helpers.ts')
 
 const filesSrc = await readFile(new URL('../web/src/screens/Files.tsx', import.meta.url), 'utf8')
@@ -49,23 +49,23 @@ describe('files screen listing helpers', () => {
 		assert.equal(cleared.value, '')
 		store.set(cleared.key, cleared.value)
 		assert.equal(readStoredFilesPath('win-a', '/Home/Documents', read), null)
-		assert.match(deskSrc, /<Files windowId=\{win\.id\} initialPath=\{win\.payload\?\.path\} \/>/)
+		assert.match(deskSrc, /<Files windowId=\{win\.id\} initialPath=\{win\.payload\?\.path\} pinned=\{win\.payload\?\.pinned === true\} \/>/)
 		assert.match(filesSrc, /const storageId = windowId \?\?/)
 		assert.match(filesSrc, /readStoredFilesPath\(storageId/)
 		assert.equal(filesSrc.includes('sessionStorage.getItem("omarchy-server:files-path")'), false)
 	})
 
-	test('a long folder page asks for another 300 and search says when it is cut', () => {
-		assert.equal(FILES_LIST_PAGE, 300)
-		assert.equal(filesListMoreLeft(5000, 300), 4700)
-		assert.equal(filesListMoreLeft(300, 300), 0)
+	test('a long folder page asks for another 1000 and search says when it is cut', () => {
+		assert.equal(FILES_LIST_PAGE, 1000)
+		assert.equal(filesListMoreLeft(5000, 1000), 4000)
+		assert.equal(filesListMoreLeft(1000, 1000), 0)
 		assert.equal(asFileSearch([{path: '/Home/a'}]).truncated, false)
 		const page = asFileSearch({files: [{path: '/Home/a'}], truncated: true})
 		assert.equal(page.files.length, 1)
 		assert.equal(page.truncated, true)
 		assert.equal(searchMatchNote(10, true), 'Showing the first 10 matches')
 		assert.equal(searchMatchNote(10, false), null)
-		assert.match(filesSrc, /useListing\(path, sort, listLimit\)/)
+		assert.match(filesSrc, /useListing\(path, "name", listLimit\)/)
 		assert.match(filesSrc, /Show more \(/)
 		assert.match(filesSrc, /No recent files yet/)
 		assert.match(filesSrc, /queryKey: \["files\.search"\]/)
@@ -91,7 +91,7 @@ describe('files screen listing helpers', () => {
 		assert.equal(moved.files[0].path, '/Home/Away/a.jpg')
 		assert.equal(moved.index, 1)
 		assert.equal(viewerAfterPathChange({files: [{path: '/Home/a.jpg', name: 'a.jpg'}], index: 0}, '/Home/a.jpg', null), null)
-		assert.match(filesSrc, /viewerAfterPathChange/)
+		assert.match(filesSrc, /setPreview\(\(current\) => \(current\?\.path === p \? null : current\)\)/)
 	})
 
 	test('copy falls back to a toast when clipboard.writeText is missing', async () => {
@@ -124,7 +124,7 @@ describe('files screen listing helpers', () => {
 
 	test('photo wheel is not passive and zoom buttons see the current pan', () => {
 		assert.match(viewerSrc, /addEventListener\("wheel", onWheel, \{ passive: false \}\)/)
-		assert.match(viewerSrc, /\}, \[z\.s, z\.x, z\.y\]\)/)
+		assert.match(viewerSrc, /\}, \[z\.s, z\.x, z\.y, clip, region, regionReady\]\)/)
 		assert.equal(viewerSrc.includes('onWheel={(e) =>'), false)
 	})
 
@@ -138,5 +138,22 @@ describe('files screen listing helpers', () => {
 		assert.match(viewerSrc, /tabIndex=\{editable \? 0 : undefined\}/)
 		assert.match(viewerSrc, /e\.key === "Enter" \|\| e\.key === "F2"/)
 		assert.match(viewerSrc, /nextGridCell/)
+	})
+})
+
+describe('pasting a file or folder', () => {
+	test('starts a transfer into the open folder and does not copy inside the request', () => {
+		assert.deepEqual(
+			pasteTransfer({id: 'abcd', name: 'Photos'}, {kind: 'server', folder: '/Home/Documents'}, {computer: null, folder: null, label: 'Host server'}),
+			{name: 'Documents', dest: {folder: '/Home/Documents'}, clips: [{id: 'abcd', name: 'Photos'}]},
+		)
+		assert.deepEqual(
+			pasteTransfer({id: 'abcd', name: 'Photos'}, {kind: 'here'}, {computer: {id: 'box1', rel: 'inbox'}, folder: '::computer/box1/inbox', label: 'Laptop'}),
+			{name: 'inbox', dest: {computer: 'box1', folder: 'inbox'}, clips: [{id: 'abcd', name: 'Photos'}]},
+		)
+		assert.equal(pasteTransfer({id: 'abcd', name: 'Photos'}, {kind: 'here'}, {computer: null, folder: null, label: 'Host server'}), null)
+		assert.match(filesSrc, /transfers\.start/)
+		assert.equal(filesSrc.includes('clips.paste'), false)
+		assert.match(filesSrc, /kinds=\{\["file", "upload", "clip"\]\}/)
 	})
 })

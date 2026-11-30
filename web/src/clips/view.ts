@@ -1,8 +1,4 @@
 // Rules for the clip book screen. The screen renders these. It does not decide them.
-import {FOLDER_FROM_COMPUTER, FOLDER_TO_COMPUTER} from '../../../omarchyd/transferRules.mjs'
-
-export {FOLDER_FROM_COMPUTER, FOLDER_TO_COMPUTER}
-
 export type ClipTypeFilter = 'text' | 'picture' | 'file' | 'folder'
 export type ClipStatusFilter = 'missing' | 'offline' | 'available'
 export type ClipAvailability = 'available' | 'missing' | 'offline'
@@ -136,12 +132,6 @@ export function joinClipText(parts: readonly string[]): string {
 	return parts.map((part) => part.trim()).filter((part) => part.length > 0).join('\n\n')
 }
 
-function folderElsewhere(clip: {dir?: boolean; kind: string; scope?: string; where?: string; ref?: {dir?: boolean; scope?: string; items?: {dir?: boolean}[]}}): boolean {
-	if (!clipIsFolder(clip)) return false
-	const scope = clip.scope ?? clip.ref?.scope ?? (clip.where === 'swarm' || clip.where === 'machine' ? clip.where : undefined)
-	return scope === 'swarm' || scope === 'machine'
-}
-
 export function batchPlan(
 	clips: readonly {kind: string; availability: string; dir?: boolean; scope?: string; where?: string; ref?: {dir?: boolean; scope?: string; items?: {dir?: boolean}[]}}[],
 	targets: readonly ClipHere[],
@@ -157,10 +147,8 @@ export function batchPlan(
 		if (!ok.length) return {kind, targets: [], problem: NO_CLIPBOARD}
 		return {kind, targets: ok.slice(), problem: null}
 	}
-	if (clips.some((clip) => folderElsewhere(clip))) return {kind, targets: [], problem: FOLDER_FROM_COMPUTER}
-	const folder = clips.some((clip) => clipIsFolder(clip))
-	const ok = targets.filter((item) => item.files && (!folder || item.scope === 'server'))
-	if (!ok.length) return {kind, targets: [], problem: folder ? FOLDER_TO_COMPUTER : NO_FILES}
+	const ok = targets.filter((item) => item.files)
+	if (!ok.length) return {kind, targets: [], problem: NO_FILES}
 	return {kind, targets: ok.slice(), problem: null}
 }
 
@@ -204,6 +192,21 @@ export function sendTargets(input: {serverName: string; computers: ComputerTarge
 		if (here.files) targets.push(here)
 	}
 	return targets
+}
+
+/** The newest clip, when it is a file or a folder. Text and pictures do not paste into a folder. */
+export function latestFileClip<T extends {kind: string; at: number}>(clips: readonly T[]): T | null {
+	let best: T | null = null
+	for (const clip of clips) {
+		if (clip.kind !== 'file') continue
+		if (!best || clip.at >= best.at) best = clip
+	}
+	return best && best.at === Math.max(...clips.map((clip) => clip.at)) ? best : null
+}
+
+/** Files and folders, newest first. */
+export function fileFolderClips<T extends {kind: string; at: number}>(clips: readonly T[]): T[] {
+	return clips.filter((clip) => clip.kind === 'file').slice().sort((a, b) => b.at - a.at)
 }
 
 export function fileClipInput(scope: 'server' | 'swarm', id: string | undefined, paths: string[], cut = false): FileClipInput | null {

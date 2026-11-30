@@ -56,6 +56,15 @@ test('the fleet list is online names, then offline names', () => {
 	assert.match(fleetAbility(haos, 'apps').reason, /connector on HA OS/)
 	assert.equal(fleetAbility(haos, 'storage').granted, false)
 	assert.equal(fleetAbility(members.find((m) => m.id === 'ubuntu'), 'apps').granted, true)
+	assert.equal(fleetAbility(members.find((m) => m.id === 'ubuntu'), 'backups').granted, false)
+	assert.match(fleetAbility(members.find((m) => m.id === 'ubuntu'), 'backups').reason, /hasn’t granted Backups/)
+	assert.match(fleetAbility(members.find((m) => m.id === 'haos'), 'backups').reason, /Install the connector/)
+	const backed = fleetList({
+		server: {name: 'Den'},
+		computers: [],
+		guests: [guestFleetInput({id: 'box', name: 'Box', state: 'running', connector: true, backup: true})],
+	})
+	assert.equal(fleetAbility(backed.find((m) => m.id === 'box'), 'backups').granted, true)
 	assert.equal(fleetAbility(members[0], 'apps').granted, true)
 })
 
@@ -260,12 +269,14 @@ test('file places list only machines whose files can be read', () => {
 	const kitchen = {kind: 'computer', id: 'kitchen', name: 'Kitchen'}
 	assert.equal(scopeRoot(server), SERVER_FILES)
 	assert.equal(scopeRoot(kitchen), '::computer/kitchen')
-	assert.equal(withinScope(server, null), SERVER_FILES)
-	assert.equal(withinScope(server, '::computer/kitchen'), SERVER_FILES)
-	assert.equal(withinScope(server, '::guest/vm1'), SERVER_FILES)
+	assert.equal(withinScope(server, null), null)
+	assert.equal(withinScope(server, '::computer/kitchen'), null)
+	assert.equal(withinScope(server, '::guest/vm1'), null)
 	assert.equal(withinScope(server, '/Home/Photos'), '/Home/Photos')
-	assert.equal(withinScope(kitchen, '/Home'), '::computer/kitchen')
-	assert.equal(withinScope(kitchen, '::computer/loft'), '::computer/kitchen')
+	assert.equal(withinScope(kitchen, null), null)
+	assert.equal(withinScope(kitchen, '/Home'), null)
+	assert.equal(withinScope(kitchen, '::computer/loft'), null)
+	assert.equal(withinScope(kitchen, '::computer/kitchen'), '::computer/kitchen')
 	assert.equal(withinScope(kitchen, '::computer/kitchen/Photos'), '::computer/kitchen/Photos')
 	assert.equal(withinScope(undefined, null), null)
 	assert.equal(fittingCrumbCount([10, 20, 30], 100), 3)
