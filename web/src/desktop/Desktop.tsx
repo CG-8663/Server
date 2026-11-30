@@ -26,10 +26,10 @@ import {hasOpenDialog, pickFocusTarget, useDialogFocus, useInert, useMenuFocus} 
 import {ScreenErrorBoundary} from '../screenBoundary'
 import {queryClearsOnSignOut} from '../signOutQueries'
 import {ThemeModeButton} from '../theme/ThemeModeButton'
-import {AppIcon, AssistantIcon, InWindow, PortalRoot, StatChip, StoreIcon, TerminalIcon, VersionTag, customBackgroundUrl, omarchyBackgroundUrl, setLayoutPref, useConfirm, useOmarchyThemes, useToast, wallpaperUrl, type Prefs} from '../ui'
+import {AppIcon, AssistantIcon, InWindow, PortalRoot, StatChip, StoreIcon, TerminalIcon, TerminalsIcon, VersionTag, customBackgroundUrl, omarchyBackgroundUrl, setLayoutPref, useConfirm, useOmarchyThemes, useToast, wallpaperUrl, type Prefs} from '../ui'
 import {resetDeskConfig, solidOf, useDeskConfig, withTerminals, type DeskConfig, type DeskIcon} from './config'
 import {placeableKeys} from './places'
-import {OPEN_TOAST_PLACE, toastDeskKind} from '../toasts/open'
+import {OPEN_TOAST_PLACE, OPEN_TRANSFER, toastDeskKind} from '../toasts/open'
 import {desktopIconKeyOpens, desktopIconKeysApply, iconSelectionClearsOnFocus} from './iconKeys'
 import {iconsInView} from './iconsInView'
 import {desktopMachineStatus, machineOpenAction} from './machineOpen'
@@ -60,6 +60,7 @@ import {sameWindowContent} from './windowContent'
 const HINT_KEY = 'omarchy-server:desk-hint-closed'
 
 const Files = lazy(() => import('../screens/Files').then((m) => ({default: m.Files})))
+const TransferDetail = lazy(() => import('../transfers/TransferJobs').then((m) => ({default: m.TransferDetail})))
 const ShareSheet = lazy(() => import('../screens/Files').then((m) => ({default: m.ShareSheet})))
 const Store = lazy(() => import('../screens/Store').then((m) => ({default: m.Store})))
 const Machines = lazy(() => import('../screens/Machines').then((m) => ({default: m.Machines})))
@@ -83,8 +84,8 @@ function WinFallback() {
 
 // ---- model ---------------------------------------------------------------------------------
 type RailPayload = {address: string; title: string; appId?: string; class?: string; hasIcon?: boolean}
-type Kind = 'home' | 'files' | 'apps' | 'store' | 'terminal' | 'machines' | 'terminals' | 'system' | 'settings' | 'personalize' | 'assistant' | 'console' | 'clips' | 'app' | 'rail'
-type Payload = {appId?: string; machineId?: string; name?: string; rail?: RailPayload; path?: string; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; agent?: {id: string; name: string}; input?: string; store?: StoreBinding}
+type Kind = 'home' | 'files' | 'apps' | 'store' | 'terminal' | 'machines' | 'terminals' | 'system' | 'settings' | 'personalize' | 'assistant' | 'console' | 'clips' | 'transfer' | 'app' | 'rail'
+type Payload = {appId?: string; machineId?: string; name?: string; rail?: RailPayload; path?: string; pinned?: boolean; transferId?: string; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; agent?: {id: string; name: string}; input?: string; store?: StoreBinding}
 type Snap = 'max' | 'left' | 'right' | null
 type Rect = {x: number; y: number; w: number; h: number}
 type Win = Rect & {id: string; kind: Kind; key: string; payload?: Payload; z: number; min: boolean; snap: Snap; born: number; workspace?: number; float?: boolean; minAt?: number}
@@ -105,16 +106,17 @@ export const SYS: Record<SysKind, {title: string; icon?: IconName; bg?: string; 
 	store: {title: 'App Store', w: 1040, h: 720},
 	terminal: {title: 'Terminal', w: 860, h: 540},
 	machines: {title: 'Machines', icon: 'machine-filled', bg: 'linear-gradient(150deg,#5eead4,#0f766e 70%)', tone: 'var(--teal)', w: 1180, h: 760},
-	terminals: {title: 'Terminals', icon: 'terminal', bg: 'linear-gradient(150deg,#86efac,#15803d 70%)', tone: 'var(--green)', w: 980, h: 760},
+	terminals: {title: 'Terminals', icon: 'terminals', bg: 'linear-gradient(150deg,#86efac,#15803d 70%)', tone: 'var(--green)', w: 980, h: 760},
 	system: {title: 'System', icon: 'activity-filled', bg: 'linear-gradient(150deg,#fdba74,#c2410c 70%)', tone: 'var(--peach)', w: 820, h: 720},
 	settings: {title: 'Settings', icon: 'settings', bg: 'linear-gradient(150deg,#cbd5e1,#475569 70%)', tone: 'var(--fg)', w: 760, h: 720},
 	personalize: {title: 'Appearance', icon: 'palette', bg: 'linear-gradient(150deg,#f9a8d4,#be185d 70%)', tone: 'var(--pink)', w: 880, h: 720},
 	assistant: {title: 'Assistant', icon: 'sparkle', bg: 'linear-gradient(150deg,#c4b5fd,#7c3aed 70%)', tone: 'var(--mauve)', w: 720, h: 640},
 	clips: {title: 'Clip book', icon: 'clipboard', bg: 'linear-gradient(150deg,#5eead4,#0f766e 70%)', tone: 'var(--teal)', w: 760, h: 720},
+	transfer: {title: 'Transfer', icon: 'move', bg: 'linear-gradient(150deg,#7cb4ff,#2563eb 70%)', tone: 'var(--blue)', w: 480, h: 560},
 }
 const isSys = (k: string): k is SysKind => Object.hasOwn(SYS, k)
 const keyOf = (kind: Kind, p?: Payload) =>
-	kind === 'app' ? `app:${p?.appId}` : kind === 'console' ? `console:${p?.machineId}` : kind === 'rail' ? `rail:${p?.rail?.address}` : kind
+	kind === 'app' ? `app:${p?.appId}` : kind === 'console' ? `console:${p?.machineId}` : kind === 'rail' ? `rail:${p?.rail?.address}` : kind === 'transfer' ? `transfer:${p?.transferId ?? ''}` : kind
 // Dock/desktop items and windows: machines run as console windows, RAIL windows map to their native Linux app or address.
 const itemOfWin = (w: Win) =>
 	w.kind === 'console'
@@ -160,6 +162,7 @@ function loadLayout(): {workspace: number; trees: Record<number, Node | null>} {
 export function SysIcon({kind, size = 44}: {kind: string; size?: number}) {
 	if (kind === 'store') return <StoreIcon size={size} />
 	if (kind === 'terminal') return <TerminalIcon size={size} />
+	if (kind === 'terminals') return <TerminalsIcon size={size} />
 	if (kind === 'assistant') return <AssistantIcon size={size} />
 	const s = isSys(kind) ? SYS[kind] : undefined
 	return (
@@ -716,8 +719,16 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			const kind = toastDeskKind(String((event as CustomEvent<string>).detail ?? ''))
 			if (kind && isSys(kind)) open(kind)
 		}
+		const onTransfer = (event: Event) => {
+			const id = String((event as CustomEvent<string>).detail ?? '')
+			if (/^[0-9a-f]{16}$/.test(id)) open('transfer', {transferId: id, name: 'Transfer'})
+		}
 		window.addEventListener(OPEN_TOAST_PLACE, onPlace)
-		return () => window.removeEventListener(OPEN_TOAST_PLACE, onPlace)
+		window.addEventListener(OPEN_TRANSFER, onTransfer)
+		return () => {
+			window.removeEventListener(OPEN_TOAST_PLACE, onPlace)
+			window.removeEventListener(OPEN_TRANSFER, onTransfer)
+		}
 	}, [open])
 
 	const didReopenAssistant = useRef(false)
@@ -2876,6 +2887,8 @@ function winTitle(w: Win, appList: UserApp[], machineList: Machine[]) {
 	if (w.kind === 'rail') return w.payload?.rail?.title || 'Linux App'
 	if (w.kind === 'terminal' && w.payload?.agent) return `Terminal — ${w.payload.agent.name}`
 	if (w.kind === 'terminal' && w.payload?.term) return `Terminal — ${w.payload.term.name ?? w.payload.term.id}`
+	if (w.kind === 'files' && w.payload?.name) return w.payload.name
+	if (w.kind === 'transfer' && w.payload?.name) return w.payload.name
 	if (w.kind === 'store') {
 		const name = w.payload?.store?.name?.trim()
 		return name ? `App Store for ${name}` : SYS.store.title
@@ -3596,7 +3609,7 @@ const WindowContent = memo(
 						/>
 					)
 				case 'files':
-					return <Files windowId={win.id} initialPath={win.payload?.path} />
+					return <Files windowId={win.id} initialPath={win.payload?.path} pinned={win.payload?.pinned === true} />
 				case 'apps':
 					return <AppsWindow />
 				case 'store':
@@ -3653,6 +3666,14 @@ const WindowContent = memo(
 							onClose={close}
 						/>
 					) : null
+				case 'transfer':
+					return (
+						<TransferDetail
+							id={win.payload?.transferId ?? ''}
+							onClose={close}
+							onOpenFolder={(folder) => desk.open('files', {path: folder, name: folder.split('/').pop() || 'Files'}, {newWindow: true})}
+						/>
+					)
 				case 'clips':
 					return <Clips />
 				default:

@@ -760,5 +760,67 @@ class ResticErrors(unittest.TestCase):
         self.assertEqual(str(ctx.exception), "Fatal: unable to open repository: wrong password")
 
 
+class PasstDial(unittest.TestCase):
+    def _stopped(self):
+        seen = []
+
+        def connect(addr, timeout=None):
+            seen.append(addr)
+            raise OSError("stop")
+
+        return seen, connect
+
+    def test_websocket_connects_to_the_dial_address(self):
+        seen, connect = self._stopped()
+        with mock.patch.object(agent, "_ssl_context", return_value=object()), mock.patch("socket.create_connection", side_effect=connect):
+            with self.assertRaises(OSError):
+                agent.WS("wss://192.168.84.81:7780/connector/ws", {}, "/no/such", dial="192.168.86.1")
+        self.assertEqual(seen[0], ("192.168.86.1", 7780))
+
+    def test_websocket_without_a_dial_uses_the_url_host(self):
+        seen, connect = self._stopped()
+        with mock.patch.object(agent, "_ssl_context", return_value=object()), mock.patch("socket.create_connection", side_effect=connect):
+            with self.assertRaises(OSError):
+                agent.WS("wss://192.168.84.81:7780/connector/ws", {}, "/no/such")
+        self.assertEqual(seen[0][0], "192.168.84.81")
+
+    def test_enroll_request_dials_the_gateway(self):
+        seen, connect = self._stopped()
+        with mock.patch.object(agent, "_ssl_context", return_value=mock.Mock()), mock.patch("socket.create_connection", side_effect=connect):
+            with self.assertRaises(SystemExit):
+                agent.enroll("https://192.168.84.81:7780", "tok", {"terminal": True}, dial="192.168.86.1")
+        self.assertEqual(seen[0][0], "192.168.86.1")
+
+    def test_enroll_saves_a_dial_address_and_drops_a_bad_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg_dir = os.path.join(d, "cfg")
+            cfg = os.path.join(cfg_dir, "config.json")
+            with mock.patch.object(agent, "CONFIG_DIR", cfg_dir), mock.patch.object(agent, "CONFIG", cfg), mock.patch.object(agent, "enroll", return_value={"id": "i1", "key": "k1", "name": "box"}), mock.patch("sys.stdout", io.StringIO()), mock.patch.dict(os.environ, {"OMARCHY_SERVER_DIAL": "192.168.86.1"}):
+                agent.main(["enroll", "https://192.168.84.81:7780", "tok", "terminal"])
+            with open(cfg) as f:
+                saved = json.load(f)
+            self.assertEqual(saved["server"], "https://192.168.84.81:7780")
+            self.assertEqual(saved.get("dial"), "192.168.86.1")
+        with tempfile.TemporaryDirectory() as d:
+            cfg_dir = os.path.join(d, "cfg")
+            cfg = os.path.join(cfg_dir, "config.json")
+            with mock.patch.object(agent, "CONFIG_DIR", cfg_dir), mock.patch.object(agent, "CONFIG", cfg), mock.patch.object(agent, "enroll", return_value={"id": "i1", "key": "k1", "name": "box"}), mock.patch("sys.stdout", io.StringIO()), mock.patch.dict(os.environ, {"OMARCHY_SERVER_DIAL": "192.168.86.1;rm"}):
+                agent.main(["enroll", "https://192.168.84.81:7780", "tok", "terminal"])
+            with open(cfg) as f:
+                saved = json.load(f)
+            self.assertNotIn("dial", saved)
+            self.assertNotIn("192.168.86.1;rm", json.dumps(saved))
+
+    def test_permissions_command_repeats_a_saved_dial(self):
+        fields = {"token": "a" * 32, "ca": "ab" * 32, "allow": "terminal"}
+        argv = agent.permissions_argv({"server": "https://192.168.84.81:7780", "dial": "192.168.86.1"}, fields)
+        self.assertEqual(argv[argv.index("--dial") + 1], "192.168.86.1")
+        plain = agent.permissions_argv({"server": "https://192.168.84.81:7780"}, fields)
+        self.assertNotIn("--dial", plain)
+        bad = agent.permissions_argv({"server": "https://192.168.84.81:7780", "dial": "192.168.86.1;rm"}, fields)
+        self.assertNotIn("--dial", bad)
+        self.assertNotIn("192.168.86.1;rm", " ".join(bad))
+
+
 if __name__ == "__main__":
     unittest.main()

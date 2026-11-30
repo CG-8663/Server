@@ -862,7 +862,7 @@ export async function podmanHealth(run, env, home) {
 	}
 }
 
-export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = execP, gatewayHost = '0.0.0.0', allowFileStores = false, firewall = null, defaultStores = DEFAULT_STORES, tlsDir = join(dataDir, 'tls'), secure = tlsContext({dir: tlsDir, lazy: true}), startGraceMs = 120_000, systemApps = null, deviceExists = exists, forwardInstall = null, remoteApps = async () => [], oidc = null, getTailscaleStatus = null, usbReleased = null}) {
+export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = execP, gatewayHost = '0.0.0.0', allowFileStores = false, firewall = null, defaultStores = DEFAULT_STORES, tlsDir = join(dataDir, 'tls'), secure = tlsContext({dir: tlsDir, lazy: true}), startGraceMs = 120_000, systemApps = null, deviceExists = exists, forwardInstall = null, remoteApps = async () => [], oidc = null, getTailscaleStatus = null, usbReleased = null, healEveryMs = 60_000}) {
 	const base = join(dataDir, 'apps')
 	const storesDir = join(base, 'stores')
 	const installedDir = join(base, 'installed')
@@ -1970,6 +1970,69 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			.finally(() => (statesInFlight = null))
 		// Don't hold the list up: after 3 s, answer with what we last knew (the check carries on).
 		return Promise.race([statesInFlight, new Promise((r) => setTimeout(() => r(statesCache), 3000).unref?.())])
+	}
+
+	// Partly running: Stop always stops a whole app, so some of its containers running while one that is
+	// meant to keep running (restart: always, unless-stopped or on-failure) has stopped is never the
+	// owner's choice. Podman's start at boot only brings back always and unless-stopped containers, so a
+	// cache or database marked on-failure that was shut down cleanly (Immich's redis, Nobilis 2026-11-29)
+	// stayed down while the rest ran: the app looked Running, and its page never answered. Start only
+	// what is missing (running containers are left as they are; one-off setup containers, apps that are
+	// fully stopped and apps that are busy are not touched), at most once per app every few minutes.
+	const KEEP_RUNNING = /^(always|unless-stopped|on-failure(:\d+)?)$/
+	const HEAL_AGAIN_MS = 5 * 60_000
+	const healedAt = new Map()
+	async function healPartial() {
+		const apps = state.apps.filter((a) => !a.system && !busy.has(a.id) && a.state !== 'error')
+		if (!apps.length) return []
+		let rows
+		try {
+			rows = JSON.parse((await run('podman', ['ps', '-a', '--format', 'json'], {env: engineEnv, timeout: 15_000})) || 'null')
+		} catch {
+			return []
+		}
+		if (!Array.isArray(rows)) return []
+		const healed = []
+		for (const a of apps) {
+			if (busy.has(a.id) || Date.now() - (healedAt.get(a.id) ?? 0) < HEAL_AGAIN_MS) continue
+			const mine = rows.filter((r) => r.Labels?.['com.docker.compose.project'] === project(a.id))
+			const stateOf = (r) => String(r.State ?? '').toLowerCase()
+			if (!mine.some((r) => stateOf(r) === 'running')) continue
+			let services
+			try {
+				services = YAML.parse(await readFile(join(appDir(a.id), 'compose.omarchy.yml'), 'utf8'))?.services ?? {}
+			} catch {
+				continue
+			}
+			const names = [
+				...new Set(
+					mine
+						.filter((r) => ['exited', 'stopped', 'created'].includes(stateOf(r)))
+						.map((r) => r.Labels?.['com.docker.compose.service'])
+						.filter((svc) => svc && KEEP_RUNNING.test(String(services[svc]?.restart ?? ''))),
+				),
+			]
+			if (!names.length) continue
+			healedAt.set(a.id, Date.now())
+			busy.set(a.id, {state: 'starting'})
+			try {
+				await compose(a, 'up', '-d', '--no-recreate', ...names)
+				console.error(`[omarchyd] ${a.id}: ${names.join(', ')} had stopped while the rest of the app ran; started again`)
+				healed.push({appId: a.id, services: names})
+			} catch (error) {
+				console.error(`[omarchyd] ${a.id}: couldn’t start ${names.join(', ')} again:`, String(error?.message ?? error).slice(-300))
+			} finally {
+				busy.delete(a.id)
+			}
+		}
+		return healed
+	}
+	let healTimer = null
+	if (healEveryMs > 0) {
+		ready.then(() => {
+			healTimer = setInterval(() => healPartial().catch(() => {}), healEveryMs)
+			healTimer.unref?.()
+		}, () => {})
 	}
 
 	// When each app was last started, as far as this process knows (apps already running when
@@ -3105,7 +3168,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			await save()
 			return state.apps.length
 		},
+		healPartial,
 		close: () => {
+			clearInterval(healTimer)
 			publishServer?.close()
 			systemApps?.close()
 			secure.close()

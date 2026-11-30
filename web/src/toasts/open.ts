@@ -1,6 +1,7 @@
 // Where an account toast opens. The phone follows the hash. The desktop opens a window.
 
 export const OPEN_TOAST_PLACE = 'omarchy:open-toast-place'
+export const OPEN_TRANSFER = 'omarchy:open-transfer'
 
 const DESK: Record<string, string> = {
 	home: 'home',
@@ -24,6 +25,11 @@ export function toastDeskKind(href: string): string | null {
 }
 
 export function openToastPlace(href: string) {
+	const job = /^#\/transfer\/([0-9a-f]{16})$/.exec(href)
+	if (job) {
+		window.dispatchEvent(new CustomEvent(OPEN_TRANSFER, {detail: job[1]}))
+		return
+	}
 	if (!toastDeskKind(href)) return
 	if (typeof document !== 'undefined' && document.documentElement.classList.contains('desk-mode')) {
 		window.dispatchEvent(new CustomEvent(OPEN_TOAST_PLACE, {detail: href}))

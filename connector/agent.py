@@ -102,6 +102,38 @@ def reconnect_action(exc):
     return "forget" if isinstance(exc, Rejected) else "retry"
 
 
+def _dial_ip(value):
+    """An IPv4 address the guest can open when the URL host does not hairpin. Anything else is ignored."""
+    text = str(value or "").strip()
+    parts = text.split(".")
+    if len(parts) != 4:
+        return ""
+    try:
+        nums = [int(part) for part in parts]
+    except ValueError:
+        return ""
+    if any(part != str(num) or num > 255 for part, num in zip(parts, nums)):
+        return ""
+    return text
+
+
+def _urlopen(req, ctx, timeout, dial=""):
+    peer = _dial_ip(dial)
+    if not peer:
+        return urllib.request.urlopen(req, context=ctx, timeout=timeout)
+
+    class _Conn(http.client.HTTPSConnection):
+        def connect(self):
+            raw = socket.create_connection((peer, self.port), self.timeout)
+            self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+
+    class _Handler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(_Conn, req, context=ctx)
+
+    return urllib.request.build_opener(_Handler).open(req, timeout=timeout)
+
+
 def _ssl_context(cafile=None):
     ctx = ssl.create_default_context(cafile=cafile or CA_FILE)
     # Trust only this server's own certificate authority (pinned when installing). Its
@@ -138,13 +170,13 @@ def _keepalive(sock):
 # ---------------------------------------------------------------------------------------------
 # A small WebSocket client (RFC 6455), enough for this: text and binary frames, ping/pong, close.
 class WS:
-    def __init__(self, url, headers, cafile):
+    def __init__(self, url, headers, cafile, dial=""):
         u = urllib.parse.urlsplit(url)
         if u.scheme != "wss":
             raise ValueError("The server address must start with https://")
         host, port = u.hostname, u.port or 443
         ctx = _ssl_context(cafile)
-        raw = socket.create_connection((host, port), timeout=20)
+        raw = socket.create_connection((_dial_ip(dial) or host, port), timeout=20)
         _keepalive(raw)
         self.sock = ctx.wrap_socket(raw, server_hostname=host)
         key = base64.b64encode(os.urandom(16)).decode()
@@ -713,7 +745,8 @@ def _reboot_required(read_file=read, list_dir=os.listdir, exists=os.path.exists,
     """Detect whether a kernel/system update requires a reboot (Debian/Ubuntu/Arch/Omarchy)."""
     if exists("/var/run/reboot-required"):
         return True, "System updates require a restart"
-    rel = kernel if kernel is not None else os.uname().release
+    # Windows has no os.uname (and no /usr/lib/modules): there it simply reports no restart needed.
+    rel = kernel if kernel is not None else (os.uname().release if hasattr(os, "uname") else "")
     if rel and exists("/usr/lib/modules"):
         try:
             mods = list_dir("/usr/lib/modules")
@@ -3109,7 +3142,7 @@ def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch
             method="GET",
         )
         try:
-            with urllib.request.urlopen(req, context=ctx, timeout=60) as r:
+            with _urlopen(req, ctx, 60, (cfg or {}).get("dial", "")) as r:
                 body = r.read(2 * 1024 * 1024 + 1)
         except urllib.error.HTTPError as e:
             raise RuntimeError(f"Couldn’t download connector update (HTTP {e.code})")
@@ -3237,7 +3270,7 @@ def _download_connector_file(cfg, name, cafile=None):
         method="GET",
     )
     try:
-        with urllib.request.urlopen(req, context=ctx, timeout=60) as r:
+        with _urlopen(req, ctx, 60, (cfg or {}).get("dial", "")) as r:
             body = r.read(2 * 1024 * 1024 + 1)
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"Couldn’t download {name} (HTTP {e.code})")
@@ -3494,6 +3527,9 @@ def permissions_argv(cfg, fields):
     argv = ["--server", server, "--ca", ca, "--token", token, "--source", server + "/api/connector"]
     if allow:
         argv += ["--allow", allow]
+    dial = _dial_ip((cfg or {}).get("dial", ""))
+    if dial:
+        argv += ["--dial", dial]
     return argv
 
 
@@ -3917,7 +3953,10 @@ LXC_ACTIONS = {
     "lxc-remove-port": "remove-port",
     "lxc-snapshot": "snapshot",
     "lxc-list-dir": "list-dir",
-    "lxc-pull-file": "pull-file",
+    "lxc-file-tool": "file-tool",
+    "lxc-file-stage": "file-stage",
+    "lxc-file-chunk": "file-chunk",
+    "lxc-file-drop": "file-drop",
     "lxc-push-file": "push-file",
     "lxc-backups": "backups",
     "lxc-backup": "backup",
@@ -3952,7 +3991,10 @@ _LXC_POSITIONALS = {
     "remove-port": (),
     "snapshot": (),
     "list-dir": (),
-    "pull-file": (),
+    "file-tool": (),
+    "file-stage": (),
+    "file-chunk": (),
+    "file-drop": (),
     "push-file": (),
     "backups": (),
     "backup": (),
@@ -3978,7 +4020,10 @@ _LXC_JSON = frozenset((
     "remove-port",
     "snapshot",
     "list-dir",
-    "pull-file",
+    "file-tool",
+    "file-stage",
+    "file-chunk",
+    "file-drop",
     "push-file",
     "backups",
     "backup",
@@ -3993,7 +4038,7 @@ _LXC_JSON = frozenset((
     "templates",
 ))
 # Export, import, copy, publish and a file push can run as long as a launch.
-_LXC_LONG = frozenset(("launch", "ensure-nixos-image", "guest-exec", "backup", "restore-backup", "copy", "publish", "push-file"))
+_LXC_LONG = frozenset(("launch", "ensure-nixos-image", "guest-exec", "backup", "restore-backup", "copy", "publish", "push-file", "file-tool", "file-stage"))
 
 
 def _lxc_spawn(argv, stdin=None):
@@ -4151,7 +4196,8 @@ def start_relay(cfg):
                 if self.headers.get(h):
                     headers[h] = self.headers[h]
             length = int(self.headers.get("Content-Length") or 0)
-            conn = http.client.HTTPSConnection(u.hostname, u.port or 443, context=ctx, timeout=600)
+            peer = _dial_ip(cfg.get("dial", "")) or u.hostname
+            conn = http.client.HTTPSConnection(peer, u.port or 443, context=ctx, timeout=600)
             headers_sent = False
             try:
                 conn.putrequest(self.command, "/connector/backup/" + rest, skip_accept_encoding=True)
@@ -5085,7 +5131,7 @@ class Connection:
         except Exception as e:  # noqa: BLE001 - a helper must not stop the connector from connecting
             log("connector files:", e)
         url = self.cfg["server"].replace("https://", "wss://", 1).rstrip("/") + "/connector/ws"
-        self.ws = WS(url, {"Authorization": f"Bearer {self.cfg['id']}:{self.cfg['key']}", "User-Agent": f"omarchy-connector/{VERSION}"}, CA_FILE)
+        self.ws = WS(url, {"Authorization": f"Bearer {self.cfg['id']}:{self.cfg['key']}", "User-Agent": f"omarchy-connector/{VERSION}"}, CA_FILE, self.cfg.get("dial", ""))
         self.connected_at = time.monotonic()
         log("connected to", self.cfg["server"])
         self.send({"op": "hello", "info": info(self.allowed), "abilities": self.allowed})
@@ -5344,7 +5390,7 @@ USAGE = """MODC connector: joins this Linux computer to a My Own Data Center loc
   agent.py -h | --help | help             show this help"""
 
 
-def enroll(server, token, abilities):
+def enroll(server, token, abilities, dial=""):
     u = urllib.parse.urlsplit(server)
     if u.scheme != "https" or not u.hostname:
         raise SystemExit("The server address must start with https://")
@@ -5357,7 +5403,7 @@ def enroll(server, token, abilities):
         raise SystemExit(f"Couldn't read server certificate ({CA_FILE}): {e}")
     req = urllib.request.Request(server.rstrip("/") + "/connector/enroll", data=body, headers={"content-type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(req, context=ctx, timeout=30) as r:
+        with _urlopen(req, ctx, 30, dial) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
         try:
@@ -5385,9 +5431,12 @@ def main(argv=None):
             raise SystemExit(2)
         server, token = args[1], args[2]
         abilities = supported_abilities({k: k in args[3].split(",") for k in ABILITY_NAMES} if len(args) > 3 else {})
-        r = enroll(server, token, abilities)
+        dial = _dial_ip(os.environ.get("OMARCHY_SERVER_DIAL", ""))
+        r = enroll(server, token, abilities, dial)
         os.makedirs(CONFIG_DIR, mode=0o700, exist_ok=True)
         cfg = {"server": server, "id": r["id"], "key": r["key"], "abilities": abilities}
+        if dial:
+            cfg["dial"] = dial
         fd = os.open(CONFIG, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(cfg, f)

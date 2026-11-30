@@ -3,19 +3,12 @@ import {useEffect, useState} from 'react'
 
 import {query} from '../api'
 import {TreeFile, TreeFolder, type TreeActions} from './FileTree'
-import {NuEntries, type NuItem} from './NuEntries'
 import {Icon} from '../icons'
-import {bytes, haptic} from '../ui'
 
 type Entry = {name: string; size: number; mtime: number | null; dir: boolean}
 
-function modifiedLabel(mtime: number | null): string {
-	if (!mtime) return ''
-	return new Date(mtime).toLocaleDateString(undefined, {month: 'short', day: 'numeric'})
-}
-
-// A joined computer's home folder. Listing uses the connector. This is not the server file browser.
-export function ComputerFolder({id, rel, grid, onOpen, favoriteOf, onToggleFavorite, onMove, onCopy, actions}: {id: string; rel: string; grid: boolean; onOpen: (rel: string) => void; favoriteOf?: (rel: string) => boolean; onToggleFavorite?: (rel: string) => void; onMove?: (rel: string) => void; onCopy?: (rel: string) => void; actions?: TreeActions}) {
+// A joined computer's home folder. Listing uses the connector. The row actions match the server's.
+export function ComputerFolder({id, rel, actions}: {id: string; rel: string; actions: TreeActions}) {
 	const [rest, setRest] = useState<Entry[]>([])
 	const [cursor, setCursor] = useState<number | null>(null)
 	const [paging, setPaging] = useState(false)
@@ -40,23 +33,6 @@ export function ComputerFolder({id, rel, grid, onOpen, favoriteOf, onToggleFavor
 			</div>
 		)
 	}
-	const items: NuItem[] = entries.map((entry) => {
-		const next = rel ? `${rel}/${entry.name}` : entry.name
-		return {
-			key: entry.name,
-			name: entry.name,
-			size: entry.dir ? '—' : bytes(entry.size),
-			modified: modifiedLabel(entry.mtime),
-			icon: entry.dir ? 'folder' : 'logfile',
-			onOpen: entry.dir ? () => (haptic(5), onOpen(next)) : undefined,
-			favorite: favoriteOf?.(next) ?? false,
-			onFavorite: onToggleFavorite ? () => onToggleFavorite(next) : undefined,
-			actions: [
-				...(onMove ? [{id: 'move', label: 'Move', onClick: () => onMove(next)}] : []),
-				...(onCopy ? [{id: 'copy', label: 'Copy', onClick: () => onCopy(next)}] : []),
-			],
-		}
-	})
 	const source = {kind: 'computer' as const, id}
 	const showMore = async () => {
 		if (next == null || paging) return
@@ -78,7 +54,7 @@ export function ComputerFolder({id, rel, grid, onOpen, favoriteOf, onToggleFavor
 				<div className="glass empty">
 					<b>Empty folder</b>
 				</div>
-			) : !grid && actions ? (
+			) : (
 				<ul className="ftree glass ftree-root" role="tree">
 					{entries.map((entry) => {
 						const next = rel ? `${rel}/${entry.name}` : entry.name
@@ -89,8 +65,6 @@ export function ComputerFolder({id, rel, grid, onOpen, favoriteOf, onToggleFavor
 						)
 					})}
 				</ul>
-			) : (
-				<NuEntries items={items} grid={grid} />
 			)}
 			{pageError && (
 				<div className="error" role="alert">

@@ -11,6 +11,8 @@
 // against the publisher's checksum file, then copied per machine. cloud-init sets up the account
 // on first boot; only a SHA-512 crypt hash of the password is written, never the password.
 import {writeAtomic} from './atomic.mjs'
+import {accountNotice} from './toasts.mjs'
+import {TOAST_LIFE_MS} from './transferRules.mjs'
 import {createKeyedLock} from './locks.mjs'
 import {execFile} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
@@ -23,11 +25,12 @@ import {pipeline} from 'node:stream/promises'
 import {fileURLToPath} from 'node:url'
 
 import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fetch-error.mjs'
-import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec} from './guest-install.mjs'
+import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from './guest-install.mjs'
 import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchyConfiguration, omarchyCredentials, windowsAnswerFile} from './machine-media.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
 import {RpcError} from './rpc.mjs'
+import {inspectDiskImage} from './machine-disk-image.mjs'
 import {hostdevXml, listHostUsb, parseUsbLive} from './usb.mjs'
 import {stoppedMessage} from './exec-error.mjs'
 import {checkLink, fileNameFor, listDownloads, startDownload} from './download.mjs'
@@ -308,6 +311,67 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			(e) => (downloads.delete(img.id), failedImages.set(img.id, e.message)),
 		)
 		return entry.promise
+	}
+
+	// Files already uploaded through Files. Listing never opens an image with QEMU.
+	async function localDiskImages() {
+		if (!files) return []
+		const {real: home} = await files.resolve('/Home')
+		const found = []
+		const walk = async (dir, depth) => {
+			if (depth > 4 || found.length >= 50) return
+			for (const entry of await readdir(dir, {withFileTypes: true}).catch(() => [])) {
+				if (entry.name.startsWith('.') || ['node_modules', 'Pools'].includes(entry.name)) continue
+				const full = join(dir, entry.name)
+				if (entry.isDirectory()) await walk(full, depth + 1)
+				else if (entry.isFile() && /\.(raw|img|qcow2)$/i.test(entry.name) && found.length < 50) found.push({path: `/Home${full.slice(home.length)}`, name: entry.name})
+			}
+		}
+		await walk(home, 0)
+		return found.sort((a, b) => a.path.localeCompare(b.path))
+	}
+	async function localDisk(input) {
+		if (!files || typeof input.path !== 'string' || !input.path.startsWith('/Home/') || input.path.split('/').some((part) => part.startsWith('.'))) throw new RpcError('BAD_REQUEST', 'Choose a disk image in Files → Home')
+		const {real} = await files.resolve(input.path)
+		return {real, ...await inspectDiskImage(real, run)}
+	}
+	async function inspectLocalDisk(input = {}) {
+		const {real, ...info} = await localDisk(input)
+		return info
+	}
+	async function importDiskImage(input = {}, ctx) {
+		await ready
+		if (!isOwner(ctx)) throw new RpcError('FORBIDDEN', 'Only the server’s owner can import disk images')
+		if (input.hostId && input.hostId !== 'server') throw new RpcError('BAD_REQUEST', 'Import disk images on this server')
+		const caps = await capabilities()
+		if (!caps.libvirtAvailable) throw new RpcError('PRECONDITION_FAILED', 'Virtual machines need libvirt and QEMU')
+		const name = String(input.name ?? '').trim()
+		if (!name || [...name].length > 64 || !xmlChars(name)) throw new RpcError('BAD_REQUEST', 'Enter a name up to 64 characters')
+		return lock(`create:${name.toLowerCase()}`, async () => {
+			if (machines.some((m) => m.name.toLowerCase() === name.toLowerCase())) throw new RpcError('CONFLICT', 'A machine with that name already exists')
+			const cores = Number(input.cores)
+			const memoryGb = Number(input.memoryGb)
+			if (!Number.isInteger(cores) || cores < 1 || cores > (os.cpus().length || 1)) throw new RpcError('BAD_REQUEST', 'Choose an available number of CPU cores')
+			if (!Number.isInteger(memoryGb) || memoryGb < 1 || memoryGb > Math.max(1, Math.floor(os.totalmem() / 1024 ** 3) - 1)) throw new RpcError('BAD_REQUEST', 'Choose an available amount of memory')
+			if (!['efi', 'bios'].includes(input.firmware)) throw new RpcError('BAD_REQUEST', 'Choose UEFI or BIOS firmware')
+			const image = await localDisk(input)
+			const diskSizeGb = Number(input.diskSizeGb)
+			if (!Number.isInteger(diskSizeGb) || diskSizeGb < Math.ceil(image.virtualSize / 1024 ** 3) || diskSizeGb > 4096) throw new RpcError('BAD_REQUEST', 'The new disk must fit the image and be no larger than 4096 GB')
+			const fs = await statfs(vmsDir)
+			if (fs.bavail * fs.bsize < image.virtualSize + 1024 ** 3) throw new RpcError('PRECONDITION_FAILED', 'Not enough free space to import that image')
+			const source = {name, osId: 'imported', cores, memoryMb: memoryGb * 1024, memoryGb, diskSizeGb, options: {agent: false}, layout: {firmware: input.firmware, machineType: 'q35', nic: 'virtio', video: 'vga', disks: [{id: 'disk0', file: image.real, device: 'disk', bus: 'virtio', format: image.format, sizeGb: diskSizeGb}]}}
+			return adopt(source, {name, keepIds: false, taskType: 'import', copyDisk: async (d, dst) => {
+				const part = `${dst}.part`
+				try {
+					await inspectDiskImage(d.file, run)
+					await run('qemu-img', ['convert', '-f', image.format, '-O', 'qcow2', d.file, part], {timeout: 12 * 60 * 60_000})
+					await run('qemu-img', ['resize', part, `${diskSizeGb}G`])
+					await rename(part, dst)
+				} finally {
+					await rm(part, {force: true}).catch(() => {})
+				}
+			}})
+		})
 	}
 
 	// ---- libvirt --------------------------------------------------------------------------------
@@ -749,6 +813,11 @@ function domainXml(m, kvm, uuid = '') {
 			}
 		})
 		if (persist) await save().catch(() => {})
+		// A deleted virtual machine leaves its connector enrolled. Drop those once the registry is known.
+		// A damaged machines.json stays empty in memory and must not be treated as "no machines".
+		if (loaded && typeof connector?.releaseAbsentGuests === 'function') {
+			await connector.releaseAbsentGuests(new Set(machines.map((row) => row.id))).catch((error) => console.error('[omarchyd] guest connectors', error?.message ?? error))
+		}
 		return rows
 	}
 
@@ -931,6 +1000,7 @@ function domainXml(m, kvm, uuid = '') {
 			})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
+			if (input.connector === false) m.skipConnector = true
 			machines.push(m)
 			try {
 				await save()
@@ -1020,7 +1090,7 @@ function domainXml(m, kvm, uuid = '') {
 					busy.delete(id)
 					await save().catch(() => {})
 				}
-				if (!m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
+				if (input.connector !== false && !m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
 			})()
 			return {id}
 		}
@@ -1089,6 +1159,7 @@ function domainXml(m, kvm, uuid = '') {
 			const m = normalize({id, name, osId, cores, memoryGb, memoryMb: memoryGb * 1024, diskSizeGb, portForwards: [], createdAt: Date.now(), state: 'installing', options: {agent: true}, layout: layoutFor(kind === 'cloud' ? 'cloud' : kind === 'windows' || local?.platform === 'windows' ? 'windows' : 'iso', dir, img)})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
+			if (input.connector === false) m.skipConnector = true
 			machines.push(m)
 			try {
 				await save()
@@ -1153,7 +1224,7 @@ function domainXml(m, kvm, uuid = '') {
 					busy.delete(id)
 					await save().catch(() => {})
 				}
-				if (!m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
+				if (input.connector !== false && !m.state && username && connectorKind(osId) !== 'unsupported') waitForGuestConnector(id, username)
 			})()
 			return {id}
 		}
@@ -1362,6 +1433,10 @@ function domainXml(m, kvm, uuid = '') {
 		throw new RpcError('BAD_GATEWAY', `${m.name} was not deleted because it could not be removed from libvirt`)
 	}
 
+	async function releaseGuestConnectors(id) {
+		if (typeof connector?.releaseGuests !== 'function') return
+		await connector.releaseGuests(id).catch((error) => console.error('[omarchyd] guest connector', error?.message ?? error))
+	}
 	async function uninstall(input, ctx) {
 		await ready
 		const m = find(input?.id)
@@ -1379,6 +1454,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (Array.isArray(swarm) && !swarm.some((a) => a?.id === hostOf(m))) {
 				machines = machines.filter((x) => x.id !== m.id)
 				await save()
+				await releaseGuestConnectors(m.id)
 				return true
 			}
 			const {hostId, hostName, agent} = await hostAgent(m)
@@ -1391,6 +1467,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			machines = machines.filter((x) => x.id !== m.id)
 			await save()
+			await releaseGuestConnectors(m.id)
 			return true
 		}
 		const live = await readDomainState(m)
@@ -1405,6 +1482,7 @@ function domainXml(m, kvm, uuid = '') {
 		await rm(join(vmsDir, m.id), {recursive: true, force: true})
 		machines = machines.filter((x) => x.id !== m.id)
 		await save()
+		await releaseGuestConnectors(m.id)
 		// The sticks it had attached: their udev rules go too (as when a stick is detached).
 		await usbReleased?.(m.usbDevices ?? [])
 		return true
@@ -1542,10 +1620,12 @@ function domainXml(m, kvm, uuid = '') {
 	function guestAlreadyEnrolled(listed, id) {
 		return (Array.isArray(listed) ? listed : []).some((a) => a?.guestOf === id)
 	}
-	// NixOS images do not run cloud-init, so this wait is what creates the account and installs
-	// the connector. A restart drops the in-memory wait; starting the machine continues it.
+	// NixOS has no cloud-init, so this wait creates the account. Alpine's cloud image starts
+	// qemu-ga only after the seed's install command, and a restart of this server drops the
+	// in-memory wait. Starting either continues it. Debian and Ubuntu are left alone.
 	function maybeResumeGuestConnector(m) {
-		if (!m || !isNixosGuest(m.osId, m.nixos)) return
+		if (!m || m.skipConnector) return
+		if (!isNixosGuest(m.osId, m.nixos) && !/alpine/i.test(String(m.osId ?? ''))) return
 		const user = String(m.cloudInit?.username ?? '').trim()
 		if (!user || connectorKind(m.osId) === 'unsupported') return
 		if ((m.tasks ?? []).some((row) => row.type === 'connector' && row.status === 'running')) return
@@ -1595,6 +1675,11 @@ function domainXml(m, kvm, uuid = '') {
 							const readyCmd = isNixosGuest(m.osId, m.nixos) ? nixosGuestBootstrap({username: user}) : guestConnectorReadyCommand({username: user})
 							const ready = await guestExecExit(agent, m, readyCmd)
 							if (ready.exitcode !== 0) {
+								// The live ISO's agent is up, and the installed system will not have one
+								// unless this unit is on the target before the installer reboots.
+								if (/omarchy/i.test(String(m.osId ?? ''))) {
+									try { await guestExecExit(agent, m, omarchyGuestAgentSeedCommand()) } catch {}
+								}
 								if (!await pause()) return
 								continue
 							}
@@ -1624,7 +1709,10 @@ function domainXml(m, kvm, uuid = '') {
 				if (t.status === 'running') {
 					if (installed) endTask(m, t)
 					else if (enrolled) m.tasks = (m.tasks ?? []).filter((row) => row.id !== t.id)
-					else endTask(m, t, lastError || new Error('The guest agent didn’t come up in time'))
+					else {
+						endTask(m, t, lastError || new Error('The guest agent didn’t come up in time'))
+						void accountNotice(null, {text: `Couldn’t install the connector on ${m.name}.`, href: '#/machines', level: 'problem', expireAt: null})
+					}
 					await save().catch(() => {})
 				}
 			}
@@ -1632,7 +1720,7 @@ function domainXml(m, kvm, uuid = '') {
 		runWait().catch(() => {})
 	}
 
-	async function installConnector(input = {}) {
+	async function installConnector(input = {}, ctx) {
 		await ready
 		const m = find(input?.id)
 		// qemu-ga is root: sudoPassword is accepted and discarded, never saved.
@@ -1671,13 +1759,24 @@ function domainXml(m, kvm, uuid = '') {
 		try {
 			exclude = guestOwnAddresses(await agent.interfaces?.() ?? [])
 		} catch {}
-		try {
-			gateway = guestDefaultGateway(await agent.routes?.() ?? [])
-		} catch {}
+		// qemu-ga 9.1 on the NixOS image dies with a general protection fault on this call.
+		if (!nixos) {
+			try {
+				gateway = guestDefaultGateway(await agent.routes?.() ?? [])
+			} catch {}
+		}
+		if (!gateway) {
+			try {
+				const cmd = {path: 'bash', args: ['-lc', 'ip -4 route show default']}
+				const route = await guestExecExit(agent, m, nixos ? nixosGuestExec(cmd) : cmd)
+				if (route.exitcode === 0) gateway = guestGatewayFromIpRoute(route.out)
+			} catch {}
+		}
 		const url = guestReachableUrl({addresses: pair.addresses, port: pair.port, exclude, gateway})
+		const dial = guestDialAddress({addresses: pair.addresses, port: pair.port, exclude, gateway})
 		if (!url) throw new RpcError('PRECONDITION_FAILED', 'This server has no address the guest can reach.')
 		const caPem = /^https:\/\//i.test(String(pair.source ?? '')) ? undefined : await connector.caCertificate()
-		const enroll = guestConnectorExec({os, osId: m.osId, username, source: pair.source, server: url, ca: pair.ca, token: pair.token, allow: connectorAllowList(os, abilities), caPem})
+		const enroll = guestConnectorExec({os, osId: m.osId, username, source: pair.source, server: url, ca: pair.ca, token: pair.token, allow: connectorAllowList(os, abilities), caPem, dial})
 		const result = await guestExecExit(agent, m, nixos ? nixosGuestExec(enroll) : enroll)
 		if (result.exitcode !== 0) throw new RpcError('PRECONDITION_FAILED', `${m.name} couldn’t install the connector.`)
 		const poll = async () => {
@@ -1689,14 +1788,20 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			throw new Error('The connector didn’t join in time')
 		}
+		const who = ctx?.auth?.userId ? ctx.auth : null
+		const joined = () => accountNotice(who, {text: `${m.name} joined`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS})
 		const existing = (m.tasks ?? []).find((row) => row.type === 'connector' && row.status === 'running')
 		if (existing) {
 			await poll()
+			void joined()
 			return {status: 'started', os, taskId: existing.id}
 		}
 		const work = task(m, 'connector', null, poll)
 		const taskId = m.tasks[0].id
-		work.catch(() => {})
+		work.then(
+			() => joined(),
+			() => {},
+		)
 		return {status: 'started', os, taskId}
 	}
 
@@ -2431,10 +2536,16 @@ function domainXml(m, kvm, uuid = '') {
 		const password = input.password ? String(input.password) : ''
 		if (password && (password.length > 256 || /[\x00-\x1f\x7f]/.test(password))) throw new RpcError('BAD_REQUEST', 'That password can’t be used')
 		const img = (await images().catch(() => [])).find((i) => i.id === m.osId)
+		const guestCloud = connectorCloudInit({
+			...(img ?? {}),
+			osId: m.osId,
+			username,
+			cloudInit: {adminGroup: img?.adminGroup, ...(img?.cloudInit ?? {})},
+		})
 		return task(m, 'cloud-init', null, async () => {
 			const hash = password ? await hashPassword(password) : null
 			if (hostOf(m) !== 'server') {
-				const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, cloudInit: connectorCloudInit({familyId: img?.familyId, cloudInit: {adminGroup: img?.adminGroup}})})
+				const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, cloudInit: guestCloud})
 				await remoteCall(hostOf(m), 'vm-seed', {guestId: m.id, name: 'seed', label: 'cidata', files: {'user-data': userData, 'meta-data': cloudMetaData(hostname)}})
 				seedDisk.file = 'seed.iso'
 				m.cloudInit = {username, hostname, sshKeys}
@@ -2443,7 +2554,7 @@ function domainXml(m, kvm, uuid = '') {
 				await save()
 				return true
 			}
-			const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, cloudInit: connectorCloudInit({familyId: img?.familyId, cloudInit: {adminGroup: img?.adminGroup}})})
+			const userData = cloudUserData({host: hostname, username, hash, sshKeys, changePassword: !!hash, cloudInit: guestCloud})
 			const iso = await mediaIso(m, 'seed', 'cidata', {'user-data': userData, 'meta-data': cloudMetaData(hostname)})
 			seedDisk.file = iso
 			m.cloudInit = {username, hostname, sshKeys}
@@ -2633,7 +2744,10 @@ function domainXml(m, kvm, uuid = '') {
 			} finally {
 				busy.delete(m.id)
 			}
-		}).catch(() => {})
+		}).then(
+			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS}),
+			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null}),
+		)
 		return {backupId: id}
 	}
 	function remoteCopyLayout(source, {cloneFrom}) {
@@ -2841,7 +2955,10 @@ function domainXml(m, kvm, uuid = '') {
 			} finally {
 				busy.delete(m.id)
 			}
-		}).catch(() => {})
+		}).then(
+			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} is ready`, href: '#/machines', level: 'note', expireAt: Date.now() + TOAST_LIFE_MS}),
+			() => accountNotice(ctx?.auth, {text: `Backup of ${m.name} didn’t finish`, href: '#/machines', level: 'problem', expireAt: null}),
+		)
 		return {backupId: id}
 	}
 	async function deleteBackup(input = {}, ctx) {
@@ -2886,7 +3003,7 @@ function domainXml(m, kvm, uuid = '') {
 		}
 	}
 	// A new machine from copied disks and settings (used by restore and clone).
-	async function adopt(source, {name, copyDisk, keepIds, sourceTask}) {
+	async function adopt(source, {name, copyDisk, keepIds, sourceTask, taskType}) {
 		let id
 		do id = randomBytes(4).toString('hex')
 		while (machines.some((x) => x.id === id))
@@ -2927,7 +3044,7 @@ function domainXml(m, kvm, uuid = '') {
 		const previous = liveSource ? busy.get(liveSource.id) : null
 		const sourceHold = liveSource && (!previous || previous.settling) ? {state: 'stopped'} : null
 		if (sourceHold) busy.set(liveSource.id, sourceHold)
-		const t = beginTask(m, keepIds ? 'restore' : 'clone', source.name)
+		const t = beginTask(m, taskType ?? (keepIds ? 'restore' : 'clone'), source.name)
 		;(async () => {
 			try {
 				await mkdir(dir, {recursive: true, mode: 0o700})
@@ -2987,6 +3104,7 @@ function domainXml(m, kvm, uuid = '') {
 				Object.assign(m, {state: 'error', errorMessage: error.message})
 				endTask(m, t, error)
 				if (sourceTask) endTask(sourceTask.m, sourceTask.t, error)
+				if (taskType === 'import') await rm(dir, {recursive: true, force: true}).catch(() => {})
 			} finally {
 				busy.delete(id)
 				if (sourceHold && busy.get(liveSource.id) === sourceHold) busy.delete(liveSource.id)
@@ -3495,6 +3613,10 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		await remoteCall(host, 'vm-backup-delete', {backupId})
 	}
+	let transferJobs = null
+	function bindJobs(next) {
+		transferJobs = next || null
+	}
 	async function move(input = {}, ctx) {
 		assertOwner(ctx)
 		const m = find(input.id)
@@ -3520,14 +3642,33 @@ function domainXml(m, kvm, uuid = '') {
 		busy.set(m.id, {state: 'moving', progress: 0})
 		let relayed = false
 		let suspended = false
+		let jobId = null
+		const note = async (step) => {
+			if (!jobId || !transferJobs?.progress) return
+			await transferJobs.progress(ctx.auth, jobId, 0, 0, step).catch(() => {})
+		}
+		const settle = async (ok, error) => {
+			if (!jobId || !transferJobs?.finish) return
+			const id = jobId
+			jobId = null
+			await transferJobs.finish(ctx.auth, id, ok, error ? String(error.message || error) : undefined).catch(() => {})
+		}
 		try {
+			if (transferJobs?.begin) {
+				const started = await transferJobs.begin(ctx.auth, m.name).catch(() => null)
+				jobId = started?.id || null
+			}
 			if (wasRunning) {
+				await note('Pausing it')
 				await guestPower(source, 'suspend')
 				suspended = true
 			}
+			await note('Saving a copy')
 			await createMoveBackup(m, backupId)
+			await note('Sending it')
 			await relayBackup(source, dest, backupId)
 			relayed = true
+			await note('Opening it there')
 			await importMoveBackup(m, dest, backupId)
 			retargetLayout(m)
 			m.hostId = dest
@@ -3552,6 +3693,7 @@ function domainXml(m, kvm, uuid = '') {
 				await remoteCall(source, 'vm-undefine', {guestId: m.id}).catch(() => {})
 			}
 			suspended = false
+			await settle(true)
 			return {id: m.id, hostId: dest}
 		} catch (error) {
 			if (suspended) await guestPower(source, 'resume').catch(() => {})
@@ -3563,6 +3705,7 @@ function domainXml(m, kvm, uuid = '') {
 					await remoteCall(dest, 'vm-undefine', {guestId: m.id}).catch(() => {})
 				}
 			}
+			await settle(false, error)
 			throw error instanceof RpcError ? error : engineFailure(error, m.name, 'move')
 		} finally {
 			await dropMoveBackup(source, backupId).catch(() => {})
@@ -3573,6 +3716,7 @@ function domainXml(m, kvm, uuid = '') {
 	}
 
 	return {
+		bindJobs,
 		ready,
 		usage,
 		uninstallAll,
@@ -3599,6 +3743,9 @@ function domainXml(m, kvm, uuid = '') {
 			'machines.capabilities': {kind: 'query', run: capabilities},
 			'machines.osImages': {kind: 'query', run: osImages},
 			'machines.localIsos': {kind: 'query', run: localIsos},
+			'machines.localDiskImages': {kind: 'query', run: localDiskImages},
+			'machines.inspectDiskImage': {kind: 'query', run: inspectLocalDisk},
+			'machines.importDiskImage': {kind: 'mutation', run: importDiskImage},
 			'machines.isoDownloads': {kind: 'query', run: async () => listDownloads(isoDownloads)},
 			'machines.downloadIso': {kind: 'mutation', run: downloadIso},
 			'machines.list': {kind: 'query', run: list},

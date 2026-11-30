@@ -144,6 +144,7 @@ test('a NixOS guest is bootstrapped on /bin/sh before the connector enrolls', as
 		assert.equal(execs.every((c) => c.args.path === '/bin/sh'), true)
 		const enroll = execs.map((c) => c.args.args.join('\n')).find((text) => text.includes('--user-enroll-only'))
 		assert.match(enroll, /\/run\/current-system\/sw\/bin/)
+		assert.match(enroll, /\$HOME\/\.nix-profile\/bin/)
 		assert.equal(JSON.stringify(calls).includes(SECRET), false)
 	} finally {
 		await rm(root, {recursive: true, force: true})
@@ -167,6 +168,23 @@ test('starting a NixOS guest continues the connector install', async () => {
 			return task ?? null
 		}, 4_000)
 		assert.equal(done.status, 'ok')
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('starting a NixOS guest that skipped the connector at create does not install it', async () => {
+	const {root, machines, calls} = await openRemote({
+		osId: 'modc-nixos-24.11-amd64',
+		extra: {nixos: true, skipConnector: true, cloudInit: {username: 'test', hostname: 'nixos-server'}},
+		connectorAgentWaitMs: 2_000,
+	})
+	try {
+		assert.equal(await machines.procedures['machines.start'].run({id: ID}), true)
+		await new Promise((r) => setTimeout(r, 200))
+		const tasks = await machines.procedures['machines.tasks'].run()
+		assert.equal(tasks.some((row) => row.type === 'connector'), false)
+		assert.equal(calls.some((c) => c.name === 'vm-ga-ping' || c.name === 'vm-ga-exec'), false)
 	} finally {
 		await rm(root, {recursive: true, force: true})
 	}

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {containerFrom, createContainers, libraryFrom, setupCommand} from '../omarchyd/containers.mjs'
+import {containerFrom, createContainers, importNixosImage, libraryFrom, setupCommand} from '../omarchyd/containers.mjs'
 
 const img = (os, release, alias, {arch = 'x86_64', type = 'container', variant = 'default'} = {}) => ({
 	type,
@@ -110,6 +110,151 @@ test('create launches the picked system with its limits, and refuses bad names a
 		f.calls.find((a) => a[0] === 'launch'),
 		['launch', 'images:debian/12', 'web', '--config', 'limits.cpu=1', '--config', 'limits.memory=512MiB', '--device', 'root,size=4GiB'],
 	)
+})
+
+test('create installs the connector only when connector is true and a username is given', async () => {
+	const f = statefulIncus()
+	const execs = []
+	const run = async (args, opts) => {
+		if (args[0] === 'exec') {
+			execs.push(args)
+			return ''
+		}
+		return f.run(args, opts)
+	}
+	const ct = createContainers({
+		run,
+		connectorEnrollTimeoutMs: 200,
+		connector: {
+			pair: async () => ({token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}),
+			list: async () => [{id: 'agent', containerOf: 'joined', online: true}],
+			caCertificate: async () => 'cert',
+		},
+	})
+	const p = ct.procedures
+	await p['containers.create'].run({name: 'plain', image: 'debian/12'})
+	await p['containers.create'].run({name: 'off', image: 'debian/12', connector: false})
+	await new Promise((r) => setTimeout(r, 150))
+	assert.equal(execs.length, 0, 'omitted and connector false do not install')
+	await p['containers.create'].run({name: 'joined', image: 'debian/12', connector: true, connectorUsername: 'joseph'})
+	const end = Date.now() + 3_000
+	while (Date.now() < end && !execs.some((args) => args.join(' ').includes('joseph'))) await new Promise((r) => setTimeout(r, 20))
+	assert.equal(execs.some((args) => args[1] === 'joined' && args.join(' ').includes('joseph')), true)
+})
+
+test('remote create installs the connector only when connector is true', async () => {
+	const hostId = 'abcdabcdabcd'
+	const calls = []
+	let launched = null
+	const mod = createContainers({
+		run: async (args) => {
+			if (args[0] === 'list') return '[]'
+			if (args[0] === 'image') return JSON.stringify([img('Debian', '12', 'debian/12')])
+			if (args[0] === 'query') return JSON.stringify({environment: {server_version: '6.8', project: 'user-1000'}})
+			return ''
+		},
+		connectorEnrollTimeoutMs: 200,
+		connector: {
+			list: async () => [{id: hostId, name: 'Garage', online: true, allowed: {containers: true}, on: {containers: true}}, {id: 'bbbbbbbbbbbb', containerOf: 'joined', online: true}],
+			pair: async () => ({token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}),
+			caCertificate: async () => 'cert',
+			call: async (id, name, args) => {
+				calls.push({id, name, args})
+				if (name === 'lxc-status') return JSON.stringify({available: true, version: '6'})
+				if (name === 'lxc-launch') {
+					launched = args.name
+					return JSON.stringify({name: args.name})
+				}
+				if (name === 'lxc-list') {
+					if (!launched) return []
+					return [{name: launched, type: 'container', status: 'Running', config: {'image.os': 'Debian'}}]
+				}
+				if (name === 'lxc-guest-exec') return {ok: true}
+				throw new Error(`unexpected ${name}`)
+			},
+		},
+	})
+	await mod.procedures['containers.create'].run({hostId, name: 'plain', image: 'debian/12', diskGiB: 8})
+	assert.equal(calls.some((c) => c.name === 'lxc-guest-exec'), false)
+	calls.length = 0
+	launched = null
+	await mod.procedures['containers.create'].run({hostId, name: 'joined', image: 'debian/12', diskGiB: 8, connector: true, connectorUsername: 'joseph'})
+	const end = Date.now() + 3_000
+	while (Date.now() < end && !calls.some((c) => c.name === 'lxc-guest-exec' && JSON.stringify(c.args).includes('joseph'))) await new Promise((r) => setTimeout(r, 20))
+	const guest = calls.filter((c) => c.name === 'lxc-guest-exec')
+	assert.equal(guest.length > 0, true)
+	assert.equal(guest[0].id, hostId)
+	assert.equal(guest[0].args.name, 'joined')
+	assert.match(JSON.stringify(guest), /joseph/)
+})
+
+test('NixOS image import falls back to a tarball when sqfs2tar is missing', async () => {
+	const calls = []
+	const run = async (args) => {
+		calls.push(args)
+		if (args[1] === 'import' && String(args[2]).endsWith('.squashfs')) throw Object.assign(new Error('incus exited 1'), {stderr: 'exec: "sqfs2tar": executable file not found in $PATH'})
+		return ''
+	}
+	let converted = ''
+	await importNixosImage({
+		run,
+		squash: '/tmp/rootfs.squashfs',
+		meta: '/tmp/metadata.tar.xz',
+		alias: 'modc/nixos',
+		toTar: async (squash) => {
+			converted = squash
+			return '/tmp/rootfs.tar'
+		},
+	})
+	assert.equal(converted, '/tmp/rootfs.squashfs')
+	// Two tarballs: the first is metadata and the second is the rootfs.
+	assert.deepEqual(calls.at(-1).slice(0, 5), ['image', 'import', '/tmp/metadata.tar.xz', '/tmp/rootfs.tar', '--alias'])
+})
+
+test('NixOS image import does not hide a different failure', async () => {
+	await assert.rejects(
+		() => importNixosImage({
+			run: async () => { throw new Error('checksum mismatch') },
+			squash: '/tmp/a.squashfs',
+			meta: '/tmp/m.tar.xz',
+			alias: 'modc/nixos',
+			toTar: async () => '/tmp/a.tar',
+		}),
+		/checksum mismatch/,
+	)
+})
+
+test('a container that stops as it is created shows why', async () => {
+	const cts = new Map()
+	const run = async (args) => {
+		const [cmd, ...rest] = args
+		if (cmd === 'list') return JSON.stringify([...cts.values()])
+		if (cmd === 'image' && rest[0] === 'list') return JSON.stringify([img('Debian', '12', 'debian/12')])
+		if (cmd === 'query') return JSON.stringify({environment: {server_version: '6.8', project: 'user-1000'}})
+		if (cmd === 'launch') {
+			cts.set(rest[1], {name: rest[1], type: 'container', status: 'Stopped', config: {}})
+			return ''
+		}
+		if (cmd === 'console') return 'Fatal glibc error: CPU does not support x86-64-v3\n'
+		if (cmd === 'delete') {
+			cts.delete(rest[0])
+			return ''
+		}
+		if (cmd === 'exec') return ''
+		return ''
+	}
+	const p = createContainers({run, user: 'owneracct'}).procedures
+	await p['containers.create'].run({name: 'db', image: 'debian/12', rootPassword: 'correct horse battery'})
+	const end = Date.now() + 2_000
+	let row
+	while (Date.now() < end) {
+		row = (await p['containers.list'].run()).find((c) => c.name === 'db')
+		if (row?.error) break
+		await new Promise((r) => setTimeout(r, 20))
+	}
+	assert.match(row?.error ?? '', /x86-64-v3/)
+	await p['containers.delete'].run({name: 'db'})
+	assert.equal((await p['containers.list'].run()).some((c) => c.name === 'db'), false)
 })
 
 test('a container that is still being created shows in the list, and a failed one shows why', async () => {
@@ -254,8 +399,14 @@ function statefulIncus() {
 			await writeFile(rest[1], 'backup')
 		}
 		if (cmd === 'config' && rest[0] === 'set') for (const kv of rest.slice(2)) cts.get(rest[1]).config[kv.split('=')[0]] = kv.slice(kv.indexOf('=') + 1)
-		if (cmd === 'exec' && rest.some((a) => a.includes('cd "$1"'))) return 'd\t0\tetc\nf\t12\thello.txt\n'
-		if (cmd === 'file' && rest[0] === 'pull') return Buffer.from('hello')
+		if (cmd === 'file' && rest[0] === 'pull') {
+			const dest = rest.at(-1)
+			if (dest && dest !== '-') {
+				const {writeFile} = await import('node:fs/promises')
+				await writeFile(dest, 'hello')
+			}
+			return Buffer.from('hello')
+		}
 		return ''
 	}
 	return {run, calls, cts}
@@ -299,6 +450,45 @@ test('a root password and SSH key go in on stdin after the container starts, nev
 	assert.ok(!f.calls.some((c) => c.args.join(' ').includes('correct horse')), 'the password never appears in a command line')
 	assert.equal(f.calls.find((c) => c.args.includes('chpasswd')).input, 'root:correct horse battery\n')
 	assert.equal(f.calls.find((c) => c.args.some((a) => a.includes('authorized_keys'))).input, `${key}\n`)
+	assert.equal(f.calls.some((c) => c.args.join(' ').includes('useradd')), false, 'no connector was offered, so create does not install one')
+})
+
+test('creating a container installs the connector as this server’s Linux account, after root is set up', async () => {
+	const f = statefulIncus()
+	const pairCalls = []
+	const ct = createContainers({
+		run: f.run,
+		user: 'owneracct',
+		connectorEnrollTimeoutMs: 400,
+		connector: {
+			pair: async (input) => {
+				pairCalls.push(input)
+				return {token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}
+			},
+			list: async () => {
+				const installed = f.calls.some((c) => c.args[0] === 'exec' && c.args.join(' ').includes('runuser'))
+				return installed ? [{id: 'agent1', name: 'db', online: true, containerOf: 'db'}] : []
+			},
+			caCertificate: async () => '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----',
+		},
+	})
+	const created = await ct.procedures['containers.create'].run({name: 'db', image: 'debian/12', rootPassword: 'correct horse battery', connector: true, connectorUsername: 'owneracct'})
+	assert.deepEqual(created, {name: 'db'})
+	const end = Date.now() + 3_000
+	let row = null
+	while (Date.now() < end) {
+		row = (await ct.procedures['containers.list'].run()).find((c) => c.name === 'db')
+		if (row?.error || (row && !row.pending && !row.job && pairCalls.some((p) => p.containerOf === 'db'))) break
+		await new Promise((r) => setTimeout(r, 20))
+	}
+	assert.equal(row?.error ?? null, null)
+	assert.equal(row?.pending ?? false, false)
+	assert.equal(pairCalls.some((p) => p.containerOf === 'db'), true, 'create installs the connector for the account it was given')
+	const execs = f.calls.filter((c) => c.args[0] === 'exec').map((c) => c.args.join(' '))
+	const chpasswdAt = execs.findIndex((line) => line.includes('chpasswd'))
+	const accountAt = execs.findIndex((line) => line.includes('useradd') && line.includes('owneracct'))
+	assert.ok(chpasswdAt >= 0 && accountAt > chpasswdAt, 'the root password is in place before the connector account')
+	assert.equal(execs.some((line) => line.includes('joseph')), false)
 })
 
 test('clone, save as a template, and create from the template', async () => {
@@ -367,15 +557,31 @@ test('files: list a folder, copy a file to the server, and refuse paths that cli
 		await mkdir(join(home, 'Downloads'))
 		const f = statefulIncus()
 		const files = {resolve: async (v) => ({real: join(home, v.replace(/^\/Home/, ''))})}
-		const p = createContainers({run: f.run, files}).procedures
+		const asked = []
+		const fileRequest = async (_method, urlPath, opts = {}) => {
+			asked.push(urlPath)
+			const guest = new URL(urlPath, 'http://incus').searchParams.get('path')
+			if (guest === '/root') return {status: 200, headers: {'x-incus-type': 'directory'}, body: Buffer.from(JSON.stringify(['etc', 'hello.txt']))}
+			if (opts.headersOnly && guest === '/root/etc') return {status: 200, headers: {'x-incus-type': 'directory'}, body: Buffer.alloc(0)}
+			if (opts.headersOnly && guest === '/root/hello.txt') return {status: 200, headers: {'x-incus-type': 'file', 'content-length': '12'}, body: Buffer.alloc(0)}
+			return {status: 404, headers: {}, body: Buffer.alloc(0)}
+		}
+		const ct = createContainers({run: f.run, files, fileRequest})
+		const p = ct.procedures
 		const dir = await p['containers.files'].run({name: 'web', path: '/root'})
-		assert.deepEqual(dir.entries, [{name: 'etc', type: 'folder', size: null}, {name: 'hello.txt', type: 'file', size: 12}])
-		assert.deepEqual(f.calls.at(-1).args.slice(-2), ['sh', '/root'], 'the path is an argument, not part of the script')
+		assert.deepEqual(dir.entries, [
+			{name: 'etc', type: 'folder', size: null, dir: true},
+			{name: 'hello.txt', type: 'file', size: 12, dir: false},
+		])
+		assert.equal(asked.some((url) => url.includes('path=%2Froot')), true)
+		assert.equal(f.calls.some((call) => call.args[0] === 'exec'), false)
 		await assert.rejects(p['containers.files'].run({name: 'web', path: '/root/../etc'}), /full path/)
-		const res = await p['containers.copyToServer'].run({name: 'web', path: '/root/hello.txt'})
+		const res = await ct.copyOutTo({hostId: 'server', name: 'web', path: '/root/hello.txt'}, '/Home/Downloads')
 		assert.equal(res.path, '/Home/Downloads/hello.txt')
 		assert.equal(await readFile(join(home, 'Downloads/hello.txt'), 'utf8'), 'hello')
-		await assert.rejects(p['containers.copyToServer'].run({name: 'web', path: '/root/hello.txt'}), /already in/)
+		const again = await ct.copyOutTo({hostId: 'server', name: 'web', path: '/root/hello.txt'}, '/Home/Downloads')
+		assert.equal(again.path, '/Home/Downloads/hello (copy 1).txt')
+		assert.equal(await readFile(join(home, 'Downloads/hello (copy 1).txt'), 'utf8'), 'hello')
 	} finally {
 		await rm(home, {recursive: true, force: true})
 	}
@@ -505,4 +711,48 @@ test('template files: an Incus image imports as is; a plain root filesystem (a P
 	} finally {
 		await rm(home, {recursive: true, force: true})
 	}
+})
+
+// machines-add-lxc's last check, run for real in bash with a stand-in `incus` that fails a few times
+// first (Incus building this account's project on first contact), and a `sleep` that doesn't wait.
+async function reachCheck(failures) {
+	const {mkdtemp, writeFile, chmod, rm} = await import('node:fs/promises')
+	const os = await import('node:os')
+	const {join} = await import('node:path')
+	const {spawnSync} = await import('node:child_process')
+	const {readFile} = await import('node:fs/promises')
+	const script = await readFile(new URL('../bin/machines-add-lxc', import.meta.url), 'utf8')
+	const block = script.slice(script.indexOf('# --- reach check ---'), script.indexOf('# --- end reach check ---'))
+	assert.ok(block.length > 100, 'reach check block')
+	const t = await mkdtemp(join(os.tmpdir(), 'modc-lxc-reach-'))
+	try {
+		await writeFile(join(t, 'incus'), `#!/bin/bash\nn=$(cat "${t}/n" 2>/dev/null || echo 0); echo $((n+1)) >"${t}/n"\nif [ "$n" -lt ${failures} ]; then echo "Error: connection refused (try $n)" >&2; exit 1; fi\necho ok\n`)
+		await writeFile(join(t, 'timeout'), '#!/bin/bash\nshift\nexec "$@"\n')
+		await chmod(join(t, 'incus'), 0o755)
+		await chmod(join(t, 'timeout'), 0o755)
+		const head = `set -euo pipefail\nUSER_NAME=chris\nok() { echo "OK $*"; }\nstep() { echo "STEP $*"; }\nfail() { echo "FAIL $*" >&2; exit 1; }\nsleep() { :; }\n`
+		await writeFile(join(t, 'run.sh'), head + block + 'echo REACHED_END\n')
+		const r = spawnSync('bash', [join(t, 'run.sh')], {encoding: 'utf8', env: {...process.env, PATH: `${t}:${process.env.PATH}`}})
+		const tries = Number(await readFile(join(t, 'n'), 'utf8'))
+		return {status: r.status, out: r.stdout, err: r.stderr, tries}
+	} finally {
+		await rm(t, {recursive: true, force: true})
+	}
+}
+
+test('machines-add-lxc: a slow first contact with Incus is waited for, not reported as a failure', async () => {
+	const r = await reachCheck(4)
+	assert.equal(r.status, 0, r.err)
+	assert.match(r.out, /OK chris can reach Incus now/)
+	assert.match(r.out, /REACHED_END/)
+	assert.equal(r.tries, 5)
+})
+
+test('machines-add-lxc: when Incus never answers, it stops after about a minute and shows what Incus said', async () => {
+	const r = await reachCheck(1000)
+	assert.equal(r.status, 1)
+	assert.equal(r.tries, 30)
+	assert.match(r.err, /Error: connection refused/)
+	assert.match(r.err, /FAIL .*after a minute/)
+	assert.doesNotMatch(r.out, /REACHED_END/)
 })

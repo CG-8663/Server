@@ -135,6 +135,17 @@ test('Send to this machine is offered only when that machine can take the clip',
 		],
 	})
 	assert.deepEqual(targets.map((item) => item.name), ['Quito', 'nix', 'Dev'])
+	const withContainer = sendTargets({
+		serverName: 'Quito',
+		computers: [
+			{id: 'computer0001', name: 'nix', online: true, allowed: {files: true}, on: {files: true}},
+			{id: 'agent00000003', name: 'web', online: true, containerOf: 'web', allowed: {files: true}, on: {files: true}},
+			{id: 'agent00000004', name: 'old', online: false, containerOf: 'gone', allowed: {files: true}, on: {files: true}},
+		],
+		machines: [],
+		containers: [{name: 'web', status: 'running'}, {name: 'gone', status: 'running'}],
+	})
+	assert.deepEqual(withContainer.map((item) => item.name), ['Quito', 'nix', 'web'])
 })
 
 test('several selected paths are one clip, and Trash is left out', () => {

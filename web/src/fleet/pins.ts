@@ -43,7 +43,36 @@ export function togglePin(pins: readonly DashboardPin[], pin: DashboardPin): Das
 	return [...pins, {kind: pin.kind, id: pin.id, computer: pin.computer}]
 }
 
+/** Drop a pinned computer, virtual machine, or container once it is gone. Pass null while the fleet is still loading. Apps stay. */
+export function pinsStillThere(pins: readonly DashboardPin[], liveIds: ReadonlySet<string> | null): DashboardPin[] {
+	if (!liveIds) return [...pins]
+	return pins.filter((pin) => pin.kind === 'app' || liveIds.has(pin.id))
+}
+
+const COMPUTER_PIN_ID = /^[0-9a-f]{12}$/
+
+/**
+ * Container pins use kind "machine" and the container's name. Until containers.list has succeeded,
+ * keep those. A joined computer's pin is a 12-character id, so it can drop as soon as the swarm is known.
+ */
+export function visiblePins(pins: readonly DashboardPin[], liveIds: ReadonlySet<string> | null, containersListed: boolean): DashboardPin[] {
+	if (!liveIds || containersListed) return pinsStillThere(pins, liveIds)
+	const held = new Set(liveIds)
+	for (const pin of pins) {
+		if (pin.kind === 'machine' && !COMPUTER_PIN_ID.test(pin.id)) held.add(pin.id)
+	}
+	return pinsStillThere(pins, held)
+}
+
 export function removePin(pins: readonly DashboardPin[], pin: DashboardPin): DashboardPin[] {
 	const key = pinKey(pin)
 	return pins.filter((row) => pinKey(row) !== key)
+}
+
+/** A moved container keeps its pin, aimed at the computer it runs on now. An unpinned container stays unpinned. */
+export function replacePin(pins: readonly DashboardPin[], from: DashboardPin, to: DashboardPin): DashboardPin[] {
+	if (!hasPin(pins, from) || pinKey(from) === pinKey(to)) return pins as DashboardPin[]
+	const without = removePin(pins, from)
+	if (hasPin(without, to)) return without
+	return [...without, {kind: to.kind, id: to.id, computer: to.computer}]
 }

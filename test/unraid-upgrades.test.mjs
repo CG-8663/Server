@@ -207,6 +207,7 @@ test('SSH key auth, custom port, preflight port conflicts, icon download, NVRAM 
 		importState: () => ({done: true, error: null, name: 'Win11'}),
 	}
 	const u = createUnraid({
+		vmShutdownPollMs: 10,
 		dataDir: dir,
 		files,
 		apps,

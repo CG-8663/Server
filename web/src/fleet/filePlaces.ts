@@ -5,6 +5,7 @@
 
 export const COMPUTER_PLACE = '::computer/'
 export const GUEST_PLACE = '::guest/'
+export const CONTAINER_PLACE = '::container/'
 
 /** This server's own places (Home, Photos, Trash). Not a filesystem path. */
 export const SERVER_FILES = '::server'
@@ -61,6 +62,72 @@ export function parseGuestPlace(path: string): {id: string} | null {
 	return {id}
 }
 
+const CONTAINER_HOST = /^(?:server|[0-9a-f]{12})$/
+const CONTAINER_NAME = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
+
+export function parseContainerPlace(path: string): {hostId: string; name: string; path: string} | null {
+	if (!path.startsWith(CONTAINER_PLACE)) return null
+	const rest = path.slice(CONTAINER_PLACE.length)
+	const slash = rest.indexOf('/')
+	if (slash <= 0) return null
+	const hostId = rest.slice(0, slash)
+	const after = rest.slice(slash + 1)
+	const slash2 = after.indexOf('/')
+	const name = slash2 < 0 ? after : after.slice(0, slash2)
+	const guest = slash2 < 0 ? '/' : `/${after.slice(slash2 + 1)}`
+	if (!CONTAINER_HOST.test(hostId) || !CONTAINER_NAME.test(name)) return null
+	if (guest.split('/').some((part) => part === '.' || part === '..')) return null
+	return {hostId, name, path: guest.replace(/\/+$/, '') || '/'}
+}
+
+export function containerPlacePath(hostId: string, name: string, guestPath = '/'): string | null {
+	if (!CONTAINER_HOST.test(hostId) || !CONTAINER_NAME.test(name)) return null
+	const guest = guestPath.startsWith('/') ? guestPath : `/${guestPath}`
+	if (guest.split('/').some((part) => part === '.' || part === '..')) return null
+	const tail = guest === '/' ? '' : guest.replace(/\/+$/, '')
+	return `${CONTAINER_PLACE}${hostId}/${name}${tail}`
+}
+
+export function containerParent(path: string): string | null {
+	const here = parseContainerPlace(path)
+	if (!here || here.path === '/') return null
+	const parts = here.path.split('/').filter(Boolean)
+	parts.pop()
+	return containerPlacePath(here.hostId, here.name, parts.length ? `/${parts.join('/')}` : '/')
+}
+
+const GUEST_ID = /^[a-f0-9]{8}$/
+
+export type FileHost = {id: string; guestOf?: string; containerOf?: string}
+
+/**
+ * A favorite or a recent file on another computer. True while its computer is still here.
+ * Unknown lists stay true so a slow load does not clear the shelf.
+ */
+export function fileStillHosted(path: string, live: {
+	agentsKnown: boolean
+	agents: readonly FileHost[]
+	machinesKnown: boolean
+	machineIds: ReadonlySet<string>
+	containersKnown: boolean
+	containerNames: ReadonlySet<string>
+}): boolean {
+	const place = parseComputerPlace(path)
+	if (!place) return true
+	if (!live.agentsKnown) return true
+	const agent = live.agents.find((row) => row.id === place.id)
+	if (!agent) return false
+	if (typeof agent.guestOf === 'string' && GUEST_ID.test(agent.guestOf)) {
+		if (!live.machinesKnown) return true
+		return live.machineIds.has(agent.guestOf)
+	}
+	if (typeof agent.containerOf === 'string' && CONTAINER_NAME.test(agent.containerOf)) {
+		if (!live.containersKnown) return true
+		return live.containerNames.has(agent.containerOf)
+	}
+	return true
+}
+
 export function parseComputerPlace(path: string): {id: string; rel: string} | null {
 	if (!path.startsWith(COMPUTER_PLACE)) return null
 	const rest = path.slice(COMPUTER_PLACE.length)
@@ -78,6 +145,7 @@ export function parseComputerPlace(path: string): {id: string; rel: string} | nu
  */
 export function filesParent(path: string): string | null {
 	if (parseGuestPlace(path)) return null
+	if (parseContainerPlace(path)) return containerParent(path)
 	if (parseComputerPlace(path)) return computerParent(path)
 	if (path === SERVER_FILES) return null
 	if (path.startsWith('::')) return SERVER_FILES
@@ -88,10 +156,11 @@ export function filesParent(path: string): string | null {
 }
 
 /** A file manager locked to one machine. The global manager has no scope. */
-export type FilesScope = {kind: 'server'} | {kind: 'computer'; id: string; name: string}
+export type FilesScope = {kind: 'server'} | {kind: 'computer'; id: string; name: string} | {kind: 'container'; name: string; hostId: string}
 
 export function scopeRoot(scope: FilesScope): string | null {
 	if (scope.kind === 'server') return SERVER_FILES
+	if (scope.kind === 'container') return containerPlacePath(scope.hostId, scope.name)
 	return computerPlacePath(scope.id)
 }
 
@@ -102,7 +171,12 @@ export function scopeRoot(scope: FilesScope): string | null {
 export function withinScope(scope: FilesScope | undefined, path: string | null): string | null {
 	if (!scope || path == null) return path
 	if (scope.kind === 'server') {
-		if (parseComputerPlace(path) || parseGuestPlace(path)) return null
+		if (parseComputerPlace(path) || parseGuestPlace(path) || parseContainerPlace(path)) return null
+		return path
+	}
+	if (scope.kind === 'container') {
+		const here = parseContainerPlace(path)
+		if (!here || here.hostId !== scope.hostId || here.name !== scope.name) return null
 		return path
 	}
 	const here = parseComputerPlace(path)

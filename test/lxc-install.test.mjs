@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
 import {installLxcConnector, lxcConnectorAbilities, lxcConnectorAllowList} from '../omarchyd/lxc-install.mjs'
+import {guestConnectorPrep} from '../omarchyd/guest-install.mjs'
 import {createContainers} from '../omarchyd/containers.mjs'
 import {RpcError} from '../omarchyd/rpc.mjs'
 
@@ -48,6 +49,99 @@ test('lxc install pairs with containerOf and runs exec', async () => {
 	assert.ok(calls.some((c) => c[0] === 'incus'))
 })
 
+test('lxc install retries prep while the container is still booting', async () => {
+	let linger = 0
+	const paths = []
+	const run = async (args) => {
+		paths.push(args[3])
+		if (args[3] === 'loginctl') {
+			linger += 1
+			if (linger === 1) throw Object.assign(new Error('Failed to connect to bus'), {code: 1})
+		}
+		return ''
+	}
+	const out = await installLxcConnector({
+		name: 'web',
+		username: 'joseph',
+		osId: 'debian',
+		run,
+		pair: async () => ({token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}),
+		listAgents: async () => [{containerOf: 'web'}],
+		caCertificate: async () => '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----',
+		sleep: async () => {},
+		enrollTimeoutMs: 100,
+	})
+	assert.equal(out.status, 'ok')
+	assert.equal(linger, 2)
+	assert.ok(paths.includes('runuser'))
+})
+
+test('an Alpine container is prepared with sh and apk before any bash command', async () => {
+	const paths = []
+	const scripts = []
+	const run = async (args) => {
+		paths.push(args[3])
+		const script = args.slice(4).join(' ')
+		scripts.push(script)
+		if (args[3] === 'bash' && !scripts.some((line) => line.includes('apk add'))) throw Object.assign(new Error('bash is not installed yet'), {code: 1})
+		return ''
+	}
+	const out = await installLxcConnector({
+		name: 'web',
+		username: 'joseph',
+		osId: 'alpine',
+		run,
+		pair: async () => ({token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}),
+		listAgents: async () => [{containerOf: 'web'}],
+		caCertificate: async () => '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----',
+		sleep: async () => {},
+		enrollTimeoutMs: 100,
+	})
+	assert.equal(out.status, 'ok')
+	assert.equal(paths[0], 'sh')
+	assert.match(scripts[0], /adduser/)
+	assert.match(scripts[0], /joseph/)
+	const apkAt = scripts.findIndex((line) => /apk add/.test(line) && /bash/.test(line) && /python3/.test(line) && /curl/.test(line) && /runuser/.test(line))
+	const bashAt = paths.findIndex((path) => path === 'bash')
+	assert.ok(apkAt >= 0 && bashAt > apkAt)
+})
+
+test('a NixOS container installs Python from the root channel before enroll', async () => {
+	assert.deepEqual(guestConnectorPrep({username: 'joseph', osId: 'nixos'}), [{path: 'loginctl', args: ['enable-linger', 'joseph']}])
+	const calls = []
+	const run = async (args, opts = {}) => {
+		calls.push({text: args.slice(3).join('\n'), timeout: opts.timeout})
+		return ''
+	}
+	const out = await installLxcConnector({
+		name: 'web',
+		username: 'joseph',
+		osId: 'nixos',
+		run,
+		pair: async () => ({token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}),
+		listAgents: async () => [{containerOf: 'web'}],
+		caCertificate: async () => '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----',
+		sleep: async () => {},
+		enrollTimeoutMs: 100,
+	})
+	assert.equal(out.status, 'ok')
+	const pyAt = calls.findIndex((c) => /nix-env/.test(c.text) && /nixos\.python3/.test(c.text))
+	const enrollAt = calls.findIndex((c) => /--user-enroll-only/.test(c.text))
+	assert.ok(pyAt >= 0 && enrollAt > pyAt)
+	const py = calls[pyAt]
+	assert.match(py.text, /\/nix\/var\/nix\/profiles\/per-user\/joseph\/profile/)
+	assert.match(py.text, /\/nix\/var\/nix\/profiles\/per-user\/root\/channels\/nixos/)
+	const mkdirAt = py.text.indexOf('mkdir -p /nix/var/nix/profiles/per-user/joseph')
+	const nixenvAt = py.text.indexOf('nix-env')
+	assert.ok(mkdirAt >= 0 && mkdirAt < nixenvAt)
+	const confAt = py.text.indexOf('99-modc-path.conf')
+	const restartAt = py.text.indexOf('systemctl restart')
+	assert.ok(confAt > nixenvAt && restartAt > confAt)
+	assert.match(py.text, /PATH=\$home\/\.nix-profile\/bin:\/run\/current-system\/sw\/bin:\/usr\/bin:\/bin/)
+	assert.equal(/runuser\s+-u\s+\S+\s+--[^\n]*nix-env/.test(py.text), false)
+	assert.ok(py.timeout >= 10 * 60_000)
+})
+
 test('Update connector is offered for an online connector, including one that is current', async () => {
 	const {readFile} = await import('node:fs/promises')
 	const ui = await readFile(new URL('../web/src/swarm/Swarm.tsx', import.meta.url), 'utf8')
@@ -64,6 +158,12 @@ test('the container page offers Install connector for the owner', async () => {
 	assert.match(ui, /containers\.installConnector/)
 	assert.match(ui, /mutate<\{status: string; message\?: string\}>\('containers\.installConnector', \{name: c\.name, \.\.\.hostInput, username\}\)/)
 	assert.match(ui, /Install connector/)
+	assert.match(ui, /const \[installConnector, setInstallConnector\] = useState\(true\)/)
+	assert.match(ui, /canInstallConnector && installConnector/)
+	assert.match(ui, /linuxConnectorOs\(image\.os\)/)
+	assert.match(ui, /connectorUsername/)
+	assert.match(ui, /Account inside the container/)
+	assert.match(ui, /<SwitchRow[\s\S]*label="Install connector"/)
 	assert.match(ui, /containerAgent/)
 	assert.match(ui, /linuxConnectorOs/)
 	assert.match(ui, /<ConnectorControls/)
@@ -143,7 +243,7 @@ test('installConnector on another computer runs inside that container', async ()
 	}
 	assert.equal(guest[0].id, host)
 	assert.equal(guest[0].args.name, 'debian-forky-1')
-	assert.equal(guest[0].args.path, 'bash')
+	assert.equal(guest[0].args.path, 'sh')
 	assert.match(guest[0].args.args.join(' '), /useradd|id /)
 	assert.equal(guest.some((c) => c.args.path === 'loginctl'), true)
 	assert.equal(guest.some((c) => c.args.path === 'runuser'), true)

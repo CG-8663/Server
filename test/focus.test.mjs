@@ -217,12 +217,11 @@ test('AppViewer uses useDialogFocus with tabIndex={-1} and aria-modal="true"', (
 	assert.match(src, /role="dialog"\s+aria-modal="true"[\s\S]*?tabIndex=\{-1\}/)
 })
 
-test('the read-only file view opens in a dialog sheet', () => {
-	const view = readFileSync(join(rootDir, 'web/src/screens/FileReadView.tsx'), 'utf8')
-	const sheet = readFileSync(join(rootDir, 'web/src/ui.tsx'), 'utf8')
-	assert.match(view, /<Sheet open onClose=\{onClose\}/)
-	assert.match(sheet, /useDialogFocus\(open, ref, onClose\)/)
-	assert.match(sheet, /role="dialog"[\s\S]*?aria-modal="true"[\s\S]*?tabIndex=\{-1\}/)
+test('FileViewer uses useDialogFocus with tabIndex={-1} and modal stack guard', () => {
+	const src = readFileSync(join(rootDir, 'web/src/screens/viewer/FileViewer.tsx'), 'utf8')
+	assert.match(src, /useDialogFocus\(!!f, dialogRef, \(\) => void close\(\)/)
+	assert.match(src, /ref=\{dialogRef\}[\s\S]*?role="dialog"[\s\S]*?aria-modal="true"[\s\S]*?tabIndex=\{-1\}/)
+	assert.match(src, /if \(!isTop\(\)/)
 })
 
 test('nextMenuIndex and getMenuItems support arrow, Home/End navigation and skip disabled items', () => {

@@ -6,10 +6,10 @@ import {queryProblem, useBrowserOnline} from '../connection'
 import {useApps, useBattery, useBootstrap, useCpu, useDisk, useGpus, useMachines, useMemory, useTemp, useUptime, useUser} from '../data'
 import {computerSample, fleetRings, samplePercent, serverSample, type FleetRings, type GaugeKind} from '../fleet/aggregate'
 import {containerState, useContainers, useContainerStatus} from '../containers/Containers'
-import {computerFleetInput, containerFleetInput, fleetList, guestFleetInput, SERVER_FLEET_ID, type FleetMember} from '../fleet/list'
+import {computerFleetInput, containerFleetId, containerFleetInput, fleetList, guestFleetInput, SERVER_FLEET_ID, type FleetMember} from '../fleet/list'
 import {openFleetMember} from '../fleet/openMember'
 import {usePins} from '../fleet/PinButton'
-import {pinKey, type DashboardPin} from '../fleet/pins'
+import {pinKey, visiblePins, type DashboardPin} from '../fleet/pins'
 import {gpuGaugeItems} from '../gauges'
 import {Icon, type IconName} from '../icons'
 import {containerAgent, guestAgent, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
@@ -136,7 +136,7 @@ export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 
 				}),
 				containers: containerRows.map((c) =>
 					containerFleetInput({
-						id: c.name,
+						id: containerFleetId(c),
 						name: c.name,
 						state: containerState(c),
 						hostId: c.hostId,
@@ -150,8 +150,11 @@ export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 
 			}),
 		[serverName, swarm.data, machines.data, containerRows],
 	)
-	const machinePins = pins.filter((p) => p.kind === 'machine' || p.kind === 'vm')
-	const appPins = pins.filter((p) => p.kind === 'app')
+	const containersListed = containerStatus.isSuccess && containerStatus.data?.available === true && containersQ.isSuccess
+	const fleetReady = swarm.isSuccess && machines.isSuccess && containerStatus.isSuccess
+	const shownPins = visiblePins(pins, fleetReady ? new Set(members.map((m) => m.id)) : null, containersListed)
+	const machinePins = shownPins.filter((p) => p.kind === 'machine' || p.kind === 'vm')
+	const appPins = shownPins.filter((p) => p.kind === 'app')
 
 	const summary = apps.isLoading
 		? 'Checking on your apps…'

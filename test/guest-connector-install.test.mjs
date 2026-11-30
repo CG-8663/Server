@@ -14,6 +14,12 @@ const CA = 'a'.repeat(64)
 const TOKEN = 'pair-token'
 const LAN = '192.168.84.81'
 
+test('a virtual machine install can read this server’s certificate', async () => {
+	const src = await readFile(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
+	const machines = src.slice(src.indexOf('const machines = createMachines'), src.indexOf('const containers = createContainers'))
+	assert.match(machines, /caCertificate:\s*\(\)\s*=>\s*connector\.caCertificate\(\)/)
+})
+
 function record(id, extra = {}) {
 	return {
 		id,
@@ -308,9 +314,103 @@ test('installConnector skips the guest’s own LAN address and uses the passt ga
 		assert.equal(out.status, 'started')
 		const enroll = execs.find((cmd) => cmd.path === 'runuser')
 		assert.ok(enroll, 'enroll runs as the guest user')
-		assert.match(enroll.args[5], /--server '?https:\/\/192\.168\.86\.1:7780'?/)
-		assert.equal(enroll.args[5].includes('192.168.84.81'), false)
+		assert.match(enroll.args[5], /--server '?https:\/\/192\.168\.84\.81:7780'?/)
+		assert.match(enroll.args[5], /--dial '?192\.168\.86\.1'?/)
+		assert.equal(enroll.args[5].includes('https://192.168.86.1'), false)
 		assert.equal(enroll.args[5].includes('100.64.1.2'), false)
+		assert.equal(enroll.args[5].includes('-k'), false)
+	} finally {
+		await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 20})
+	}
+})
+
+test('installConnector reads ip route when the guest agent has no route command', async () => {
+	const id = 'abcd1234'
+	const execs = []
+	const {root, call} = await open({
+		machines: [record(id)],
+		run: virshList(new Map([[`omarchy-${id}`, 'running']])),
+		qemuAgent: () => ({
+			ping: async () => {},
+			interfaces: async () => [{name: 'enp1s0', 'ip-addresses': [{'ip-address': LAN}]}],
+			routes: async () => {
+				throw new Error('The command guest-network-get-routes has not been found')
+			},
+			exec: async (cmd) => {
+				execs.push(cmd)
+				return {pid: execs.length}
+			},
+			status: async (pid) => {
+				const cmd = execs[pid - 1]
+				const route = cmd?.path === 'bash' && String(cmd.args?.[1] ?? '').includes('ip -4 route show default')
+				return {exited: true, exitcode: 0, out: route ? 'default via 192.168.86.1 dev enp1s0\n' : '', err: ''}
+			},
+		}),
+		connector: {
+			pair: async () => fakePair({
+				addresses: [
+					{address: '10.196.60.1'},
+					{address: LAN},
+					{address: '100.64.1.2', tailscale: true},
+				],
+			}),
+			list: async () => [{guestOf: id}],
+		},
+	})
+	try {
+		const out = await call('machines.installConnector', {id})
+		assert.equal(out.status, 'started')
+		const enroll = execs.find((cmd) => cmd.path === 'runuser')
+		assert.ok(enroll, 'enroll runs as the guest user')
+		assert.match(enroll.args[5], /--server '?https:\/\/192\.168\.84\.81:7780'?/)
+		assert.match(enroll.args[5], /--dial '?192\.168\.86\.1'?/)
+		assert.equal(enroll.args[5].includes('https://192.168.86.1'), false)
+		assert.equal(enroll.args[5].includes('10.196.60.1'), false)
+	} finally {
+		await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 20})
+	}
+})
+
+test('NixOS install does not call guest-network-get-route', async () => {
+	const id = 'abcd1234'
+	const execs = []
+	let routeCalls = 0
+	const {root, call} = await open({
+		machines: [record(id, {osId: 'modc-nixos-24.11-amd64', cloudInit: {username: 'test'}})],
+		run: virshList(new Map([[`omarchy-${id}`, 'running']])),
+		qemuAgent: () => ({
+			ping: async () => {},
+			interfaces: async () => [{name: 'enp1s0', 'ip-addresses': [{'ip-address': LAN}]}],
+			routes: async () => {
+				routeCalls += 1
+				return [{version: 4, destination: '0.0.0.0', gateway: '192.168.86.1'}]
+			},
+			exec: async (cmd) => {
+				execs.push(cmd)
+				return {pid: execs.length}
+			},
+			status: async (pid) => {
+				const cmd = execs[pid - 1]
+				const text = [cmd?.path, ...(cmd?.args ?? [])].join('\n')
+				const route = text.includes('ip -4 route show default')
+				return {exited: true, exitcode: 0, out: route ? 'default via 192.168.86.1 dev enp1s0\n' : '', err: ''}
+			},
+		}),
+		connector: {
+			pair: async () => fakePair({
+				addresses: [{address: '10.196.60.1'}, {address: LAN}],
+			}),
+			list: async () => [{guestOf: id}],
+		},
+	})
+	try {
+		const out = await call('machines.installConnector', {id, username: 'test'})
+		assert.equal(out.status, 'started')
+		assert.equal(routeCalls, 0)
+		const joined = execs.map((cmd) => [cmd.path, ...(cmd.args ?? [])].join('\n')).join('\n')
+		assert.match(joined, /ip -4 route show default/)
+		assert.match(joined, /--dial '\\''192\.168\.86\.1'\\''/)
+		assert.equal(joined.includes('https://192.168.86.1'), false)
 	} finally {
 		await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 20})
 	}
@@ -478,6 +578,18 @@ const ALPINE_IMAGE = {
 	sizeMb: 1,
 	adminGroup: 'wheel',
 }
+const OMARCHY_IMAGE = {
+	id: 'omarchy-4.5.0-amd64',
+	familyId: 'arch',
+	name: 'Omarchy',
+	version: '4.5.0',
+	arch: 'amd64',
+	kind: 'cloud',
+	url: 'https://example.test/omarchy.qcow2',
+	sha256: 'c'.repeat(64),
+	sizeMb: 1,
+	adminGroup: 'wheel',
+}
 
 async function openCreate({qemuAgent, connector, connectorEnrollTimeoutMs = 200, connectorAgentWaitMs = 200, images = [CLOUD_IMAGE], files} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'guest-install-create-'))
@@ -590,6 +702,39 @@ test('creating testos-amd64 starts a connector install after the machine boots',
 		assert.equal(enroll.args[1], 'chris')
 		assert.match(enroll.args[5], /--server '?https:\/\/192\.168\.84\.81:7780'?/)
 		assert.match(run.userData, /\["loginctl","enable-linger","chris"\]/)
+		assert.match(run.userData, /qemu-guest-agent/)
+		assert.match(run.userData, /python3/)
+	} finally {
+		await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 20})
+	}
+})
+
+test('creating a machine with connector false skips the connector wait and remembers that', async () => {
+	const agent = fakeAgent()
+	const pairCalls = []
+	const {root, dataDir, call, run} = await openCreate({
+		qemuAgent: agent.qemuAgent,
+		connector: {
+			pair: async (input) => {
+				pairCalls.push(input)
+				return fakePair()
+			},
+			list: async () => [],
+		},
+	})
+	try {
+		const {id} = await call('machines.create', {...createSpec, name: 'Skip', osId: 'testos-amd64', connector: false})
+		const running = await until(async () => (await call('machines.list')).find((x) => x.id === id && x.state === 'running'))
+		assert.equal(running.state, 'running')
+		await new Promise((r) => setTimeout(r, 150))
+		const tasks = await call('machines.tasks')
+		assert.equal(tasks.some((row) => row.machineId === id && row.type === 'connector'), false)
+		assert.equal(pairCalls.length, 0)
+		assert.equal(agent.pingCount(), 0)
+		assert.equal(agent.execs.length, 0)
+		const saved = JSON.parse(await readFile(join(dataDir, 'machines', 'machines.json'), 'utf8'))
+		const rec = saved.machines.find((x) => x.id === id)
+		assert.equal(rec.skipConnector, true)
 		assert.match(run.userData, /qemu-guest-agent/)
 		assert.match(run.userData, /python3/)
 	} finally {
@@ -798,6 +943,66 @@ test('creating testos-amd64 waits until the guest account exists', async () => {
 		}, 3000)
 		assert.equal(done?.status, 'ok')
 		assert.equal(readyTries >= 3, true)
+		assert.equal(pairCalls.length, 1)
+		assert.equal(pairCalls[0].machineId, id)
+	} finally {
+		await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 20})
+	}
+})
+
+test('creating an Omarchy guest plants a first-boot guest agent while the live ISO is up', async () => {
+	const execs = []
+	const seeds = []
+	const pairCalls = []
+	let id
+	const {root, call} = await openCreate({
+		images: [OMARCHY_IMAGE],
+		connectorAgentWaitMs: 3000,
+		qemuAgent: () => ({
+			ping: async () => {},
+			exec: async (cmd) => {
+				execs.push(cmd)
+				return {pid: execs.length}
+			},
+			status: async (pid) => {
+				const cmd = execs[pid - 1]
+				const text = [cmd?.path, ...(cmd?.args ?? [])].join(' ')
+				if (text.includes('modc-guest-agent')) {
+					seeds.push(text)
+					return {exited: true, exitcode: 0, out: '', err: ''}
+				}
+				if (text.includes('/run/archiso') || /\bid chris\b/.test(text)) {
+					return {exited: true, exitcode: seeds.length ? 0 : 1, out: '', err: ''}
+				}
+				return {exited: true, exitcode: 0, out: '', err: ''}
+			},
+		}),
+		connector: {
+			pair: async (input) => {
+				pairCalls.push(input)
+				return fakePair()
+			},
+			list: async () => (id && pairCalls.length ? [{guestOf: id}] : []),
+		},
+	})
+	try {
+		;({id} = await call('machines.create', {...createSpec, name: 'Omarchy', osId: 'omarchy-4.5.0-amd64'}))
+		await until(async () => (await call('machines.list')).find((x) => x.id === id && x.state === 'running'))
+		const done = await until(async () => {
+			const tasks = await call('machines.tasks')
+			const t = tasks.find((row) => row.machineId === id && row.type === 'connector')
+			return t?.status === 'ok' ? t : null
+		}, 4000)
+		assert.equal(done?.status, 'ok')
+		assert.equal(seeds.length >= 1, true)
+		const seed = seeds[0]
+		assert.match(seed, /\/run\/archiso/)
+		assert.match(seed, /\/mnt\/usr\/lib\/systemd\/system/)
+		assert.match(seed, /\/mnt\/etc\/systemd\/system\/modc-guest-agent\.service/)
+		assert.match(seed, /qemu-guest-agent/)
+		assert.match(seed, /multi-user\.target\.wants/)
+		assert.equal(seed.includes('hunter2'), false)
+		assert.equal(seed.includes('chris'), false)
 		assert.equal(pairCalls.length, 1)
 		assert.equal(pairCalls[0].machineId, id)
 	} finally {

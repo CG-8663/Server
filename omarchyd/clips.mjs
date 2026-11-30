@@ -65,9 +65,10 @@ function itemOk(item, scope) {
 function refOk(ref, kind) {
 	if (kind !== 'file') return ref == null
 	if (!plainObject(ref)) return false
-	if (ref.scope !== 'server' && ref.scope !== 'swarm' && ref.scope !== 'machine') return false
+	if (ref.scope !== 'server' && ref.scope !== 'swarm' && ref.scope !== 'machine' && ref.scope !== 'container') return false
 	if (typeof ref.path !== 'string' || ref.path.length < 1 || ref.path.length > 1024 || /[\u0000-\u001f\u007f]/.test(ref.path)) return false
-	if (ref.scope === 'server' && !ref.path.startsWith('/')) return false
+	if ((ref.scope === 'server' || ref.scope === 'container') && !ref.path.startsWith('/')) return false
+	if (ref.scope === 'container' && (typeof ref.container !== 'string' || !/^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/.test(ref.container))) return false
 	if (ref.scope !== 'server' && (typeof ref.id !== 'string' || !USER_ID.test(ref.id))) return false
 	if (ref.dir != null && ref.dir !== true) return false
 	if (ref.items != null) {
@@ -180,7 +181,7 @@ function statsPreview(scope, name, stats) {
 	return oneLine(`${name || 'Computer'} · ${cpuBit(stats?.cpu)} · ${memBit}`)
 }
 
-export function createClips({dataDir, files, fleet, readers = {}, roleOf = () => 'member', authenticate = () => null, urlUser = () => null, limits: override = {}, now = () => Date.now()} = {}) {
+export function createClips({dataDir, files, fleet, incus = null, readers = {}, roleOf = () => 'member', authenticate = () => null, urlUser = () => null, limits: override = {}, now = () => Date.now()} = {}) {
 	const limits = {...CLIP_LIMITS, ...override}
 	const tails = new Map()
 	const withBook = (userId, fn) => {
@@ -227,7 +228,7 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 		if (clip.cut) row.cut = true
 		if (clip.bytes != null) row.bytes = clip.bytes
 		if (clip.ref) {
-			row.ref = {scope: clip.ref.scope, path: clip.ref.path, ...(clip.ref.id ? {id: clip.ref.id} : {}), size: clip.ref.size ?? null, mtime: clip.ref.mtime ?? null}
+			row.ref = {scope: clip.ref.scope, path: clip.ref.path, ...(clip.ref.id ? {id: clip.ref.id} : {}), ...(clip.ref.container ? {container: clip.ref.container} : {}), size: clip.ref.size ?? null, mtime: clip.ref.mtime ?? null}
 			if (clip.ref.dir) {
 				row.dir = true
 				row.ref.dir = true
@@ -330,15 +331,19 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 	}
 	async function addFiles(who, input, paths) {
 		const scope = input?.scope
-		if (scope !== 'server' && scope !== 'swarm') throw new RpcError('BAD_REQUEST', 'Choose a file on this server or a computer')
+		if (scope !== 'server' && scope !== 'swarm' && scope !== 'container') throw new RpcError('BAD_REQUEST', 'Choose a file on this server or a computer')
 		if (paths.length > 40) throw new RpcError('BAD_REQUEST', 'Choose fewer files')
-		if (scope === 'swarm') requireOwner(who)
+		if (scope === 'swarm' || scope === 'container') requireOwner(who)
 		const id = String(input?.id ?? '')
 		const items = []
 		for (const path of paths) {
 			if (scope === 'server') {
 				const info = await files.inspect(path)
 				items.push({path: info.path, size: info.dir ? 0 : info.size, mtime: info.mtimeMs, ...(info.dir ? {dir: true} : {})})
+			} else if (scope === 'container') {
+				if (!incus?.stat) throw new RpcError('PRECONDITION_FAILED', 'That container can’t be read from here')
+				const info = await incus.stat({hostId: String(input?.id ?? ''), name: String(input?.container ?? ''), path})
+				items.push({path, size: info.dir ? 0 : info.size ?? 0, mtime: 0, ...(info.dir ? {dir: true} : {})})
 			} else {
 				const info = await fleet.stat(id, path)
 				if (!info) throw new RpcError('NOT_FOUND', 'That file isn’t in your home folder')
@@ -361,7 +366,8 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 			ref: {
 				scope,
 				path: items[0].path,
-				...(scope === 'swarm' ? {id} : {}),
+				...(scope === 'swarm' || scope === 'container' ? {id: scope === 'container' ? String(input?.id ?? '') : id} : {}),
+				...(scope === 'container' ? {container: String(input?.container ?? '')} : {}),
 				size: items.reduce((sum, item) => sum + (Number.isSafeInteger(item.size) ? item.size : 0), 0),
 				mtime: items[0].mtime,
 				items,
@@ -411,6 +417,27 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 			}
 			return addRow(who, row, null)
 		}
+		if (scope === 'container') {
+			requireOwner(who)
+			if (!incus?.stat) throw new RpcError('PRECONDITION_FAILED', 'That container can’t be read from here')
+			const hostId = String(input?.id ?? '')
+			const container = String(input?.container ?? '')
+			const path = String(input?.path ?? '')
+			const info = await incus.stat({hostId, name: container, path})
+			const label = cleanLabel(input?.label, info.name || leafName(path))
+			const row = {
+				id: randomBytes(8).toString('hex'),
+				kind: 'file',
+				at: now(),
+				label,
+				...cutOf(input),
+				where: 'container',
+				name: fileName(info.name || label),
+				preview: info.dir ? oneLine(`${label} · folder`) : oneLine(`${label} in ${container}`),
+				ref: {scope: 'container', path, id: hostId, container, size: info.dir ? 0 : info.size ?? 0, mtime: 0, ...(info.dir ? {dir: true} : {})},
+			}
+			return addRow(who, row, null)
+		}
 		if (scope === 'machine') {
 			requireOwner(who)
 			const id = String(input?.id ?? '')
@@ -432,7 +459,7 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 			}
 			return addRow(who, row, null)
 		}
-		throw new RpcError('BAD_REQUEST', 'Choose a file on this server, a computer, or a machine')
+		throw new RpcError('BAD_REQUEST', 'Choose a file on this server, a computer, or a container')
 	}
 
 	function fileFailure(error) {
@@ -472,6 +499,16 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 				return {machine: 'This server', availability: 'available', dir: !!info.dir}
 			} catch (error) {
 				return {machine: 'This server', availability: fileFailure(error), dir: !!ref.dir}
+			}
+		}
+		if (ref.scope === 'container') {
+			const machine = ref.container || 'Container'
+			if (!incus?.stat) return {machine, availability: 'offline', dir: !!ref.dir}
+			try {
+				const info = await incus.stat({hostId: ref.id, name: ref.container, path: ref.path})
+				return {machine, availability: 'available', dir: !!info.dir}
+			} catch (error) {
+				return {machine, availability: fileFailure(error), dir: !!ref.dir}
 			}
 		}
 		if (ref.scope === 'swarm') {
@@ -547,7 +584,7 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 	function firstFile(ref) {
 		if (!Array.isArray(ref?.items) || !ref.items.length) return ref
 		const item = ref.items[0]
-		return {scope: ref.scope, path: item.path, id: ref.id, size: item.size, mtime: item.mtime, dir: !!item.dir}
+		return {scope: ref.scope, path: item.path, id: ref.id, container: ref.container, size: item.size, mtime: item.mtime, dir: !!item.dir}
 	}
 	async function freshServer(ref) {
 		if (Array.isArray(ref.items) && ref.items.length) {
@@ -815,6 +852,20 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 			}
 			return {path: await placeServer(clip.ref.path, folder, !!clip.cut), kept: false}
 		}
+		if (clip.kind === 'file' && clip.ref.scope === 'container') {
+			requireOwner(who)
+			if (!incus?.copyOut) throw new RpcError('PRECONDITION_FAILED', 'That container can’t be read from here')
+			const saved = await incus.copyOut(firstFile(clip.ref), folder)
+			let kept = false
+			if (clip.cut && incus.remove) {
+				try {
+					await incus.remove(firstFile(clip.ref))
+				} catch {
+					kept = true
+				}
+			}
+			return {path: saved.path, kept}
+		}
 		if (clip.kind === 'file' && clip.ref.scope === 'swarm') {
 			requireOwner(who)
 			if (singleFolder(clip)) {
@@ -898,6 +949,23 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 		await readers.writeClipboard(text)
 		return {text, count: ids.length}
 	}
+	async function pasteIntoContainer(who, clip, dest) {
+		requireOwner(who)
+		if (clip.kind !== 'file') throw new RpcError('PRECONDITION_FAILED', 'Paste that file on this server or in the container')
+		const target = {hostId: dest.container, name: dest.containerName, folder: dest.folder}
+		if (clip.ref.scope === 'container') {
+			if (!incus?.carry) throw new RpcError('PRECONDITION_FAILED', 'That container can’t be read from here')
+			const saved = await incus.carry(firstFile(clip.ref), target, {cut: !!clip.cut})
+			return {path: saved.path, kept: false}
+		}
+		if (clip.ref.scope === 'server') {
+			if (!incus?.pushServer) throw new RpcError('PRECONDITION_FAILED', 'That container can’t be read from here')
+			await freshServer(firstFile(clip.ref))
+			const saved = await incus.pushServer(firstFile(clip.ref).path, target)
+			return {path: saved.path, kept: clip.cut ? await dropCutSource(clip) : false}
+		}
+		throw new RpcError('PRECONDITION_FAILED', 'Paste that file on this server or in the container')
+	}
 	async function paste(input, ctx) {
 		const who = actor(ctx.auth)
 		const dest = input?.dest
@@ -910,6 +978,9 @@ export function createClips({dataDir, files, fleet, readers = {}, roleOf = () =>
 			if (typeof readers.writeClipboard !== 'function') throw new RpcError('PRECONDITION_FAILED', 'This server can’t take clipboard text right now')
 			await readers.writeClipboard(text)
 			return {text}
+		}
+		if (typeof dest?.container === 'string' && typeof dest?.containerName === 'string' && typeof dest?.folder === 'string') {
+			return pasteIntoContainer(who, clip, dest)
 		}
 		if (typeof dest?.computer === 'string' && typeof dest?.folder === 'string') {
 			if (singleFolder(clip)) return pasteFolderOntoComputer(who, clip, dest.computer, dest.folder)

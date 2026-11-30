@@ -7,8 +7,9 @@ import {hostedVms} from '../web/src/fleet/hostedVms.ts'
 import {computerParent, computerPlacePath, filePlaces, filesParent, guestPlacePath, parseComputerPlace, parseGuestPlace, scopeRoot, SERVER_FILES, withinScope} from '../web/src/fleet/filePlaces.ts'
 import {fittingCrumbCount} from '../web/src/fleet/fittingCrumbs.ts'
 import {groupApps} from '../web/src/fleet/groupApps.ts'
-import {computerFleetInput, containerFleetInput, fleetAbility, fleetList, guestFleetInput, SERVER_FLEET_ID} from '../web/src/fleet/list.ts'
-import {hasPin, loadPins, togglePin} from '../web/src/fleet/pins.ts'
+import {computerFleetInput, containerFleetId, containerFleetInput, fleetAbility, fleetList, guestFleetInput, SERVER_FLEET_ID} from '../web/src/fleet/list.ts'
+import {hasPin, loadPins, pinsStillThere, togglePin, visiblePins} from '../web/src/fleet/pins.ts'
+import {isFileComputer} from '../web/src/swarm/guestLink.ts'
 
 test('the fleet list is online names, then offline names', () => {
 	const members = fleetList({
@@ -65,6 +66,25 @@ test('the fleet list is online names, then offline names', () => {
 	})
 	assert.equal(fleetAbility(backed.find((m) => m.id === 'box'), 'backups').granted, true)
 	assert.equal(fleetAbility(members[0], 'apps').granted, true)
+})
+
+test('containerFleetId keeps two containers with the same name apart', () => {
+	assert.equal(containerFleetId({name: 'web'}), 'web')
+	assert.equal(containerFleetId({name: 'web', hostId: 'server'}), 'web')
+	assert.equal(containerFleetId({name: 'web', hostId: SERVER_FLEET_ID}), 'web')
+	assert.equal(containerFleetId({name: 'web', hostId: 'abc123abc123'}), 'abc123abc123:web')
+	const members = fleetList({
+		server: {name: 'Den'},
+		computers: [computerFleetInput({id: 'abc123abc123', name: 'Kitchen', online: true})],
+		guests: [],
+		containers: [
+			containerFleetInput({id: containerFleetId({name: 'web', hostId: 'server'}), name: 'web', state: 'running', hostId: 'server'}),
+			containerFleetInput({id: containerFleetId({name: 'web', hostId: 'abc123abc123'}), name: 'web', state: 'running', hostId: 'abc123abc123', hostName: 'Kitchen'}),
+		],
+	})
+	const containers = members.filter((m) => m.kind === 'container')
+	assert.deepEqual(containers.map((m) => m.id).sort(), ['abc123abc123:web', 'web'])
+	assert.equal(containers.find((m) => m.id === 'abc123abc123:web')?.hostId, 'abc123abc123')
 })
 
 test('fleetList keeps a container hostId when it runs on a joined computer', () => {
@@ -283,4 +303,39 @@ test('CreateMachine does not keep the remote stub copy', async () => {
 	assert.match(text, /hostId: host\.id/)
 	assert.match(text, /The operating system is downloaded on/)
 	assert.match(text, /ISO from this server/)
+})
+
+test('a deleted machine’s connector is not another computer', () => {
+	assert.equal(isFileComputer({}), true)
+	assert.equal(isFileComputer({guestOf: '', containerOf: ''}), true)
+	assert.equal(isFileComputer({guestOf: 'a39cdb78'}), false)
+	assert.equal(isFileComputer({containerOf: 'sweep-debian'}), false)
+	assert.equal(isFileComputer({containerOf: 'Not Valid'}), true)
+})
+
+test('a pin for a deleted machine drops once the fleet is known', () => {
+	const pins = [
+		{kind: 'machine', id: 'server', computer: ''},
+		{kind: 'vm', id: 'abcd1234', computer: 'server'},
+		{kind: 'machine', id: 'container:web', computer: 'server'},
+		{kind: 'app', id: 'plex', computer: 'server'},
+	]
+	assert.equal(pinsStillThere(pins, null).length, 4)
+	const live = pinsStillThere(pins, new Set(['server', 'plex']))
+	assert.deepEqual(live.map((pin) => pin.id), ['server', 'plex'])
+})
+
+test('a container pin stays until the container list has loaded', () => {
+	const pins = [
+		{kind: 'machine', id: 'server', computer: ''},
+		{kind: 'machine', id: 'aabbccddeeff', computer: ''},
+		{kind: 'machine', id: 'web', computer: 'server'},
+		{kind: 'vm', id: 'abcd1234', computer: 'server'},
+		{kind: 'app', id: 'plex', computer: 'server'},
+	]
+	const ids = (rows) => rows.map((pin) => pin.id)
+	assert.deepEqual(ids(visiblePins(pins, null, false)), ['server', 'aabbccddeeff', 'web', 'abcd1234', 'plex'])
+	assert.deepEqual(ids(visiblePins(pins, new Set(['server', 'plex']), false)), ['server', 'web', 'plex'])
+	assert.deepEqual(ids(visiblePins(pins, new Set(['server', 'web', 'plex']), true)), ['server', 'web', 'plex'])
+	assert.deepEqual(ids(visiblePins(pins, new Set(['server', 'plex']), true)), ['server', 'plex'])
 })

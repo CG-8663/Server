@@ -96,6 +96,7 @@ export async function startFakeserverd({
 		}
 	}
 	const favorites = new Set(['/Home/Documents'])
+	const opened = []
 	const smbShares = [{name: 'Home', path: '/Home', available: true, sharename: 'Home'}]
 	const fsOp = (fn) => (input, auth) => {
 		try {
@@ -299,6 +300,21 @@ export async function startFakeserverd({
 				const rec = devices.get(input?.deviceToken)
 				if (!rec) return {error: ['UNAUTHORIZED', 'Invalid native session']}
 				return issueAccess(rec.sessionId, rec.userId)
+			},
+		},
+		// Like omarchyd: a browser-style session for an already signed-in (native) caller.
+		'user.browserSession': {
+			kind: 'mutation',
+			run: (_input, auth, res) => {
+				const {accessToken} = issueAccess(newToken(), auth.userId)
+				tokens.get(accessToken).expiresAt = Infinity
+				const cookie = newToken()
+				browser.set(accessToken, cookie)
+				// Like omarchyd, it also hands over the app-gateway session.
+				const appTok = newToken()
+				appSessionTokens.add(appTok)
+				res.setHeader('set-cookie', [`OMARCHY_APP_SESSION=${appTok}; Path=/; HttpOnly`, `OMARCHY_BROWSER_SESSION=${cookie}; Path=/; HttpOnly; SameSite=Lax`])
+				return accessToken
 			},
 		},
 		'user.login': {
@@ -580,7 +596,24 @@ export async function startFakeserverd({
 			}),
 		},
 		'files.search': {kind: 'query', run: ({query}) => [...fsTree.keys()].filter((k) => !k.startsWith('/Trash') && baseName(k).toLowerCase().includes(query.toLowerCase())).slice(0, 50).map(entry)},
-		'files.recents': {kind: 'query', run: () => ['/Home/Documents/Notes.txt', '/Home/Photos/Sunset.jpg'].filter((p) => fsTree.has(p)).map(entry)},
+		'files.touchRecent': {kind: 'mutation', run: ({path, directory}) => {
+			const at = opened.findIndex((row) => row.path === path)
+			if (at >= 0) opened.splice(at, 1)
+			opened.unshift({path, directory: directory === true})
+			opened.splice(30)
+			return true
+		}},
+		'files.recents': {kind: 'query', run: () => {
+			const rows = opened.length
+				? opened
+				: [{path: '/Home/Documents/Notes.txt', directory: false}, {path: '/Home/Photos/Sunset.jpg', directory: false}]
+			return rows.flatMap((row) => {
+				if (typeof row.path === 'string' && row.path.startsWith('::')) {
+					return [{name: baseName(row.path), path: row.path, type: row.directory ? 'directory' : 'application/octet-stream', modified: 0, operations: ['favorite']}]
+				}
+				return fsTree.has(row.path) ? [entry(row.path)] : []
+			})
+		}},
 		'files.favorites': {kind: 'query', run: () => [...favorites].filter((p) => fsTree.has(p))},
 		'files.addFavorite': {kind: 'mutation', run: ({path}) => (favorites.add(path), true)},
 		'files.removeFavorite': {kind: 'mutation', run: ({path}) => (favorites.delete(path), true)},
@@ -849,6 +882,20 @@ export async function startFakeserverd({
 			send(httpStatus, {error: {message, code: -32000, data: {code, httpStatus, path: ''}}})
 		}
 		const url = new URL(req.url, 'http://x')
+		if (url.pathname === '/api/swarm/files/download' && req.method === 'GET') {
+			const cookie = /OMARCHY_BROWSER_SESSION=([^;]+)/.exec(req.headers.cookie ?? '')?.[1]
+			const t = url.searchParams.get('token')
+			if (!urlTokens.get(t) || urlTokens.get(t) !== cookie) {
+				res.writeHead(401, {'content-type': 'application/json'})
+				return res.end('{"error":"unauthorized"}')
+			}
+			const id = url.searchParams.get('id') ?? ''
+			const remote = url.searchParams.get('path') ?? ''
+			calls.push({path: 'swarm.files.download', input: {id, path: remote}})
+			const data = Buffer.from(`computer:${id}:${remote}`)
+			res.writeHead(200, {'content-type': 'application/octet-stream', 'content-length': String(data.length), 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(remote.split('/').pop() || 'file')}`})
+			return res.end(data)
+		}
 		if (url.pathname.startsWith('/api/files/')) return fileApi(req, res, url)
 		// omarchyd's app gateway sign-in check (/app-auth/v1/account/session). The fake
 		// accepts the session token "good-app-session"; the app "private-notes" isn't shared.

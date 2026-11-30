@@ -5,7 +5,7 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 
 import {createContainers} from '../omarchyd/containers.mjs'
-import {readLxcStatus, remoteHostStatus, remoteSetupCommand, reachableSetupOrigin} from '../omarchyd/remote-containers.mjs'
+import {readLxcStatus, remoteHostStatus} from '../omarchyd/remote-containers.mjs'
 
 const DEB_IMG = {
 	type: 'container',
@@ -14,25 +14,13 @@ const DEB_IMG = {
 	properties: {os: 'Debian', release: '12', variant: 'default', architecture: 'amd64'},
 }
 
-test('a joined computer downloads machines-add-lxc from this server', () => {
-	assert.equal(remoteSetupCommand(''), 'machines-add-lxc')
-	assert.equal(remoteSetupCommand('not a url'), 'machines-add-lxc')
-	assert.equal(
-		remoteSetupCommand('http://192.168.84.81:7780'),
-		"curl -fsSLk --max-time 120 'http://192.168.84.81:7780/api/setup/machines-add-lxc' | bash",
-	)
-	assert.equal(
-		reachableSetupOrigin(
-			{
-				'incusbr-1000': [{address: '10.30.150.1', family: 'IPv4', internal: false}],
-				enp5s0: [{address: '192.168.84.81', family: 'IPv4', internal: false}],
-				tailscale0: [{address: '100.102.248.24', family: 'IPv4', internal: false}],
-				lo: [{address: '127.0.0.1', family: 'IPv4', internal: true}],
-			},
-			7780,
-		),
-		'http://192.168.84.81:7780',
-	)
+test('a joined computer is not told to skip certificate checks', () => {
+	const src = readFile(new URL('../omarchyd/remote-containers.mjs', import.meta.url), 'utf8')
+	return src.then((text) => {
+		assert.doesNotMatch(text, /fsSLk/)
+		assert.doesNotMatch(text, /\| bash/)
+		assert.doesNotMatch(text, /api\/setup\/machines-add-lxc/)
+	})
 })
 
 test('readLxcStatus maps unavailable Incus with setup command', () => {
@@ -63,11 +51,10 @@ test('containers.hostStatus on a remote computer surfaces setup when Incus is mi
 	assert.deepEqual(calls.map((c) => c.name), ['lxc-status'])
 })
 
-test('containers.hostStatus on a joined computer downloads the setup script from this server', async () => {
+test('containers.hostStatus keeps the setup name and does not build a download command', async () => {
 	const hostId = 'abcdabcdabcd'
 	const mod = createContainers({
 		run: async () => '',
-		setupOrigin: 'http://192.168.84.81:7780',
 		connector: {
 			list: async () => [{id: hostId, name: 'Jules', online: true, allowed: {containers: true}, on: {containers: true}}],
 			call: async (_id, name) => {
@@ -78,7 +65,8 @@ test('containers.hostStatus on a joined computer downloads the setup script from
 	})
 	const s = await mod.procedures['containers.hostStatus'].run({hostId})
 	assert.equal(s.hostName, 'Jules')
-	assert.equal(s.setupCommand, "curl -fsSLk --max-time 120 'http://192.168.84.81:7780/api/setup/machines-add-lxc' | bash")
+	assert.equal(s.setupCommand, 'machines-add-lxc')
+	assert.doesNotMatch(s.setupCommand, /curl|http/)
 })
 
 test('create on a remote host refuses when Incus is unavailable', async () => {
@@ -109,7 +97,8 @@ test('create on a remote host refuses when Incus is unavailable', async () => {
 		(err) => {
 			assert.equal(err.code, 'PRECONDITION_FAILED')
 			assert.match(err.message, /Garage/)
-			assert.match(err.message, /machines-add-lxc/)
+			assert.match(err.message, /Set up/)
+			assert.doesNotMatch(err.message, /curl|fsSLk/)
 			return true
 		},
 	)
@@ -166,6 +155,68 @@ test('remote create applies a root password and SSH key on that computer', async
 	assert.equal(setup.args.command, undefined)
 	assert.equal(calls.some((c) => c.name === 'lxc-guest-exec'), false)
 	assert.equal(JSON.stringify(calls).includes('chpasswd'), false)
+})
+
+test('creating a container on a joined computer installs the connector as that computer’s Linux account', async () => {
+	const hostId = 'abcdabcdabcd'
+	const calls = []
+	let execs = 0
+	let launched = null
+	const mod = createContainers({
+		user: 'owneracct',
+		connectorEnrollTimeoutMs: 400,
+		run: async (args) => {
+			if (args[0] === 'list') return '[]'
+			if (args[0] === 'image') return JSON.stringify([DEB_IMG])
+			return ''
+		},
+		connector: {
+			pair: async (input) => {
+				calls.push({name: 'pair', input})
+				return {token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}
+			},
+			list: async () => {
+				const agents = [{id: hostId, name: 'Garage', online: true, allowed: {containers: true}, on: {containers: true}, info: {user: 'garageuser'}}]
+				if (execs > 0) agents.push({id: 'bbbbbbbbbbbb', containerOf: 'web', online: true})
+				return agents
+			},
+			call: async (id, name, args) => {
+				calls.push({id, name, args})
+				if (name === 'lxc-status') return JSON.stringify({available: true, version: '6'})
+				if (name === 'lxc-list') {
+					if (!launched) return []
+					return [{name: launched, type: 'container', status: 'Running', config: {'image.os': 'Debian'}}]
+				}
+				if (name === 'lxc-launch') {
+					launched = args.name
+					return JSON.stringify({name: args.name})
+				}
+				if (name === 'lxc-first-setup') return JSON.stringify({ok: true})
+				if (name === 'lxc-guest-exec') {
+					execs += 1
+					return {ok: true}
+				}
+				throw new Error('unexpected ' + name)
+			},
+			caCertificate: async () => '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----',
+		},
+	})
+	await mod.procedures['containers.create'].run({
+		hostId,
+		name: 'web',
+		image: 'debian/12',
+		diskGiB: 8,
+		rootPassword: 'correct-horse',
+		connector: true,
+		connectorUsername: 'garageuser',
+	})
+	const setupAt = calls.findIndex((c) => c.name === 'lxc-first-setup')
+	const execAt = calls.findIndex((c) => c.name === 'lxc-guest-exec')
+	assert.ok(setupAt >= 0 && execAt > setupAt, 'the connector install follows root setup')
+	const first = calls.find((c) => c.name === 'lxc-guest-exec')
+	assert.match(first.args.args.join(' '), /garageuser/)
+	assert.equal(calls.some((c) => JSON.stringify(c).includes('owneracct')), false)
+	assert.equal(calls.some((c) => c.name === 'pair' && c.input?.containerOf === 'web'), true)
 })
 
 test('creating a container is allowed to outlast the short web timeout', async () => {
@@ -571,11 +622,25 @@ test('files on a remote container are listed, pulled and pushed on that computer
 	try {
 		await mkdir(join(home, 'Downloads'))
 		const files = {resolve: async (v) => ({real: join(home, v.replace(/^\/Home/, ''))})}
+		const staged = new Map()
 		const {mod, p, calls, hostId} = remoteBox({
 			files,
 			call: async (_id, name, args) => {
 				if (name === 'lxc-list-dir') return JSON.stringify({path: args.path, entries: [{name: 'hello.txt', type: 'file', size: 5}]})
-				if (name === 'lxc-pull-file') return JSON.stringify({name: 'hello.txt', data: Buffer.from('hello').toString('base64')})
+				if (name === 'lxc-file-stage') {
+					const token = '0123456789abcdef'
+					staged.set(token, Buffer.from('hello'))
+					return JSON.stringify({token, size: 5, name: 'hello.txt', dir: false})
+				}
+				if (name === 'lxc-file-chunk') {
+					const buf = staged.get(args.token)
+					const slice = buf.subarray(args.offset, args.offset + args.length)
+					return JSON.stringify({data: slice.toString('base64'), bytes: slice.length, eof: args.offset + slice.length >= buf.length})
+				}
+				if (name === 'lxc-file-drop') {
+					staged.delete(args.token)
+					return JSON.stringify({ok: true})
+				}
 				if (name === 'lxc-push-file') return JSON.stringify({path: args.path})
 				return undefined
 			},
@@ -583,9 +648,11 @@ test('files on a remote container are listed, pulled and pushed on that computer
 		const dir = await p['containers.files'].run({name: 'edge', hostId, path: '/root'})
 		assert.deepEqual(dir.entries, [{name: 'hello.txt', type: 'file', size: 5}])
 		await assert.rejects(() => p['containers.files'].run({name: 'edge', hostId, path: '/root/../etc'}), /full path/)
-		const copied = await p['containers.copyToServer'].run({name: 'edge', hostId, path: '/root/hello.txt'})
+		const copied = await mod.copyOutTo({name: 'edge', hostId, path: '/root/hello.txt'}, '/Home/Downloads')
 		assert.equal(copied.path, '/Home/Downloads/hello.txt')
 		assert.equal(await readFile(join(home, 'Downloads/hello.txt'), 'utf8'), 'hello')
+		assert.equal(calls.some((c) => c.name === 'lxc-pull-file'), false)
+		assert.equal(calls.some((c) => c.name === 'lxc-file-drop'), true)
 		await mod.writeFile('edge', '/root/up.txt', Buffer.from('xyz'), hostId)
 		const push = calls.find((c) => c.name === 'lxc-push-file')
 		assert.equal(push.args.path, '/root/up.txt')
@@ -679,9 +746,11 @@ test('the container page sends sign-in, ports, backups and files to the hosting 
 	assert.match(ui, /not stored/)
 	assert.match(ui, /containers\.addPort[\s\S]{0,280}hostId/)
 	assert.match(ui, /containers\.backup[\s\S]{0,180}hostId/)
-	assert.match(ui, /containers\.files[\s\S]{0,220}hostId/)
-	assert.match(ui, /files\/download\?[\s\S]{0,320}hostId/)
-	assert.match(ui, /files\/upload\?[\s\S]{0,320}hostId/)
+	assert.match(ui, /kind: 'container'[\s\S]{0,240}hostId/)
+	assert.doesNotMatch(ui, /Browse files/)
+	const filesUi = await readFile(new URL('../web/src/screens/Files.tsx', import.meta.url), 'utf8')
+	assert.match(filesUi, /containers\/files\/download\?[\s\S]{0,320}hostId/)
+	assert.match(filesUi, /containers\/files\/upload\?[\s\S]{0,320}hostId/)
 	assert.match(ui, /this server/)
 	assert.match(ui, /hosts this container|hostLabel/)
 	assert.doesNotMatch(ui, /Virtual machines/)

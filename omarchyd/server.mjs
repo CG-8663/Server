@@ -21,11 +21,10 @@ import {installTargetId} from './install-target.mjs'
 import {fileUrl, localGitDir} from './local-source.mjs'
 import {createMachines} from './machines.mjs'
 import {createContainers} from './containers.mjs'
-import {reachableSetupOrigin} from './remote-containers.mjs'
 import {createOmarchyTheme} from './omarchy-theme.mjs'
 import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createClips} from './clips.mjs'
-import {createToasts} from './toasts.mjs'
+import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, terminalUpgradePlan} from './connector.mjs'
 import {createStorage} from './storage.mjs'
@@ -34,6 +33,7 @@ import {createTerminalSessions, createTmux} from './terminal.mjs'
 import {createUpdater} from './updater.mjs'
 import {createSystemApps} from './system-apps.mjs'
 import {createTailscale} from './tailscale.mjs'
+import {createConnect} from './connect.mjs'
 import {createOidc} from './oidc.mjs'
 import {createHyprland} from './hyprland.mjs'
 import {authorityInfo, readPolicy, rotateAuthority, tlsContext, writePolicy} from './tls.mjs'
@@ -47,11 +47,11 @@ import {viewerBackpressure} from './backpressure.mjs'
 import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
 import {isNixosOs, writeCacheFragment} from './nixos-config.mjs'
 
-export const OMARCHYD_VERSION = '0.9.108'
+export const OMARCHYD_VERSION = '0.9.118'
 // Written by install.sh when the owner turns on unattended boot: the disk then unlocks itself at boot.
 export const UNATTENDED_BOOT_CONF = '/etc/mkinitcpio.conf.d/zz-modc-unattended.conf'
 
-export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, hyprlandOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
+export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
 	const sourceDir = localGitDir('OMARCHY_SERVER_SOURCE', process.env.OMARCHY_SERVER_SOURCE)
 	const storeDir = localGitDir('OMARCHY_SERVER_APP_STORE', process.env.OMARCHY_SERVER_APP_STORE)
 	const appDir = fileURLToPath(new URL('..', import.meta.url))
@@ -83,10 +83,15 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	}
 	if (badSecurity) console.error('[omarchyd] security.json is empty or invalid and was left unchanged')
 	let security = {lockAfterRemote: true, ...saved}
-	const files = createFiles({home, dataDir})
+	let connector
+	const files = createFiles({
+		home,
+		dataDir,
+		// Null until the swarm has loaded. A missing id means that computer is gone, so its favorites go too.
+		enrolledIds: () => connector?.enrolledIds?.() ?? null,
+	})
 	const defaultStores = storeDir ? [{url: fileUrl(storeDir)}] : undefined
 	const catalogUrl = storeDir ? fileUrl(join(storeDir, 'machines', 'catalog.json')) : undefined
-	let connector
 	// Filled in once usb exists: removing an app or machine takes its attached sticks' udev rules out.
 	let usbReleased = async () => {}
 	const machines = createMachines({
@@ -100,6 +105,9 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			list: () => connector.procedures['swarm.list'].run(),
 			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
 			progress: (id) => connector.progress(id),
+			caCertificate: () => connector.caCertificate(),
+			releaseGuests: (id) => connector?.releaseGuests?.(id),
+			releaseAbsentGuests: (ids) => connector?.releaseAbsentGuests?.(ids),
 		},
 		...machineOptions,
 	})
@@ -115,8 +123,9 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			list: () => connector.procedures['swarm.list'].run(),
 			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
 			caCertificate: () => connector.caCertificate(),
+			releaseContainers: (name) => connector?.releaseContainers?.(name),
+			releaseAbsentContainers: (names) => connector?.releaseAbsentContainers?.(names),
 		},
-		setupOrigin: () => reachableSetupOrigin(os.networkInterfaces(), webPort),
 		...containerOptions,
 	})
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
@@ -159,6 +168,9 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const backups = createBackups({dataDir, home, files, apps, swarm: {agents: () => connector.backup.agents(), call: (...a) => connector.backup.call(...a), progress: (id) => connector.backup.progress(id)}, ...backupOptions})
 	// Move from Unraid: its shares, containers and VMs, brought over SSH.
 	const unraid = createUnraid({dataDir, files, apps, machines, storage, ...unraidOptions})
+	// MODC Connect: this installation paired with the owner's myowndatacenter.com account. Only check-ins
+	// for now; it opens nothing. Tests never reach the website unless they pass their own fetch.
+	const connect = createConnect({dataDir, accounts, version: OMARCHYD_VERSION, ...(process.env.NODE_TEST_CONTEXT ? {autoStart: false, fetchImpl: async () => Promise.reject(Object.assign(new Error('offline in tests'), {code: 'ENOTFOUND'})), tunnelOptions: {unitDir: join(dataDir, 'test-units'), systemPaths: [], sh: async () => ({ok: false, code: 1, out: '', err: ''})}, ssoOptions: {post: async () => Promise.reject(new Error('offline in tests'))}} : {}), ...connectOptions})
 	const usb = createUsb({
 		enumerate: () => listHostUsb(usbOptions),
 		guests: {
@@ -309,7 +321,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'omarchy.plugins': {kind: 'query', run: (input) => themeCall(() => omarchyPlugins.list(input ?? {}))},
 		// Local swarm (connector.mjs): owner only.
 		...Object.fromEntries(
-			['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.wake', 'swarm.pair', 'swarm.reauthorize', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.remove', 'swarm.rename', 'swarm.setAbilities', 'swarm.action', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'swarm.storage.setSleep', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.list', 'swarm.files.read', 'swarm.files.recents', 'swarm.files.mkdir', 'swarm.files.rename', 'swarm.files.trash', 'swarm.files.copyToServer', 'swarm.files.copyFromServer'].map((name) => [
+			['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.wake', 'swarm.pair', 'swarm.reauthorize', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.remove', 'swarm.rename', 'swarm.setAbilities', 'swarm.action', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'swarm.storage.setSleep', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.list', 'swarm.files.read', 'swarm.files.write', 'swarm.files.recents', 'swarm.files.mkdir', 'swarm.files.rename', 'swarm.files.trash', 'swarm.files.copyToServer', 'swarm.files.copyFromServer'].map((name) => [
 				name,
 				{kind: ['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.services.list', 'swarm.services.logs', 'swarm.files.list', 'swarm.files.read', 'swarm.files.recents'].includes(name) ? 'query' : 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'manage the local swarm'), connector.procedures[name].run(input))},
 			]),
@@ -424,6 +436,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 						if (appsRemain) console.error(`[omarchyd] ${appsLeft} ${appsLeft === 1 ? 'app remains' : 'apps remain'}`)
 						if (machinesRemain) console.error(`[omarchyd] ${machinesLeft} ${machinesLeft === 1 ? 'machine remains' : 'machines remain'}`)
 						await assistant.keys.reset().catch((e) => console.error('[omarchyd] reset assistant', e.message))
+						// The next owner must not inherit this server's myowndatacenter.com device key.
+						await connect.reset().catch(() => console.error('[omarchyd] reset MODC Connect'))
 						await assistant.conversations.reset().catch((e) => console.error('[omarchyd] reset assistant', e.message))
 						// A clip can be a password or a key. Drop every book even when an app or a machine stays.
 						await clips?.resetAll().catch((e) => console.error('[omarchyd] reset clips', e.message))
@@ -636,11 +650,17 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		),
 		...Object.fromEntries(
 			Object.entries(machines.procedures).map(([name, p]) =>
-				name === 'machines.installConnector'
+				['machines.localDiskImages', 'machines.inspectDiskImage', 'machines.importDiskImage'].includes(name)
+					? [name, {kind: p.kind, run: (input, ctx) => (ownerOnly(ctx.auth, 'import disk images'), p.run(input, ctx))}]
+					: name === 'machines.installConnector'
 					? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'install a guest connector'), p.run(input))}]
 					: name === 'machines.downloadIso' || name === 'machines.isoDownloads'
 						? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'download ISOs to this server'), p.run(input))}]
-						: [name, p],
+						: name === 'machines.nixosConfig' || name === 'machines.setNixosConfig' || name === 'machines.applyNixosConfig'
+							? [name, {kind: p.kind, run: (input, ctx) => (ownerOnly(ctx.auth, 'manage a NixOS configuration'), p.run(input, ctx))}]
+							: name === 'machines.create'
+								? [name, {kind: p.kind, run: (input, ctx) => (input?.nixosConfig ? ownerOnly(ctx.auth, 'manage a NixOS configuration') : null, p.run(input, ctx))}]
+								: [name, p],
 			),
 		),
 		...Object.fromEntries(
@@ -688,6 +708,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		...Object.fromEntries(Object.entries(backups.procedures).map(([name, p]) => [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'manage backups'), p.run(input))}])),
 		...Object.fromEntries(Object.entries(unraid.procedures).map(([name, p]) => [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'move from Unraid'), p.run(input))}])),
 		...Object.fromEntries(Object.entries(tailscale.procedures).map(([name, p]) => [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'manage Tailscale'), p.run(input))}])),
+		...Object.fromEntries(Object.entries(connect.procedures).map(([name, p]) => [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'manage MODC Connect'), p.run(input))}])),
 		...Object.fromEntries(
 			Object.entries(oidc.procedures).map(([name, p]) => [
 				name,
@@ -758,6 +779,13 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		dataDir,
 		files,
 		fleet: connector.files,
+		incus: {
+			stat: (place) => containers.statFile(place),
+			copyOut: (place, folder) => containers.copyOutTo(place, folder),
+			remove: (place) => containers.removeGuest(place),
+			carry: (place, dest, opts) => containers.carry(place, dest, opts),
+			pushServer: (serverPath, dest) => containers.pushServerFile(serverPath, dest),
+		},
 		readers: {
 			writeClipboard: (text) => clipboardWrite.run(text),
 			server: () => sampler.get(),
@@ -790,6 +818,13 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	Object.assign(procedures, clips.procedures)
 	toasts = createToasts({dataDir})
 	Object.assign(procedures, toasts.procedures)
+	bindAccountNotice(
+		(auth, input) => toasts.procedures['toasts.add'].run(input, {auth}),
+		() => {
+			const owner = accounts.listAccounts().find((account) => account.role === 'owner')
+			return owner ? {userId: owner.userId, role: owner.role} : null
+		},
+	)
 	transfers = createTransfers({
 		dataDir,
 		toasts,
@@ -808,8 +843,27 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	void transfers.kick()
 	forwardInstall = (target, payload) => connector.forwardAppInstall(target, payload)
 	remoteApps = () => connector.remoteApps()
-	const transfer = createFileTransfer({files, fleet: connector.files})
+	const transfer = createFileTransfer({
+		files,
+		fleet: connector.files,
+		incus: {
+			stat: (place) => containers.statFile(place),
+			pull: (place, dest, recursive) => containers.pullToDisk(place, dest, recursive),
+			carry: (place, dest, opts) => containers.carry(place, dest, opts),
+		},
+	})
 	const crossesComputers = (input) => [input?.path, input?.toDirectory].some((p) => typeof p === 'string' && p.startsWith('::'))
+	transfers.useMover(async (auth, input) => {
+		if (crossesComputers(input)) ownerOnly(auth, 'move files between computers')
+		return transfer.transfer(input)
+	})
+	const guestJobs = {
+		begin: (auth, name) => transfers.procedures['transfers.begin'].run({kind: 'guest', name}, {auth}),
+		progress: (auth, id, done, total, step) => transfers.procedures['transfers.progress'].run({id, done, total, step}, {auth}),
+		finish: (auth, id, ok, error) => transfers.procedures['transfers.finish'].run({id, ok, error}, {auth}),
+	}
+	machines.bindJobs(guestJobs)
+	containers.bindJobs(guestJobs)
 	Object.assign(procedures, {
 		'files.transfer': {
 			kind: 'mutation',
@@ -1150,6 +1204,43 @@ WantedBy=graphical-session.target
 				if (!agentId) return sendJson(res, 401, {error: 'unauthorized'})
 				return await backups.handleUpload(req, res, agentId, url.pathname.slice('/connector/backup/'.length))
 			}
+			// The web server's remote-access gate reads its settings here: non-secret values only, and only
+			// for a caller on this machine.
+			// The web server's single-sign-on steps (connect-sso.mjs), on this machine only. Nothing secret
+			// comes back except, after a verified website sign-in, the owner's local session.
+			if (url.pathname.startsWith('/internal/sso/') && req.method === 'POST') {
+				const a = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/, '')
+				const step = url.pathname.slice('/internal/sso/'.length)
+				if ((a !== '::1' && !/^127\./.test(a)) || !['start', 'finish', 'check', 'logout'].includes(step)) {
+					res.writeHead(404).end()
+					return
+				}
+				const chunks = []
+				let size = 0
+				for await (const c of req) {
+					size += c.length
+					if (size > 4096) break
+					chunks.push(c)
+				}
+				let input = {}
+				try {
+					input = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
+				} catch {}
+				const out = await connect.sso[step](input && typeof input === 'object' ? input : {}).catch(() => ({error: 'failed'}))
+				res.writeHead(200, {'content-type': 'application/json', 'cache-control': 'no-store'})
+				res.end(JSON.stringify(out))
+				return
+			}
+			if (url.pathname === '/internal/remote-gate' && req.method === 'GET') {
+				const a = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/, '')
+				if (a !== '::1' && !/^127\./.test(a)) {
+					res.writeHead(404).end()
+					return
+				}
+				res.writeHead(200, {'content-type': 'application/json', 'cache-control': 'no-store'})
+				res.end(JSON.stringify(connect.remoteGate()))
+				return
+			}
 			// A connector updating itself from this server (authenticated with its own key).
 			const scriptName = connectorScriptName(url.pathname)
 			if (scriptName && req.method === 'GET') {
@@ -1214,32 +1305,41 @@ WantedBy=graphical-session.target
 				})
 				return res.end(file.data)
 			}
-			// Owner-only file download/upload for this server's containers (Incus), up to 100 MB.
+			// Owner-only file download for a container. Local files stream from disk; a folder is zipped after it is on disk.
 			if (url.pathname === '/api/containers/files/download' && req.method === 'GET') {
 				const auth = accounts.authenticate(req) || accounts.checkUrlToken(url.searchParams.get('token'), req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
 				ownerOnly(auth, 'download files from containers')
-				const file = await containers.readFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', url.searchParams.get('hostId'))
+				let opened
+				try {
+					opened = await containers.openDownload(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', url.searchParams.get('hostId'))
+				} catch (error) {
+					const status = error?.code === 'NOT_FOUND' ? 404 : error?.code === 'BAD_REQUEST' ? 400 : error?.code === 'PRECONDITION_FAILED' ? 409 : 500
+					return sendJson(res, status, {error: error?.message || 'Download failed'})
+				}
 				res.writeHead(200, {
-					'content-type': 'application/octet-stream',
-					'content-length': file.data.length,
-					'content-disposition': contentDisposition(file.name),
+					'content-type': opened.type || 'application/octet-stream',
+					'content-disposition': contentDisposition(opened.name),
 					'cache-control': 'no-store',
 				})
-				return res.end(file.data)
+				let cleaned = false
+				const done = () => {
+					if (cleaned) return
+					cleaned = true
+					void opened.cleanup()
+				}
+				opened.stream.on('error', () => {
+					done()
+					res.destroy()
+				})
+				res.on('close', done)
+				return opened.stream.pipe(res)
 			}
 			if (url.pathname === '/api/containers/files/upload' && req.method === 'POST') {
 				const auth = accounts.authenticate(req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
 				ownerOnly(auth, 'upload files to containers')
-				let size = 0
-				const chunks = []
-				for await (const c of req) {
-					size += c.length
-					if (size > 100 * 1024 * 1024) return sendJson(res, 413, {error: 'Files larger than 100 MB can’t be uploaded this way'})
-					chunks.push(c)
-				}
-				return sendJson(res, 200, await containers.writeFile(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', Buffer.concat(chunks), url.searchParams.get('hostId')))
+				return sendJson(res, 200, await containers.acceptUpload(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', req, url.searchParams.get('hostId')))
 			}
 			if (url.pathname === '/api/swarm/files/upload' && req.method === 'POST') {
 				const auth = accounts.authenticate(req)
@@ -1612,7 +1712,7 @@ WantedBy=graphical-session.target
 		}
 	}, 20_000).unref?.()
 
-	return {url: `http://${host}:${server.address().port}`, accounts, terminals, hyprland, close: () => (sampler.stop(), apps.close(), backups.close(), unraid.close(), updater.stop(), connector.close(), revokeAllHyprStreams(), hyprland.close(), assistant.chatgpt.close(), terminals.close(), new Promise((r) => server.close(r)))}
+	return {url: `http://${host}:${server.address().port}`, accounts, apps, terminals, hyprland, close: () => (sampler.stop(), connect.close(), apps.close(), backups.close(), unraid.close(), updater.stop(), connector.close(), revokeAllHyprStreams(), hyprland.close(), assistant.chatgpt.close(), terminals.close(), new Promise((r) => server.close(r)))}
 }
 
 // The "always use the secure address" choice made while omarchyd kept its own certificate folder.

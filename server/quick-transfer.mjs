@@ -52,6 +52,21 @@ export function cleanUploadName(name) {
 	return n
 }
 
+// Where a quick-transfer link points. A joined computer is the same kind of target as this server:
+// the link names the file, and this server reads it from the machine that holds it.
+export function transferPlace(path) {
+	if (typeof path !== 'string' || path.length > 4096 || path.includes('\0')) return null
+	if (/(^|\/)\.\.?(\/|$)/.test(path)) return null
+	if (/^\/(Home|External)(\/|$)/.test(path)) return {where: 'server', path}
+	const m = /^::computer\/([^/]+)(?:\/(.*))?$/.exec(path)
+	if (!m) return null
+	const id = m[1]
+	if (!id || id === '.' || id === '..' || id.includes('\\')) return null
+	const rel = m[2] ?? ''
+	if (rel && rel.split('/').some((part) => !part || part === '.' || part === '..' || part.includes('\\'))) return null
+	return {where: 'computer', id, remote: rel ? `/Home/${rel}` : '/Home', path}
+}
+
 export function createQuickTransfer({ttlMs = TRANSFER_TTL_MS, now = () => Date.now()} = {}) {
 	const shares = new Map()
 	const sweep = () => {
@@ -201,7 +216,7 @@ export const PORTAL_JS = `(() => {
 			}
 			pick.disabled = Date.now() >= ends
 		}
-		card.replaceChildren(el('p', {class: 'brand', text: 'My Own Data Center'}), el('h1', {text: 'Upload to ' + info.name}), el('p', {class: 'sub', text: 'Files go straight into this folder on the server.'}), pick, input, list, timer)
+		card.replaceChildren(el('p', {class: 'brand', text: 'My Own Data Center'}), el('h1', {text: 'Upload to ' + info.name}), el('p', {class: 'sub', text: 'Files go straight into this folder.'}), pick, input, list, timer)
 	}, () => gone('Can’t reach the server. Are you on the same network?'))
 })()
 `

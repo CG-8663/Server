@@ -1,11 +1,13 @@
-// A file transfer for one account. The server keeps running it after the browser closes.
-// One transfer runs at a time. The next waits. A clip already in a live transfer is not added again.
+// One account-owned transfer. The server keeps a file or clip job running after the browser closes.
+// File and clip jobs share one queue. A guest move or an upload is the same record and does not wait on that queue.
 import {chmod, mkdir, readdir, rm} from 'node:fs/promises'
 import {randomBytes} from 'node:crypto'
 import {join} from 'node:path'
 
 import {readJsonState, writeAtomic} from './atomic.mjs'
+import {parseContainerPath} from './incus-files.mjs'
 import {RpcError} from './rpc.mjs'
+import {fromMachineFolder} from './toServerName.mjs'
 import {afterFailure, canResume, FOLDER_FROM_COMPUTER, FOLDER_TO_COMPUTER, jobToast, MISSING_FILE, resumeIds, TOAST_LIFE_MS, transferProgress} from './transferRules.mjs'
 
 const USER_ID = /^[A-Za-z0-9_-]{1,64}$/
@@ -13,6 +15,19 @@ const JOB_ID = /^[0-9a-f]{16}$/
 const CLIP_ID = /^[A-Za-z0-9_-]{1,64}$/
 const DAMAGED = 'Transfers are damaged and were left unchanged.'
 const LIVE = new Set(['queued', 'running', 'paused'])
+const KEPT = 8
+const driven = (job) => job.kind !== 'guest' && job.kind !== 'upload'
+
+function sameItem(item, step) {
+	if (step.clipId && item.clipId === step.clipId) return true
+	return !!(step.source && item.source === step.source)
+}
+
+function retain(jobs) {
+	const finished = jobs.filter((job) => job.state === 'done' || job.state === 'cancelled').sort((a, b) => b.at - a.at)
+	const kept = new Set(finished.slice(0, KEPT).map((job) => job.id))
+	return jobs.filter((job) => (job.state !== 'done' && job.state !== 'cancelled') || kept.has(job.id))
+}
 
 const valid = (value) => !!value && Array.isArray(value.jobs) && value.jobs.every((job) => job && typeof job.id === 'string' && Array.isArray(job.items))
 
@@ -30,6 +45,9 @@ function pick(job) {
 }
 
 export function createTransfers({dataDir, paste, stat = async () => null, toasts, now = () => Date.now()} = {}) {
+	let moveFile = async () => {
+		throw new RpcError('BAD_REQUEST', 'File transfers aren’t available')
+	}
 	const tails = new Map()
 	const pumps = new Map()
 	const withFile = (userId, fn) => {
@@ -55,22 +73,34 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		return {damaged: false, jobs: state.value.jobs}
 	}
 	async function save(userId, jobs) {
+		const kept = retain(jobs)
+		if (kept.length !== jobs.length) {
+			jobs.splice(0, jobs.length, ...kept)
+		}
 		const dir = join(dataDir, 'transfers')
 		await mkdir(dir, {recursive: true, mode: 0o700})
 		await chmod(dir, 0o700)
 		await writeAtomic(fileOf(userId), JSON.stringify({jobs}, null, '\t'))
 	}
 	function publish(job) {
+		const kind = job.kind === 'file' || job.kind === 'guest' || job.kind === 'upload' ? job.kind : 'clip'
+		const external = kind === 'guest' || kind === 'upload'
 		return {
 			id: job.id,
 			at: job.at,
 			state: job.state,
+			kind,
+			mode: job.mode === 'move' ? 'move' : job.mode === 'copy' ? 'copy' : null,
 			name: job.name,
-			dest: job.dest,
+			dest: job.dest ?? null,
+			error: job.error ?? null,
 			canResume: canResume(job.state, job.items),
-			progress: transferProgress(job.items),
+			canCancel: !external && (job.state === 'running' || job.state === 'queued'),
+			canDismiss: job.state === 'done' || job.state === 'cancelled' || job.state === 'paused' || job.state === 'failed',
+			progress: external ? {done: Number(job.done) || 0, total: Number(job.total) || 0, current: job.step || null} : transferProgress(job.items),
 			items: job.items.map((item) => ({
-				clipId: item.clipId,
+				clipId: item.clipId ?? null,
+				source: item.source ?? null,
 				name: item.name,
 				state: item.state,
 				reason: item.reason ?? null,
@@ -81,9 +111,28 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			})),
 		}
 	}
-	async function writeToast(auth, kind, name) {
+	function messageFor(phase, job) {
+		const href = `#/transfer/${job.id}`
+		const kind = job.kind === 'file' || job.kind === 'guest' || job.kind === 'upload' ? job.kind : 'clip'
+		if (kind === 'clip') return {...jobToast(phase, job.name), href}
+		if (kind === 'guest') {
+			if (phase === 'started') return {text: `Moving ${job.name}`, level: 'note', untilDismiss: false, href}
+			if (phase === 'finished') return {text: `Moved ${job.name}`, level: 'note', untilDismiss: false, href}
+			return {text: `Couldn’t move ${job.name}. It’s still on the computer it started on.`, level: 'problem', untilDismiss: true, href}
+		}
+		if (kind === 'upload') {
+			if (phase === 'started') return {text: `Uploading to ${job.name}`, level: 'note', untilDismiss: false, href}
+			if (phase === 'finished') return {text: `Uploaded to ${job.name}`, level: 'note', untilDismiss: false, href}
+			return {text: job.error || `Something didn’t upload to ${job.name}. It’s in Files.`, level: 'problem', untilDismiss: true, href}
+		}
+		const moving = job.mode === 'move'
+		if (phase === 'started') return {text: moving ? `Moving to ${job.name}` : `Copying to ${job.name}`, level: 'note', untilDismiss: false, href}
+		if (phase === 'finished') return {text: moving ? `Moved to ${job.name}` : `Copied to ${job.name}`, level: 'note', untilDismiss: false, href}
+		return {text: moving ? `Something didn’t move to ${job.name}. It’s in Files.` : `Something didn’t copy to ${job.name}. It’s in Files.`, level: 'problem', untilDismiss: true, href}
+	}
+	async function writeToast(auth, phase, job) {
 		if (!toasts?.procedures?.['toasts.add']) return
-		const toast = jobToast(kind, name)
+		const toast = messageFor(phase, job)
 		const expireAt = toast.untilDismiss ? null : now() + TOAST_LIFE_MS
 		await toasts.procedures['toasts.add'].run({text: toast.text, href: toast.href, level: toast.level, expireAt}, {auth})
 	}
@@ -92,7 +141,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			const step = await withFile(userId, async () => {
 				const book = await load(userId)
 				if (book.damaged) return {kind: 'idle'}
-				const job = book.jobs.find((row) => row.state === 'running') ?? book.jobs.find((row) => row.state === 'queued')
+				const job = book.jobs.find((row) => driven(row) && row.state === 'running') ?? book.jobs.find((row) => driven(row) && row.state === 'queued')
 				if (!job) return {kind: 'idle'}
 				if (job.state === 'queued') {
 					if (job.cancel) {
@@ -102,7 +151,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 					}
 					job.state = 'running'
 					await save(userId, book.jobs)
-					return {kind: 'toast', toast: 'started', name: job.name, auth: job.auth}
+					return {kind: 'toast', phase: 'started', id: job.id, name: job.name, jobKind: job.kind || 'clip', mode: job.mode || null, auth: job.auth}
 				}
 				if (job.cancel) {
 					job.state = 'cancelled'
@@ -114,11 +163,12 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 					const failed = job.items.some((row) => row.state === 'failed')
 					job.state = 'done'
 					await save(userId, book.jobs)
-					return {kind: 'toast', toast: failed ? 'problem' : 'finished', name: job.name, auth: job.auth}
+					return {kind: 'toast', phase: failed ? 'problem' : 'finished', id: job.id, name: job.name, jobKind: job.kind || 'clip', mode: job.mode || null, auth: job.auth}
 				}
-				if (item.state === 'sending' && item.path && item.size != null) return {kind: 'check', id: job.id, clipId: item.clipId, path: item.path, size: item.size}
+				if (item.state === 'sending' && item.path && item.size != null) return {kind: 'check', id: job.id, clipId: item.clipId, source: item.source, path: item.path, size: item.size}
 				item.state = 'sending'
 				await save(userId, book.jobs)
+				if (item.source && !item.clipId) return {kind: 'file', id: job.id, source: item.source, toDirectory: job.dest?.folder, mode: job.mode === 'move' ? 'move' : 'copy', collision: job.naming === 'copy' ? 'copy' : 'keep-both', auth: job.auth}
 				return {kind: 'paste', id: job.id, clipId: item.clipId, dest: job.dest, auth: job.auth}
 			})
 			if (step.kind === 'idle') return
@@ -126,7 +176,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			if (step.kind === 'toast') {
 				// The job is already saved. A toast that cannot be written must not reject the worker.
 				try {
-					await writeToast(step.auth, step.toast, step.name)
+					await writeToast(step.auth, step.phase, {id: step.id, name: step.name, kind: step.jobKind, mode: step.mode})
 				} catch (error) {
 					console.error('[omarchyd] transfer toast:', error instanceof Error ? error.message : error)
 				}
@@ -137,7 +187,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 				await withFile(userId, async () => {
 					const book = await load(userId)
 					const job = book.jobs?.find((row) => row.id === step.id)
-					const item = job?.items.find((row) => row.clipId === step.clipId)
+					const item = job?.items.find((row) => sameItem(row, step))
 					if (!job || !item) return
 					if (found && found.size === step.size) {
 						item.state = 'done'
@@ -155,10 +205,11 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			let result = null
 			let error = null
 			try {
-				result = await paste(step.auth, step.clipId, step.dest)
+				result = step.kind === 'file' ? await moveFile(step.auth, {path: step.source, toDirectory: step.toDirectory, mode: step.mode, collision: step.collision || 'keep-both'}) : await paste(step.auth, step.clipId, step.dest)
 			} catch (caught) {
 				error = caught
 			}
+			if (typeof result === 'string') result = {path: result}
 			let size = Number.isFinite(Number(result?.size)) ? Number(result.size) : null
 			if (!error && size == null && result?.path) {
 				const found = await stat(result.path).catch(() => null)
@@ -167,7 +218,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			const pause = await withFile(userId, async () => {
 				const book = await load(userId)
 				const job = book.jobs?.find((row) => row.id === step.id)
-				const item = job?.items.find((row) => row.clipId === step.clipId)
+				const item = job?.items.find((row) => sameItem(row, step))
 				if (!job || !item) return false
 				if (error) {
 					const next = afterFailure(item, reasonOf(error), String(error.message ?? 'That file didn’t send'))
@@ -191,7 +242,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 				try {
 					const book = await load(userId)
 					const job = book.jobs?.find((row) => row.id === step.id)
-					if (job) await writeToast(job.auth, 'problem', job.name)
+					if (job) await writeToast(job.auth, 'problem', job)
 				} catch (error) {
 					console.error('[omarchyd] transfer toast:', error instanceof Error ? error.message : error)
 				}
@@ -243,6 +294,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 				id: randomBytes(8).toString('hex'),
 				at: now(),
 				state: 'queued',
+				kind: 'clip',
 				name,
 				dest: input.dest,
 				auth: {userId: who, role: ctx.auth?.role},
@@ -284,6 +336,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
 			const row = book.jobs.find((item) => item.id === id)
 			if (!row) throw new RpcError('NOT_FOUND', 'That transfer isn’t there')
+			if (row.kind === 'guest' || row.kind === 'upload') throw new RpcError('PRECONDITION_FAILED', 'That transfer can’t be cancelled')
 			if (row.state === 'done' || row.state === 'cancelled') return row
 			row.cancel = true
 			if (row.state === 'queued' || row.state === 'paused') row.state = 'cancelled'
@@ -307,6 +360,195 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		})
 		return true
 	}
+	function onAnotherComputer(source) {
+		if (!source.startsWith('::computer/')) return false
+		const rest = source.slice('::computer/'.length)
+		const slash = rest.indexOf('/')
+		return slash > 0 && slash < rest.length - 1
+	}
+	async function enqueueFile(input, ctx, naming) {
+		const who = actor(ctx.auth)
+		const name = String(input?.name ?? '').trim()
+		if (!name) throw new RpcError('BAD_REQUEST', 'That transfer needs a destination')
+		const to = String(input?.to ?? input?.toDirectory ?? '').trim()
+		if (!to || to.length > 4096 || to.includes('\0')) throw new RpcError('BAD_REQUEST', 'That transfer needs a folder')
+		const mode = input?.mode === 'move' ? 'move' : 'copy'
+		const paths = Array.isArray(input?.paths) ? input.paths : []
+		if (!paths.length) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		const job = await withFile(who, async () => {
+			const book = await load(who)
+			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
+			const busy = new Set()
+			for (const row of book.jobs) {
+				if (!LIVE.has(row.state)) continue
+				for (const item of row.items) if (item.source) busy.add(item.source)
+			}
+			const fresh = []
+			for (const value of paths) {
+				const source = String(value ?? '')
+				const label = source.split('/').filter(Boolean).pop() || source
+				if (!source || source.length > 4096 || source.includes('\0') || !label) throw new RpcError('BAD_REQUEST', 'That file can’t be moved')
+				if (busy.has(source) || fresh.some((item) => item.source === source)) continue
+				fresh.push({source, name: label, state: 'waiting', reason: null, tries: 0, error: null, path: null, size: null})
+			}
+			if (!fresh.length) return book.jobs.find((row) => LIVE.has(row.state) && row.items.some((item) => paths.some((value) => String(value) === item.source))) ?? null
+			const row = {
+				id: randomBytes(8).toString('hex'),
+				at: now(),
+				state: 'queued',
+				kind: 'file',
+				mode,
+				name,
+				dest: {folder: to},
+				auth: {userId: who, role: ctx.auth?.role},
+				cancel: false,
+				items: fresh,
+			}
+			if (naming === 'copy') row.naming = 'copy'
+			book.jobs.push(row)
+			await save(who, book.jobs)
+			return row
+		})
+		void pump(who)
+		return job ? publish(job) : null
+	}
+	async function startFile(input, ctx) {
+		return enqueueFile(input, ctx, null)
+	}
+	function containerSource(source) {
+		const box = parseContainerPath(source)
+		if (!box || box.path === '/') return null
+		return box
+	}
+	async function startToServer(input, ctx) {
+		const paths = Array.isArray(input?.paths) ? input.paths.map((value) => String(value ?? '')) : []
+		if (!paths.length) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		const computers = paths.every((source) => source.startsWith('::computer/'))
+		const containers = paths.every((source) => source.startsWith('::container/'))
+		if (!computers && !containers) throw new RpcError('BAD_REQUEST', 'That file is already on this server')
+		if (computers) {
+			for (const source of paths) if (!onAnotherComputer(source)) throw new RpcError('BAD_REQUEST', 'Choose a file')
+		} else {
+			const boxes = paths.map(containerSource)
+			if (boxes.some((box) => !box)) throw new RpcError('BAD_REQUEST', 'Choose a file')
+			const head = boxes[0]
+			if (boxes.some((box) => box.hostId !== head.hostId || box.name !== head.name)) throw new RpcError('BAD_REQUEST', 'Choose files from one container')
+		}
+		const folder = fromMachineFolder(input?.machine)
+		return enqueueFile({name: folder.split('/').pop(), to: folder, mode: 'copy', paths}, ctx, 'copy')
+	}
+	async function begin(input, ctx) {
+		const who = actor(ctx.auth)
+		const kind = input?.kind === 'guest' || input?.kind === 'upload' ? input.kind : null
+		if (!kind) throw new RpcError('BAD_REQUEST', 'That transfer needs a kind')
+		const name = String(input?.name ?? '').trim()
+		if (!name) throw new RpcError('BAD_REQUEST', 'That transfer needs a name')
+		const total = Number(input?.total)
+		const row = await withFile(who, async () => {
+			const book = await load(who)
+			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
+			const job = {
+				id: randomBytes(8).toString('hex'),
+				at: now(),
+				state: 'running',
+				kind,
+				name,
+				dest: null,
+				auth: {userId: who, role: ctx.auth?.role},
+				cancel: false,
+				done: 0,
+				total: Number.isFinite(total) && total >= 0 ? total : 0,
+				step: null,
+				error: null,
+				items: [{name, state: 'sending', reason: null, tries: 0, error: null, path: null, size: null}],
+			}
+			book.jobs.push(job)
+			await save(who, book.jobs)
+			return job
+		})
+		try {
+			await writeToast(row.auth, 'started', row)
+		} catch (error) {
+			console.error('[omarchyd] transfer toast:', error instanceof Error ? error.message : error)
+		}
+		return publish(row)
+	}
+	async function progress(input, ctx) {
+		const who = actor(ctx.auth)
+		const id = String(input?.id ?? '')
+		if (!JOB_ID.test(id)) throw new RpcError('BAD_REQUEST', 'That transfer isn’t there')
+		const job = await withFile(who, async () => {
+			const book = await load(who)
+			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
+			const row = book.jobs.find((item) => item.id === id)
+			if (!row) throw new RpcError('NOT_FOUND', 'That transfer isn’t there')
+			if (row.kind !== 'guest' && row.kind !== 'upload') throw new RpcError('PRECONDITION_FAILED', 'That transfer updates itself')
+			if (row.state !== 'running') return row
+			const done = Number(input?.done)
+			const total = Number(input?.total)
+			if (Number.isFinite(done) && done >= (Number(row.done) || 0)) row.done = done
+			if (Number.isFinite(total) && total >= 0) row.total = total
+			if (typeof input?.step === 'string' && input.step.trim()) row.step = input.step.trim().slice(0, 200)
+			await save(who, book.jobs)
+			return row
+		})
+		return publish(job)
+	}
+	async function finish(input, ctx) {
+		const who = actor(ctx.auth)
+		const id = String(input?.id ?? '')
+		if (!JOB_ID.test(id)) throw new RpcError('BAD_REQUEST', 'That transfer isn’t there')
+		let tell = false
+		const job = await withFile(who, async () => {
+			const book = await load(who)
+			if (book.damaged) throw new RpcError('PRECONDITION_FAILED', DAMAGED)
+			const row = book.jobs.find((item) => item.id === id)
+			if (!row) throw new RpcError('NOT_FOUND', 'That transfer isn’t there')
+			if (row.kind !== 'guest' && row.kind !== 'upload') throw new RpcError('PRECONDITION_FAILED', 'That transfer finishes on its own')
+			if (row.state !== 'running' && row.state !== 'queued') return row
+			tell = true
+			const ok = input?.ok !== false
+			row.state = ok ? 'done' : 'failed'
+			row.error = ok ? null : String(input?.error ?? 'That transfer didn’t finish').slice(0, 300)
+			if (ok) row.done = Number(row.total) || Number(row.done) || 1
+			if (ok && !Number(row.total)) row.total = row.done
+			for (const item of row.items) {
+				item.state = ok ? 'done' : 'failed'
+				item.error = row.error
+			}
+			await save(who, book.jobs)
+			return row
+		})
+		if (tell) {
+			try {
+				await writeToast(job.auth, job.state === 'failed' ? 'problem' : 'finished', job)
+			} catch (error) {
+				console.error('[omarchyd] transfer toast:', error instanceof Error ? error.message : error)
+			}
+		}
+		return publish(job)
+	}
+	async function recover(userId) {
+		await withFile(userId, async () => {
+			const book = await load(userId)
+			if (!book.jobs) return
+			let changed = false
+			for (const job of book.jobs) {
+				if ((job.kind === 'guest' || job.kind === 'upload') && (job.state === 'running' || job.state === 'queued')) {
+					job.state = 'failed'
+					job.error = 'That transfer stopped when the server restarted'
+					for (const item of job.items) {
+						if (item.state === 'sending' || item.state === 'waiting') {
+							item.state = 'failed'
+							item.error = job.error
+						}
+					}
+					changed = true
+				}
+			}
+			if (changed) await save(userId, book.jobs)
+		})
+	}
 	async function kick() {
 		let names = []
 		try {
@@ -319,6 +561,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			if (!name.endsWith('.json')) continue
 			const userId = name.slice(0, -5)
 			if (!USER_ID.test(userId)) continue
+			await recover(userId)
 			runs.push(pump(userId))
 		}
 		await Promise.all(runs)
@@ -330,9 +573,17 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		procedures: {
 			'transfers.list': {kind: 'query', run: list},
 			'transfers.start': {kind: 'mutation', run: start},
+			'transfers.startFile': {kind: 'mutation', run: startFile},
+			'transfers.toServer': {kind: 'mutation', run: startToServer},
+			'transfers.begin': {kind: 'mutation', run: begin},
+			'transfers.progress': {kind: 'mutation', run: progress},
+			'transfers.finish': {kind: 'mutation', run: finish},
 			'transfers.resume': {kind: 'mutation', run: resume},
 			'transfers.cancel': {kind: 'mutation', run: cancel},
 			'transfers.dismiss': {kind: 'mutation', run: dismiss},
+		},
+		useMover(fn) {
+			if (typeof fn === 'function') moveFile = fn
 		},
 		kick,
 		resetAll,

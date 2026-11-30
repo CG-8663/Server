@@ -323,10 +323,14 @@ describe('files listing fixes', () => {
 			utimesSync(target, future, future)
 			const found = await box.call('files.search', {query: 'findme-target', path: '/Home'})
 			assert.equal(found.files.some((f) => f.name === 'findme-target.txt'), true)
+			const before = await box.call('files.recents')
+			assert.equal(before.some((f) => f.name === 'findme-target.txt'), false)
+			await box.call('files.touchRecent', {path: '/Home/bulk/p0.txt', directory: false})
+			await box.call('files.touchRecent', {path: '/Home/zzz-new/findme-target.txt', directory: false})
 			const recent = await box.call('files.recents')
-			assert.equal(recent.length <= 30, true)
 			assert.equal(recent[0].name, 'findme-target.txt')
 			assert.equal(recent[0].path, '/Home/zzz-new/findme-target.txt')
+			assert.equal(recent[1].path, '/Home/bulk/p0.txt')
 		} finally {
 			await rm(box.root, {recursive: true, force: true})
 		}
