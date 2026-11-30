@@ -688,7 +688,7 @@ async function verifyIconUrl(iconUrl, {fetchImpl = fetch, checkUrl = checkPublic
 	}
 }
 
-export function createUnraid({dataDir, files, apps, machines, storage, run = defaultSpawn, now = () => Date.now(), user = 'root', runtimeDir = process.env.XDG_RUNTIME_DIR || os.tmpdir(), fetchImpl = fetch, checkIconUrl = checkPublicHttps}) {
+export function createUnraid({dataDir, files, apps, machines, storage, run = defaultSpawn, now = () => Date.now(), user = 'root', runtimeDir = process.env.XDG_RUNTIME_DIR || os.tmpdir(), fetchImpl = fetch, checkIconUrl = checkPublicHttps, vmShutdownPollMs = 2000}) {
 	const dir = join(dataDir, 'unraid')
 	const knownHosts = join(dir, 'known_hosts')
 	const askpass = join(dir, 'askpass.sh')
@@ -1622,7 +1622,7 @@ export function createUnraid({dataDir, files, apps, machines, storage, run = def
 			await remote(`virsh shutdown ${sq(plan.name)}`, {timeout: 30_000})
 			const deadline = now() + 120_000
 			while (now() < deadline) {
-				await new Promise((r) => setTimeout(r, 2000))
+				await new Promise((r) => setTimeout(r, vmShutdownPollMs))
 				st = (await remote(`virsh domstate ${sq(plan.name)}`).catch(() => '')).trim()
 				if (st === 'shut off') break
 			}

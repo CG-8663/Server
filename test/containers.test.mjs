@@ -604,3 +604,47 @@ test('template files: an Incus image imports as is; a plain root filesystem (a P
 		await rm(home, {recursive: true, force: true})
 	}
 })
+
+// machines-add-lxc's last check, run for real in bash with a stand-in `incus` that fails a few times
+// first (Incus building this account's project on first contact), and a `sleep` that doesn't wait.
+async function reachCheck(failures) {
+	const {mkdtemp, writeFile, chmod, rm} = await import('node:fs/promises')
+	const os = await import('node:os')
+	const {join} = await import('node:path')
+	const {spawnSync} = await import('node:child_process')
+	const {readFile} = await import('node:fs/promises')
+	const script = await readFile(new URL('../bin/machines-add-lxc', import.meta.url), 'utf8')
+	const block = script.slice(script.indexOf('# --- reach check ---'), script.indexOf('# --- end reach check ---'))
+	assert.ok(block.length > 100, 'reach check block')
+	const t = await mkdtemp(join(os.tmpdir(), 'modc-lxc-reach-'))
+	try {
+		await writeFile(join(t, 'incus'), `#!/bin/bash\nn=$(cat "${t}/n" 2>/dev/null || echo 0); echo $((n+1)) >"${t}/n"\nif [ "$n" -lt ${failures} ]; then echo "Error: connection refused (try $n)" >&2; exit 1; fi\necho ok\n`)
+		await writeFile(join(t, 'timeout'), '#!/bin/bash\nshift\nexec "$@"\n')
+		await chmod(join(t, 'incus'), 0o755)
+		await chmod(join(t, 'timeout'), 0o755)
+		const head = `set -euo pipefail\nUSER_NAME=chris\nok() { echo "OK $*"; }\nstep() { echo "STEP $*"; }\nfail() { echo "FAIL $*" >&2; exit 1; }\nsleep() { :; }\n`
+		await writeFile(join(t, 'run.sh'), head + block + 'echo REACHED_END\n')
+		const r = spawnSync('bash', [join(t, 'run.sh')], {encoding: 'utf8', env: {...process.env, PATH: `${t}:${process.env.PATH}`}})
+		const tries = Number(await readFile(join(t, 'n'), 'utf8'))
+		return {status: r.status, out: r.stdout, err: r.stderr, tries}
+	} finally {
+		await rm(t, {recursive: true, force: true})
+	}
+}
+
+test('machines-add-lxc: a slow first contact with Incus is waited for, not reported as a failure', async () => {
+	const r = await reachCheck(4)
+	assert.equal(r.status, 0, r.err)
+	assert.match(r.out, /OK chris can reach Incus now/)
+	assert.match(r.out, /REACHED_END/)
+	assert.equal(r.tries, 5)
+})
+
+test('machines-add-lxc: when Incus never answers, it stops after about a minute and shows what Incus said', async () => {
+	const r = await reachCheck(1000)
+	assert.equal(r.status, 1)
+	assert.equal(r.tries, 30)
+	assert.match(r.err, /Error: connection refused/)
+	assert.match(r.err, /FAIL .*after a minute/)
+	assert.doesNotMatch(r.out, /REACHED_END/)
+})

@@ -35,3 +35,19 @@ export function isTerminalReply(data: string): boolean {
 	if (REPLY.some((r) => r.test(data))) return true
 	return data.replace(ANY_REPLY, '') === ''
 }
+
+// The terminal's text as lines a person can select on a phone: history and screen, with lines the
+// terminal only wrapped because they were too long joined back together, and the empty rows below the
+// last output dropped. `row` (a buffer row, e.g. the one under a finger) maps to its line here.
+export type BufferRow = {text: string; wrapped: boolean}
+export function selectableLines(rows: BufferRow[], row = rows.length - 1): {lines: string[]; at: number} {
+	const lines: string[] = []
+	let at = 0
+	rows.forEach((r, i) => {
+		if (r.wrapped && lines.length) lines[lines.length - 1] += r.text
+		else lines.push(r.text)
+		if (i === row) at = lines.length - 1
+	})
+	while (lines.length > 1 && lines[lines.length - 1].trim() === '') lines.pop()
+	return {lines: lines.map((l) => l.replace(/\s+$/, '')), at: Math.min(at, Math.max(0, lines.length - 1))}
+}

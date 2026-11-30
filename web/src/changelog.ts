@@ -4,6 +4,97 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.118',
+		date: '2026-11-29',
+		title: 'Apps that stall because one part stopped start that part again',
+		fixed: [
+			'An app could show Running and keep saying it is still starting, because one of its parts had stopped while the rest ran (Immich’s cache, after a restart of the computer). Within a minute, this server now starts the part that stopped. Why: the computer only brings back some kinds of app parts by itself at startup, and the app counted as running if any part was.',
+		],
+	},
+	{
+		version: '0.9.117',
+		date: '2026-11-29',
+		title: 'Cloud Connect: a new setup no longer stops at “Secure gateway ready”',
+		fixed: [
+			'Setting up Cloud Connect on myowndatacenter.com could stop at “Waiting for your installation to report the secure gateway is ready.” Why: the website waits for this server’s sign-in self-test before switching to MODC sign-in, but the server only sent it once remote access was already on. It now sends it while remote access is still off. Nothing opens until the website turns remote access on.',
+		],
+	},
+	{
+		version: '0.9.116',
+		date: '2026-11-29',
+		title: 'The same actions on a joined computer, and a way to move',
+		added: [
+			'A joined computer can create, start, and shut down a system container or a virtual machine, and change its disks, snapshots, backups, files, and the USB devices plugged into that computer. Set up installs Incus over the paired connection, with this server’s certificate. Update connector brings that computer’s connector in line with this server. Only the owner can change one. Why: the computer in the room can host the same machines as this server.',
+			'Move a virtual machine or a system container onto this server or another joined computer. Live pauses it, copies it, and starts it there. Offline copies it while it is shut down. The copy on the computer it left is removed after the new one is ready, and Move asks first. A pin follows a system container. Why: a machine can live on the computer that has room for it.',
+		],
+	},
+	{
+		version: '0.9.115',
+		date: '2026-11-29',
+		title: 'A system container on a joined computer',
+		added: [
+			'A system container can run on a joined computer, the same way it runs on this server. Start, shut down, and Terminal follow that computer. Only the owner can create or change one, and the computer has to be paired with System containers. Why: the computer in the room can host a Linux system without a virtual machine.',
+			'Two containers with the same name stay two machines. The list, the pin, and Start keep the computer with the container. Why: a name can be used once on each computer.',
+		],
+	},
+	{
+		version: '0.9.114',
+		date: '2026-11-29',
+		title: 'Cloud Connect: a home router can’t stall remote access',
+		fixed: [
+			'With Cloud Connect on, the connector could stay paused for up to 30 minutes after setting an address up again. Why: your router (or Pi-hole, or internet provider) kept saying the address didn’t exist, so this server couldn’t check that its address is protected. It now asks Cloudflare’s DNS directly when that happens.',
+			'Settings → MODC Connect says why the connector is paused (for example ENOTFOUND: this computer’s DNS has no answer for the address) instead of guessing “no internet?”.',
+		],
+	},
+	{
+		version: '0.9.113',
+		date: '2026-11-29',
+		title: 'Import a disk, set up NixOS, and keep apps off system containers',
+		added: [
+			'Import a RAW or QCOW2 disk from Home as a stopped machine. The original file stays where it is. Why: a disk you already have can become a computer without installing from an ISO.',
+			'Apps install on this server, a joined computer, or a virtual machine. A system container is not offered. With a connector, Terminal, Pin, Files, and folder backups still follow the grants. Why: a stock system container does not run the store’s apps.',
+			'A NixOS machine or system container can use a configuration kept on this server. The guest applies it when it starts. Only the owner can read or change it. Why: that configuration is the guest’s system, and another account should not be able to rewrite it.',
+		],
+	},
+	{
+		version: '0.9.112',
+		date: '2026-11-28',
+		title: 'Select terminal text on your phone',
+		added: [
+			'In a terminal on a phone, press and hold, then tap Select text. The terminal’s text, history included, opens as ordinary text: drag the handles, then Copy, as on any web page. Copy all copies everything. Why: a phone couldn’t select terminal text at all, because a drag scrolls the terminal.',
+		],
+	},
+	{
+		version: '0.9.111',
+		date: '2026-11-28',
+		title: 'The Terminals icon follows your theme',
+		fixed: [
+			'The Terminals icon now changes with every theme, the same way Terminal does. Why: it had fixed green and cyan colors, so it stood apart from Terminal and the rest of the icons.',
+		],
+	},
+	{
+		version: '0.9.110',
+		date: '2026-11-28',
+		title: 'Pre-release Cloud Connect, and a Terminals icon of its own',
+		added: [
+			'Settings → Software update has a Pre-release Cloud Connect switch. It is off unless you turn it on. On, Settings shows MODC Connect. Why: Connect is still being tested, so it stays out of the way until you choose to try it.',
+			'With Connect on, pair this server with your account on myowndatacenter.com and choose its address. The website sets up a private tunnel; nothing on your network has to be opened. Settings → MODC Connect shows whether remote access is on, and can turn it off from here at any time.',
+			'A server that was already paired keeps Connect on after this update, with its pairing, address and tunnel as they were.',
+			'Terminals has its own icon, a stack of terminal windows, so it no longer looks like Terminal.',
+		],
+		fixed: [
+			'machines-add-lxc could stop at the end with “this account still can’t reach it”, even though Incus worked a moment later. Why: the first time your account talks to Incus, Incus builds your own space for containers, and the script asked only once. It now keeps asking for up to a minute, and shows Incus’s own answer if it never replies.',
+		],
+	},
+	{
+		version: '0.9.109',
+		date: '2026-11-28',
+		title: 'Windows computers can join again',
+		fixed: [
+			'Adding a Windows computer failed at “Enrolling” with an error about os.uname. Why: a check for whether Linux needs a restart ran on Windows too, where that call does not exist. On Windows it now reports no restart needed.',
+		],
+	},
+	{
 		version: '0.9.108',
 		date: '2026-11-28',
 		title: 'The Home icon opens Home, and a system container is a machine',

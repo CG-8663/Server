@@ -8,7 +8,7 @@ import {detectDesktop, LAYOUT_POINTER} from './layout'
 export {detectDesktop}
 import {fieldAria, useDialogFocus} from './focus'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from './roving'
-import {Icon, type IconName} from './icons'
+import {Icon, TerminalsGlyph, type IconName} from './icons'
 import {versionTagProps, type VersionInfo} from './runningSince'
 import {solidOf, useDeskConfig} from './desktop/config'
 import {wallpaperBlocked} from './desktop/wallpaperGate'
@@ -1123,6 +1123,16 @@ export function TerminalIcon({size = 56}: {size?: number}) {
 			<svg width={size * 0.5} height={size * 0.5} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
 				<path d="M5 7l5 5-5 5M12 18h7" />
 			</svg>
+		</span>
+	)
+}
+
+// Terminals (every terminal on this server and its machines): the Terminal tile, the same in every theme,
+// with a stack of terminal windows instead of one prompt, so it reads as the plural of Terminal.
+export function TerminalsIcon({size = 56}: {size?: number}) {
+	return (
+		<span className="app-icon terminal-icon sys-ico" style={{width: size, height: size, '--tone': 'var(--green)'} as CSSProperties}>
+			<TerminalsGlyph size={size * 0.6} stroke={2} />
 		</span>
 	)
 }

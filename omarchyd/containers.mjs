@@ -290,7 +290,7 @@ export function execIncus(bin, args, {timeout = 60_000, input, binary = false, o
  * @param {{pair?: Function, list?: Function, call?: Function, caCertificate?: Function}} [o.connector] local swarm for connector install and remote Incus
  * @param {string} [o.dataDir] MODC data dir (NixOS config shares live under `{dataDir}/nixos-configs/`)
  */
-export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, setupOrigin = '', fileRequest = null} = {}) {
+export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null} = {}) {
 	// Containers that don't exist yet (being created, cloned or restored), and work on existing ones
 	// (backing up, saving as a template, first-time setup). A failure stays visible for 10 minutes.
 	const pending = new Map() // name -> {what, from?, error?, at}
@@ -359,7 +359,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function hostStatus(input = {}) {
 		const hostId = normalizeHostId(input.hostId)
 		if (hostId === 'server') return status()
-		return remoteHostStatus({connector, agents: await listedAgents(), hostId, setupOrigin})
+		return remoteHostStatus({connector, agents: await listedAgents(), hostId})
 	}
 
 	async function status() {
@@ -641,10 +641,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			const agents = await listedAgents()
 			await remoteAgent(hostId)
 			if ((await list()).some((c) => c.name === n)) throw new RpcError('CONFLICT', `There’s already a container named ${n}`)
-			const remote = await remoteHostStatus({connector, agents, hostId, setupOrigin})
+			const remote = await remoteHostStatus({connector, agents, hostId})
 			if (!remote.available) {
 				const who = remote.hostName || 'That computer'
-				throw new RpcError('PRECONDITION_FAILED', `${who} needs Incus set up first. ${remote.reason} Run ${remote.setupCommand ?? setupCommand()} on ${who}.`)
+				throw new RpcError('PRECONDITION_FAILED', `${who} needs Incus set up first. ${remote.reason} Use Set up on ${who}.`)
 			}
 			if (nixos) {
 				await remoteContainerCall(

@@ -12,10 +12,9 @@ import {openTerminalWith} from '../terminalEvent'
 import {containerSetupUrl} from './setupTask'
 import {ConnectorTask} from '../swarm/ConnectorTask'
 import {AddFile, type Download} from '../AddFile'
-import {SERVER_FLEET_ID} from '../fleet/list'
+import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'
 import {MachineActions} from '../fleet/machineActions'
 import {MachineTabs} from '../fleet/MachineTabs'
-import {openStore} from '../fleet/openStore'
 import {MoveGuestSheet} from '../fleet/MoveGuestSheet'
 import {PinButton, usePins} from '../fleet/PinButton'
 import {containerAgent, isContainerAgent, isGuestAgent, linuxConnectorOs} from '../swarm/guestLink'
@@ -168,7 +167,7 @@ export function ContainersPanel({serverName}: {serverName: string}) {
 	if (status.data && !status.data.available) return <SetUp status={status.data} onCheck={() => status.refetch()} checking={status.isFetching} />
 	if (status.isError) return <p className="quiet">{(status.error as Error).message}</p>
 
-	const rows = list.data ?? []
+	const rows = (list.data ?? []).filter((c) => !c.hostId || c.hostId === SERVER_FLEET_ID)
 	const current = open ? rows.find((c) => c.name === open) : null
 	if (creating) return <CreateContainer onDone={() => setCreating(false)} existing={rows.map((c) => c.name)} serverName={serverName} />
 	return (
@@ -876,7 +875,8 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 	const pill = containerPill(c)
 	const busy = action.isPending || pill.kind === 'busy' || installing || c.job === 'installing connector'
 	const hostInput = c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {}
-	const dropPin = () => pins.remove({kind: 'machine', id: c.name, computer: SERVER_FLEET_ID})
+	const pin = {kind: 'machine' as const, id: containerFleetId(c), computer: c.hostId && c.hostId !== SERVER_FLEET_ID ? c.hostId : SERVER_FLEET_ID}
+	const dropPin = () => pins.remove(pin)
 	const remoteHost = !!(c.hostId && c.hostId !== SERVER_FLEET_ID)
 	const hostLabel = remoteHost ? (swarm.data ?? []).find((a) => a.id === c.hostId)?.name || 'that computer' : 'this server'
 	const run = (path: string, done?: string, extra: Record<string, unknown> = {}) => action.mutate({path, input: {name: c.name, ...hostInput, ...extra}, done})
@@ -1010,7 +1010,7 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 							desktop={false}
 							onTerminal={() => setAgentTerm('')}
 							onDesktop={() => {}}
-							pin={<PinButton pin={{kind: 'machine', id: c.name, computer: SERVER_FLEET_ID}} name={c.name} />}
+							pin={<PinButton pin={pin} name={c.name} />}
 						/>
 					)}
 					{agent && (
@@ -1136,21 +1136,16 @@ export function ContainerDetail({c, all, onBack, onOpen}: {c: Container; all: Co
 							{id: 'files', label: 'Files', body: (
 					agent && agent.online && agentMay(agent, 'files') ? (
 						<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-							<MachineFiles scope={{kind: 'computer', id: agent.id, name: c.name}} windowId={`container:${c.name}`} />
+							<MachineFiles scope={{kind: 'computer', id: agent.id, name: c.name}} windowId={`container:${containerFleetId(c)}`} />
 						</Suspense>
 					) : c.status === 'running' ? (
 						<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-							<MachineFiles scope={{kind: 'container', name: c.name, hostId: c.hostId && c.hostId !== SERVER_FLEET_ID ? c.hostId : 'server'}} windowId={`container:${c.name}`} />
+							<MachineFiles scope={{kind: 'container', name: c.name, hostId: c.hostId && c.hostId !== SERVER_FLEET_ID ? c.hostId : 'server'}} windowId={`container:${containerFleetId(c)}`} />
 						</Suspense>
 					) : (
 						<p className="quiet">Start the container to see its files.</p>
 					)
 							)},
-							...(agent?.online
-								? [{id: 'apps', label: 'Apps', body: (
-					<Row icon="store" color="var(--accent)" label="App Store" sub={`Installs on ${c.name}`} onClick={() => (haptic(6), openStore({id: agent.id, kind: 'computer', name: c.name}))} />
-								)}]
-								: []),
 							...(c.nixos
 								? [
 										{
