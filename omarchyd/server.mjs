@@ -36,7 +36,7 @@ import {createSystemApps} from './system-apps.mjs'
 import {createTailscale} from './tailscale.mjs'
 import {createConnect} from './connect.mjs'
 import {createOidc} from './oidc.mjs'
-import {createHyprland} from './hyprland.mjs'
+import {createHyprland, isVncInput} from './hyprland.mjs'
 import {authorityInfo, readPolicy, rotateAuthority, tlsContext, writePolicy} from './tls.mjs'
 import {RpcError, handleRpc, sendError, sendJson} from './rpc.mjs'
 import {createHermes} from './hermes.mjs'
@@ -1684,7 +1684,24 @@ WantedBy=graphical-session.target
 						ws.send(d, {binary: true})
 						behind.check()
 					})
-					ws.on('message', (d) => vnc.write(d))
+					// Using the shared screen (a key or a click) keeps focus on it. Opening the view does this
+					// once, but focus can move to the headless RAIL-1 afterwards (an app opened from desktop
+					// mode, say), and an app launched next from here would open there, out of sight: Chrome
+					// "launching" and never showing. At most every 1.5 s; nothing happens when focus is already here.
+					// The key or click waits for that (a few milliseconds), so it lands on the shared screen,
+					// and everything after it keeps its order.
+					let refocusAt = 0
+					let queue = null
+					ws.on('message', (d) => {
+						if (machineId === 'desktop' && isVncInput(d) && Date.now() - refocusAt >= 1500) {
+							refocusAt = Date.now()
+							const focused = Promise.race([Promise.resolve().then(() => hyprland.focusSharedScreen?.()), new Promise((r) => setTimeout(r, 1000))]).catch(() => {})
+							queue = (queue ?? Promise.resolve()).then(() => focused)
+						}
+						if (!queue) return vnc.write(d)
+						const mine = (queue = queue.then(() => vnc.destroyed || vnc.write(d)))
+						mine.then(() => queue === mine && (queue = null))
+					})
 					vnc.on('close', () => ws.close(1000))
 					vnc.on('error', () => ws.terminate())
 					ws.on('close', () => (behind.stop(), vnc.destroy()))

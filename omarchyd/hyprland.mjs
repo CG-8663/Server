@@ -250,6 +250,15 @@ export function parseDesktopEntry(text, id) {
 	}
 }
 
+// A key press or a mouse button press sent by a VNC viewer (RFB KeyEvent with down-flag, or
+// PointerEvent with a button held). Viewers send each message in its own WebSocket frame.
+export function isVncInput(d) {
+	if (!d || d.length < 6) return false
+	if (d[0] === 4 && d.length >= 8) return d[1] === 1
+	if (d[0] === 5 && d.length >= 6) return d[1] !== 0
+	return false
+}
+
 export function createHyprland({
 	dataDir = join(os.tmpdir(), 'omarchy-hypr'),
 	home = os.homedir(),
