@@ -76,3 +76,29 @@ export function replacePin(pins: readonly DashboardPin[], from: DashboardPin, to
 	if (hasPin(without, to)) return without
 	return [...without, {kind: to.kind, id: to.id, computer: to.computer}]
 }
+
+const MOVE_JOB = /^[0-9a-f]{16}$/
+export type PendingMovePin = {from: DashboardPin; to: DashboardPin}
+
+export function rememberMove(pending: Record<string, PendingMovePin>, jobId: string, from: DashboardPin, to: DashboardPin): Record<string, PendingMovePin> {
+	if (!MOVE_JOB.test(jobId) || !isPin(from) || !isPin(to)) return pending
+	return {...pending, [jobId]: {from, to}}
+}
+
+type MoveJob = {id: string; state: string; kind?: string}
+
+/** Drop a pending pin once its transfer leaves the running states. Aim it at the new computer only when the move finished. */
+export function settleMovePins(pending: Record<string, PendingMovePin>, jobs: readonly MoveJob[], pins: readonly DashboardPin[]) {
+	let next = pins as DashboardPin[]
+	const left = {...pending}
+	let dropped = false
+	for (const [id, move] of Object.entries(pending)) {
+		const job = jobs.find((row) => row.id === id)
+		if (!job) continue
+		if (job.state === 'running' || job.state === 'queued' || job.state === 'paused') continue
+		if (job.state === 'done' && job.kind === 'guest') next = replacePin(next, move.from, move.to)
+		delete left[id]
+		dropped = true
+	}
+	return {pending: dropped ? left : pending, pins: next}
+}

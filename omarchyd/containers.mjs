@@ -43,7 +43,9 @@ import {
 	writeConfiguration,
 } from './nixos-config.mjs'
 import {RpcError} from './rpc.mjs'
+import {handOff, startGate} from './guest-handoff.mjs'
 import {buildMovePreview, combineLiveCapabilities, connectorEndsCurrent, incusLiveCapability} from './guest-move.mjs'
+import {planInstanceImport, scrubInstanceBackup} from './instance-backup.mjs'
 import {
 	agentMayContainers,
 	normalizeHostId,
@@ -760,7 +762,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 	}
 
-	async function create(input = {}) {
+	async function create(input = {}, ctx) {
 		const n = name(input.name)
 		const hostId = normalizeHostId(input.hostId)
 		const image = String(input.image ?? '')
@@ -836,7 +838,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					120_000,
 				)
 			}
-			if (wantConnector) await installConnector({name: n, hostId, username: connectorUsername})
+			if (wantConnector) await installConnector({name: n, hostId, username: connectorUsername}, ctx)
 			return {name: n, hostId, ...(nixos ? {nixos: true} : {})}
 		}
 		if (nixos) {
@@ -888,7 +890,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 						if (wantConnector) await firstSetup(n, cred)
 						else background(jobs, n, 'setting up', () => firstSetup(n, cred))
 					}
-					if (wantConnector) await installConnector({name: n, username: connectorUsername})
+					if (wantConnector) await installConnector({name: n, username: connectorUsername}, ctx)
 				} catch (error) {
 					jobs.set(n, {what: 'creating', at: now(), error: error?.message ?? String(error)})
 					throw error
@@ -1244,7 +1246,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
 		if ((await raw()).some((c) => c.name === as))
 			throw new RpcError('CONFLICT', `There’s already a container named ${as}. Restore under a new name, or delete it first.`)
-		background(pending, as, 'restoring', () => incus(['import', join(dir, file), as], {timeout: 60 * 60_000}), {from: m[1]})
+		background(pending, as, 'restoring', async () => {
+			const share = await scrubInstanceBackup(join(dir, file))
+			await importInstanceBackup(join(dir, file), as)
+			if (share) await attachLocalNixosShare(as)
+		}, {from: m[1]})
 		return {name: as}
 	}
 	async function deleteBackup(input = {}) {
@@ -1967,6 +1973,30 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			return incusLiveCapability()
 		}
 	}
+	const connectorPush = new Map()
+	async function refreshMoveConnector(hostId) {
+		// Opening the Move sheet is what updates the container helper. The owner is not asked
+		// to type a command on the other computer. A failed push stays failed for a minute so
+		// a preview poll does not wait out the full update every time.
+		if (!hostId || hostId === 'server' || typeof connector?.prepareAgent !== 'function') return
+		const prev = connectorPush.get(hostId)
+		if (prev?.failedAt && now() - prev.failedAt < 60_000) return
+		if (prev?.promise) {
+			await prev.promise
+			return
+		}
+		let promise
+		promise = (async () => {
+			try {
+				await connector.prepareAgent(hostId)
+				if (connectorPush.get(hostId)?.promise === promise) connectorPush.delete(hostId)
+			} catch {
+				connectorPush.set(hostId, {failedAt: now()})
+			}
+		})()
+		connectorPush.set(hostId, {promise})
+		await promise
+	}
 	async function movePreview(input = {}) {
 		const n = name(input.name)
 		const source = await containerHost(n, input.hostId)
@@ -1974,6 +2004,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (dest === source) throw new RpcError('BAD_REQUEST', `${n} is already on that computer`)
 		const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === source)
 		const destInfo = await destinationContainer(dest)
+		const known = await listedAgents()
+		const stale = [source, dest].filter((id) => id && id !== 'server' && known.some((agent) => agent.id === id && agent.updateAvailable))
+		if (stale.length) await Promise.all(stale.map((id) => refreshMoveConnector(id)))
 		const ends = connectorEndsCurrent(await listedAgents(), [source, dest])
 		let liveCapable = null
 		if (destInfo.destOnline && destInfo.grantOk && destInfo.runtimeOk && ends.ok) {
@@ -2027,16 +2060,22 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		await remoteDo(host, 'lxc-backup-put', {file, offset, data}, 60_000)
 	}
-	async function relayContainerBackup(source, dest, file) {
+	async function relayContainerBackup(source, dest, file, onBytes) {
 		const size = await containerBackupSize(source, file)
 		if (!size) throw new RpcError('BAD_GATEWAY', 'That backup has no files')
 		let offset = 0
+		let reported = 0
+		if (onBytes) await onBytes(0, size)
 		while (offset < size) {
 			const length = Math.min(MOVE_CHUNK, size - offset)
 			const chunk = await readContainerChunk(source, file, offset, length)
 			if (!chunk.bytes) throw new RpcError('BAD_GATEWAY', 'The backup stopped early')
 			await writeContainerChunk(dest, file, offset, chunk.data)
 			offset += chunk.bytes
+			if (onBytes && (offset === size || offset - reported >= 1024 * 1024)) {
+				reported = offset
+				await onBytes(offset, size)
+			}
 		}
 	}
 	async function dropContainerBackup(host, file) {
@@ -2047,45 +2086,161 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		await remoteDo(host, 'lxc-delete-backup', {file}, 30_000).catch(() => {})
 	}
 	let transferJobs = null
+	const movingContainers = new Set()
 	function bindJobs(next) {
 		transferJobs = next || null
 	}
+	async function localBackupsAllowed() {
+		// This account's Incus client can read the flag. It cannot turn the flag on: that takes
+		// root. An export is allowed once the flag is already allow, even when the root helper
+		// installed on this server is older and does not know the verb.
+		const projects = ['default', `user-${os.userInfo().uid}`]
+		for (const project of projects) {
+			try {
+				const out = await run(['project', 'get', project, 'restricted.backups'], {timeout: 20_000})
+				if (String(out).trim() === 'allow') return true
+			} catch {
+				// The other name is the project this account can see.
+			}
+		}
+		return false
+	}
 	async function ensureLocalBackups() {
+		if (await localBackupsAllowed()) return
 		try {
 			await (allowBackups ?? defaultAllowBackups)()
 		} catch {
+			if (await localBackupsAllowed()) return
 			throw new RpcError('PRECONDITION_FAILED', 'Run machines-add-lxc again on this server so containers can be moved.')
 		}
 	}
+	async function remoteMoveSetupError(host) {
+		let who = 'That computer'
+		try {
+			const agent = (await listedAgents()).find((a) => a.id === host)
+			if (agent?.name) who = String(agent.name)
+		} catch {
+			// The name is only for the sentence. The move still stops here.
+		}
+		return new RpcError('PRECONDITION_FAILED', `${who} has to allow container moves. Set it up here, then move again.`)
+	}
 	async function ensureRemoteBackups(host) {
+		// Push the current container helper first. Allowing a move is that helper's job.
+		// machines-add-lxc is not installed on a joined computer.
+		if (typeof connector?.prepareAgent === 'function') {
+			try {
+				await connector.prepareAgent(host)
+			} catch {
+				// An older connector can still allow the move. The page offers setup if it cannot.
+			}
+		}
 		try {
 			await remoteDo(host, 'lxc-allow-backups', {}, 30_000)
 		} catch (error) {
 			const msg = String(error?.message ?? error)
 			if (/unknown action/i.test(msg)) return
-			throw new RpcError('PRECONDITION_FAILED', /machines-add-lxc/.test(msg) ? msg : BACKUP_SETUP)
+			if (/has to allow container moves|machines-add-lxc|password is required|not allowed|No such file|not installed/i.test(msg)) {
+				throw await remoteMoveSetupError(host)
+			}
+			throw new RpcError('PRECONDITION_FAILED', msg.slice(0, 300))
 		}
 	}
 	function backupSetupError(error) {
 		if (/doesn't allow for backup creation/i.test(String(error?.message ?? error))) return new RpcError('PRECONDITION_FAILED', BACKUP_SETUP)
 		return null
 	}
+	async function nixosShareFiles(host, n) {
+		if (host === 'server') {
+			const root = nixosShare()
+			const cfg = await readConfiguration(root, n)
+			let cacheConf = ''
+			try {
+				cacheConf = await readFs(join(configDir(root, n), 'nix-cache.conf'), 'utf8')
+			} catch (error) {
+				if (error?.code !== 'ENOENT') throw error
+			}
+			return {configuration: cfg.config, cacheConf}
+		}
+		const body = remoteJson(await remoteDo(host, 'lxc-read-config', {name: n}, 30_000))
+		return {configuration: String(body?.config ?? ''), cacheConf: String(body?.cacheConf ?? '')}
+	}
+	async function putNixosShare(host, n, files) {
+		const configuration = String(files?.configuration ?? '')
+		const cacheConf = String(files?.cacheConf ?? '')
+		if (host === 'server') {
+			const root = nixosShare()
+			await ensureConfigDir(root, n)
+			if (configuration.trim()) {
+				try {
+					await writeConfiguration(root, n, configuration)
+				} catch {
+					const body = configuration.endsWith('\n') ? configuration : `${configuration}\n`
+					await writeFs(join(configDir(root, n), 'configuration.nix'), body)
+				}
+			}
+			if (cacheConf.trim()) {
+				const text = cacheConf.endsWith('\n') ? cacheConf : `${cacheConf}\n`
+				await writeFs(join(configDir(root, n), 'nix-cache.conf'), text)
+			}
+			return
+		}
+		const body = {name: n}
+		if (configuration) body.configuration = configuration
+		if (cacheConf) body.cacheConf = cacheConf
+		await remoteDo(host, 'lxc-write-config', body, 60_000)
+	}
+	async function attachLocalNixosShare(n) {
+		const dir = await ensureConfigDir(nixosShare(), n)
+		await incus(['config', 'device', 'add', n, 'modc-nixos-config', 'disk', `source=${dir}`, `path=${NIXOS_GUEST_MOUNT}`, 'readonly=true'])
+	}
+	async function importInstanceBackup(file, asName) {
+		// `incus import` fails in this account's project after Incus adds a cloud-init id.
+		// The image has no volatile keys. Init sets the limits and the NixOS marker again.
+		const plan = await planInstanceImport(file)
+		if (!plan?.alias || !plan?.image) throw new RpcError('BAD_GATEWAY', 'That backup can’t be opened on this computer')
+		try {
+			await incus(['image', 'import', plan.image, '--alias', plan.alias], {timeout: 60 * 60_000})
+			const args = ['init', plan.alias, asName]
+			for (const cfg of plan.configs || []) {
+				if (typeof cfg === 'string' && cfg && !cfg.includes('\n') && !cfg.startsWith('volatile.')) args.push('--config', cfg)
+			}
+			if (typeof plan.disk === 'string' && plan.disk) args.push('--device', `root,size=${plan.disk}`)
+			await incus(args, {timeout: 60 * 60_000})
+		} finally {
+			await incus(['image', 'delete', plan.alias]).catch(() => {})
+			await rm(plan.image, {force: true}).catch(() => {})
+		}
+	}
 	async function move(input = {}, ctx) {
 		const mode = String(input.mode ?? '')
 		if (mode !== 'offline' && mode !== 'live') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
 		const n = name(input.name)
-		const preview = await movePreview(input)
-		if (mode === 'live' && !preview.live.ok) throw new RpcError('PRECONDITION_FAILED', preview.live.reason || 'That computer can’t take this container while it is running')
-		if (mode === 'offline' && !preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this container')
 		const source = await containerHost(n, input.hostId)
 		const dest = normalizeHostId(input.toHostId)
-		const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === source)
-		const wasRunning = row?.status === 'running'
-		// Incus refuses the export immediately when the project blocks backups. Allow them before
-		// stopping, or a failed move leaves a running container shut down.
-		if (source === 'server' || dest === 'server') await ensureLocalBackups()
-		if (source !== 'server') await ensureRemoteBackups(source)
-		if (dest !== 'server') await ensureRemoteBackups(dest)
+		if (dest === source) throw new RpcError('BAD_REQUEST', `${n} is already on that computer`)
+		const moveKey = `${source}\0${n}`
+		if (movingContainers.has(moveKey)) throw new RpcError('CONFLICT', `${n} is already moving`)
+		movingContainers.add(moveKey)
+		const gate = startGate()
+		const work = (async () => {
+		const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
+		const file = `${n}--${stamp}.tar.gz`
+		let backedUp = false
+		let restored = false
+		let frozen = false
+		let jobId = null
+		// Same record a virtual-machine move uses. It is written before the slow work, so the
+		// transfer list and the toast show up as soon as the move starts.
+		const note = async (step, done = 0, total = 0) => {
+			if (!jobId || !transferJobs?.progress) return
+			await transferJobs.progress(ctx?.auth, jobId, done, total, step).catch(() => {})
+		}
+		const settle = async (ok, error) => {
+			if (!jobId || !transferJobs?.finish) return
+			const id = jobId
+			jobId = null
+			await transferJobs.finish(ctx?.auth, id, ok, error ? String(error.message || error) : undefined).catch(() => {})
+		}
 		const freeze = async (host) => {
 			if (host === 'server') await incus(['pause', n], {timeout: 60_000})
 			else await remoteDo(host, 'lxc-pause', {name: n}, 60_000)
@@ -2094,33 +2249,35 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (host === 'server') await incus(['start', n])
 			else await remoteDo(host, 'lxc-start', {name: n}, 120_000)
 		}
-		let frozen = false
-		if (wasRunning && mode === 'live') {
-			await freeze(source)
-			frozen = true
-		} else if (wasRunning) {
-			if (source === 'server') await incus(['stop', n, '--timeout', '60'], {timeout: 90_000})
-			else await remoteDo(source, 'lxc-stop', {name: n}, 120_000)
-		}
-		const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
-		const file = `${n}--${stamp}.tar.gz`
-		let backedUp = false
-		let restored = false
-		let jobId = null
-		const note = async (step) => {
-			if (!jobId || !transferJobs?.progress) return
-			await transferJobs.progress(ctx?.auth, jobId, 0, 0, step).catch(() => {})
-		}
-		const settle = async (ok, error) => {
-			if (!jobId || !transferJobs?.finish) return
-			const id = jobId
-			jobId = null
-			await transferJobs.finish(ctx?.auth, id, ok, error ? String(error.message || error) : undefined).catch(() => {})
-		}
 		try {
 			if (transferJobs?.begin) {
-				const started = await transferJobs.begin(ctx?.auth, n).catch(() => null)
+				const started = await transferJobs.begin(ctx?.auth, n)
 				jobId = started?.id || null
+			}
+			// The screen can close now. The copy does not need that request to stay open.
+			gate.release({name: n, hostId: dest, jobId})
+			await note('Checking it')
+			const preview = await movePreview(input)
+			if (mode === 'live' && !preview.live.ok) throw new RpcError('PRECONDITION_FAILED', preview.live.reason || 'That computer can’t take this container while it is running')
+			if (mode === 'offline' && !preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this container')
+			const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === source)
+			const wasRunning = row?.status === 'running'
+			// Incus refuses the export immediately when the project blocks backups. Allow them before
+			// stopping, or a failed move leaves a running container shut down.
+			if (source === 'server' || dest === 'server') await ensureLocalBackups()
+			if (source !== 'server') await ensureRemoteBackups(source)
+			if (dest !== 'server') await ensureRemoteBackups(dest)
+			const nixos = row?.nixos === true
+			// Read the host copy before stopping. A failure here leaves the container running.
+			const share = nixos ? await nixosShareFiles(source, n) : null
+			if (wasRunning && mode === 'live') {
+				await note('Pausing it')
+				await freeze(source)
+				frozen = true
+			} else if (wasRunning) {
+				await note('Stopping it')
+				if (source === 'server') await incus(['stop', n, '--timeout', '60'], {timeout: 90_000})
+				else await remoteDo(source, 'lxc-stop', {name: n}, 120_000)
 			}
 			await note('Saving a copy')
 			if (source === 'server') {
@@ -2131,11 +2288,32 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				await remoteDo(source, 'lxc-backup', {name: n, file}, 30 * 60_000)
 			}
 			backedUp = true
+			// Drop the other computer's NixOS disk before the file is copied. The destination
+			// opens the backup as an image. A backup import dies in a restricted project.
+			let sharePath = null
+			if (nixos && share && dest !== 'server') {
+				const written = remoteJson(await remoteDo(dest, 'lxc-write-config', {
+					name: n,
+					...(share.configuration ? {configuration: share.configuration} : {}),
+					...(share.cacheConf ? {cacheConf: share.cacheConf} : {}),
+				}, 60_000))
+				sharePath = typeof written?.path === 'string' ? written.path : null
+			} else if (nixos && share) {
+				await putNixosShare(dest, n, share)
+			}
+			if (source === 'server') await scrubInstanceBackup(join(needBackups(), file), sharePath)
 			await note('Sending it')
-			await relayContainerBackup(source, dest, file)
+			await relayContainerBackup(source, dest, file, (done, total) => note('Sending it', done, total))
 			await note('Opening it there')
-			if (dest === 'server') await incus(['import', join(needBackups(), file), n], {timeout: 60 * 60_000})
-			else await remoteDo(dest, 'lxc-restore-backup', {file, as: n}, 30 * 60_000)
+			if (dest === 'server') {
+				const hadShare = await scrubInstanceBackup(join(needBackups(), file))
+				await importInstanceBackup(join(needBackups(), file), n)
+				if (nixos || hadShare) await attachLocalNixosShare(n)
+			} else {
+				// No extra field: a connector from before this rewrite only accepts file and as.
+				// That connector turns the backup into an image and mounts the config itself.
+				await remoteDo(dest, 'lxc-restore-backup', {file, as: n}, 30 * 60_000)
+			}
 			restored = true
 			if (wasRunning && mode === 'live') await wake(dest)
 			frozen = false
@@ -2150,11 +2328,15 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			await settle(false, error)
 			throw backupSetupError(error) ?? (error instanceof RpcError ? error : new RpcError('BAD_GATEWAY', String(error?.message ?? error).slice(0, 300)))
 		} finally {
+			movingContainers.delete(moveKey)
 			if (backedUp) {
 				await dropContainerBackup(source, file)
 				await dropContainerBackup(dest, file)
 			}
 		}
+		})()
+		work.catch((error) => gate.fail(error))
+		return handOff(ctx, work, gate.ready)
 	}
 
 	async function applyNixosConfig(input = {}) {
