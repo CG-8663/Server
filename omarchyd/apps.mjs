@@ -28,6 +28,7 @@ import {dirname, join, resolve} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import tls from 'node:tls'
 import YAML from 'yaml'
+import {prepareRuntipiStore} from './runtipi-store.mjs'
 
 import {createKeyedLock} from './locks.mjs'
 import {RpcError, handleRpc, sendError} from './rpc.mjs'
@@ -93,6 +94,91 @@ const USER_DIRS = {DOWNLOADS_DIR: 'Downloads', VIDEOS_DIR: 'Videos', MUSIC_DIR: 
 // Podman and Docker bridges only. A LAN address in 172.16.0.0/12 (other than Docker's 172.17.0.0/16) is the server.
 const BRIDGE_IFACE = /^(docker0|podman.*|cni.*|br-.*|veth.*)$/
 const BRIDGE_ADDR = /^(10\.88\.|10\.89\.|172\.17\.)/
+// A Docker Compose file someone pastes or uploads in the App Store ("Import Docker Compose"), turned into
+// a listing for the "Imported" store: the same two files every store app has. Relative bind folders
+// move under the app's own data folder; everything else is left for install to check, so the owner
+// sees the app's permissions (folders, devices, ports) on the install sheet like any store app's.
+const COMPOSE_MAX = 200_000
+export function importComposePlan(text, {name, webService = null, webPort = null} = {}) {
+	const bad = (msg) => Object.assign(new Error(msg), {code: 'BAD_REQUEST'})
+	const title = String(name ?? '').trim().replace(/\s+/g, ' ').slice(0, 80)
+	if (!title) throw bad('Give the app a name')
+	const id = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'app'
+	if (!APP_ID.test(id)) throw bad('Use a name with letters or numbers')
+	const raw = String(text ?? '')
+	if (!raw.trim()) throw bad('Paste a Docker Compose file, or choose one')
+	if (raw.length > COMPOSE_MAX || raw.includes('\0')) throw bad('That file is too large to be a Compose file')
+	let doc
+	try {
+		doc = YAML.parse(raw, {maxAliasCount: 50})
+	} catch (e) {
+		throw bad(`That isn’t valid YAML (${String(e?.message ?? e).split('\n')[0].slice(0, 160)})`)
+	}
+	const services = doc?.services
+	if (!services || typeof services !== 'object' || Array.isArray(services) || !Object.keys(services).length) throw bad('There are no services in it. A Compose file lists them under services:')
+	for (const [svcName, svc] of Object.entries(services)) {
+		if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(svcName)) throw bad(`The service name “${svcName.slice(0, 40)}” can’t be used`)
+		if (!svc || typeof svc !== 'object' || Array.isArray(svc)) throw bad(`${svcName} isn’t a service`)
+		if (svc.build) throw bad(`${svcName} is built from source (build:). Import uses ready-made images only: give it an image: instead`)
+		if (typeof svc.image !== 'string' || !svc.image.trim()) throw bad(`${svcName} has no image:`)
+		if (svc.env_file) throw bad(`${svcName} reads settings from a separate file (env_file:). Put them under environment: instead`)
+		if (svc.extends) throw bad(`${svcName} uses extends:, which import doesn’t support`)
+		// Relative folders ("./config:/config") belong to the app: they go under its data folder.
+		if (Array.isArray(svc.volumes)) {
+			svc.volumes = svc.volumes.map((v) => {
+				if (typeof v === 'string') {
+					const m = /^(\.\.?\/[^:]*|\.)(:.*)$/.exec(v)
+					if (!m) return v
+					if (m[1].startsWith('..')) throw bad(`${svcName} uses a folder outside its own (${m[1]})`)
+					return `\${APP_DATA_DIR}/data/${m[1].replace(/^\.\/?/, '')}${m[2]}`.replace('/data/:', '/data:')
+				}
+				if (v && typeof v === 'object' && v.type === 'bind' && typeof v.source === 'string' && /^\.\.?(\/|$)/.test(v.source)) {
+					if (v.source.startsWith('..')) throw bad(`${svcName} uses a folder outside its own (${v.source})`)
+					return {...v, source: `\${APP_DATA_DIR}/data/${v.source.replace(/^\.\/?/, '')}`.replace(/\/$/, '')}
+				}
+				return v
+			})
+		}
+	}
+	// Its web page: the service and port given, or the first port the file publishes.
+	const portsOf = (svc) => (Array.isArray(svc?.ports) ? svc.ports : [])
+	const split = (p) => {
+		if (p && typeof p === 'object') return {host: Number(p.published) || null, container: Number(p.target) || null}
+		const parts = String(p).split('/')[0].split(':')
+		const container = Number(parts.at(-1))
+		const host = parts.length > 1 ? Number(parts.at(-2)) : null
+		return {host: Number.isInteger(host) ? host : null, container: Number.isInteger(container) ? container : null}
+	}
+	let web = null
+	if (webService) {
+		if (!services[webService]) throw bad(`There’s no service called ${String(webService).slice(0, 40)}`)
+		const first = portsOf(services[webService]).map(split).find((x) => x.container)
+		const container = webPort ? Number(webPort) : first?.container
+		if (!Number.isInteger(container) || container < 1 || container > 65535) throw bad(`Which port does ${webService}’s web page use inside the container?`)
+		web = {service: webService, port: container, host: first?.host ?? null}
+	} else {
+		for (const [svcName, svc] of Object.entries(services)) {
+			const first = portsOf(svc).map(split).find((x) => x.container)
+			if (first) {
+				web = {service: svcName, port: webPort ? Number(webPort) : first.container, host: first.host}
+				break
+			}
+		}
+	}
+	const listing = {
+		manifestVersion: 1,
+		id,
+		name: title,
+		tagline: 'Imported from a Docker Compose file',
+		category: 'utilities',
+		version: 'imported',
+		...(web ? {web: {service: web.service, port: web.port}} : {}),
+		developer: 'Imported',
+		description: `${title}, imported from a Docker Compose file on this server.`,
+	}
+	return {id, name: title, listing, compose: {...doc, services}, preferredPort: web?.host ?? web?.port ?? null}
+}
+
 export function pickServerIp(ifaces) {
 	for (const [name, addrs] of Object.entries(ifaces ?? {})) {
 		if (BRIDGE_IFACE.test(name)) continue
@@ -136,6 +222,8 @@ const BUILTIN_STORE = 'builtin:omarchy-server'
 // Apps brought over by the Unraid importer (unraid.mjs): listings it writes on this server, never
 // fetched from anywhere, so they're listed and installed like any store's.
 const IMPORTED_STORE = 'local:imported'
+// Docker Compose files imported in the App Store: a folder of listings, like the Unraid imports.
+const COMPOSE_STORE = 'local:compose'
 // Apps published by another app on this server (a studio). Same idea: a folder of listings, not a
 // git clone, so a refresh can't wipe what was just published.
 const PUBLISHED_STORE = 'local:published'
@@ -1319,6 +1407,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	}
 	async function loadStore(url) {
 		const dir = storeDir(url)
+		// A Runtipi-style store gets its listings written from its apps/ folder first.
+		if (!url.startsWith('local:')) await prepareRuntipiStore(dir, url).catch((e) => console.error(`[omarchyd] ${url}: ${e.message}`))
 		let meta = (await readYaml(dir, STORE_FILES).catch(() => null))?.data
 		if (!meta || typeof meta !== 'object' || Array.isArray(meta)) meta = null
 		const gallery = GALLERIES[url.toLowerCase().replace(/\.git$/, '')] ?? (typeof meta?.gallery === 'string' && /^https:\/\//.test(meta.gallery) ? meta.gallery.replace(/\/+$/, '') : null)
@@ -1360,7 +1450,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				? (deps.includes(a.id) ? 'It depends on itself.' : 'It is part of a dependency loop.')
 				: absent.length
 					? `Needs ${absent.join(', ')}, which isn’t in this store.`
-					: null
+					: typeof a.unsupported === 'string' && a.unsupported.trim()
+						? a.unsupported.trim().slice(0, 300)
+						: null
 			const needs = loop ? [] : orderNeeds(a.id, byId).filter((d) => d !== a.id)
 			// Settings it can use but doesn't require: from another app it works with when that app is
 			// installed (e.g. Mempool), or ones nothing here provides. It installs either way; they stay empty.
@@ -1526,6 +1618,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			}
 		}
 		try {
+			if ((await readdir(storeDir(COMPOSE_STORE))).length) list.push(await loadStore(COMPOSE_STORE))
+		} catch {
+			// Nothing imported yet.
+		}
+		try {
 			if ((await readdir(storeDir(IMPORTED_STORE))).length) list.push(await loadStore(IMPORTED_STORE))
 		} catch {
 			/* nothing imported */
@@ -1537,7 +1634,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 		// Apps that are part of the server itself (Tailscale) come first, so a store can't stand in for them.
 		if (systemApps) list.unshift({url: BUILTIN_STORE, meta: {id: 'omarchy-server', name: 'MODC'}, apps: systemApps.listings()})
-		const current = list.filter((l) => l.url === BUILTIN_STORE || l.url === IMPORTED_STORE || l.url === PUBLISHED_STORE || stillAdded(l.url))
+		const current = list.filter((l) => l.url === BUILTIN_STORE || l.url === IMPORTED_STORE || l.url === COMPOSE_STORE || l.url === PUBLISHED_STORE || stillAdded(l.url))
 		// Installed apps pick up how their listing says to open them (https, an https app inside),
 		// so an app installed before its listing changed doesn't need reinstalling.
 		for (const app of state.apps) {
@@ -3124,6 +3221,59 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 		return {appId: id, name, image, version, store: PUBLISHED_STORE, url: internalUrl, port: publicPort, ...(apiToken ? {apiPort: apiHost, apiToken} : {}), updated: !!installed}
 	}
+	// App Store → Import Docker Compose: the file becomes a listing in the "Imported" store, and the
+	// owner installs it from its install sheet (permissions shown and chosen there, as for any app).
+	async function importCompose(input, ctx) {
+		await ready
+		if (ctx?.auth?.userId !== 'owner') throw new RpcError('FORBIDDEN', 'Only the server’s owner can import apps')
+		let plan
+		try {
+			plan = importComposePlan(input?.compose, {name: input?.name, webService: input?.webService || null, webPort: input?.webPort || null})
+		} catch (e) {
+			throw new RpcError('BAD_REQUEST', e.message)
+		}
+		const stores = await registry()
+		const taken = (id) => state.apps.some((a) => a.id === id) || stores.some((st) => st.url !== COMPOSE_STORE && st.apps.some((a) => a.id === id))
+		let id = plan.id
+		for (let n = 2; taken(id); n++) id = `${plan.id.slice(0, 58)}-${n}`
+		plan.listing.id = id
+		if (plan.listing.web) {
+			const used = new Set()
+			for (const a of state.apps) for (const p of [a.port, a.viewPort, ...(a.openPorts ?? [])]) if (p) used.add(p)
+			for (const st of stores) for (const a of st.apps) if (a.port) used.add(a.port)
+			let port = plan.preferredPort && plan.preferredPort >= 1024 && !RESERVED(plan.preferredPort) && !used.has(plan.preferredPort) && (await portFree(plan.preferredPort)) ? plan.preferredPort : null
+			for (let start = Math.max(1024, plan.preferredPort ?? 8000); !port; ) {
+				const next = nextHostPort(start, used)
+				if (!next) break
+				if (await portFree(next)) port = next
+				else (used.add(next), (start = next))
+			}
+			if (!port) throw new RpcError('CONFLICT', 'No free port for its web page')
+			plan.listing.port = port
+		}
+		const dir = storeDir(COMPOSE_STORE)
+		await mkdir(dir, {recursive: true, mode: 0o700})
+		await writeFile(join(dir, 'omarchy-app-store.yml'), 'id: compose\nname: Imported Docker Compose\n')
+		await mkdir(join(dir, id), {recursive: true})
+		await writeFile(join(dir, id, 'docker-compose.yml'), YAML.stringify(plan.compose))
+		await writeFile(join(dir, id, 'omarchy-app.yml'), YAML.stringify(plan.listing))
+		dropRegistry()
+		return {appId: id, name: plan.name, port: plan.listing.port ?? null}
+	}
+	// Takes an imported Compose listing out of the App Store. An installed one is uninstalled first.
+	async function removeComposeImport(input, ctx) {
+		await ready
+		if (ctx?.auth?.userId !== 'owner') throw new RpcError('FORBIDDEN', 'Only the server’s owner can import apps')
+		const id = String(input?.appId ?? '')
+		if (!APP_ID.test(id)) throw new RpcError('BAD_REQUEST', 'That isn’t an app id')
+		const listing = join(storeDir(COMPOSE_STORE), id)
+		if (!(await exists(listing))) throw new RpcError('NOT_FOUND', 'That app wasn’t imported')
+		const installed = state.apps.find((a) => a.id === id)
+		if (installed && installed.store === COMPOSE_STORE) throw new RpcError('PRECONDITION_FAILED', `Uninstall ${installed.name} first`)
+		await rm(listing, {recursive: true, force: true})
+		dropRegistry()
+		return true
+	}
 	async function unpublish(input, ctx) {
 		await ready
 		assertOwner(ctx?.auth)
@@ -3180,6 +3330,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		// listing asks for (the owner reviewed each app before the import started). Folders My Own Data Center
 		// never gives an app stay refused.
 		importedStoreDir: storeDir(IMPORTED_STORE),
+		composeStoreDir: storeDir(COMPOSE_STORE),
 		publishedStoreDir: storeDir(PUBLISHED_STORE),
 		publishSock,
 		// The publish token only authenticates apps.publish and apps.unpublish. Any other procedure
@@ -3388,6 +3539,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			'apps.restart': {kind: 'mutation', run: lifecycle(['restart'], 'restarting')},
 			'apps.update': {kind: 'mutation', run: update},
 			'apps.publish': {kind: 'mutation', run: publish},
+			'apps.importCompose': {kind: 'mutation', run: importCompose},
+			'apps.removeComposeImport': {kind: 'mutation', run: removeComposeImport},
 			'apps.unpublish': {kind: 'mutation', run: unpublish},
 			'apps.updates': {kind: 'query', run: updates},
 			'apps.logs': {

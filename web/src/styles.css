@@ -7431,6 +7431,24 @@ html:not(.desk-mode) .upload-panel {
 }
 .store-add .field:focus { border-color: var(--accent); }
 .store-add .field::placeholder { color: var(--muted); }
+.compose-import { display: flex; flex-direction: column; gap: 10px; border-radius: 18px; }
+.compose-import .field {
+	padding: 10px 14px;
+	border-radius: 14px;
+	border: 1px solid var(--line-2);
+	background: var(--glass-2);
+	color: var(--fg);
+	font: inherit;
+	font-size: 15px;
+	outline: none;
+	width: 100%;
+	box-sizing: border-box;
+}
+.compose-import textarea.field { font-family: var(--mono, ui-monospace, monospace); font-size: 13px; resize: vertical; min-height: 140px; }
+.compose-import .field:focus { border-color: var(--accent); }
+.compose-import .field::placeholder { color: var(--muted); }
+.compose-import-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.compose-import-actions .btn { gap: 6px; }
 
 /* Console: the paste key hides a real text field so press-and-hold shows the phone's Paste bubble. */
 .console-keys .paste-key {

@@ -76,8 +76,8 @@ where you left off; add `--purge` to delete those too.
 ### Apps
 
 - **App Store:** about 580 self-hosted apps (Jellyfin, Immich, Nextcloud, Home Assistant, Vaultwarden,
-  Paperless-ngx and many more), in categories, with search. Add other stores, including Umbrel-format
-  ones.
+  Paperless-ngx and many more), in categories, with search. Add other stores (any Git repository of
+  Docker Compose apps), or import your own docker-compose.yml from the Stores sheet.
 - **Tailscale built in:** install it from the App Store and reach your server from anywhere on your
   tailnet. It's Omarchy's own Tailscale, set up on the server; its page sits behind your sign-in, and
   private services stay private.
