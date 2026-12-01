@@ -8,6 +8,7 @@ import {RpcError} from '../omarchyd/rpc.mjs'
 import {createToasts} from '../omarchyd/toasts.mjs'
 import {createTransfers} from '../omarchyd/transfers.mjs'
 import {jobToast, TOAST_LIFE_MS} from '../web/src/clips/transferView.ts'
+import {transferPercent} from '../web/src/transfers/counts.ts'
 
 const owner = {userId: 'owner', role: 'owner'}
 const member = {userId: 'sam', role: 'member'}
@@ -89,6 +90,9 @@ test('a short drop pauses after three tries, and resume sends only what is left'
 		assert.deepEqual(calls, ['landed', 'drop', 'drop', 'drop'])
 		calls.length = 0
 		await b.transfers.procedures['transfers.resume'].run({id: started.id}, b.ctx)
+		const resumed = await b.toasts.procedures['toasts.list'].run({}, b.ctx)
+		assert.equal(resumed.some((row) => row.text === 'Sending to This server' && row.href === `#/transfer/${started.id}`), true)
+		assert.equal(resumed.some((row) => String(row.text).includes('undefined') || String(row.href).includes('undefined')), false)
 		const done = await until(async () => {
 			const row = (await jobsOf(b)).find((job) => job.id === started.id)
 			return row?.state === 'done' ? row : null
@@ -96,6 +100,50 @@ test('a short drop pauses after three tries, and resume sends only what is left'
 		assert.deepEqual(calls, ['drop', 'later'])
 		assert.equal(done.items.find((item) => item.clipId === 'landed').state, 'done')
 		assert.equal(done.canResume, false)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a computer that is out of space pauses without another try', async () => {
+	let calls = 0
+	const b = await boot(async () => {
+		calls += 1
+		throw new RpcError('PRECONDITION_FAILED', 'ubuntu-1 is out of space for this. Its disk is 8 GB and the copy needs 12 GB.')
+	})
+	try {
+		const started = await b.transfers.procedures['transfers.start'].run(startInput([clip('models', 'models')], 'ubuntu-1'), b.ctx)
+		const paused = await until(async () => {
+			const row = (await jobsOf(b)).find((job) => job.id === started.id)
+			return row?.state === 'paused' ? row : null
+		})
+		assert.equal(calls, 1)
+		assert.equal(paused.items[0].reason, 'space')
+		assert.equal(paused.canResume, true)
+		assert.match(paused.items[0].error, /out of space/)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a folder reports bytes while that one item is still sending', async () => {
+	let seen = null
+	const b = await boot(async (_auth, _id, _dest, report) => {
+		await report(4 * 1024 ** 3, 11 * 1024 ** 3, 'model.gguf')
+		seen = (await jobsOf(b))[0].progress
+		return {path: 'models', size: 11 * 1024 ** 3}
+	})
+	try {
+		await b.transfers.procedures['transfers.start'].run(startInput([clip('models', 'models')], 'ubuntu-1'), b.ctx)
+		const done = await until(async () => {
+			const row = (await jobsOf(b))[0]
+			return row?.state === 'done' ? row : null
+		})
+		assert.equal(seen.total, 1)
+		assert.equal(seen.current, 'model.gguf')
+		assert.equal(transferPercent(seen.done, seen.total), 36)
+		assert.equal(done.progress.done, 1)
+		assert.equal(done.progress.total, 1)
 	} finally {
 		await rm(b.root, {recursive: true, force: true})
 	}
