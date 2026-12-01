@@ -4,6 +4,23 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.124',
+		date: '2026-12-01',
+		title: 'Import a Compose file, and a copy shows how far it has gone',
+		added: [
+			'App Store → Stores → Import Docker Compose: paste a docker-compose.yml or choose the file. It becomes an app in Imported Docker Compose. You see what it may use before it installs, and its page stays behind your sign-in.',
+			'Runtipi is a suggested store, with about 260 Docker Compose apps. An app that needs settings this App Store can’t ask for yet says so.',
+			'Settings → Software update has Reinstall next to Check and Update. Copy the installer command, or open it in Terminal. Only the owner can see that command.',
+		],
+		fixed: [
+			'A file or folder copy shows how far it has gone. A folder that cannot fit on a system container’s disk is refused before the copy starts. A full disk pauses on the first try.',
+			'Moving a system container keeps the account you are signed in as, so the transfer can start. Leaving Move does not stop a container or virtual machine move.',
+			'A virtual machine moved onto this server keeps the path to its disk, so it can start.',
+			'A container moved onto this server opens from an image when a backup import is refused. A move does not ask you to run setup again when container moves are already allowed.',
+			'Update connector asks for your password once in Terminal, updates each connector file, and does not keep the password. Install connector on a new container installs the tools that system needs, and opens your session, before it connects.',
+		],
+	},
+	{
 		version: '0.9.123',
 		date: '2026-11-30',
 		title: 'A container can move, and Files can make a folder',
