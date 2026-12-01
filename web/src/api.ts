@@ -54,6 +54,7 @@ const SLOW_RPC = new Set([
 	'files.restore',
 	'files.emptyTrash',
 	'appStore.addRepository',
+	'apps.importCompose',
 	'appStore.refresh',
 	'omarchy.installPlugin',
 	'omarchy.updatePlugins',
