@@ -2903,7 +2903,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 					const session = url.searchParams.get('session') ?? ''
 					if (session && !/^[A-Za-z0-9._-]{1,40}$/.test(session)) return refuse('400 Bad Request')
 					const taskName = url.searchParams.get('task') ?? ''
-					if (taskName && (!agentId || !/^(update|screen-share|permissions)$/.test(taskName))) return refuse('400 Bad Request')
+					if (taskName && (!agentId || !/^(update|screen-share|permissions|connector)$/.test(taskName))) return refuse('400 Bad Request')
 					params = {...(appId ? {appId} : {}), ...(agentId ? {agentId} : {}), ...(containerId ? {containerId, containerMode} : {}), ...(session ? {session} : {}), cols: String(cols), rows: String(rows), ...(url.searchParams.get('fresh') === '1' ? {fresh: '1'} : {}), ...(url.searchParams.get('setup') === '1' && agentId ? {setup: '1'} : {}), ...(taskName ? {task: taskName} : {})}
 				}
 				const needsOwner = route === 'terminal' || route === 'hyprland' || params.machineId === 'desktop' || /^agent-[0-9a-f]{12}$/.test(params.machineId ?? '')

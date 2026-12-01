@@ -36,6 +36,7 @@ import {stoppedMessage} from './exec-error.mjs'
 import {checkLink, fileNameFor, listDownloads, startDownload} from './download.mjs'
 import {nixCacheConfText, readNixCache} from './nix-cache.mjs'
 import {configDir, ensureConfigDir, readConfiguration, validateNixosConfig, writeCacheFragment, writeConfiguration} from './nixos-config.mjs'
+import {handOff, startGate} from './guest-handoff.mjs'
 import {buildMovePreview, combineLiveCapabilities, connectorEndsCurrent, estimateVmBackupBytes, sessionLiveCapability} from './guest-move.mjs'
 
 export const CATALOG_URL = 'https://raw.githubusercontent.com/MyOwnDataCenter/app-store/main/machines/catalog.json'
@@ -3640,9 +3641,20 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		await remoteCall(host, 'vm-backup-put', {backupId, name: file.name, offset, data})
 	}
-	async function relayBackup(source, dest, backupId) {
+	async function relayBackup(source, dest, backupId, onBytes) {
 		const files = await listMoveFiles(source, backupId)
 		if (!files.length) throw new RpcError('BAD_GATEWAY', 'That backup has no files')
+		const total = files.reduce((sum, file) => sum + (Number(file.size) || 0), 0)
+		let done = 0
+		let reported = 0
+		const report = async (force) => {
+			if (!onBytes || !total) return
+			if (force || done === total || done - reported >= 1024 * 1024) {
+				reported = done
+				await onBytes(done, total)
+			}
+		}
+		await report(true)
 		for (const file of files) {
 			const size = Number(file.size) || 0
 			if (!size) {
@@ -3656,6 +3668,8 @@ function domainXml(m, kvm, uuid = '') {
 				if (!chunk.bytes) throw new RpcError('BAD_GATEWAY', 'The backup stopped early')
 				await writeMoveChunk(dest, backupId, file, offset, chunk.data)
 				offset += chunk.bytes
+				done += chunk.bytes
+				await report(false)
 			}
 		}
 	}
@@ -3679,7 +3693,8 @@ function domainXml(m, kvm, uuid = '') {
 		const dir = join(vmsDir, m.id)
 		for (const d of m.layout.disks) {
 			const file = String(d.file ?? '')
-			if (!file || file.startsWith('image:') || file.includes('/')) continue
+			// A bare name is a file in this guest's folder. "." and ".." would leave that folder.
+			if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(file) || file.startsWith('image:')) continue
 			if (d.device !== 'disk' && d.role !== 'seed') continue
 			d.file = join(dir, file)
 		}
@@ -3724,13 +3739,15 @@ function domainXml(m, kvm, uuid = '') {
 			if (host === 'server') await virsh(verb, domain(m.id))
 			else await remoteCall(host, `vm-${verb}`, {guestId: m.id})
 		}
+		const gate = startGate()
+		const work = (async () => {
 		busy.set(m.id, {state: 'moving', progress: 0})
 		let relayed = false
 		let suspended = false
 		let jobId = null
-		const note = async (step) => {
+		const note = async (step, done = 0, total = 0) => {
 			if (!jobId || !transferJobs?.progress) return
-			await transferJobs.progress(ctx.auth, jobId, 0, 0, step).catch(() => {})
+			await transferJobs.progress(ctx.auth, jobId, done, total, step).catch(() => {})
 		}
 		const settle = async (ok, error) => {
 			if (!jobId || !transferJobs?.finish) return
@@ -3743,6 +3760,8 @@ function domainXml(m, kvm, uuid = '') {
 				const started = await transferJobs.begin(ctx.auth, m.name).catch(() => null)
 				jobId = started?.id || null
 			}
+			// The screen can close now. The copy does not need that request to stay open.
+			gate.release({id: m.id, hostId: dest, jobId})
 			if (wasRunning) {
 				await note('Pausing it')
 				await guestPower(source, 'suspend')
@@ -3751,7 +3770,7 @@ function domainXml(m, kvm, uuid = '') {
 			await note('Saving a copy')
 			await createMoveBackup(m, backupId)
 			await note('Sending it')
-			await relayBackup(source, dest, backupId)
+			await relayBackup(source, dest, backupId, (done, total) => note('Sending it', done, total))
 			relayed = true
 			await note('Opening it there')
 			await importMoveBackup(m, dest, backupId)
@@ -3799,6 +3818,9 @@ function domainXml(m, kvm, uuid = '') {
 			busy.delete(m.id)
 			await save().catch(() => {})
 		}
+		})()
+		work.catch((error) => gate.fail(error))
+		return handOff(ctx, work, gate.ready)
 	}
 
 	return {

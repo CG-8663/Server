@@ -3863,6 +3863,20 @@ html.screen-locked .auth {
 	align-items: center;
 	gap: 2px;
 }
+.transfer-meter {
+	display: block;
+	height: 4px;
+	margin-top: 6px;
+	border-radius: 99px;
+	background: color-mix(in oklab, var(--muted) 28%, transparent);
+	overflow: hidden;
+}
+.transfer-meter > span {
+	display: block;
+	height: 100%;
+	border-radius: inherit;
+	background: var(--accent);
+}
 .transfer-row .nu-recent-row,
 .transfer-row .clip-job {
 	flex: 1;

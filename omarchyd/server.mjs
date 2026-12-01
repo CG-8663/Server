@@ -654,7 +654,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			Object.entries(containers.procedures).map(([name, p]) =>
 				name === 'containers.list' || name === 'containers.status'
 					? [name, p]
-					: [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'manage containers'), p.run(input))}],
+					: [name, {kind: p.kind, run: (input, ctx) => (ownerOnly(ctx.auth, 'manage containers'), p.run(input, ctx))}],
 			),
 		),
 		...Object.fromEntries(

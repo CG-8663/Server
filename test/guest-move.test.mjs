@@ -32,10 +32,9 @@ test('a stale connector blocks the move', () => {
 	assert.match(result.reason, /connector/i)
 })
 
-test('a stale helper blocks the move', () => {
+test('a stale root helper does not block the move', () => {
 	const result = requireConnectorCurrent({updateAvailable: false, helperUpdateAvailable: true})
-	assert.equal(result.ok, false)
-	assert.match(result.reason, /connector/i)
+	assert.deepEqual(result, {ok: true})
 })
 
 test('a current connector allows the move', () => {
