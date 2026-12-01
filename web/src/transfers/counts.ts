@@ -14,3 +14,9 @@ export function transferCounts(jobs: readonly {state: string; progress?: {done: 
 export function canClearTransfer(job: {state: string}) {
 	return job.state === 'done' || job.state === 'failed' || job.state === 'cancelled'
 }
+
+/** Whole percent from bytes or items already finished. Unknown until a total exists. */
+export function transferPercent(done: number, total: number): number | null {
+	if (!(total > 0) || !Number.isFinite(done) || done < 0) return null
+	return Math.min(100, Math.round((Math.min(done, total) / total) * 100))
+}

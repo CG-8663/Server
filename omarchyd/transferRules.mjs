@@ -17,15 +17,21 @@ export function transferProgress(items) {
 
 export function afterFailure(item, reason, error, max = TRANSIENT_TRIES) {
 	const tries = item.tries + 1
+	// Filling the disk again will not make room. Stop on the first try; resume still works later.
+	if (reason === 'space') return {item: {...item, state: 'failed', reason, tries, error}, pause: true}
 	if (reason === 'transient' && tries < max) return {item: {...item, state: 'waiting', reason, tries, error}, pause: false}
 	if (reason === 'transient') return {item: {...item, state: 'failed', reason, tries, error}, pause: true}
 	return {item: {...item, state: 'failed', reason, tries, error}, pause: false}
 }
 
+export function keepsTrying(item) {
+	return item?.state === 'waiting' || item?.state === 'sending' || (item?.state === 'failed' && (item.reason === 'transient' || item.reason === 'space'))
+}
+
 export function resumeIds(items) {
 	const list = Array.isArray(items) ? items : []
 	return list
-		.filter((item) => item.state === 'waiting' || item.state === 'sending' || (item.state === 'failed' && item.reason === 'transient'))
+		.filter((item) => keepsTrying(item))
 		.map((item) => item.clipId || item.source)
 		.filter(Boolean)
 }

@@ -89,15 +89,58 @@ export function createFileTransfer({files, fleet, incus = null}) {
 		return files.openRead(path)
 	}
 
-	async function pullComputer(id, rel) {
+	async function pullComputer(id, rel, progress = null, name = '') {
 		const dir = await mkdtemp(join(tmpdir(), 'modc-xfer-'))
 		const file = join(dir, 'file')
 		const chunks = []
+		let got = 0
 		const meta = await fleet.pull(id, rel, async (buf) => {
-			chunks.push(Buffer.from(buf))
+			const part = Buffer.from(buf)
+			chunks.push(part)
+			got += part.length
+			if (progress) await note(progress, (progress.done || 0) + got, name)
 		})
 		const body = Buffer.concat(chunks)
 		return {dir, file, body, size: Number.isSafeInteger(meta?.size) ? meta.size : body.length}
+	}
+
+	async function note(progress, at, name) {
+		if (!progress?.report || !(progress.total > 0)) return
+		await progress.report(Math.min(at, progress.total), progress.total, name).catch(() => {})
+	}
+
+	function watching(read, progress, name) {
+		if (!progress?.report || !(progress.total > 0)) return read
+		let noted = 0
+		return async (n) => {
+			const chunk = await read(n)
+			const len = chunk?.length || 0
+			if (len) {
+				noted += len
+				await note(progress, progress.done + noted, name)
+			}
+			return chunk
+		}
+	}
+
+	async function settle(progress, bytes, name) {
+		if (!progress) return
+		progress.done += Number(bytes) || 0
+		await note(progress, progress.done, name)
+	}
+
+	async function measure(loc, budget) {
+		const info = await nodeOf(loc)
+		if (!info.dir) return Number(info.size) || 0
+		let sum = 0
+		for (const kid of await listOf(loc)) {
+			budget.n += 1
+			if (budget.n > MAX_FILES) throw new RpcError('PRECONDITION_FAILED', 'That folder is too large to copy from here.')
+			const child = loc.kind === 'computer' ? childComputer(loc, kid.name) : childServer(loc.path, kid.name)
+			if (!child) continue
+			sum += kid.dir ? await measure(child, budget) : Number(kid.size) || 0
+		}
+		return sum
 	}
 
 	async function readServerBytes(path) {
@@ -162,29 +205,33 @@ export function createFileTransfer({files, fleet, incus = null}) {
 		}
 	}
 
-	async function copyFile(src, destDir, info, collision) {
+	async function copyFile(src, destDir, info, collision, progress = null) {
 		const name = info.name
 		if ((info.size ?? 0) > MAX_BYTES) throw new RpcError('PRECONDITION_FAILED', 'That file is too large to copy from here.')
 		if (src.kind === 'server' && destDir.kind === 'server') {
-			return files.procedures['files.copy'].run({path: src.path, toDirectory: destDir.path, collision: 'keep-both'})
+			const saved = await files.procedures['files.copy'].run({path: src.path, toDirectory: destDir.path, collision: 'keep-both'})
+			await settle(progress, info.size, name)
+			return saved
 		}
 		if (src.kind === 'server' && destDir.kind === 'computer') {
 			const opened = await readServerBytes(src.path)
 			try {
 				const rel = destDir.rel ? `${destDir.rel}/${name}` : name
 				await ensureComputerDir(destDir.id, destDir.rel)
-				await writeComputerFile(destDir.id, rel, opened.size, opened.read)
+				await writeComputerFile(destDir.id, rel, opened.size, watching(opened.read, progress, name))
+				await settle(progress, opened.size, name)
 				return `${COMPUTER}${destDir.id}/${rel}`
 			} finally {
 				await opened.close()
 			}
 		}
 		if (src.kind === 'computer' && destDir.kind === 'server') {
-			const pulled = await pullComputer(src.id, src.rel)
+			const pulled = await pullComputer(src.id, src.rel, progress, name)
 			try {
 				if (pulled.size !== pulled.body.length) throw new RpcError('BAD_GATEWAY', 'The file arrived short')
-				if (collision === 'copy') return await writeServerCopy(destDir.path, name, pulled.body)
-				return await files.saveNew(destDir.path, name, pulled.body, 'keep-both')
+				const saved = collision === 'copy' ? await writeServerCopy(destDir.path, name, pulled.body) : await files.saveNew(destDir.path, name, pulled.body, 'keep-both')
+				await settle(progress, pulled.size, name)
+				return saved
 			} finally {
 				await rm(pulled.dir, {recursive: true, force: true}).catch(() => {})
 			}
@@ -194,12 +241,13 @@ export function createFileTransfer({files, fleet, incus = null}) {
 			const rel = destDir.rel ? `${destDir.rel}/${name}` : name
 			await ensureComputerDir(destDir.id, destDir.rel)
 			let off = 0
-			await writeComputerFile(destDir.id, rel, pulled.body.length, async (n) => {
+			await writeComputerFile(destDir.id, rel, pulled.body.length, watching(async (n) => {
 				const slice = pulled.body.subarray(off, off + n)
 				off += slice.length
 				if (!slice.length) throw new RpcError('BAD_GATEWAY', 'The file arrived short')
 				return slice
-			})
+			}, progress, name))
+			await settle(progress, pulled.body.length, name)
 			return `${COMPUTER}${destDir.id}/${rel}`
 		} finally {
 			await rm(pulled.dir, {recursive: true, force: true}).catch(() => {})
@@ -213,9 +261,9 @@ export function createFileTransfer({files, fleet, incus = null}) {
 		return true
 	}
 
-	async function copyNode(src, destDir, budget, collision) {
+	async function copyNode(src, destDir, budget, collision, progress = null) {
 		const info = await nodeOf(src)
-		if (!info.dir) return copyFile(src, destDir, info, collision)
+		if (!info.dir) return copyFile(src, destDir, info, collision, progress)
 		if (destDir.kind === 'server' && src.kind === 'server') {
 			return files.procedures['files.copy'].run({path: src.path, toDirectory: destDir.path, collision: 'keep-both'})
 		}
@@ -240,7 +288,7 @@ export function createFileTransfer({files, fleet, incus = null}) {
 			if (budget.n > MAX_FILES) throw new RpcError('PRECONDITION_FAILED', 'That folder is too large to copy from here.')
 			const child = src.kind === 'computer' ? childComputer(src, kid.name) : childServer(src.path, kid.name)
 			if (!child) continue
-			await copyNode(child, nextDir, budget, collision)
+			await copyNode(child, nextDir, budget, collision, progress)
 		}
 		return nextDir.path
 	}
@@ -284,7 +332,9 @@ export function createFileTransfer({files, fleet, incus = null}) {
 			return copy ? fleet.copy(from.id, from.rel, to.rel) : fleet.move(from.id, from.rel, to.rel)
 		}
 		if (collision === 'copy' && to.kind === 'server') await ensureServerDir(to.path)
-		const next = await copyNode(from, to, {n: 0}, collision)
+		const report = typeof input?.report === 'function' ? input.report : null
+		const progress = report ? {done: 0, total: await measure(from, {n: 0}), report} : null
+		const next = await copyNode(from, to, {n: 0}, collision, progress)
 		if (!copy) await removeNode(from)
 		return next
 	}

@@ -30,6 +30,15 @@ test('a short drop is tried again, and the third failure pauses the transfer', (
 	assert.equal(third.item.tries, 3)
 })
 
+test('a full disk pauses on the first try and can be resumed later', () => {
+	const full = afterFailure(item({tries: 0}), 'space', 'ubuntu-1 is out of space for this')
+	assert.equal(full.pause, true)
+	assert.equal(full.item.state, 'failed')
+	assert.equal(full.item.tries, 1)
+	assert.equal(canResume('paused', [full.item]), true)
+	assert.deepEqual(resumeIds([full.item]), ['a'])
+})
+
 test('a clip that is gone stays failed, and the transfer can continue', () => {
 	const gone = afterFailure(item(), 'gone', 'gone')
 	assert.equal(gone.pause, false)
