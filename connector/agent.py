@@ -23,6 +23,7 @@ Standard library only, so it runs on any distribution with Python 3.8+.
 """
 import ast
 import base64
+import errno
 import bz2
 import ctypes
 import getpass
@@ -2919,8 +2920,12 @@ class FileWrite(Channel):
                     if wrote <= 0:
                         raise OSError("short write")
                     view = view[wrote:]
-            except OSError:
-                self._fail("Couldn’t write that file")
+            except OSError as error:
+                # A full container disk used to look like a broken write, and the copy was tried again.
+                if error.errno in (errno.ENOSPC, errno.EDQUOT):
+                    self._fail("That computer is out of space")
+                else:
+                    self._fail("Couldn’t write that file")
                 return
             self.got += len(data)
         self.conn.send({"op": "ack", "ch": self.ch})

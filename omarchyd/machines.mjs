@@ -176,7 +176,14 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			// extra package: use the built-in standard VGA instead. Only while this server's QEMU lacks it:
 			// where it has virtio-vga, a machine set to VirtIO in the Hardware sheet keeps it.
 			if (!(await availableVideo()).includes('virtio')) for (const m of machines) if (m.layout?.video === 'virtio') m.layout.video = 'vga'
-			for (const m of machines) normalize(m)
+			for (const m of machines) {
+				const files = (m.layout?.disks ?? []).map((d) => d.file)
+				normalize(m)
+				const moved = hostOf(m) === 'server' && (m.layout?.disks ?? []).some((d, i) => d.file !== files[i])
+				// A move onto this server used to save the disk as "disk.qcow2". Libvirt looks
+				// that up in its working directory and refuses to start. Point it at the file.
+				if (moved) await define(m).catch((error) => console.error('[omarchyd] redefine', m.name, error?.message ?? error))
+			}
 			for (const m of machines) {
 				if (m.state !== 'installing') continue
 				const interrupted = hostOf(m) === 'server' ? 'Setup was interrupted. Delete this machine and create it again.' : 'Creating it was interrupted. Delete it and create it again.'
@@ -533,6 +540,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		if (!m.layout) m.layout = layoutFor('cloud', join(vmsDir, m.id))
 		if (m.layout) {
 			m.layout.machineType ??= 'q35'
+			anchorLocalDisks(m)
 			let disks = 0
 			let cds = 0
 			for (const d of m.layout.disks) {
@@ -3678,8 +3686,23 @@ function domainXml(m, kvm, uuid = '') {
 			await run('qemu-img', ['convert', '-O', 'qcow2', join(dir, `${d.id}.qcow2`), join(guest, destName)], {timeout: 6 * 60 * 60_000})
 		}
 	}
-	function retargetLayout(m) {
+	// A joined computer keeps disks as names inside the guest folder. This server's libvirt
+	// needs the full path; a bare "disk.qcow2" fails with "Cannot access storage file".
+	function anchorLocalDisks(m, host = hostOf(m)) {
+		if (host !== 'server' || !m.layout?.disks) return
+		const dir = join(vmsDir, m.id)
+		for (const d of m.layout.disks) {
+			const file = String(d.file ?? '')
+			// A bare name is a file in this guest's folder. "." and ".." would leave that folder.
+			if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(file) || file.startsWith('image:')) continue
+			if (d.device !== 'disk' && d.role !== 'seed') continue
+			d.file = join(dir, file)
+		}
+	}
+	function retargetLayout(m, dest) {
 		m.layout.disks = remoteCopyLayout(m, {cloneFrom: m})
+		// hostId still names the source here. The destination is what decides the path.
+		if (dest === 'server') anchorLocalDisks(m, 'server')
 		m.boot = (m.boot ?? []).filter((b) => b === 'net' || m.layout.disks.some((d) => d.id === b))
 		if (!m.boot.length) m.boot = [m.layout.disks.find((d) => d.device === 'disk')?.id ?? 'disk0']
 	}
@@ -3751,7 +3774,7 @@ function domainXml(m, kvm, uuid = '') {
 			relayed = true
 			await note('Opening it there')
 			await importMoveBackup(m, dest, backupId)
-			retargetLayout(m)
+			retargetLayout(m, dest)
 			m.hostId = dest
 			try {
 				if (isNixosGuest(m.osId, m.nixos) && source !== 'server' && dest !== 'server') {

@@ -8,7 +8,7 @@ import {join} from 'node:path'
 import {PassThrough} from 'node:stream'
 import {test} from 'node:test'
 
-import {CLIP_LIMITS, createClips} from '../omarchyd/clips.mjs'
+import {CLIP_LIMITS, createClips, diskFitMessage} from '../omarchyd/clips.mjs'
 import {createFiles} from '../omarchyd/files.mjs'
 import {RpcError} from '../omarchyd/rpc.mjs'
 
@@ -64,7 +64,7 @@ function request({body = null, chunks = null, headers = {}, url = 'http://localh
 	return req
 }
 
-async function boot({limits, homeInside = false} = {}) {
+async function boot({limits, homeInside = false, capacity = null} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'clips-'))
 	const home = join(root, 'home')
 	const data = homeInside ? join(home, 'private-data') : join(root, 'data')
@@ -165,6 +165,7 @@ async function boot({limits, homeInside = false} = {}) {
 		fleet,
 		readers,
 		limits,
+		capacity,
 		roleOf: (userId) => (userId === 'owner' ? 'owner' : undefined),
 		authenticate: (req) => {
 			const id = req.headers['x-user']
@@ -621,6 +622,44 @@ test('clips are listed newest first, with missing and offline kept apart', async
 		assert.equal(vmRow.availability, 'offline')
 		assert.equal(vmRow.machine, 'Dev')
 		assert.notEqual(vmRow.availability, 'missing')
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a folder bigger than a container disk is refused before it is copied', async () => {
+	const b = await boot({capacity: async (id) => (id === 'computer0001' ? {name: 'ubuntu-1', bytes: 4} : null)})
+	try {
+		assert.equal(diskFitMessage('ubuntu-1', 8 * 1024 ** 3, 12 * 1024 ** 3), 'ubuntu-1 is out of space for this. Its disk is 8 GB and the copy needs 12 GB.')
+		await writeFile(join(b.home, 'Documents', 'a.txt'), 'aaaaaa')
+		const docs = await b.clips.procedures['clips.addFile'].run({scope: 'server', path: '/Home/Documents'}, b.ctx(owner))
+		await assert.rejects(() => b.clips.procedures['clips.paste'].run({id: docs.id, dest: {computer: 'computer0001', folder: 'inbox'}}, b.ctx(owner)), /ubuntu-1 is out of space/)
+		assert.equal(b.calls.some((call) => call.op === 'mkdir' || call.op === 'push'), false)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
+test('a folder copy reports bytes before the folder has finished', async () => {
+	const b = await boot()
+	try {
+		await mkdir(join(b.home, 'models'))
+		await writeFile(join(b.home, 'models', 'a.txt'), 'aaaaaa')
+		await writeFile(join(b.home, 'models', 'b.txt'), 'bbb')
+		const clip = await b.clips.procedures['clips.addFile'].run({scope: 'server', path: '/Home/models'}, b.ctx(owner))
+		const marks = []
+		await b.clips.procedures['clips.paste'].run({
+			id: clip.id,
+			dest: {computer: 'computer0001', folder: 'inbox'},
+			report: async (sent, total, name) => {
+				marks.push({sent, total, name})
+			},
+		}, b.ctx(owner))
+		assert.equal(marks.at(-1).total, 9)
+		assert.equal(marks.at(-1).sent, 9)
+		assert.ok(marks.some((mark) => mark.sent > 0 && mark.sent < mark.total))
+		assert.equal(b.stored.get(b.key('computer0001', 'inbox/models/a.txt')).body.toString(), 'aaaaaa')
+		assert.equal(b.stored.get(b.key('computer0001', 'inbox/models/b.txt')).body.toString(), 'bbb')
 	} finally {
 		await rm(b.root, {recursive: true, force: true})
 	}

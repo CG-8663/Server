@@ -820,6 +820,20 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				}
 			},
 		},
+		capacity: async (id) => {
+			const agents = await connector.procedures['swarm.list'].run()
+			const agent = (Array.isArray(agents) ? agents : []).find((row) => row.id === id)
+			const linked = agent?.containerOf
+			if (!linked) return null
+			const rows = await containers.procedures['containers.list'].run()
+			const row = (Array.isArray(rows) ? rows : []).find((item) => item.name === linked)
+			const match = /^([0-9.]+)\s*(GiB|MiB|GB|MB)/i.exec(String(row?.disk ?? ''))
+			if (!match) return null
+			const n = Number(match[1])
+			const bytes = /g/i.test(match[2]) ? Math.round(n * 1024 ** 3) : Math.round(n * 1024 ** 2)
+			if (!bytes) return null
+			return {name: row.name, bytes}
+		},
 		roleOf: (userId) => accounts.getUser(userId)?.role,
 		authenticate: (req) => accounts.authenticate(req),
 		urlUser: (token, req) => accounts.checkUrlToken(token, req),
@@ -837,7 +851,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	transfers = createTransfers({
 		dataDir,
 		toasts,
-		paste: (auth, clipId, dest) => clips.procedures['clips.paste'].run({id: clipId, dest}, {auth}),
+		paste: (auth, clipId, dest, report) => clips.procedures['clips.paste'].run({id: clipId, dest, report}, {auth}),
 		stat: async (path) => {
 			try {
 				const info = await files.inspect(path)

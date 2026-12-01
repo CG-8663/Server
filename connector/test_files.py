@@ -1,5 +1,6 @@
 """The connector's home-folder file channel: the jail, and the read window."""
 
+import errno
 import os
 import stat
 import tempfile
@@ -279,6 +280,24 @@ class FileChannelTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.home, "short.txt")))
         self.assertFalse(any(name.startswith(".incoming.") for name in os.listdir(self.home)))
         self.assertIn("short", conn.messages[-1]["reason"])
+
+    def test_a_full_disk_says_the_computer_is_out_of_space(self):
+        conn = FakeConn()
+        writer = agent.FileWrite(conn, 8, "full.txt", 5, **self.roots)
+        real = os.write
+
+        def full(_fd, _data):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        os.write = full
+        try:
+            writer.write(b"hello")
+            self.assertTrue(wait_until(lambda: any(msg.get("code") == 1011 for msg in conn.messages)))
+        finally:
+            os.write = real
+        self.assertIn("out of space", conn.messages[-1]["reason"])
+        self.assertFalse(os.path.exists(os.path.join(self.home, "full.txt")))
+        self.assertFalse(any(name.startswith(".incoming.") for name in os.listdir(self.home)))
 
     def test_an_oversized_chunk_and_close_remove_the_temporary_file(self):
         conn = FakeConn()
