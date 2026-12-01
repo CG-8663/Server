@@ -104,6 +104,15 @@ describe('swarm self-update and in-place re-authorization', () => {
 		assert.equal(calls[0].name, 'update-self')
 		assert.equal(calls[0].args.sha256, agentSha)
 
+		// The connector script matches, and only the root helper is behind. Update connector
+		// cannot replace that file, so the computer is not offered another connector update.
+		ws.send(JSON.stringify({op: 'hello', info: {hostname: 'box1', os: 'Arch', agentSha, helperSha: '1'.repeat(64)}, abilities: {terminal: true, manage: true, storage: true}}))
+		await new Promise((r) => setTimeout(r, 80))
+		;[listed] = await c.procedures['swarm.list'].run()
+		assert.equal(listed.updateAvailable, false)
+		assert.equal(listed.helperUpdateAvailable, true)
+		assert.equal(listed.connectorUpdate.current, false)
+
 		// Once the agent reports matching SHAs, updateAvailable clears.
 		ws.send(JSON.stringify({op: 'hello', info: {hostname: 'box1', os: 'Arch', agentSha, helperSha}, abilities: {terminal: true, manage: true, storage: true}}))
 		await new Promise((r) => setTimeout(r, 80))
@@ -191,16 +200,20 @@ describe('swarm self-update and in-place re-authorization', () => {
 		assert.equal(lxc.installed, '')
 		assert.equal(lxc.available, lxcSha)
 		assert.match(listed.connectorUpdate.summary, /missing/i)
-		assert.equal(listed.connectorUpdate.files.some((f) => f.name === 'helper.py'), false)
+		const rootHelper = listed.connectorUpdate.files.find((f) => f.name === 'helper.py')
+		assert.equal(rootHelper.installed, '')
+		assert.equal(rootHelper.available, helperSha)
+		assert.equal(rootHelper.current, false)
 
 		await c.procedures['swarm.updateConnector'].run({id})
 		assert.equal(calls.length, 1)
 		assert.equal(calls[0].name, 'update-self')
 		assert.equal(calls[0].args.sha256, agentSha)
-		assert.deepEqual(calls[0].args.files.map((f) => f.name).sort(), ['agent.py', 'lxc-helper.py', 'vm-helper.py'])
+		assert.deepEqual(calls[0].args.files.map((f) => f.name).sort(), ['agent.py', 'helper.py', 'lxc-helper.py', 'vm-helper.py'])
 		assert.equal(calls[0].args.files.find((f) => f.name === 'vm-helper.py').sha256, vmSha)
+		assert.equal(calls[0].args.files.find((f) => f.name === 'helper.py').sha256, helperSha)
 
-		ws.send(JSON.stringify({op: 'hello', info: {hostname: 'box2', os: 'Arch', agentSha, vmHelperSha: vmSha, lxcHelperSha: lxcSha}, abilities: {terminal: true, manage: true, vms: true, containers: true}}))
+		ws.send(JSON.stringify({op: 'hello', info: {hostname: 'box2', os: 'Arch', agentSha, helperSha, vmHelperSha: vmSha, lxcHelperSha: lxcSha}, abilities: {terminal: true, manage: true, vms: true, containers: true}}))
 		await new Promise((r) => setTimeout(r, 80))
 		const current = (await c.procedures['swarm.list'].run()).find((a) => a.id === id)
 		assert.equal(current.connectorUpdate.current, true)

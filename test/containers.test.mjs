@@ -380,6 +380,64 @@ test('omarchyd: members can list containers; Incus mutations stay owner-only', a
 	}
 })
 
+test('a container move from another computer keeps the signed-in account on the transfer', async () => {
+	const {mkdtemp, rm} = await import('node:fs/promises')
+	const os = await import('node:os')
+	const {join} = await import('node:path')
+	const {openAccounts} = await import('../omarchyd/accounts.mjs')
+	const {startOmarchyd} = await import('../omarchyd/server.mjs')
+	const jules = 'a97bfffb5c03'
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchy-ct-move-'))
+	const data = join(root, 'd')
+	const accounts = await openAccounts(data)
+	await accounts.createOwner({name: 'Chris', password: 'correct horse'})
+	const d = await startOmarchyd({
+		port: 0,
+		dataDir: data,
+		home: root,
+		containerOptions: {
+			run: async (args) => {
+				if (args[0] === 'list') return '[]'
+				if (args[0] === 'project' && args[1] === 'get') return 'allow\n'
+				if (args[0] === 'info' || (args[0] === 'query' && args[1] === '/1.0')) return JSON.stringify({environment: {server_version: '6.8', project: 'default'}})
+				return ''
+			},
+			connector: {
+				list: async () => [{id: jules, name: 'jules', online: true, allowed: {containers: true}, on: {containers: true}}],
+				call: async (_id, verb) => {
+					if (verb === 'lxc-list') return JSON.stringify([{name: 'debian-1', type: 'container', status: 'Stopped', config: {}, devices: {}, expanded_devices: {root: {type: 'disk', path: '/', size: '8GiB'}}}])
+					if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8', project: 'default'})
+					if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
+					if (verb === 'lxc-allow-backups') return ''
+					throw Object.assign(new Error(`unexpected ${verb}`), {code: 'BAD_GATEWAY'})
+				},
+			},
+		},
+	})
+	try {
+		const login = await (await fetch(`${d.url}/trpc/user.loginNative`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({userId: 'owner', password: 'correct horse', client: {id: 's'}})})).json()
+		const owner = `Bearer ${login.result.data.accessToken}`
+		const moved = await (await fetch(`${d.url}/trpc/containers.move`, {method: 'POST', headers: {authorization: owner, 'content-type': 'application/json'}, body: JSON.stringify({name: 'debian-1', hostId: jules, toHostId: 'server', mode: 'offline'})})).json()
+		assert.equal(moved.error, undefined)
+		assert.match(moved.result.data.jobId, /^[0-9a-f]{16}$/)
+		assert.equal(moved.result.data.hostId, 'server')
+		const jobId = moved.result.data.jobId
+		let job = null
+		const deadline = Date.now() + 3000
+		while (Date.now() < deadline) {
+			const listed = await (await fetch(`${d.url}/trpc/transfers.list`, {headers: {authorization: owner}})).json()
+			job = (listed.result?.data ?? []).find((row) => row.id === jobId) ?? null
+			if (job && job.state !== 'running' && job.state !== 'queued') break
+			await new Promise((resolve) => setTimeout(resolve, 20))
+		}
+		assert.equal(job?.state, 'failed')
+		assert.doesNotMatch(String(job?.error ?? ''), /can’t keep transfers/)
+	} finally {
+		await d.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 // A fake incus that keeps state, for the newer actions.
 function statefulIncus() {
 	const calls = []

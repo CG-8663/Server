@@ -20,6 +20,7 @@ import {Connect, Login} from './screens/Auth'
 import {Home} from './screens/Home'
 import {Desktop} from './desktop/Desktop'
 import {TransferDetailHost} from './transfers/TransferJobs'
+import {MovePinSettle} from './fleet/MovePinSettle'
 import {resetDeskConfig} from './desktop/config'
 import {OPEN_SETTINGS} from './desktop/settingsPage'
 import {safeSession} from './safeStorage'
@@ -437,6 +438,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 				</ScreenErrorBoundary>
 			)}
 			<TransferDetailHost />
+			<MovePinSettle />
 			<NotificationsSheet
 				open={bellOpen}
 				notes={notes}
