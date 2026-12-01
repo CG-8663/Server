@@ -3,7 +3,7 @@ import {useEffect, useRef, useState} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
-import {canClearTransfer, transferCounts} from './counts'
+import {canClearTransfer, transferCounts, transferPercent} from './counts'
 import {useDesktop} from '../desktop/Desktop'
 import {Icon} from '../icons'
 import {OPEN_TRANSFER} from '../toasts/open'
@@ -70,11 +70,22 @@ export function jobTitle(job: TransferJob) {
 
 function jobLine(job: TransferJob) {
 	const bits: string[] = []
-	if (job.progress.total > 0) bits.push(`${job.progress.done} of ${job.progress.total}`)
+	const pct = transferPercent(job.progress.done, job.progress.total)
+	if (pct != null) bits.push(`${pct}%`)
 	if (job.progress.current) bits.push(job.progress.current)
 	if (job.error) bits.push(job.error)
 	else if (gap(job)) bits.push('Some didn’t finish')
 	return bits.join(' · ')
+}
+
+function TransferMeter({job}: {job: TransferJob}) {
+	const pct = transferPercent(job.progress.done, job.progress.total)
+	if (pct == null || (job.state !== 'running' && job.state !== 'queued')) return null
+	return (
+		<span className="transfer-meter" aria-hidden="true">
+			<span style={{width: `${pct}%`}} />
+		</span>
+	)
 }
 
 function folderOf(job: TransferJob) {
@@ -210,6 +221,7 @@ export function TransferJobs({kinds, presentation, onOpenFolder}: {kinds: Transf
 				<span className={presentation === 'shelf' ? 'nu-recent-meta' : 'clip-job-copy'}>
 					<b>{jobTitle(job)}</b>
 					{presentation === 'shelf' ? <span>{jobLine(job)}</span> : jobLine(job) ? <p>{jobLine(job)}</p> : null}
+					<TransferMeter job={job} />
 				</span>
 			</button>
 			{canClearTransfer(job) && (

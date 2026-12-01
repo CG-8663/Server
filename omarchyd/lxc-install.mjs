@@ -18,15 +18,79 @@ const USER = /^[a-z_][a-z0-9_-]{0,31}$/
 function ensureUserCommand(username) {
 	const user = String(username ?? '').trim()
 	if (!USER.test(user) || user === 'root') throw new Error('Use a lower-case username')
-	// Alpine has sh and adduser. bash and useradd are not on the image yet.
+	// Alpine has /bin/sh and adduser. bash and useradd are not on the image yet.
+	// /bin/sh is the path the connector helper already allows on a joined computer.
 	return {
-		path: 'sh',
+		path: '/bin/sh',
 		args: ['-c', `id ${user} >/dev/null 2>&1 || useradd -m -s /bin/bash ${user} || adduser -D -s /bin/ash ${user}`],
 	}
 }
 
-function alpineBaseCommand() {
-	return {path: 'sh', args: ['-c', 'apk add --no-cache bash python3 curl runuser']}
+// Stock images do not all ship the same tools. Debian is missing Python, Arch and
+// openSUSE are missing Python, Alpine is missing bash, curl, and runuser. Install
+// whichever of those the template does not already have, with that template's own
+// package manager. Skip the manager entirely when the tools are already there, so a
+// mirror outage does not stop Fedora or Ubuntu.
+export function lxcBasePackagesCommand() {
+	const script = [
+		'i=0',
+		'while [ "$i" -lt 30 ]; do',
+		'  if command -v ip >/dev/null 2>&1; then',
+		'    if ip route 2>/dev/null | grep -q "^default"; then break; fi',
+		'  elif [ -s /etc/resolv.conf ]; then',
+		'    break',
+		'  fi',
+		'  i=$((i + 1))',
+		'  sleep 1',
+		'done',
+		'missing=0',
+		'command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1 || missing=1',
+		'command -v curl >/dev/null 2>&1 || missing=1',
+		'command -v bash >/dev/null 2>&1 || missing=1',
+		'command -v runuser >/dev/null 2>&1 || missing=1',
+		'if [ "$missing" = 0 ]; then exit 0; fi',
+		'if command -v apt-get >/dev/null 2>&1; then',
+		'  export DEBIAN_FRONTEND=noninteractive',
+		'  apt-get update || true',
+		'  apt-get install -y python3 curl ca-certificates',
+		'elif command -v dnf >/dev/null 2>&1; then',
+		'  dnf install -y python3 curl ca-certificates',
+		'elif command -v microdnf >/dev/null 2>&1; then',
+		'  microdnf install -y python3 curl ca-certificates',
+		'elif command -v pacman >/dev/null 2>&1; then',
+		'  pacman -Sy --needed --noconfirm python curl ca-certificates',
+		'elif command -v zypper >/dev/null 2>&1; then',
+		'  zypper --non-interactive install python3 curl ca-certificates',
+		'elif command -v apk >/dev/null 2>&1; then',
+		'  apk add --no-cache bash python3 curl runuser ca-certificates',
+		'elif command -v xbps-install >/dev/null 2>&1; then',
+		'  xbps-install -Sy python3 curl ca-certificates bash',
+		'else',
+		'  echo "This template has no package manager the connector can use" >&2',
+		'  exit 1',
+		'fi',
+	].join('\n')
+	return {path: '/bin/sh', args: ['-c', script]}
+}
+
+// Linger does not open the user bus. systemctl --user then fails on Debian, Fedora,
+// Arch, and the other systemd templates until this session exists.
+export function lxcUserBusCommand(username) {
+	const user = String(username ?? '').trim()
+	const script = [
+		'command -v systemctl >/dev/null 2>&1 || exit 0',
+		`uid=$(id -u ${user}) || exit 1`,
+		'systemctl start "user@${uid}.service" || exit 1',
+		'i=0',
+		'while [ "$i" -lt 25 ]; do',
+		'  if [ -S "/run/user/${uid}/bus" ]; then exit 0; fi',
+		'  i=$((i + 1))',
+		'  sleep 0.2',
+		'done',
+		'echo "The user session did not start" >&2',
+		'exit 1',
+	].join('\n')
+	return {path: '/bin/sh', args: ['-c', script]}
 }
 
 // The container user has no nixos channel. Root's channel is the one the image ships.
@@ -50,7 +114,7 @@ function nixosPythonCommand(username) {
 		'systemctl restart "user@${uid}.service"',
 		`runuser -u ${user} -- bash -lc 'export PATH="$HOME/.nix-profile/bin:/run/current-system/sw/bin:$PATH"; command -v python3 >/dev/null 2>&1'`,
 	].join('\n')
-	return {path: 'sh', args: ['-lc', script]}
+	return {path: '/bin/sh', args: ['-lc', script]}
 }
 
 function lxcFlagCommand(username) {
@@ -75,10 +139,10 @@ async function incusExec(run, name, cmd, {timeout = 120_000} = {}) {
 }
 
 /** loginctl and apt fail while the container is still booting. A later try is the same command. */
-async function incusExecRetry(run, name, cmd, {sleep, attempts = 10} = {}) {
+async function incusExecRetry(run, name, cmd, {sleep, attempts = 10, timeout} = {}) {
 	let last = {exitcode: 1, stderr: ''}
 	for (let i = 0; i < attempts; i++) {
-		last = await incusExec(run, name, cmd)
+		last = await incusExec(run, name, cmd, timeout ? {timeout} : {})
 		if (last.exitcode === 0) return last
 		if (i + 1 < attempts) await sleep(1500)
 	}
@@ -118,8 +182,8 @@ export async function installLxcConnector({
 		const why = String(ensure.stderr || '').trim().split('\n').filter(Boolean).pop() || 'still not ready'
 		throw new RpcError('PRECONDITION_FAILED', `${n} couldn’t prepare an account for the connector. ${why}`.slice(0, 300))
 	}
-	if (/alpine/i.test(String(osId))) {
-		const base = await incusExecRetry(run, n, alpineBaseCommand(), {sleep})
+	if (!isNixosGuest(osId)) {
+		const base = await incusExecRetry(run, n, lxcBasePackagesCommand(), {sleep, attempts: 2, timeout: 10 * 60_000})
 		if (base.exitcode !== 0) {
 			const why = String(base.stderr || '').trim().split('\n').filter(Boolean).pop() || 'still not ready'
 			throw new RpcError('PRECONDITION_FAILED', `${n} couldn’t prepare the connector installer. ${why}`.slice(0, 300))
@@ -139,6 +203,12 @@ export async function installLxcConnector({
 			const why = String(py.stderr || '').trim().split('\n').filter(Boolean).pop() || 'still not ready'
 			throw new RpcError('PRECONDITION_FAILED', `${n} couldn’t install Python for the connector. ${why}`.slice(0, 300))
 		}
+	}
+
+	const bus = await incusExecRetry(run, n, lxcUserBusCommand(user), {sleep, attempts: 5})
+	if (bus.exitcode !== 0) {
+		const why = String(bus.stderr || '').trim().split('\n').filter(Boolean).pop() || 'the user session did not start'
+		throw new RpcError('PRECONDITION_FAILED', `${n} couldn’t prepare the connector installer. ${why}`.slice(0, 300))
 	}
 
 	const flag = await incusExec(run, n, lxcFlagCommand(user))

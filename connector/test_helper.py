@@ -90,6 +90,10 @@ class Helper(unittest.TestCase):
     def test_ping(self):
         self.assertEqual(self.handle("ping", [], **self.kw), "ok")
 
+    def test_incus_allow_backups_sets_this_users_project(self):
+        self.assertEqual(self.handle("incus-allow-backups", [], **self.kw), "ok")
+        self.assertEqual(self.fake.log[-1], ["incus", "project", "set", "user-1000", "restricted.backups=allow"])
+
     def test_refuse_system_and_junk(self):
         with self.assertRaisesRegex(Exception, "holds the system"):
             self.handle("format", ["/dev/nvme0n1", "blank"], **self.kw)

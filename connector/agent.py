@@ -34,6 +34,7 @@ import os
 import platform
 import re
 import select
+import shlex
 import shutil
 import signal
 import socket
@@ -3240,12 +3241,13 @@ ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "th
 HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
 VM_HELPER = os.path.join(DATA_DIR, "vm-helper.py")
 LXC_HELPER = os.path.join(DATA_DIR, "lxc-helper.py")
-# User-owned helpers sit next to the connector. The storage helper is root-owned, and the
-# installer only grants passwordless sudo for that one path.
+# User-owned helpers sit next to the connector. The root helper is root-owned, and the
+# installer only grants passwordless sudo for that one path. Containers need it too: allowing
+# a move is one root Incus command, not a program the joined computer has on its PATH.
 _CONNECTOR_FILES = (
     ("vm-helper.py", "vms", "user"),
     ("lxc-helper.py", "containers", "user"),
-    ("helper.py", "storage", "root"),
+    ("helper.py", ("storage", "containers"), "root"),
 )
 # Not resident helpers. A named task downloads one of these and runs it once, as this user.
 SETUP_SCRIPT_NAME = "machines-add-lxc"
@@ -3323,7 +3325,7 @@ def sudo_password_prompt(data):
 class SetupTask(Channel):
     """One setup script on a terminal of its own. Keystrokes are delivered only while sudo is asking."""
 
-    def __init__(self, conn, ch, script_path, args=None, failure="Setup didn’t finish"):
+    def __init__(self, conn, ch, script_path, args=None, failure="Setup didn’t finish", on_success=None):
         super().__init__(conn, ch)
         if pty is None:
             raise RuntimeError("This computer can’t run that setup in a terminal")
@@ -3335,6 +3337,7 @@ class SetupTask(Channel):
         self._pending = bytearray()
         self._write_cv = threading.Condition()
         self._failure = failure
+        self._on_success = on_success
         self._args = [str(a) for a in (args or [])]
         me = pwd.getpwuid(os.getuid())
         pid, fd = pty.fork()
@@ -3375,6 +3378,11 @@ class SetupTask(Channel):
                 except OSError:
                     break
             code = self.reap()
+            if code == 0 and self._on_success:
+                try:
+                    self._on_success()
+                except Exception:  # noqa: BLE001 - a hello must not hide that the task finished
+                    pass
             self.ended("" if code == 0 else self._failure)
         finally:
             try:
@@ -3469,7 +3477,7 @@ def open_setup_task(conn, ch, body, work_dir):
     return SetupTask(conn, ch, path)
 
 
-_TASK_FILES = {"task-update", "task-screen-share", "install.sh"}
+_TASK_FILES = {"task-update", "task-screen-share", "task-connector", "install.sh"}
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,80}$")
 _CA_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -3533,8 +3541,125 @@ def permissions_argv(cfg, fields):
     return argv
 
 
-def build_named_task(name, cfg, fields=None, pkg=None, omarchy=None, desktop=None):
+_HELPER_LABEL = {
+    "vm-helper.py": "Virtual machine helper",
+    "lxc-helper.py": "Container helper",
+    "helper.py": "Storage helper",
+}
+
+
+def accepted_connector_files(fields):
+    """Names and checksums for this update. A command, a script, or a path from the browser is not accepted."""
+    raw = (fields or {}).get("files")
+    if not isinstance(raw, list) or len(raw) > 8:
+        raise RuntimeError("This server didn’t send the connector files")
+    known = {item[0] for item in _CONNECTOR_FILES}
+    accepted = []
+    seen = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise RuntimeError("This server didn’t send the connector files")
+        name = item.get("name")
+        if name == "agent.py":
+            continue
+        if not isinstance(name, str) or name not in known or name in seen:
+            raise RuntimeError("This server didn’t send the connector files")
+        sha = str(item.get("sha256", "")).strip().lower()
+        if not re.match(r"^[0-9a-f]{64}$", sha):
+            raise RuntimeError("This server didn’t send the connector files")
+        seen.add(name)
+        accepted.append({"name": name, "sha256": sha})
+    return accepted
+
+
+def _checked_connector_body(cfg, name, sha, fetch_named=None):
+    body = fetch_named(name) if fetch_named is not None else _download_connector_file(cfg, name)
+    if not isinstance(body, (bytes, bytearray)):
+        body = bytes(body)
+    if not body or len(body) > 2 * 1024 * 1024:
+        raise RuntimeError(f"The {name} download was empty or too large")
+    if hashlib.sha256(body).hexdigest() != sha:
+        raise RuntimeError("The connector download didn’t match the expected checksum")
+    try:
+        ast.parse(body.decode("utf-8"))
+    except (UnicodeDecodeError, SyntaxError):
+        raise RuntimeError("The connector download wasn’t valid Python")
+    return bytes(body)
+
+
+def _stage_root_helper(root, body):
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    tmp = os.path.join(root, f".helper.py.{os.getpid()}.{os.urandom(4).hex()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(body)
+        f.flush()
+        os.fsync(f.fileno())
+    return tmp
+
+
+def _connector_bash(staged, dest, notes):
+    """The only shell this task runs. It installs the staged root helper and nothing else."""
+    lines = ["#!/usr/bin/env bash", "set -euo pipefail"]
+    for note in notes:
+        lines.append("printf '%s\\n' " + shlex.quote(note))
+    if staged:
+        stage = shlex.quote(staged)
+        lines.append("stage=" + stage)
+        lines.append("trap 'rm -f \"$stage\"' EXIT")
+        lines.append("printf '%s\\n' " + shlex.quote("Installing the storage helper. If sudo asks, type your password."))
+        lines.append("sudo install -D -m 755 \"$stage\" " + shlex.quote(dest))
+        lines.append("printf '%s\\n' " + shlex.quote("Storage helper updated."))
+    return ("\n".join(lines) + "\n").encode()
+
+
+def build_connector_task(cfg, fields, abilities=None, fetch_named=None, data_dir=None, helper_path=None):
+    """Replace every connector file this computer may run. The root helper is the only sudo.
+
+    agent.py is not replaced here: replacing it restarts this process before sudo can finish.
+    The server updates that file first, then opens this task. User-owned helpers are written
+    before the script runs. The script's only privileged command is sudo install of the helper
+    that was just checksummed. fields may contain a command; it is ignored.
+    """
+    files = {item["name"]: item["sha256"] for item in accepted_connector_files(fields)}
+    abilities = abilities or {}
+    root = data_dir if data_dir is not None else DATA_DIR
+    dest_helper = helper_path or HELPER
+    paths = {
+        "vm-helper.py": os.path.join(root, "vm-helper.py"),
+        "lxc-helper.py": os.path.join(root, "lxc-helper.py"),
+        "helper.py": dest_helper,
+    }
+    notes = []
+    staged = None
+    ready = []
+    for name, ability, kind in _CONNECTOR_FILES:
+        if name not in files:
+            continue
+        needed = ability if isinstance(ability, (tuple, list)) else (ability,)
+        if not any(abilities.get(one) for one in needed):
+            continue
+        ready.append((name, kind, _checked_connector_body(cfg, name, files[name], fetch_named)))
+    for name, kind, body in ready:
+        label = _HELPER_LABEL[name]
+        dest = paths[name]
+        if _file_sha256(dest) == files[name]:
+            notes.append(f"{label} is current.")
+            continue
+        if kind == "root":
+            staged = _stage_root_helper(root, body)
+            continue
+        _write_private(dest, body)
+        notes.append(f"{label} updated.")
+    if not notes and not staged:
+        notes.append("Connector is current.")
+    return {"filename": "task-connector", "body": _connector_bash(staged, dest_helper, notes), "argv": []}
+
+
+def build_named_task(name, cfg, fields=None, pkg=None, omarchy=None, desktop=None, abilities=None, fetch_named=None, data_dir=None, helper_path=None):
     """What a named task runs. A command in fields is ignored: the browser only names the task."""
+    if name == "connector":
+        return build_connector_task(cfg, fields, abilities=abilities, fetch_named=fetch_named, data_dir=data_dir, helper_path=helper_path)
     if name == "update":
         if omarchy is None:
             omarchy = bool(omarchy_facts().get("omarchy"))
@@ -3554,7 +3679,7 @@ def build_named_task(name, cfg, fields=None, pkg=None, omarchy=None, desktop=Non
     raise RuntimeError("This computer doesn’t know that task")
 
 
-def open_named_task(conn, ch, body, work_dir, filename, args=None):
+def open_named_task(conn, ch, body, work_dir, filename, args=None, on_success=None):
     if filename not in _TASK_FILES:
         raise RuntimeError("This computer doesn’t know that task")
     if not isinstance(body, (bytes, bytearray)) or not bytes(body).startswith(b"#!"):
@@ -3562,7 +3687,7 @@ def open_named_task(conn, ch, body, work_dir, filename, args=None):
     os.makedirs(work_dir, mode=0o700, exist_ok=True)
     path = os.path.join(work_dir, filename)
     _write_private(path, bytes(body))
-    return SetupTask(conn, ch, path, args or [], "It didn’t finish")
+    return SetupTask(conn, ch, path, args or [], "It didn’t finish", on_success=on_success)
 
 
 def sync_connector_files(cfg, abilities, fetch_named=None, data_dir=None, helper_path=None, sudo_install=None, expected=None):
@@ -3583,7 +3708,8 @@ def sync_connector_files(cfg, abilities, fetch_named=None, data_dir=None, helper
     install_root = sudo_install or _default_sudo_install
     updated, skipped = [], []
     for name, ability, kind in _CONNECTOR_FILES:
-        if not abilities.get(ability):
+        needed = ability if isinstance(ability, (tuple, list)) else (ability,)
+        if not any(abilities.get(one) for one in needed):
             continue
         dest = paths[name]
         try:
@@ -4994,14 +5120,35 @@ class Connection:
         def start():
             task = None
             try:
-                built = build_named_task(name, self.cfg, fields or {}, pkg=getattr(self, "pkg", None))
+                built = build_named_task(
+                    name,
+                    self.cfg,
+                    fields or {},
+                    pkg=getattr(self, "pkg", None),
+                    abilities=getattr(self, "allowed", None),
+                )
                 body = built["body"]
                 if body is None:
                     body = _download_connector_file(self.cfg, INSTALL_SCRIPT_NAME)
                 with lock:
                     if tokens.get(ch) is not token:
                         return
-                task = open_named_task(self, ch, body, DATA_DIR, built["filename"], built["argv"])
+                # The connector task replaces the root helper. Tell the server the new checksum
+                # now, instead of waiting until the next hello.
+                # Positional only, unless this task has to say hello when it finishes. The tests
+                # replace open_named_task with a function that takes the script and its arguments.
+                if name == "connector":
+                    task = open_named_task(
+                        self,
+                        ch,
+                        body,
+                        DATA_DIR,
+                        built["filename"],
+                        built["argv"],
+                        on_success=lambda: self.send({"op": "hello", "info": info(self.allowed), "abilities": self.allowed}),
+                    )
+                else:
+                    task = open_named_task(self, ch, body, DATA_DIR, built["filename"], built["argv"])
             except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
                 self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
                 return
@@ -5222,6 +5369,11 @@ class Connection:
                     return
                 if task_name == "permissions":
                     self._start_task(ch, "permissions", msg)
+                    return
+                if task_name == "connector":
+                    if not self.allowed.get("manage"):
+                        return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow managing it"})
+                    self._start_task(ch, "connector", msg)
                     return
                 return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t know that task"})
             if kind == "lxc":

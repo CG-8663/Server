@@ -398,13 +398,23 @@ export function createUpdater({
 		return true
 	}
 
+	// The command the sign-in prompt pastes, and the one Settings keeps. It is returned even when the
+	// installer does not need to run, so a missed prompt can still be copied.
+	const installerCommand = async () => {
+		const port = Number(webPort) || 7780
+		const where = await resolveSource()
+		const curl = where.raw
+			? `curl -fsSL ${where.raw}/${branch}/install.sh | OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=${port} bash`
+			: `OMARCHY_SERVER_REPO=${shQuote(where.origin)} OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=${port} bash ${shQuote(join(appDir, 'install.sh'))}`
+		return installerPromptCommand({sourceDir, appStoreDir, port, curl})
+	}
 	// Does this copy, as it is now (after an update in the app), need the installer run again? Read only
 	// from this machine: the installer this version ships, what the installer last ran, the installed
 	// storage helper, and the system packages.
 	const hash = (t) => createHash('sha256').update(t).digest('hex')
 	let installerCache = null
 	async function installerStatus() {
-		if (!installerCheck) return {needed: false, reasons: []}
+		if (!installerCheck) return {needed: false, reasons: [], command: await installerCommand()}
 		if (installerCache && Date.now() - installerCache.at < 30_000) return installerCache.value
 		const script = await readFile(join(appDir, 'install.sh'), 'utf8').catch(() => null)
 		const reasons = []
@@ -419,14 +429,7 @@ export function createUpdater({
 			for (const p of installerPackages(script)) if (!(await run('pacman', ['-Q', p], {timeout: 10_000}).then(() => true, () => false))) missing.push(p)
 			if (missing.length) reasons.push(`New system packages are needed: ${missing.join(', ')}.`)
 		}
-		const port = Number(webPort) || 7780
-		const where = await resolveSource()
-		const curl = where.raw
-			? `curl -fsSL ${where.raw}/${branch}/install.sh | OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=${port} bash`
-			: `OMARCHY_SERVER_REPO=${shQuote(where.origin)} OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=${port} bash ${shQuote(join(appDir, 'install.sh'))}`
-		const value = reasons.length
-			? {needed: true, reasons, command: installerPromptCommand({sourceDir, appStoreDir, port, curl})}
-			: {needed: false, reasons: []}
+		const value = {needed: reasons.length > 0, reasons, command: await installerCommand()}
 		installerCache = {at: Date.now(), value}
 		return value
 	}

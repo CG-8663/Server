@@ -400,7 +400,9 @@ python_ok "$DIR/agent.py.new" || die "The downloaded connector didn't check out.
 mv "$DIR/agent.py.new" "$DIR/agent.py"
 chmod 700 "$DIR/agent.py"
 
-if has storage && [ "$USER_ENROLL_ONLY" != 1 ]; then
+# Storage manages disks. Containers need the same root helper so a move can allow exports
+# without a command that exists only on the server.
+if { has storage || { has containers && [ "$MAC" != 1 ]; }; } && [ "$USER_ENROLL_ONLY" != 1 ]; then
 	say "Installing the storage helper"
 	fetch_connector "$(connector_url helper.py)" "$tmp.helper.py" || die "Couldn't download the storage helper."
 	python_ok "$tmp.helper.py" || die "The downloaded storage helper didn't check out."

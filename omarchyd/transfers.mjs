@@ -487,7 +487,8 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			const done = Number(input?.done)
 			const total = Number(input?.total)
 			if (Number.isFinite(done) && done >= (Number(row.done) || 0)) row.done = done
-			if (Number.isFinite(total) && total >= 0) row.total = total
+			// A later step that does not know the size passes 0. That must not wipe a byte count.
+			if (Number.isFinite(total) && (total > 0 || !(Number(row.total) > 0))) row.total = total
 			if (typeof input?.step === 'string' && input.step.trim()) row.step = input.step.trim().slice(0, 200)
 			await save(who, book.jobs)
 			return row

@@ -358,6 +358,7 @@ export function ConnectorControls({a, onTerminal, power = true}: {a: Agent; onTe
 	const [plugins, setPlugins] = useState(false)
 	const [reauth, setReauth] = useState(false)
 	const [osUpdate, setOsUpdate] = useState(0)
+	const [connectorFiles, setConnectorFiles] = useState(0)
 	const manage = agentMay(a, 'manage') && a.online
 	const m = a.metrics
 	return (
@@ -365,14 +366,29 @@ export function ConnectorControls({a, onTerminal, power = true}: {a: Agent; onTe
 			{agentMay(a, 'manage') && (
 				<SheetGroup title="Manage">
 					{a.online && (
-						<Row
-							icon="update"
-							color="var(--accent)"
-							label="Update connector"
-							sub={a.connectorUpdate?.summary || 'Downloads the connector again and reconnects.'}
-							onClick={manage && !act.isPending ? () => act.mutate({path: 'swarm.updateConnector', input: {id: a.id}, done: `Updating connector on ${a.name}…`}) : undefined}
-							disabled={!a.online || act.isPending}
-						/>
+						<>
+							<Row
+								icon="update"
+								color="var(--accent)"
+								label="Update connector"
+								sub={a.connectorUpdate?.summary || 'Downloads the connector again and reconnects.'}
+								onClick={manage ? () => setConnectorFiles((n) => n + 1) : undefined}
+								disabled={!a.online}
+							/>
+							{connectorFiles > 0 ? (
+								<div style={{padding: '4px 12px 12px'}}>
+									<ConnectorTask
+										key={connectorFiles}
+										name={a.name}
+										url={connectorTaskUrl(a.id, 'connector')}
+										intro={`${a.name} downloads the connector from this server and replaces every file. When it asks, type your password here. It goes only to that command, and it is not saved.`}
+										action="Update"
+										runningLabel="Updating"
+										autoStart
+									/>
+								</div>
+							) : null}
+						</>
 					)}
 					{a.info?.updateCommand && (
 						<>

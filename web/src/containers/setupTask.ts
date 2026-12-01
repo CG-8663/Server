@@ -46,7 +46,7 @@ export function containerSetupUrl(agentId: string): string {
 	return `/api/terminal?${new URLSearchParams({agentId, setup: '1', cols: '80', rows: '24'})}`
 }
 
-const TASKS = new Set(['update', 'screen-share', 'permissions'])
+const TASKS = new Set(['update', 'screen-share', 'permissions', 'connector'])
 
 /** The socket for one named task on a joined computer. An unknown task is not a shell. */
 export function connectorTaskUrl(agentId: string, task: string): string {
