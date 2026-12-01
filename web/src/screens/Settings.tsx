@@ -19,6 +19,7 @@ import {OidcSheet} from './Oidc'
 import {ConnectPage, connectSummary, useConnectStatus} from './Connect'
 import {WhatsNewSheet, allReleases} from '../WhatsNew'
 import {clearTotpSetupQuery} from './twoFactorQuery'
+import {ReinstallRow} from '../ReinstallCommand'
 import {MIN_PASSWORD_LENGTH, PASSWORD_SHEET_SUBTITLE, browserName, updateFinished, updateStartFailure} from './settingsHelpers'
 import {safeSession} from '../safeStorage'
 
@@ -405,6 +406,7 @@ export function Settings({
 							}
 						/>
 					)}
+					<ReinstallRow />
 					<Row
 						icon="link"
 						color="var(--accent)"
