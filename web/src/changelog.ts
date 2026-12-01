@@ -4,15 +4,6 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
-		version: '0.9.125',
-		date: '2026-11-30',
-		title: 'Import a Docker Compose file, and add Runtipi’s apps',
-		added: [
-			'App Store → Stores → Import Docker Compose: paste a docker-compose.yml or choose the file. It installs like any app: you see what it may use first, and its page stays behind your sign-in.',
-			'Runtipi is a suggested store: about 260 more apps, updated daily. An app that needs settings this App Store can’t ask for yet says so instead of failing.',
-		],
-	},
-	{
 		version: '0.9.123',
 		date: '2026-11-30',
 		title: 'A container can move, and Files can make a folder',
@@ -418,7 +409,7 @@ export const CHANGELOG: Release[] = [
 			'Viewing a desktop no longer drops and reconnects over and over when nothing on it is moving (an empty desktop, an idle window). The desktop only redraws when something changes, and a still screen was mistaken for a lost one; now the last picture is kept and resent.',
 			'An app opened from desktop mode (Google Chrome, say) now shows up in its window even when it opens on the computer’s own screen, for example because it was already running. It’s brought over instead of the launch giving up after 15 seconds.',
 			'Remote desktop no longer leaves part of the picture black after the remote screen changes size, or when you come back to the app: the whole screen is asked for again, instead of waiting for something on it to change.',
-			'The sign-in and setup screens show the My Own Data Center logo instead of the old logo, and phones and browsers fetch the new icons instead of keeping the cached old ones.',
+			'The sign-in and setup screens show the My Own Data Center logo instead of the old umbrella, and phones and browsers fetch the new icons instead of keeping a cached umbrella.',
 			'A server with no screen now comes back by itself after a restart or a power cut. It used to stay off until someone signed in on it when the installer couldn’t switch on start at boot. It now switches that on by itself where it can, Settings › Software update shows whether it’s on (with a Turn on button), and the services keep retrying at boot instead of giving up.',
 		],
 	},
@@ -1412,7 +1403,7 @@ export const CHANGELOG: Release[] = [
 		title: 'Only the TouchWorkStation store',
 		added: ['The TouchWorkStation store now has 150 apps, each packaged from its project’s own official image, with descriptions written for it.'],
 		fixed: [
-			'The old Docker Compose store is removed from your server. Apps you already installed from it keep running; to move one to the TouchWorkStation version, uninstall it and install it again from the store.',
+			'The Umbrel store is removed from your server. Apps you already installed from it keep running; to move one to the TouchWorkStation version, uninstall it and install it again from the store.',
 		],
 	},
 	{

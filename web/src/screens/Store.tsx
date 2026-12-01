@@ -16,7 +16,7 @@ import {useDesktop} from '../desktop/Desktop'
 import {explainProbe, openApp} from '../openApp'
 import {Icon, hasIcon} from '../icons'
 import {rovingKeyDown, TAB_SELECTOR} from '../roving'
-import {AppIcon, Sheet, SheetHeader, StatusPill, appStatus, bytes, haptic, isAppBusy, useToast} from '../ui'
+import {AppIcon, Sheet, SheetHeader, StatusPill, appStatus, bytes, haptic, isAppBusy, useConfirm, useToast} from '../ui'
 import {SearchField} from './Apps'
 import {remainingSuggestedStores, type StoreRepo} from '../storeSuggestions'
 import {isClamped} from '../textClamp'
@@ -530,7 +530,7 @@ function RemoveComposeImport({app, onRemoved}: {app: StoreApp; onRemoved: () => 
 	const user = useUser()
 	const qc = useQueryClient()
 	const toast = useToast()
-	const [sure, setSure] = useState(false)
+	const confirm = useConfirm()
 	const remove = useMutation({
 		mutationFn: () => mutate('apps.removeComposeImport', {appId: app.id}),
 		onSuccess: async () => {
@@ -542,22 +542,19 @@ function RemoveComposeImport({app, onRemoved}: {app: StoreApp; onRemoved: () => 
 	})
 	if (!isOwner(user.data)) return null
 	return (
-		<div style={{display: 'flex', gap: 8, alignItems: 'center', marginBottom: 14}}>
-			{sure ? (
-				<>
-					<button type="button" className="btn small danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
-						{remove.isPending ? 'Removing…' : 'Remove import'}
-					</button>
-					<button type="button" className="btn small" onClick={() => setSure(false)}>
-						Keep
-					</button>
-				</>
-			) : (
-				<button type="button" className="btn small" onClick={() => setSure(true)}>
-					<Icon name="trash" size={16} />
-					Remove from App Store
-				</button>
-			)}
+		<div style={{marginBottom: 14}}>
+			<button
+				type="button"
+				className="btn"
+				disabled={remove.isPending}
+				onClick={async () => {
+					const ok = await confirm({title: `Remove ${app.name}?`, body: 'It leaves the App Store. An installed copy stays until you uninstall it.', confirm: 'Remove', danger: true, icon: 'trash'})
+					if (ok) remove.mutate()
+				}}
+			>
+				<Icon name="trash" size={18} />
+				{remove.isPending ? 'Removing…' : 'Remove from App Store'}
+			</button>
 		</div>
 	)
 }
@@ -616,7 +613,7 @@ function ImportCompose({onImported}: {onImported: (appId: string) => void}) {
 					<Icon name="upload" size={16} />
 					Choose file
 				</button>
-				<button type="submit" className="btn small primary" disabled={!ready}>
+				<button type="submit" className="btn primary" disabled={!ready}>
 					{imp.isPending ? 'Importing…' : 'Import'}
 				</button>
 			</div>
