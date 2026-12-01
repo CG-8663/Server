@@ -4,6 +4,15 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.125',
+		date: '2026-11-30',
+		title: 'Import a Docker Compose file, and add Runtipi’s apps',
+		added: [
+			'App Store → Stores → Import Docker Compose: paste a docker-compose.yml or choose the file. It installs like any app: you see what it may use first, and its page stays behind your sign-in.',
+			'Runtipi is a suggested store: about 260 more apps, updated daily. An app that needs settings this App Store can’t ask for yet says so instead of failing.',
+		],
+	},
+	{
 		version: '0.9.123',
 		date: '2026-11-30',
 		title: 'A container can move, and Files can make a folder',
