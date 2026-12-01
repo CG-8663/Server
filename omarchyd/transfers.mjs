@@ -614,6 +614,32 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 	async function resetAll() {
 		await rm(join(dataDir, 'transfers'), {recursive: true, force: true})
 	}
+	// A finished guest move keeps the machine's name. A running move is left alone.
+	async function forgetGuest(name) {
+		const label = String(name ?? '')
+		if (!label) return 0
+		let files = []
+		try {
+			files = await readdir(join(dataDir, 'transfers'))
+		} catch {
+			return 0
+		}
+		let removed = 0
+		for (const file of files) {
+			if (!file.endsWith('.json')) continue
+			const userId = file.slice(0, -5)
+			if (!USER_ID.test(userId)) continue
+			await withFile(userId, async () => {
+				const book = await load(userId)
+				if (!book.jobs) return
+				const next = book.jobs.filter((job) => !(job.kind === 'guest' && job.name === label && job.state !== 'running' && job.state !== 'queued'))
+				if (next.length === book.jobs.length) return
+				removed += book.jobs.length - next.length
+				await save(userId, next)
+			})
+		}
+		return removed
+	}
 	return {
 		procedures: {
 			'transfers.list': {kind: 'query', run: list},
@@ -632,5 +658,6 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		},
 		kick,
 		resetAll,
+		forgetGuest,
 	}
 }

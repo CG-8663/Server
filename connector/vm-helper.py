@@ -1224,6 +1224,12 @@ def do_undefine(args, run, data_dir):
         if os.path.basename(real) != guest_id or not inside(real, root) or real == root:
             raise HelperError("That path isn’t allowed")
         shutil.rmtree(real)
+    config = os.path.join(nixos_configs_root(data_dir), guest_id)
+    if os.path.isdir(config):
+        real_config = os.path.realpath(config)
+        config_root = os.path.realpath(nixos_configs_root(data_dir))
+        if os.path.basename(real_config) == guest_id and inside(real_config, config_root) and real_config != config_root:
+            shutil.rmtree(real_config)
     return "ok"
 
 

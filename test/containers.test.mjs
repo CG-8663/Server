@@ -1,5 +1,8 @@
 // Containers (LXC through per-user Incus): the library, the list, and what reaches `incus`.
 import assert from 'node:assert/strict'
+import {access, mkdir, mkdtemp, rm} from 'node:fs/promises'
+import os from 'node:os'
+import {join} from 'node:path'
 import {test} from 'node:test'
 
 import {containerFrom, createContainers, importNixosImage, libraryFrom, setupCommand} from '../omarchyd/containers.mjs'
@@ -813,4 +816,103 @@ test('machines-add-lxc: when Incus never answers, it stops after about a minute 
 	assert.match(r.err, /Error: connection refused/)
 	assert.match(r.err, /FAIL .*after a minute/)
 	assert.doesNotMatch(r.out, /REACHED_END/)
+})
+
+test('a complete container list drops NixOS shares for containers that are gone', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-shares-'))
+	try {
+		for (const name of ['nixos-1', 'sweep-nixos', 'debian-1', 'abcd1234']) await mkdir(join(dir, 'nixos-configs', name), {recursive: true})
+		let sweeps = 0
+		const ct = createContainers({
+			run: fakeIncus({list: [{name: 'debian-1', type: 'container', status: 'Running'}]}).run,
+			dataDir: dir,
+			liveMachineNames: () => ({names: new Set(['Fedora Server']), ids: new Set(['7f0911e5'])}),
+			forgetContainers: () => {
+				sweeps++
+				return {names: []}
+			},
+		})
+		await ct.procedures['containers.list'].run()
+		await assert.rejects(() => access(join(dir, 'nixos-configs', 'nixos-1')))
+		await assert.rejects(() => access(join(dir, 'nixos-configs', 'sweep-nixos')))
+		await access(join(dir, 'nixos-configs', 'debian-1'))
+		await access(join(dir, 'nixos-configs', 'abcd1234'))
+		assert.deepEqual([...(ct.containerNames() ?? [])], ['debian-1'])
+		await ct.procedures['containers.list'].run()
+		assert.equal(sweeps, 1)
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('an incomplete container list leaves NixOS shares alone', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-shares-'))
+	try {
+		await mkdir(join(dir, 'nixos-configs', 'nixos-1'), {recursive: true})
+		const ct = createContainers({
+			run: fakeIncus({list: []}).run,
+			dataDir: dir,
+			connector: {list: async () => [{id: 'jules', online: false}], call: async () => { throw new Error('offline') }},
+			forgetContainers: () => ({names: []}),
+			liveMachineNames: () => ({names: new Set(), ids: new Set()}),
+		})
+		await ct.procedures['containers.list'].run()
+		await access(join(dir, 'nixos-configs', 'nixos-1'))
+		assert.equal(ct.containerNames(), null)
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('a callback that is not ready yet does not drop NixOS shares', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-shares-'))
+	try {
+		await mkdir(join(dir, 'nixos-configs', 'nixos-1'), {recursive: true})
+		const ct = createContainers({
+			run: fakeIncus({list: [{name: 'debian-1', type: 'container', status: 'Running'}]}).run,
+			dataDir: dir,
+			forgetContainers: () => false,
+		})
+		await ct.procedures['containers.list'].run()
+		await access(join(dir, 'nixos-configs', 'nixos-1'))
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('deleting a container removes its NixOS share and names it for the trace sweep', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-shares-'))
+	try {
+		await mkdir(join(dir, 'nixos-configs', 'db'), {recursive: true})
+		await mkdir(join(dir, 'nixos-configs', 'abcd1234'), {recursive: true})
+		const cts = [{name: 'db', type: 'container', status: 'Running', config: {}}]
+		const run = async (args) => {
+			if (args[0] === 'list') return JSON.stringify(cts)
+			if (args[0] === 'query') return JSON.stringify({environment: {server_version: '6', project: 'user-1000'}})
+			if (args[0] === 'delete') {
+				cts.splice(0, cts.length)
+				return ''
+			}
+			return ''
+		}
+		const forgotten = []
+		const ct = createContainers({
+			run,
+			dataDir: dir,
+			liveMachineNames: () => ({names: new Set(['Fedora Server']), ids: new Set(['7f0911e5'])}),
+			forgetContainers: (info) => {
+				forgotten.push(info)
+				return {names: []}
+			},
+		})
+		await ct.procedures['containers.delete'].run({name: 'db'})
+		await assert.rejects(() => access(join(dir, 'nixos-configs', 'db')))
+		await access(join(dir, 'nixos-configs', 'abcd1234'))
+		const last = forgotten.at(-1)
+		assert.equal(last.only, true)
+		assert.equal(last.name, 'db')
+		assert.equal(last.liveNames.has('db'), false)
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
 })

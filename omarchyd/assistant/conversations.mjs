@@ -5,6 +5,7 @@ import {randomBytes} from 'node:crypto'
 import {basename, join} from 'node:path'
 
 import {removeAtomic, writeAtomic} from '../atomic.mjs'
+import {scrubConversation} from '../guest-traces.mjs'
 import {RpcError} from '../rpc.mjs'
 
 const clipTitle = (s) => [...String(s ?? '').replace(/\s+/g, ' ').trim()].slice(0, 48).join('') || 'Chat'
@@ -210,6 +211,68 @@ export function createConversations({dataDir, now = () => Date.now(), recoverRun
 				if (CHAT_ID.test(id)) await withLock(id, drop)
 				else await drop()
 			}
+		},
+		// Read saved chats for the names of guests that are gone, so a clip or transfer can drop them.
+		// The messages stay as they were written.
+		async scrubGuests({liveIds, liveNames, liveContainers, liveVmIds, onlyContainers} = {}) {
+			const haveVms = liveIds instanceof Set
+			const haveContainers = liveContainers instanceof Set || onlyContainers instanceof Set
+			if (!haveVms && !haveContainers) return {files: 0, names: [], containers: []}
+			const keptNames = liveNames instanceof Set ? liveNames : new Set()
+			const base = await root()
+			const ids = []
+			for (const fileName of await readdir(base).catch(() => [])) {
+				if (!fileName.endsWith('.json')) continue
+				const id = fileName.slice(0, -5)
+				if (CHAT_ID.test(id)) ids.push(id)
+			}
+			// A lookup in one chat is how another chat learned the name. Collect first, then rewrite each file.
+			const foundNames = new Set()
+			const foundIds = new Set()
+			const foundContainers = new Set()
+			const pass = {liveIds: haveVms ? liveIds : undefined, liveNames: keptNames, liveContainers, liveVmIds, onlyContainers}
+			for (const id of ids) {
+				let row
+				try {
+					row = JSON.parse(await readText(await fileAt(base, id)))
+				} catch {
+					continue
+				}
+				if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+				const result = scrubConversation(structuredClone(row), pass)
+				for (const label of result.names) foundNames.add(label)
+				for (const guestId of result.ids) foundIds.add(guestId)
+				for (const label of result.containers ?? []) foundContainers.add(label)
+			}
+			const extraNames = [...foundNames]
+			const extraContainers = [...foundContainers]
+			let files = 0
+			for (const id of ids) {
+				const wrote = await withLock(id, async () => {
+					let file
+					let row
+					try {
+						file = await fileAt(base, id)
+						row = JSON.parse(await readText(file))
+					} catch {
+						return false
+					}
+					if (!row || typeof row !== 'object' || Array.isArray(row)) return false
+					const result = scrubConversation(row, {...pass, extraIds: foundIds, extraNames, extraContainers})
+					if (!result.changed) return false
+					row.id = id
+					const seen = epoch
+					writing.add(file)
+					try {
+						await writeAtomic(file, () => (seen !== epoch ? null : JSON.stringify(row, null, '\t')), {mode: 0o600})
+					} finally {
+						writing.delete(file)
+					}
+					return true
+				})
+				if (wrote) files++
+			}
+			return {files, names: extraNames, containers: extraContainers}
 		},
 		async list(userId) {
 			const base = await root()

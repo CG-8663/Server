@@ -60,7 +60,7 @@ function ownerMessage(toolName) {
 	return 'Only the server’s owner can change the desktop’s theme'
 }
 
-export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl, mcpTargets, sleep, chatgptOptions = {}, turnIdleMs = 600_000, turnMaxMs = 1_800_000}) {
+export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl, mcpTargets, containerNames = null, sleep, chatgptOptions = {}, turnIdleMs = 600_000, turnMaxMs = 1_800_000}) {
 	const keys = createKeyStore({dataDir, now})
 	const conversations = createConversations({dataDir, now, recoverRunning: true})
 	const chatgpt = createChatGpt({dataDir, keys, fetchImpl: fetchImpl ?? fetch, ...(now ? {now} : {}), ...chatgptOptions})
@@ -74,7 +74,7 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 		if (!auth?.userId) throw new RpcError('UNAUTHORIZED', 'Invalid token')
 		return auth.userId
 	}
-	const {runTurn, runTurnContinue} = createLoop({keys, conversations, runProcedure, fetchImpl, mcpTargets, chatgpt, now, sleep})
+	const {runTurn, runTurnContinue} = createLoop({keys, conversations, runProcedure, fetchImpl, mcpTargets, containerNames, chatgpt, now, sleep})
 	const inflight = new Set()
 	const claim = (id) => {
 		if (inflight.has(id)) throw new RpcError('CONFLICT', 'That step was already handled')
