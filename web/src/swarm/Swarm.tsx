@@ -14,18 +14,16 @@ import {queryProblem, useBrowserOnline} from '../connection'
 import {errorText} from '../queryNotice'
 import {Icon, type IconName} from '../icons'
 import {osLook} from '../osLook'
-import {extraDisks, type SwarmBattery} from './gauges'
+import {type SwarmBattery} from './gauges'
 import {isContainerAgent, isGuestAgent, linuxConnectorOs} from './guestLink'
 import {connectorInstallCommand, connectorInstallCommandWindows} from './installCommand'
 import {ConnectorTask} from './ConnectorTask'
 import {connectorTaskUrl} from '../containers/setupTask'
 import {newlyJoined} from './join'
 import {loadPluginNames} from './pluginNames'
-import {MachineSeen} from '../fleet/MachineSeen'
-import {LiveStats, useStatView} from '../fleet/StatRegion'
-import {tempDegrees} from '../fleet/temperatures'
-import {MachineActions} from '../fleet/machineActions'
-import {MachineShell, MachineTabs, type MachineTab} from '../fleet/MachineTabs'
+import {reachLabel} from '../fleet/machineManagerLogic'
+import {LiveStats} from '../fleet/StatRegion'
+import {type MachineTab} from '../fleet/MachineTabs'
 import {SheetGroup} from '../fleet/sheetGroup'
 import {PinButton} from '../fleet/PinButton'
 import {MachineApps} from '../fleet/MachineApps'
@@ -34,15 +32,25 @@ import {ThemePicker} from '../theme/ThemePicker'
 import {themeAction} from '../theme/themeAction'
 import {storageRowSub} from './storageHint'
 import {wakeOffer} from './wake'
-import {StoragePage, StoragePanel} from '../screens/Storage'
-import {DetailFrame, type DetailSection} from '../machines/detailFrame'
+import {StoragePage} from '../screens/Storage'
 import {useDesktop} from '../desktop/Desktop'
+import {FilesSection} from '../machines/page/FilesSection'
+import {HostStatus} from '../machines/page/HostStatus'
+import {LogsCard} from '../machines/page/LogsCard'
+import {ComputerLogs} from '../screens/machineHost'
+import {MachinePage} from '../machines/page/MachinePage'
+import {Readings} from '../machines/page/Readings'
+import {featuresFor, type FeatureId, type MachineCaps, type PowerActionId} from '../machines/page/features'
+import {AddressList, AgentHourly} from '../machines/page/HourlyCharts'
+import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
+import {usePhoneStack} from '../machines/page/PhoneStack'
+import {useSectionPlace} from '../machines/page/sectionPlace'
+import {AgentServices} from './AgentServices'
 import {ComputerBackups} from '../backups'
 import {Row, Sheet, SheetHeader, StatChip, StatusPill, Switch, bytes, duration, haptic, useConfirm, useToast} from '../ui'
 
 const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
 const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
-const MachineFiles = lazy(() => import('../screens/Files').then((m) => ({default: m.Files})))
 const HostContainers = lazy(() => import('../containers/Containers').then((m) => ({default: m.HostContainers})))
 
 type Abilities = {terminal: boolean; desktop: boolean; manage: boolean; storage: boolean; backup: boolean; services: boolean; files: boolean; vms: boolean; containers: boolean}
@@ -106,8 +114,6 @@ export type Agent = {
 }
 type Pairing = {token: string; ca: string; expiresAt: number; abilities: Abilities; source: string; port: number; addresses: {address: string; tailscale: boolean}[]}
 type SwarmAlert = {id: string; agentId: string; name: string; kind: string; severity: 'info' | 'warning' | 'critical'; message: string}
-type HistoryPoint = {at: number; cpu: number | null; memPct: number | null; diskPct: number | null; gpuPct: number | null; temp: number | null; netRx: number | null; netTx: number | null}
-
 // What a Windows computer's or a Mac's connector can do (connector/agent.py WINDOWS_ABILITIES,
 // MAC_ABILITIES). The rest needs Linux; the connector on the other computer drops what it can't do.
 export const WINDOWS_ABILITIES: Ability[] = ['terminal', 'files', 'manage']
@@ -126,7 +132,6 @@ export const ABILITY: Record<Ability, {label: string; icon: IconName; what: stri
 }
 export const agentMay = (a: Agent, k: Ability) => !!(a.allowed[k] && a.on[k])
 const may = agentMay
-const pct = (u?: {total: number; used: number}) => (u && u.total ? Math.round((100 * u.used) / u.total) : null)
 const look = (a: Agent) => osLook(a.info?.omarchy ? 'omarchy' : (a.info?.osId ?? ''))
 const ago = (t: number | null) => (!t ? 'never' : Date.now() - t < 60_000 ? 'just now' : `${duration((Date.now() - t) / 1000)} ago`)
 
@@ -191,9 +196,6 @@ export function LocalSwarm({
 		onAdding?.(open)
 		if (addingProp === undefined) setInnerAdd(open)
 	}
-	const [terminal, setTerminal] = useState<{agent: Agent; input?: string} | null>(null)
-	const [screen, setScreen] = useState<Agent | null>(null)
-	const desk = useDesktop()
 	const selected = (swarm.data ?? []).find((a) => a.id === selectedId && !isGuestAgent(a) && !isContainerAgent(a)) ?? null
 	const online = list.filter((a) => a.online).length
 	const outdated = list.filter((a) => a.online && may(a, 'manage') && a.updateAvailable)
@@ -202,8 +204,8 @@ export function LocalSwarm({
 	const act = useSwarmAction()
 	const sheets = (
 		<>
-			{selected && !terminal && !screen && (
-				<AgentSheet
+			{selected && (
+				<ComputerMachinePage
 					key={selected.id}
 					a={selected}
 					bare={bare}
@@ -213,37 +215,9 @@ export function LocalSwarm({
 					onOpenVm={onOpenVm}
 					onOpenApp={onOpenApp}
 					onClose={() => setSelectedId(null)}
-					onTerminal={(input) => setTerminal({agent: selected, input})}
-					onDesktop={() => {
-						// The same viewer as a virtual machine's: a window on the desktop, full screen on a phone.
-						if (desk) desk.openConsole(`agent-${selected.id}`, selected.name)
-						else setScreen(selected)
-					}}
 				/>
 			)}
 			{adding && <AddComputer before={(swarm.data ?? []).map((a) => a.id)} onClose={() => setAdding(false)} onJoined={(id) => (setAdding(false), setSelectedId(id))} />}
-			{terminal && (
-				<Suspense
-					fallback={
-						<main className="screen center">
-							<span className="spinner" role="status" aria-label="Loading" />
-						</main>
-					}
-				>
-					<TerminalScreen agent={{id: terminal.agent.id, name: terminal.agent.name}} input={terminal.input} onClose={() => setTerminal(null)} />
-				</Suspense>
-			)}
-			{screen && (
-				<Suspense
-					fallback={
-						<main className="screen center">
-							<span className="spinner" role="status" aria-label="Loading" />
-						</main>
-					}
-				>
-					<Console machine={{id: `agent-${screen.id}`, name: screen.name, state: 'running'}} onClose={() => setScreen(null)} />
-				</Suspense>
-			)}
 		</>
 	)
 	if (hideList) return sheets
@@ -508,59 +482,88 @@ export function ConnectorControls({a, onTerminal, power = true}: {a: Agent; onTe
 	)
 }
 
-function AgentSheet({
+export function ComputerMachinePage({
 	a,
 	onClose,
-	onTerminal,
-	onDesktop,
-	bare,
 	layout = 'page',
 	vms = [],
 	onCreateVm,
 	onOpenVm,
 	onOpenApp,
+	onBack,
+	selectedId,
 }: {
 	a: Agent
 	onClose: () => void
-	onTerminal: (input?: string) => void
-	onDesktop: () => void
 	bare?: boolean
 	layout?: 'page' | 'nav'
 	vms?: Machine[]
 	onCreateVm?: () => void
 	onOpenVm?: (id: string) => void
 	onOpenApp?: (app: UserApp) => void
+	onBack?: () => void
+	selectedId?: string | null
 }) {
-	const os = look(a)
 	const act = useSwarmAction()
 	const confirm = useConfirm()
 	const user = useUser()
+	const shell = useDesktop()
 	const owner = isOwner(user.data)
 	const [name, setName] = useState(a.name)
-	const [backups, setBackups] = useState(false)
-	const [storage, setStorage] = useState(false)
 	const [services, setServices] = useState(false)
+	const [logsOpen, setLogsOpen] = useState(false)
+	const place = useSectionPlace()
+	const phone = usePhoneStack()
+	const [term, setTerm] = useState<{input?: string} | null>(null)
+	const [screenOn, setScreenOn] = useState(false)
+
 	const [tab, setTab] = useState(layout === 'nav' ? 'summary' : 'files')
 	const m = a.metrics
+	const vmHost = useQuery({
+		queryKey: ['swarm.vms.status', a.id, 'summary'],
+		queryFn: () => query<{libvirt?: boolean; kvm?: boolean; libvirtVersion?: string | null; qemuVersion?: string | null}>('swarm.vms.status', {id: a.id}),
+		enabled: a.online && may(a, 'vms'),
+		staleTime: 60_000,
+	})
+	const virtualization = vmHost.data?.libvirt
+		? `${vmHost.data.kvm ? 'KVM' : 'Software only (slow)'} · libvirt ${vmHost.data.libvirtVersion ?? '?'} · QEMU ${vmHost.data.qemuVersion ?? '?'}`
+		: a.libvirt
+			? 'libvirt'
+			: 'Not available'
 	const desk = a.info?.desktop
 	const offline = !a.online
 	const wake = wakeOffer(a)
-	if (storage) return <StoragePanel bare={bare} target={{agentId: a.id, name: a.name}} onClose={() => setStorage(false)} />
-	if (backups) return <ComputerBackups id={a.id} name={a.name} onClose={() => setBackups(false)} />
-	if (services) return <AgentServices a={a} onClose={() => setServices(false)} />
+	const onTerminal = (input?: string) => setTerm({input})
+	const onDesktop = () => {
+		// The same viewer as a virtual machine's: a window on the desktop, full screen on a phone.
+		if (shell) shell.openConsole(`agent-${a.id}`, a.name)
+		else setScreenOn(true)
+	}
+	const openServices = () => {
+		place('services', <AgentServices id={a.id} name={a.name} onClose={() => phone?.pop()} chrome="bare" />, () => setServices(true))
+	}
+	if (selectedId && selectedId !== a.id) return null
+	if (term) {
+		return (
+			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
+				<TerminalScreen agent={{id: a.id, name: a.name}} input={term.input} onClose={() => setTerm(null)} />
+			</Suspense>
+		)
+	}
+	if (screenOn) {
+		return (
+			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
+				<Console machine={{id: `agent-${a.id}`, name: a.name, state: 'running'}} onClose={() => setScreenOn(false)} />
+			</Suspense>
+		)
+	}
 	const tabs: MachineTab[] = [
 		...(may(a, 'files')
 			? [
 					{
 						id: 'files',
 						label: 'Files',
-						body: !a.online ? (
-							<p className="reason">{a.name} is offline.</p>
-						) : (
-							<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-								<MachineFiles scope={{kind: 'computer', id: a.id, name: a.name}} windowId={`machine:${a.id}`} />
-							</Suspense>
-						),
+						body: <FilesSection name={a.name} stopped={!a.online} scope={{kind: 'computer', id: a.id, name: a.name}} windowId={`machine:${a.id}`} />,
 					},
 				]
 			: []),
@@ -589,7 +592,7 @@ function AgentSheet({
 								color="#6366f1"
 								label="Services"
 								sub={offline ? undefined : may(a, 'services') ? 'User services, failed system units, and containers' : 'Switched off. Turn Services on under Manage.'}
-								onClick={a.online && may(a, 'services') ? () => (haptic(8), setServices(true)) : undefined}
+								onClick={a.online && may(a, 'services') ? () => (haptic(8), openServices()) : undefined}
 								disabled={offline || !may(a, 'services')}
 							/>
 						),
@@ -599,21 +602,22 @@ function AgentSheet({
 		{
 			id: 'storage',
 			label: 'Storage',
-			body: (
-				<Row
-					icon="disk"
-					color="var(--teal)"
-					label="Storage"
-					sub={offline ? undefined : storageRowSub(a.allowed.storage, a.on.storage)}
-					onClick={a.online && may(a, 'storage') ? () => (haptic(8), setStorage(true)) : undefined}
-					disabled={offline}
-				/>
-			),
+			body:
+				a.online && may(a, 'storage') ? (
+					<>
+						<ExtraDisks disks={m?.disks} />
+						<StoragePage target={{agentId: a.id, name: a.name}} />
+					</>
+				) : (
+					<p className="prose" style={{fontSize: 14.5}}>
+						{offline ? 'Offline.' : storageRowSub(a.allowed.storage, a.on.storage)}
+					</p>
+				),
 		},
 		...((may(a, 'vms') && a.libvirt) || vms.length
 			? [
 					{
-						id: 'machines',
+						id: 'vms',
 						label: 'Virtual machines',
 						body: (
 							<>
@@ -650,22 +654,14 @@ function AgentSheet({
 		{
 			id: 'backups',
 			label: 'Backups',
-			body: (
-				<Row
-					icon="history"
-					color="var(--green)"
-					label="Backups"
-					sub={a.allowed.backup ? (a.on.backup ? 'Folders on this computer, on a schedule' : 'Switched off here. Turn Backups on under Allowed here.') : 'Pair this computer again with Backups switched on.'}
-					onClick={() => (haptic(8), setBackups(true))}
-				/>
-			),
+			body: <ComputerBackups id={a.id} name={a.name} onClose={() => setTab('backups')} chrome="bare" />,
 		},
 		{
 			id: 'manage',
 			label: 'Manage',
 			body: (
 				<>
-					<ConnectorControls a={a} onTerminal={onTerminal} power={layout !== 'nav'} />
+					<ConnectorControls a={a} onTerminal={onTerminal} power={false} />
 					<SheetGroup title="About">
 						<div className="row static" style={{minHeight: 56, gap: 10}}>
 							<input
@@ -708,187 +704,115 @@ function AgentSheet({
 			),
 		},
 	]
-	if (layout === 'nav') {
-		return <ComputerDetail a={a} tabs={tabs} tab={tab} onTab={setTab} onTerminal={onTerminal} onDesktop={onDesktop} onOpenApp={onOpenApp} />
+	const caps: MachineCaps = {
+		files: may(a, 'files'),
+		apps: a.online,
+		storage: true,
+		network: false,
+		devices: false,
+		clips: true,
+		snapshots: false,
+		backups: true,
+		vms: (!!may(a, 'vms') && !!a.libvirt) || vms.length > 0,
+		containers: may(a, 'containers'),
+		config: false,
+		manage: true,
+		hardware: false,
+		cloudinit: false,
+		monitor: false,
+		history: false,
 	}
-	return (
-		<MachineShell bare={bare} label={a.name} onClose={onClose}>
-			<SheetHeader
-				icon={
-					<span className="vm-os" style={{width: 64, height: 64, borderRadius: 19, background: os.bg}}>
-						<Icon name={os.icon} size={32} />
-					</span>
-				}
-				title={a.name}
-				subtitle={
-					<span style={{display: 'inline-flex', gap: 8, alignItems: 'center'}}>
-						<StatusPill kind={a.online ? 'running' : 'stopped'} label={a.online ? 'Online' : `Offline · seen ${ago(a.lastSeen)}`} />
-					</span>
-				}
-				onClose={onClose}
-			/>
-			<MachineActions terminal={!offline && may(a, 'terminal')} desktop={!offline && may(a, 'desktop') && desk?.ok !== false} onTerminal={() => onTerminal()} onDesktop={onDesktop} pin={<PinButton pin={{kind: 'machine', id: a.id, computer: ''}} name={a.name} />} />
-<DesktopHelp a={a} onTerminal={onTerminal} />
-			{a.online && m && <LiveStats metrics={m} temp={typeof m.temp === 'number' ? m.temp : null} posture={a.info?.posture} machineName={a.name} />}
-			<MachineSeen online={a.online} uptime={m?.uptime} lastSeen={a.lastSeen} />
-			{a.online && <HistorySparklines agentId={a.id} />}
-			{wake && (
-				<div style={{marginTop: 12}}>
-					<button
-						className="btn primary"
-						style={{width: '100%'}}
-						disabled={!wake.enabled || act.isPending}
-						title={wake.why || undefined}
-						onClick={
-							wake.enabled
-								? async () => {
-										if (await confirm({title: `Wake up ${a.name}?`, body: 'This sends a wake packet on the local network from this server and every computer that is on. The computer needs Wake-on-LAN switched on, and it has to be on one of those networks.', confirm: 'Wake up', icon: 'power'}))
-											act.mutate({path: 'swarm.wake', input: {id: a.id}, done: `Waking ${a.name}…`})
-									}
-								: undefined
-						}
-					>
-						<Icon name="power" size={18} /> Wake up
-					</button>
-					{!wake.enabled && wake.why ? <p className="quiet" style={{marginTop: 8}}>{wake.why}</p> : null}
-				</div>
-			)}
-			{a.online && m && (extraDisks(m.disks).length > 0 || (m.net && (m.net.rx != null || m.net.tx != null))) && (
-				<div className="glass group machine-extra">
-					{extraDisks(m.disks).map((d) => (
-						<Row key={d.mount} icon="disk" color="#f0a020" label={d.mount} sub={`${bytes(d.used)} of ${bytes(d.total)}`} trailing={<b>{pct(d)}%</b>} />
-					))}
-					{m.net && (m.net.rx != null || m.net.tx != null) && <Row icon="network" color="#3b82f6" label="Network" trailing={<b>↓ {bytes(m.net.rx ?? 0)}/s · ↑ {bytes(m.net.tx ?? 0)}/s</b>} />}
-				</div>
-			)}
-			<MachineTabs label={`${a.name} sections`} tabs={tabs} tab={tab} onTab={setTab} />
-		</MachineShell>
-	)
-}
-
-function ComputerDetail({
-	a,
-	tabs,
-	tab,
-	onTab,
-	onTerminal,
-	onDesktop,
-	onOpenApp,
-}: {
-	a: Agent
-	tabs: MachineTab[]
-	tab: string
-	onTab: (id: string) => void
-	onTerminal: (input?: string) => void
-	onDesktop: () => void
-	onOpenApp?: (app: UserApp) => void
-}) {
-	const os = look(a)
-	const act = useSwarmAction()
-	const confirm = useConfirm()
-	const desk = a.info?.desktop
-	const offline = !a.online
-	const wake = wakeOffer(a)
-	const m = a.metrics
-	const manage = !offline && may(a, 'manage')
-	const sections: DetailSection[] = [
-		{id: 'summary', label: 'Summary', icon: 'activity'},
-		...tabs.map((item) => ({id: item.id, label: item.label, icon: sectionIcon(item.id)})),
-	]
-	const current = sections.some((item) => item.id === tab) ? tab : 'summary'
+	const visible = featuresFor('computer', caps)
+	const current = (visible.includes(tab as FeatureId) ? tab : 'summary') as FeatureId
 	const power = (action: 'suspend' | 'reboot' | 'shutdown', title: string, body: string, confirmLabel: string, done: string) => async () => {
+		if (act.isPending) return
 		if (await confirm({title, body, confirm: confirmLabel, icon: 'power'})) act.mutate({path: 'swarm.action', input: {id: a.id, name: action}, done})
 	}
+	const onPower = (id: PowerActionId) => {
+		if (id === 'suspend') void power('suspend', `Suspend ${a.name}?`, 'It goes to sleep right away. Wake it with Wake-on-LAN or its power button.', 'Suspend', `Suspending ${a.name}…`)()
+		else if (id === 'restart') void power('reboot', `Restart ${a.name}?`, 'Anything open on it closes. It joins again by itself once it’s back up.', 'Restart', `Restarting ${a.name}…`)()
+		else if (id === 'shutdown') void power('shutdown', `Shut down ${a.name}?`, 'Anything open on it closes and the computer powers off.', 'Shut down', `Shutting down ${a.name}…`)()
+	}
+	const hostOnly = (id: string) => tabs.find((item) => item.id === id)?.body
+	const reach = reachLabel('computer', a.online)
 	return (
-		<DetailFrame
+		<MachinePage
+			kind="computer"
 			name={a.name}
-			facts={a.info?.hostname ? [{label: 'Hostname', value: a.info.hostname}] : []}
-			icon={os.icon}
-			iconBg={os.bg}
-			status={<StatusPill kind={a.online ? 'running' : 'stopped'} label={a.online ? 'Online' : 'Offline'} />}
-			navLabel={`${a.name} sections`}
-			sections={sections}
+			status={reach}
+			caps={caps}
+			powerState={!a.online ? 'stopped' : act.isPending ? 'busy' : 'running'}
+			powerCaps={{...caps, manage: may(a, 'manage')}}
 			section={current}
-			onSection={onTab}
-			store={
-				a.online ? (
-					<button type="button" className="btn small" title="Installs on this computer" onClick={() => (haptic(6), openStore({id: a.id, kind: 'computer', name: a.name}))}>
-						<Icon name="store" size={14} /> App Store
-					</button>
-				) : undefined
-			}
-			toolbar={
-				manage || wake?.enabled ? (
-					<div className="pve-toolbar">
-						{manage && (
-							<>
-								<button type="button" className="btn small" disabled={act.isPending} onClick={power('suspend', `Suspend ${a.name}?`, 'It goes to sleep right away. Wake it with Wake-on-LAN or its power button.', 'Suspend', `Suspending ${a.name}…`)}>
-									<Icon name="power" size={14} /> Suspend
-								</button>
-								<button type="button" className="btn small" disabled={act.isPending} onClick={power('reboot', `Restart ${a.name}?`, 'Anything open on it closes. It joins again by itself once it’s back up.', 'Restart', `Restarting ${a.name}…`)}>
-									<Icon name="restart" size={14} /> Restart
-								</button>
-								<button type="button" className="btn small" disabled={act.isPending} onClick={power('shutdown', `Shut down ${a.name}?`, 'Anything open on it closes and the computer powers off.', 'Shut down', `Shutting down ${a.name}…`)}>
-									<Icon name="power" size={14} /> Shut down
-								</button>
-							</>
-						)}
-						{wake?.enabled && (
-							<button
-								type="button"
-								className="btn small"
-								disabled={act.isPending}
-								onClick={async () => {
-									if (await confirm({title: `Wake up ${a.name}?`, body: 'This sends a wake packet on the local network from this server and every computer that is on. The computer needs Wake-on-LAN switched on, and it has to be on one of those networks.', confirm: 'Wake up', icon: 'power'}))
-										act.mutate({path: 'swarm.wake', input: {id: a.id}, done: `Waking ${a.name}…`})
-								}}
-							>
-								<Icon name="power" size={14} /> Wake up
-							</button>
-						)}
-					</div>
-				) : undefined
-			}
+			onSection={setTab}
+			onPower={onPower}
+			terminal={{enabled: !offline && may(a, 'terminal'), onOpen: () => onTerminal()}}
+			desktop={{enabled: !offline && may(a, 'desktop') && desk?.ok !== false, onOpen: onDesktop}}
+			pin={<PinButton pin={{kind: 'machine', id: a.id, computer: ''}} name={a.name} />}
+			stats={<LiveBand metrics={a.online ? m : null} temp={typeof m?.temp === 'number' ? m.temp : null} posture={a.info?.posture} machineName={a.name} online={a.online} />}
+			facts={<LiveFacts online={a.online} uptime={m?.uptime} lastSeen={a.lastSeen} rx={m?.net?.rx} tx={m?.net?.tx} address={a.info?.hostname ? <AddressList addresses={[a.info.hostname]} /> : null} />}
+			onBack={onBack}
 		>
 			{current === 'summary' ? (
+				services ? (
+					<AgentServices id={a.id} name={a.name} onClose={() => setServices(false)} chrome="page" />
+				) : (
 				<>
-					<MachineActions terminal={!offline && may(a, 'terminal')} desktop={!offline && may(a, 'desktop') && desk?.ok !== false} onTerminal={() => onTerminal()} onDesktop={onDesktop} pin={<PinButton pin={{kind: 'machine', id: a.id, computer: ''}} name={a.name} />} />
 					<DesktopHelp a={a} onTerminal={onTerminal} />
-					{a.online && m && <LiveStats metrics={m} temp={typeof m.temp === 'number' ? m.temp : null} posture={a.info?.posture} machineName={a.name} />}
-					<MachineSeen online={a.online} uptime={m?.uptime} lastSeen={a.lastSeen} />
-					{a.online && <HistorySparklines agentId={a.id} />}
+					<Readings status={null} charts={a.online ? <AgentHourly agentId={a.id} /> : undefined} />
+					{wake?.enabled && (
+						<button
+							type="button"
+							className="btn primary"
+							style={{width: '100%'}}
+							disabled={act.isPending}
+							onClick={async () => {
+								if (await confirm({title: `Wake up ${a.name}?`, body: 'This sends a wake packet on the local network from this server and every computer that is on. The computer needs Wake-on-LAN switched on, and it has to be on one of those networks.', confirm: 'Wake up', icon: 'power'}))
+									act.mutate({path: 'swarm.wake', input: {id: a.id}, done: `Waking ${a.name}…`})
+							}}
+						>
+							<Icon name="power" size={18} /> Wake up
+						</button>
+					)}
 					{wake && !wake.enabled && wake.why ? <p className="quiet">{wake.why}</p> : null}
-					{a.online && m && (extraDisks(m.disks).length > 0 || (m.net && (m.net.rx != null || m.net.tx != null))) && (
-						<div className="glass group machine-extra">
-							{extraDisks(m.disks).map((d) => (
-								<Row key={d.mount} icon="disk" color="#f0a020" label={d.mount} sub={`${bytes(d.used)} of ${bytes(d.total)}`} trailing={<b>{pct(d)}%</b>} />
-							))}
-							{m.net && (m.net.rx != null || m.net.tx != null) && <Row icon="network" color="#3b82f6" label="Network" trailing={<b>↓ {bytes(m.net.rx ?? 0)}/s · ↑ {bytes(m.net.tx ?? 0)}/s</b>} />}
-						</div>
+					<HostStatus
+						cpu={m?.cores ? `${m.cores} ${m.cores === 1 ? 'core' : 'cores'}` : '–'}
+						load={m?.load?.length ? <b>{m.load.map((x) => x.toFixed(2)).join(', ')}</b> : undefined}
+						virtualization={virtualization}
+						machines={<b>{`${vms.filter((vm) => vm.state === 'running').length} of ${vms.length} online`}</b>}
+					/>
+					{hostOnly('services') && <div className="glass group machine-summary-card">{hostOnly('services')}</div>}
+					{owner && (
+						<LogsCard open={logsOpen} onToggle={() => setLogsOpen((open) => !open)}>
+							{!a.online ? (
+								<p className="quiet">Offline.</p>
+							) : !may(a, 'manage') ? (
+								<p className="quiet">Switched off. Turn Manage on under Manage.</p>
+							) : (
+								<ComputerLogs id={a.id} enabled={logsOpen} />
+							)}
+						</LogsCard>
 					)}
 				</>
-			) : current === 'storage' && a.online && may(a, 'storage') ? (
-				<StoragePage target={{agentId: a.id, name: a.name}} />
+				)
 			) : current === 'apps' ? (
-				<MachineApps computerId={a.id} name={a.name} onOpenApp={onOpenApp} />
+				<>
+					{a.online && (
+						<button type="button" className="btn small" title="Installs on this computer" onClick={() => (haptic(6), onClose(), openStore({id: a.id, kind: 'computer', name: a.name}))}>
+							<Icon name="store" size={14} /> App Store
+						</button>
+					)}
+					<MachineApps computerId={a.id} name={a.name} onOpenApp={onOpenApp} />
+				</>
+			) : current === 'manage' ? (
+				tabs.find((item) => item.id === 'manage')?.body
 			) : (
 				tabs.find((item) => item.id === current)?.body
 			)}
-		</DetailFrame>
+		</MachinePage>
 	)
 }
 
-function sectionIcon(id: string): IconName {
-	if (id === 'files') return 'folder'
-	if (id === 'clips') return 'clipboard'
-	if (id === 'apps') return 'store'
-	if (id === 'services') return 'server'
-	if (id === 'storage') return 'disk'
-	if (id === 'machines') return 'machine'
-	if (id === 'containers') return 'category'
-	if (id === 'backups') return 'save'
-	return 'settings'
-}
 
 type Plugin = {id: string; name: string; description?: string; author?: string}
 export function AgentPlugins({a, onClose}: {a: Agent; onClose: () => void}) {
@@ -1144,204 +1068,6 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 						</p>
 					</details>
 				</>
-			)}
-		</Sheet>
-	)
-}
-
-function Sparkline({values, max = 100, color, label, suffix = '%'}: {values: Array<number | null>; max?: number; color: string; label: string; suffix?: string}) {
-	const clean = values.map((v) => (typeof v === 'number' && Number.isFinite(v) ? v : null))
-	const present = clean.filter((v): v is number => v !== null)
-	if (present.length < 2) return null
-	const latest = present[present.length - 1]
-	const hi = Math.max(max, ...present, 1)
-	const w = 120
-	const h = 28
-	const pts = clean
-		.map((v, i) => (v === null ? null : `${((i / Math.max(1, clean.length - 1)) * w).toFixed(1)},${(h - (Math.min(hi, Math.max(0, v)) / hi) * (h - 4) - 2).toFixed(1)}`))
-		.filter(Boolean)
-		.join(' ')
-	return (
-		<div style={{display: 'grid', gap: 4}}>
-			<div style={{display: 'flex', justifyContent: 'space-between', fontSize: 12}}>
-				<span className="muted">{label}</span>
-				<b>
-					{Math.round(latest)}
-					{suffix}
-				</b>
-			</div>
-			<svg viewBox={`0 0 ${w} ${h}`} width="100%" height={h} aria-label={`${label} history`} style={{display: 'block'}}>
-				<polyline fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" points={pts} />
-			</svg>
-		</div>
-	)
-}
-
-function HistorySparklines({agentId}: {agentId: string}) {
-	const {tempUnit} = useStatView()
-	const [range, setRange] = useState<'1h' | '24h'>('1h')
-	const hist = useQuery({
-		queryKey: ['swarm.history', agentId, range],
-		queryFn: () => query<{id: string; range: '1h' | '24h'; points: HistoryPoint[]}>('swarm.history', {id: agentId, range}),
-		refetchInterval: 10_000,
-	})
-	const points = hist.data?.points ?? []
-	if (points.length < 2) return null
-	return (
-		<div className="glass" style={{marginTop: 12, padding: '12px 14px', display: 'grid', gap: 10}}>
-			<div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between'}}>
-				<span className="muted" style={{fontSize: 12.5, fontWeight: 600}}>
-					Recent history
-				</span>
-				<span className="chips">
-					{(['1h', '24h'] as const).map((r) => (
-						<button key={r} type="button" className={`chip${range === r ? ' on' : ''}`} onClick={() => setRange(r)}>
-							{r}
-						</button>
-					))}
-				</span>
-			</div>
-			<div style={{display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 12}}>
-				<Sparkline label="CPU" values={points.map((p) => p.cpu)} color="var(--accent)" />
-				<Sparkline label="Memory" values={points.map((p) => p.memPct)} color="#38bdf8" />
-				<Sparkline label="Temp" values={points.map((p) => (typeof p.temp === 'number' ? tempDegrees(p.temp, tempUnit) : p.temp))} max={tempUnit === 'f' ? tempDegrees(100, 'f') : 100} color="#ef5350" suffix={tempUnit === 'f' ? '°F' : '°C'} />
-			</div>
-		</div>
-	)
-}
-
-type ServiceUnit = {name: string; scope: 'user' | 'system'; load: string; active: string; sub: string; description: string}
-type ContainerItem = {id: string; name: string; image: string; state: string; status: string; engine: string}
-type ServicesPayload = {systemd: ServiceUnit[]; systemFailed: ServiceUnit[]; containers: ContainerItem[]; engine: string}
-
-function AgentServices({a, onClose}: {a: Agent; onClose: () => void}) {
-	const [tab, setTab] = useState<'user' | 'containers' | 'failed'>('user')
-	const [logTarget, setLogTarget] = useState<{kind: 'user' | 'system' | 'container'; name: string} | null>(null)
-	const qc = useQueryClient()
-	const toast = useToast()
-	const data = useQuery({
-		queryKey: ['swarm.services.list', a.id],
-		queryFn: () => query<ServicesPayload>('swarm.services.list', {id: a.id}),
-		refetchInterval: 8000,
-	})
-	const logs = useQuery({
-		queryKey: ['swarm.services.logs', a.id, logTarget?.kind, logTarget?.name],
-		queryFn: () => query<{logs: string}>('swarm.services.logs', {id: a.id, kind: logTarget!.kind, name: logTarget!.name, lines: 200}),
-		enabled: !!logTarget,
-	})
-	const ctrl = useMutation({
-		mutationFn: (p: {kind: 'user' | 'container'; name: string; action: 'start' | 'stop' | 'restart'}) => mutate('swarm.services.control', {id: a.id, ...p}),
-		onSuccess: (_r, p) => (toast(`${p.action} sent to ${p.name}`), qc.invalidateQueries({queryKey: ['swarm.services.list', a.id]})),
-		onError: (e) => toast((e as Error).message, true),
-	})
-	const payload = data.data
-	return (
-		<Sheet open onClose={onClose} label={`Services on ${a.name}`} tall>
-			<SheetHeader icon={<Icon name="server" size={30} />} title="Services & Containers" subtitle={`On ${a.name}`} onClose={onClose} />
-			<div className="chips" style={{marginBottom: 12}}>
-				<button type="button" className={`chip${tab === 'user' ? ' on' : ''}`} onClick={() => setTab('user')}>
-					User services ({payload?.systemd.length ?? 0})
-				</button>
-				<button type="button" className={`chip${tab === 'containers' ? ' on' : ''}`} onClick={() => setTab('containers')}>
-					Containers ({payload?.containers.length ?? 0})
-				</button>
-				<button type="button" className={`chip${tab === 'failed' ? ' on' : ''}`} onClick={() => setTab('failed')}>
-					Failed system ({payload?.systemFailed.length ?? 0})
-				</button>
-			</div>
-			{data.isLoading && <p className="muted">Loading…</p>}
-			{data.error && <div className="error" role="alert">{(data.error as Error).message}</div>}
-			{tab === 'user' && payload && (
-				<div className="glass group" style={{'--inset': '62px'} as CSSProperties}>
-					{payload.systemd.length === 0 && <Row icon="server" label="No user services found" />}
-					{payload.systemd.map((u) => (
-						<Row
-							key={u.name}
-							icon="server"
-							color={u.active === 'active' ? '#2fbf71' : u.active === 'failed' ? '#ef5350' : '#8e8e93'}
-							label={u.name}
-							sub={u.description || `${u.active} (${u.sub})`}
-							trailing={
-								<span style={{display: 'flex', gap: 6, alignItems: 'center'}}>
-									<StatusPill kind={u.active === 'active' ? 'running' : 'stopped'} label={u.sub || u.active} />
-									<button type="button" className="btn small" disabled={ctrl.isPending} onClick={() => ctrl.mutate({kind: 'user', name: u.name, action: u.active === 'active' ? 'restart' : 'start'})}>
-										{u.active === 'active' ? 'Restart' : 'Start'}
-									</button>
-									{u.active === 'active' && (
-										<button type="button" className="btn small" disabled={ctrl.isPending} onClick={() => ctrl.mutate({kind: 'user', name: u.name, action: 'stop'})}>
-											Stop
-										</button>
-									)}
-									<button type="button" className="btn small" onClick={() => setLogTarget({kind: 'user', name: u.name})}>
-										Logs
-									</button>
-								</span>
-							}
-						/>
-					))}
-				</div>
-			)}
-			{tab === 'containers' && payload && (
-				<div className="glass group" style={{'--inset': '62px'} as CSSProperties}>
-					{payload.containers.length === 0 && <Row icon="server" label={payload.engine ? `No ${payload.engine} containers found` : 'No container runtime installed'} />}
-					{payload.containers.map((c) => (
-						<Row
-							key={c.id || c.name}
-							icon="server"
-							color={c.state === 'running' ? '#2fbf71' : '#8e8e93'}
-							label={c.name}
-							sub={`${c.image}${c.status ? ` · ${c.status}` : ''}`}
-							trailing={
-								<span style={{display: 'flex', gap: 6, alignItems: 'center'}}>
-									<StatusPill kind={c.state === 'running' ? 'running' : 'stopped'} label={c.state === 'running' ? 'Running' : 'Stopped'} />
-									<button type="button" className="btn small" disabled={ctrl.isPending} onClick={() => ctrl.mutate({kind: 'container', name: c.name, action: c.state === 'running' ? 'restart' : 'start'})}>
-										{c.state === 'running' ? 'Restart' : 'Start'}
-									</button>
-									{c.state === 'running' && (
-										<button type="button" className="btn small" disabled={ctrl.isPending} onClick={() => ctrl.mutate({kind: 'container', name: c.name, action: 'stop'})}>
-											Stop
-										</button>
-									)}
-									<button type="button" className="btn small" onClick={() => setLogTarget({kind: 'container', name: c.name})}>
-										Logs
-									</button>
-								</span>
-							}
-						/>
-					))}
-				</div>
-			)}
-			{tab === 'failed' && payload && (
-				<div className="glass group" style={{'--inset': '62px'} as CSSProperties}>
-					{payload.systemFailed.length === 0 && <Row icon="check" color="#2fbf71" label="No failed system services" />}
-					{payload.systemFailed.map((u) => (
-						<Row
-							key={u.name}
-							icon="alert"
-							color="#ef5350"
-							label={u.name}
-							sub={u.description || `${u.active} (${u.sub}) · read-only`}
-							trailing={
-								<button type="button" className="btn small" onClick={() => setLogTarget({kind: 'system', name: u.name})}>
-									Logs
-								</button>
-							}
-						/>
-					))}
-				</div>
-			)}
-			{logTarget && (
-				<div className="glass" style={{marginTop: 14, padding: 12}}>
-					<div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8}}>
-						<b>Logs: {logTarget.name}</b>
-						<button type="button" className="btn small" onClick={() => setLogTarget(null)}>
-							Close
-						</button>
-					</div>
-					<pre className="mono" style={{maxHeight: 260, overflow: 'auto', fontSize: 12, whiteSpace: 'pre-wrap', margin: 0}}>
-						{logs.isLoading ? 'Loading logs…' : logs.error ? (logs.error as Error).message : (logs.data?.logs ?? 'No log lines.')}
-					</pre>
-				</div>
 			)}
 		</Sheet>
 	)

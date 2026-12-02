@@ -1,4 +1,4 @@
-// Machines list. Manage opens the existing machine page: a sheet on the phone, a split pane on the desktop.
+// Machines list. A card expands in place. Manage opens the machine page: a sheet on the phone, a window on the desktop.
 import {lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
@@ -143,7 +143,7 @@ export function Ease({open, children}: {open: boolean; children: ReactNode}) {
 }
 
 function powerLabel(kind: ManagerKind, id: ManagerPower): string {
-	if (id === 'reboot') return kind === 'computer' ? 'Restart' : 'Reboot'
+	if (id === 'reboot') return 'Restart'
 	if (id === 'shutdown') return 'Shut down'
 	if (id === 'suspend') return 'Suspend'
 	if (id === 'resume') return 'Resume'
@@ -284,6 +284,13 @@ function RowFrame({
 }
 
 const noReadings = <p className="quiet mm-noread">No readings yet.</p>
+
+function containerDiskGb(disk: string | null): number | null {
+	const m = /^(\d+(?:\.\d+)?)GiB$/.exec(disk ?? '')
+	if (!m) return null
+	const n = Number(m[1])
+	return Number.isFinite(n) && n > 0 ? n : null
+}
 
 function ServerRow({
 	member,
@@ -490,6 +497,7 @@ function GuestRow({
 
 function ContainerFleetRow({
 	c,
+	agent,
 	health,
 	open,
 	lines,
@@ -499,6 +507,7 @@ function ContainerFleetRow({
 	onTerminal,
 }: {
 	c: Container
+	agent?: Agent
 	health: ManagerHealth
 	open: boolean
 	lines: boolean
@@ -510,20 +519,29 @@ function ContainerFleetRow({
 	const action = useContainerAction()
 	const state = containerState(c)
 	const reach = reachLabel('container', c.status === 'running', state)
+	const connectorOnline = !!agent?.online
 	const busy = action.isPending || containerPill(c).kind === 'busy'
 	const run = (path: string, done: string) =>
 		action.mutate({path, input: {name: c.name, ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {})}, done})
 	if (lines) return <LineButton name={c.name} icon="category" iconBg={osColor(c.os)} reach={reach} selected={selected} onSelect={onManage} />
+	const quiet = (
+		<p className="quiet" style={{margin: 0, overflowWrap: 'anywhere'}}>
+			{c.progress ||
+				[c.os ? c.os[0].toUpperCase() + c.os.slice(1) : '', c.addresses.find((a) => a.family === 'IPv4')?.address, c.memoryUsedGiB !== null ? `${c.memoryUsedGiB} GB memory in use` : null]
+					.filter(Boolean)
+					.join(' · ') ||
+				'Container'}
+		</p>
+	)
 	return (
 		<RowFrame open={open} name={c.name} icon="category" iconBg={osColor(c.os)} reach={reach} health={healthPill(health)} onToggle={onToggle}>
 			<div className="mm-panel">
-				<p className="quiet" style={{margin: 0, overflowWrap: 'anywhere'}}>
-					{c.progress ||
-						[c.os ? c.os[0].toUpperCase() + c.os.slice(1) : '', c.addresses.find((a) => a.family === 'IPv4')?.address, c.memoryUsedGiB !== null ? `${c.memoryUsedGiB} GB memory in use` : null]
-							.filter(Boolean)
-							.join(' · ') ||
-						'Container'}
-				</p>
+				{connectorOnline ? (
+					<LiveStats metrics={agent?.metrics} temp={typeof agent?.metrics?.temp === 'number' ? agent.metrics.temp : null} diskSizeGb={containerDiskGb(c.disk)} posture={agent?.info?.posture} machineName={c.name} empty={noReadings} />
+				) : (
+					quiet
+				)}
+				{connectorOnline && c.progress ? quiet : null}
 				{!c.pending && (
 					<div style={{display: 'flex', gap: 8, flexWrap: 'wrap'}}>
 						{c.status !== 'running' ? (
@@ -577,6 +595,7 @@ export function MachineManager({
 	onAddComputer,
 	onCreateVm,
 	lines = false,
+	toolbar,
 	selectedKey = null,
 	queryValue,
 	onQueryText,
@@ -602,8 +621,9 @@ export function MachineManager({
 	onGuestDesktop: (id: string) => void
 	onAddComputer: () => void
 	onCreateVm: () => void
-	/** One line per machine, for the desktop Compact split. */
+	/** One line per machine, for the Flat split. */
 	lines?: boolean
+	toolbar?: ReactNode
 	selectedKey?: string | null
 	queryValue?: string
 	onQueryText?: (value: string) => void
@@ -797,7 +817,10 @@ export function MachineManager({
 				<>
 					<div className="mm-top">
 						<h1 className="title">Machines</h1>
-						{addControl}
+						<div className="mm-top-actions">
+							{toolbar}
+							{addControl}
+						</div>
 					</div>
 					{statusLine}
 				</>
@@ -885,6 +908,7 @@ export function MachineManager({
 							<MotionSlot key={slot.id} phase={slot.phase}>
 								<ContainerFleetRow
 									c={c}
+									agent={agent}
 									health={member.health}
 									open={open}
 									lines={lines}

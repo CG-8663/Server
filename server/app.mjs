@@ -99,6 +99,7 @@ export const ALLOWED = {
 	'system.deviceName': 'query',
 	'system.cpuTemperature': 'query',
 	'system.stats': 'query',
+	'system.history': 'query',
 	'system.bootStart': 'query',
 	'system.enableBootStart': 'mutation',
 	'system.cpuUsage': 'query',
@@ -422,6 +423,10 @@ export const ALLOWED = {
 	'apps.setOidc': 'mutation',
 	// Settings: advanced (omarchyd itself re-checks the password for factory reset)
 	'system.logs': 'query',
+	'system.services.list': 'query',
+	'system.services.logs': 'query',
+	'system.services.control': 'mutation',
+	'swarm.hostLogs': 'query',
 	'system.factoryReset': 'mutation',
 	// Files (NAS)
 	'files.list': 'query',

@@ -26,3 +26,11 @@ export function canStartMove(mode: 'live' | 'offline', preview: MovePreview | nu
 	if (mode === 'live') return preview.live.ok
 	return preview.offline.ok
 }
+
+/** Offline copies a guest that is shut down. A running one is asked to shut down first. One already shutting down is waited on. */
+export function offlineShutdownPlan(mode: 'live' | 'offline', state: string | undefined): 'ready' | 'ask' | 'wait' {
+	if (mode !== 'offline') return 'ready'
+	if (state === 'running') return 'ask'
+	if (state === 'stopping') return 'wait'
+	return 'ready'
+}

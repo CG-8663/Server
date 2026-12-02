@@ -64,6 +64,7 @@ const TransferDetail = lazy(() => import('../transfers/TransferJobs').then((m) =
 const ShareSheet = lazy(() => import('../screens/Files').then((m) => ({default: m.ShareSheet})))
 const Store = lazy(() => import('../screens/Store').then((m) => ({default: m.Store})))
 const Machines = lazy(() => import('../screens/Machines').then((m) => ({default: m.Machines})))
+const MachineWindow = lazy(() => import('../screens/MachineWindow').then((m) => ({default: m.MachineWindow})))
 const Terminals = lazy(() => import('../fleet/Terminals').then((m) => ({default: m.Terminals})))
 const Home = lazy(() => import('../screens/Home').then((m) => ({default: m.Home})))
 const Clips = lazy(() => import('../screens/Clips').then((m) => ({default: m.Clips})))
@@ -73,6 +74,7 @@ const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m
 const Assistant = lazy(() => import('../screens/Assistant').then((m) => ({default: m.Assistant})))
 const Personalize = lazy(() => import('./Personalize').then((m) => ({default: m.Personalize})))
 const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
+const SectionWindow = lazy(() => import('../machines/page/SectionWindow').then((m) => ({default: m.SectionWindow})))
 
 function WinFallback() {
 	return (
@@ -84,8 +86,8 @@ function WinFallback() {
 
 // ---- model ---------------------------------------------------------------------------------
 type RailPayload = {address: string; title: string; appId?: string; class?: string; hasIcon?: boolean}
-type Kind = 'home' | 'files' | 'apps' | 'store' | 'terminal' | 'machines' | 'terminals' | 'system' | 'settings' | 'personalize' | 'assistant' | 'console' | 'clips' | 'transfer' | 'app' | 'rail'
-type Payload = {appId?: string; machineId?: string; name?: string; rail?: RailPayload; path?: string; pinned?: boolean; transferId?: string; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; agent?: {id: string; name: string}; input?: string; store?: StoreBinding}
+type Kind = 'home' | 'files' | 'apps' | 'store' | 'terminal' | 'machines' | 'machine' | 'terminals' | 'system' | 'settings' | 'personalize' | 'assistant' | 'console' | 'clips' | 'transfer' | 'section' | 'app' | 'rail'
+type Payload = {appId?: string; machineId?: string; name?: string; flat?: boolean; machine?: {kind: 'server' | 'computer' | 'guest' | 'container'; id: string}; rail?: RailPayload; path?: string; pinned?: boolean; transferId?: string; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; agent?: {id: string; name: string}; input?: string; store?: StoreBinding; section?: 'storage' | 'services' | 'backups'; host?: boolean}
 type Snap = 'max' | 'left' | 'right' | null
 type Rect = {x: number; y: number; w: number; h: number}
 type Win = Rect & {id: string; kind: Kind; key: string; payload?: Payload; z: number; min: boolean; snap: Snap; born: number; workspace?: number; float?: boolean; minAt?: number}
@@ -106,17 +108,19 @@ export const SYS: Record<SysKind, {title: string; icon?: IconName; bg?: string; 
 	store: {title: 'App Store', w: 1040, h: 720},
 	terminal: {title: 'Terminal', w: 860, h: 540},
 	machines: {title: 'Machines', icon: 'machine-filled', bg: 'linear-gradient(150deg,#5eead4,#0f766e 70%)', tone: 'var(--teal)', w: 1180, h: 760},
-	terminals: {title: 'Terminals', icon: 'terminals', bg: 'linear-gradient(150deg,#86efac,#15803d 70%)', tone: 'var(--green)', w: 980, h: 760},
+	machine: {title: 'Machine', icon: 'machine-filled', bg: 'linear-gradient(150deg,#5eead4,#0f766e 70%)', tone: 'var(--teal)', w: 1040, h: 760},
+	terminals: {title: 'Orchestrator', icon: 'terminals', bg: 'linear-gradient(150deg,#86efac,#15803d 70%)', tone: 'var(--green)', w: 980, h: 760},
 	system: {title: 'System', icon: 'activity-filled', bg: 'linear-gradient(150deg,#fdba74,#c2410c 70%)', tone: 'var(--peach)', w: 820, h: 720},
 	settings: {title: 'Settings', icon: 'settings', bg: 'linear-gradient(150deg,#cbd5e1,#475569 70%)', tone: 'var(--fg)', w: 760, h: 720},
 	personalize: {title: 'Appearance', icon: 'palette', bg: 'linear-gradient(150deg,#f9a8d4,#be185d 70%)', tone: 'var(--pink)', w: 880, h: 720},
 	assistant: {title: 'Assistant', icon: 'sparkle', bg: 'linear-gradient(150deg,#c4b5fd,#7c3aed 70%)', tone: 'var(--mauve)', w: 720, h: 640},
 	clips: {title: 'Clip book', icon: 'clipboard', bg: 'linear-gradient(150deg,#5eead4,#0f766e 70%)', tone: 'var(--teal)', w: 760, h: 720},
 	transfer: {title: 'Transfer', icon: 'move', bg: 'linear-gradient(150deg,#7cb4ff,#2563eb 70%)', tone: 'var(--blue)', w: 480, h: 560},
+	section: {title: 'Section', icon: 'disk', bg: 'linear-gradient(150deg,#5eead4,#0f766e 70%)', tone: 'var(--teal)', w: 960, h: 720},
 }
 const isSys = (k: string): k is SysKind => Object.hasOwn(SYS, k)
 const keyOf = (kind: Kind, p?: Payload) =>
-	kind === 'app' ? `app:${p?.appId}` : kind === 'console' ? `console:${p?.machineId}` : kind === 'rail' ? `rail:${p?.rail?.address}` : kind === 'transfer' ? `transfer:${p?.transferId ?? ''}` : kind
+	kind === 'app' ? `app:${p?.appId}` : kind === 'console' ? `console:${p?.machineId}` : kind === 'rail' ? `rail:${p?.rail?.address}` : kind === 'transfer' ? `transfer:${p?.transferId ?? ''}` : kind === 'section' ? `section:${p?.section ?? ''}:${p?.agent?.id ?? ''}` : kind === 'machines' && p?.flat ? 'machines:flat' : kind === 'machine' ? `machine:${p?.machine?.kind ?? ''}:${p?.machine?.id ?? ''}` : kind
 // Dock/desktop items and windows: machines run as console windows, RAIL windows map to their native Linux app or address.
 const itemOfWin = (w: Win) =>
 	w.kind === 'console'
@@ -291,6 +295,11 @@ export function useItems() {
 					status: desktopMachineStatus(m?.state),
 					missing: machines.isSuccess && !m,
 				}
+			}
+			if (key.startsWith('section:')) {
+				const part = key.split(':')[1] ?? ''
+				const label = part === 'storage' ? 'Storage' : part === 'backups' ? 'Backups' : part === 'services' ? 'Services' : 'Section'
+				return {key, label, icon: (s) => <SysIcon kind="section" size={s} />}
 			}
 			if (key.startsWith('folder:')) {
 				const path = key.slice(7)
@@ -631,6 +640,31 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		}
 		removeWinLocally(id)
 	}, [update, removeWinLocally, toast])
+	const fleetMachines = useMachines()
+	const swarmAgents = useQuery({queryKey: ['swarm.list'], queryFn: () => query<{id: string}[]>('swarm.list'), refetchInterval: 5000})
+	useEffect(() => {
+		const gone: string[] = []
+		for (const w of winsRef.current) {
+			if (w.kind === 'section') {
+				const section = w.payload?.section
+				const host = w.payload?.host === true
+				const agentId = w.payload?.agent?.id
+				if (!section || (!host && !agentId)) {
+					gone.push(w.id)
+					continue
+				}
+				if (agentId && swarmAgents.isSuccess && !swarmAgents.data?.some((a) => a.id === agentId)) gone.push(w.id)
+			} else if (w.kind === 'console') {
+				const id = w.payload?.machineId
+				if (!id || id === 'desktop') continue
+				if (id.startsWith('agent-')) {
+					const agentId = id.slice('agent-'.length)
+					if (swarmAgents.isSuccess && !swarmAgents.data?.some((a) => a.id === agentId)) gone.push(w.id)
+				} else if (fleetMachines.isSuccess && !fleetMachines.data?.some((m) => m.id === id)) gone.push(w.id)
+			}
+		}
+		for (const id of gone) close(id)
+	}, [close, fleetMachines.isSuccess, fleetMachines.data, swarmAgents.isSuccess, swarmAgents.data])
 	const minimize = useCallback((id: string) => {
 		const w = winsRef.current.find((x) => x.id === id)
 		if (w?.kind === 'assistant') closeAssistantView()
@@ -2889,6 +2923,9 @@ function winTitle(w: Win, appList: UserApp[], machineList: Machine[]) {
 	if (w.kind === 'terminal' && w.payload?.term) return `Terminal — ${w.payload.term.name ?? w.payload.term.id}`
 	if (w.kind === 'files' && w.payload?.name) return w.payload.name
 	if (w.kind === 'transfer' && w.payload?.name) return w.payload.name
+	if (w.kind === 'section' && w.payload?.name) return w.payload.name
+	if (w.kind === 'machine') return w.payload?.name || 'Machine'
+	if (w.kind === 'machines' && w.payload?.flat) return 'Flat'
 	if (w.kind === 'store') {
 		const name = w.payload?.store?.name?.trim()
 		return name ? `App Store for ${name}` : SYS.store.title
@@ -3615,7 +3652,12 @@ const WindowContent = memo(
 				case 'store':
 					return <Store bound={win.payload?.store ?? null} onOpenInstalled={(a) => desk.launch(a)} />
 				case 'machines':
-					return <Machines windowId={win.id} prefs={prefs} setPrefs={setPrefs} onOpenApp={(a) => desk.launch(a)} onTerminal={() => desk.openTerminal()} />
+					return <Machines flat={win.payload?.flat === true} windowId={win.id} prefs={prefs} setPrefs={setPrefs} onOpenApp={(a) => desk.launch(a)} onTerminal={() => desk.openTerminal()} />
+				case 'machine': {
+					const member = win.payload?.machine
+					if (!member?.id || !member.kind) return null
+					return <MachineWindow kind={member.kind} id={member.id} onClose={close} />
+				}
 				case 'terminals':
 					return owner ? <Terminals /> : <div className="win-empty">Only the server’s owner can open a terminal.</div>
 				case 'system':
@@ -3676,6 +3718,13 @@ const WindowContent = memo(
 					)
 				case 'clips':
 					return <Clips />
+				case 'section': {
+					const section = win.payload?.section
+					const agent = win.payload?.agent
+					const host = win.payload?.host === true
+					if (!section || (!host && !agent?.id)) return null
+					return <SectionWindow section={section} id={agent?.id ?? ''} name={agent?.name ?? win.payload?.name ?? ''} host={host} onClose={close} />
+				}
 				default:
 					return null
 			}

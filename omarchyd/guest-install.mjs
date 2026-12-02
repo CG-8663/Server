@@ -125,6 +125,17 @@ export function guestDefaultGateway(routes = []) {
 }
 
 // Some guest agents have no guest-network-get-routes. `ip route` still prints the passt gateway.
+/** Keep asking until the guest has a default gateway, or the deadline passes. A just-booted guest answers qemu-ga before passt’s route exists. */
+export async function readUntilGateway(read, {deadline, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), intervalMs = 1000} = {}) {
+	for (;;) {
+		const dial = String((await read()) ?? '').trim()
+		if (dial) return dial
+		const left = deadline - now()
+		if (left <= 0) return ''
+		await sleep(Math.min(intervalMs, left))
+	}
+}
+
 export function guestGatewayFromIpRoute(text = '') {
 	const match = /(?:^|\n)\s*default via (\S+)/.exec(String(text ?? ''))
 	const gw = match?.[1] ?? ''

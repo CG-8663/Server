@@ -73,7 +73,11 @@ async function openRemote({state = 'running', online = true, vms = true, present
 					execs += 1
 					return JSON.stringify({pid: 42})
 				}
-				if (name === 'vm-ga-status') return JSON.stringify({exited: true, exitcode: 0, out: '', err: ''})
+				if (name === 'vm-ga-status') {
+					const lastExec = [...calls].reverse().find((c) => c.name === 'vm-ga-exec')
+					const route = JSON.stringify(lastExec?.args ?? {}).includes('ip -4 route show default')
+					return JSON.stringify({exited: true, exitcode: 0, out: route ? 'default via 192.168.86.1 dev enp1s0\n' : '', err: ''})
+				}
 				return 'ok'
 			},
 		},
@@ -199,13 +203,15 @@ test('starting a NixOS guest that already has a connector rewrites its dial and 
 	})
 	try {
 		assert.equal(await machines.procedures['machines.start'].run({id: ID}), true)
-		await new Promise((r) => setTimeout(r, 80))
+		const execs = await until(() => {
+			const rows = calls.filter((c) => c.name === 'vm-ga-exec')
+			return rows.some((c) => JSON.stringify(c.args).includes('unset MODC_DIAL')) ? rows : null
+		}, 4_000)
 		const tasks = await machines.procedures['machines.tasks'].run()
 		assert.equal(tasks.some((row) => row.type === 'connector'), false)
 		assert.equal(pairCalls.length, 0)
-		const execs = calls.filter((c) => c.name === 'vm-ga-exec')
-		assert.equal(execs.length, 1)
-		const script = JSON.stringify(execs[0].args)
+		assert.ok(execs.some((c) => JSON.stringify(c.args).includes('ip -4 route show default')))
+		const script = JSON.stringify(execs.find((c) => JSON.stringify(c.args).includes('unset MODC_DIAL')).args)
 		assert.match(script, /unset MODC_DIAL/)
 		assert.match(script, /systemctl --user restart omarchy-connector\.service/)
 		assert.equal(script.includes('--token'), false)

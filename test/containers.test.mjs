@@ -603,7 +603,11 @@ test('live graphs: CPU share and network speed between samples', async () => {
 	const web = f.cts.get('web')
 	web.state = {cpu: {usage: 2.5e9}, network: {eth0: {counters: {bytes_received: 512 * 1024 * 5, bytes_sent: 0}}}}
 	const s = await p['containers.stats'].run()
-	assert.deepEqual(s.web, {cpu: [50], rxKBs: [512], txKBs: [0]})
+	assert.deepEqual(s.web.cpu, [50])
+	assert.deepEqual(s.web.rxKBs, [512])
+	assert.deepEqual(s.web.txKBs, [0])
+	assert.ok(Array.isArray(s.web.t))
+	assert.equal(s.web.memPct, undefined)
 })
 
 test('files: list a folder, copy a file to the server, and refuse paths that climb out', async () => {
@@ -650,7 +654,7 @@ test('Machines → Add offers a computer, a virtual machine, and an LXC containe
 	const manager = await readFile(new URL('../web/src/fleet/MachineManager.tsx', import.meta.url), 'utf8')
 	const menu = manager.slice(manager.indexOf('role="menu"'), manager.indexOf('{newContainer && <NewContainerSheet'))
 	for (const item of ['Add a computer', 'Create a virtual machine', 'Add a container']) assert.match(menu, new RegExp(`>\\s*${item}\\s*<`), item)
-	const ui = await readFile(new URL('../web/src/containers/Containers.tsx', import.meta.url), 'utf8')
+	const ui = await readFile(new URL('../web/src/containers/CreateContainerSheet.tsx', import.meta.url), 'utf8')
 	assert.match(ui, /export function NewContainerSheet[\s\S]*<SetUp [\s\S]*<CreateContainer /)
 })
 

@@ -25,6 +25,30 @@ test('a guest on this server saves the passt gateway as its dial', async () => {
 	assert.throws(() => guestConnectorDialRefresh({username: 'root', dial: ''}), /username/i)
 })
 
+test('readUntilGateway keeps asking until a route appears', async () => {
+	const {readUntilGateway} = await import('../omarchyd/guest-install.mjs')
+	let reads = 0
+	const dial = await readUntilGateway(async () => {
+		reads += 1
+		return reads < 3 ? '' : '192.168.86.1'
+	}, {deadline: 5_000, now: () => 0, sleep: async () => {}, intervalMs: 1000})
+	assert.equal(dial, '192.168.86.1')
+	assert.equal(reads, 3)
+})
+
+test('readUntilGateway stops when the deadline has passed', async () => {
+	const {readUntilGateway} = await import('../omarchyd/guest-install.mjs')
+	let now = 0
+	let reads = 0
+	const dial = await readUntilGateway(async () => {
+		reads += 1
+		now += 600
+		return ''
+	}, {deadline: 1000, now: () => now, sleep: async () => {}, intervalMs: 1000})
+	assert.equal(dial, '')
+	assert.equal(reads, 2)
+})
+
 test('guestReachableUrl skips loopback and prefers a LAN address', () => {
 	assert.equal(guestReachableUrl({addresses: [], port: 7780}), '')
 	assert.equal(guestReachableUrl({addresses: [{address: '127.0.0.1'}], port: 7780}), '')

@@ -1,41 +1,33 @@
 import {lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode} from 'react'
-import {flushSync} from 'react-dom'
 
-import {mutate, query, SERVER_DESKTOP, type Machine, type UserApp} from '../api'
+import {SERVER_DESKTOP, type UserApp} from '../api'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {useDesktop} from '../desktop/Desktop'
 import {useBootstrap, useMachines, useUser} from '../data'
 import {isOwner} from '../isOwner'
-import {useMachineAction, useMachineDetails} from '../machines/api'
-import {PortForwarding} from '../machines/PortForwarding'
-import {VmView} from '../machines/pveDetail'
-import {BackupsPanel, CloudInitPanel, HardwarePanel, HistoryPanel, MonitorPanel, OptionsPanel, PANELS, SnapshotsPanel, SummaryPanel, usePowerActions, type PanelId} from '../machines/panels'
-import {DevicesPanel} from '../usb'
-import {Icon} from '../icons'
-import {osLook} from '../osLook'
+import {ComputerMachinePage} from '../machines/page/ComputerMachinePage'
+import {DesktopShell, type DrillId} from '../machines/page/DesktopShell'
+import {PhoneStack} from '../machines/page/PhoneStack'
+import {VmMachinePage} from '../machines/page/VmMachinePage'
 import {hostedVms} from '../fleet/hostedVms'
 import {computerFleetInput, containerFleetId, containerFleetInput, fleetList, guestFleetInput, SERVER_FLEET_ID} from '../fleet/list'
 import type {ManagerFilter} from '../fleet/machineManagerLogic'
 import {OPEN_FLEET, takePendingFleet, type FleetOpen} from '../fleet/openMember'
-import {openStore} from '../fleet/openStore'
-import {GuestLive} from '../fleet/GuestLive'
-import {MachineShell, MachineTabs, type MachineTab} from '../fleet/MachineTabs'
-import {NixosConfigPanel} from '../nixos/NixosConfigPanel'
-import {MoveGuestSheet} from '../fleet/MoveGuestSheet'
-import {PinButton} from '../fleet/PinButton'
+
 import {ServerSheet} from '../fleet/ServerSheet'
-import {containerState, ContainerDetail, ContainerSheet, useContainers, useContainerStatus} from '../containers/Containers'
+import {containerState, ContainerDetail, useContainers, useContainerStatus} from '../containers/Containers'
 import {containerAgent, guestAgent, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
+
 import {LocalSwarm, useSwarm} from '../swarm/Swarm'
-import {StoragePanel} from './Storage'
+
 import {applyPrefsUpdate} from '../photoPrefs'
 import {dismissTutorial, type TutorialId} from '../tutorials'
-import {SheetHeader, StatusPill, Switch, haptic, machineStatus, type Prefs} from '../ui'
+import {Icon} from '../icons'
+import {haptic, type Prefs} from '../ui'
 import {MachineManager} from '../fleet/MachineManager'
 import {TransferJobs} from '../transfers/TransferJobs'
-import {GuestClips} from '../clips/GuestClips'
 
-const COMPACT_KEY = 'omarchy-server:machines-compact'
+
 const LIST_WIDTH_KEY = 'omarchy-server:machines-list-width'
 /** Name field plus All, Physical, Unhealthy, and Offline on one line. */
 const LIST_WIDTH_MIN = 360
@@ -67,43 +59,6 @@ function writeListWidth(n: number) {
 	} catch {
 		/* private mode: the width lasts for this visit */
 	}
-}
-
-function readCompact(): boolean {
-	try {
-		return localStorage.getItem(COMPACT_KEY) === '1'
-	} catch {
-		return false
-	}
-}
-
-/** Swap the Machines window. The desktop shell stays still. */
-function transitionMachines(apply: () => void) {
-	const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-	const frames = document.querySelectorAll('.machines-frame')
-	const root = document as Document & {startViewTransition?: (update: () => void) => {finished: Promise<void>}}
-	if (reduce || frames.length !== 1 || !root.startViewTransition) {
-		apply()
-		return
-	}
-	const frame = frames[0]
-	frame.classList.add('is-vt')
-	document.documentElement.classList.add('machines-vt')
-	const clear = () => {
-		frame.classList.remove('is-vt')
-		document.documentElement.classList.remove('machines-vt')
-	}
-	let transition: {finished: Promise<void>}
-	try {
-		transition = root.startViewTransition(() => {
-			flushSync(apply)
-		})
-	} catch {
-		clear()
-		apply()
-		return
-	}
-	transition.finished.finally(clear)
 }
 
 function MachinesSplit({list, detail, preferred, onPreferred}: {list: ReactNode; detail: ReactNode; preferred: number; onPreferred: (n: number, persist: boolean) => void}) {
@@ -174,9 +129,8 @@ function MachinesSplit({list, detail, preferred, onPreferred}: {list: ReactNode;
 
 const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
 const CreateMachine = lazy(() => import('../CreateMachine').then((m) => ({default: m.CreateMachine})))
-const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
 
-export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {onOpenApp?: (app: UserApp) => void; onTerminal?: () => void; windowId?: string; prefs?: Prefs; setPrefs?: (next: Prefs) => void} = {}) {
+export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat = false}: {onOpenApp?: (app: UserApp) => void; onTerminal?: () => void; windowId?: string; prefs?: Prefs; setPrefs?: (next: Prefs) => void; flat?: boolean} = {}) {
 	const desk = useDesktop()
 	const boot = useBootstrap()
 	const machines = useMachines()
@@ -193,7 +147,6 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 	const [createHost, setCreateHost] = useState<{id: string; name: string} | null>(null)
 	const [adding, setAdding] = useState(false)
 	const [listPreferred, setListPreferred] = useState(readListWidth)
-	const [pvePanel, setPvePanel] = useState<PanelId>('summary')
 	const [queryText, setQueryText] = useState('')
 	const [filter, setFilter] = useState<ManagerFilter>('all')
 	const list = machines.data ?? []
@@ -202,6 +155,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 	const containerRows = containersQ.data ?? []
 	const serverName = boot.server?.device || 'This server'
 	const agents = swarm.data ?? []
+	const computer = agents.find((a) => a.id === computerId && !isGuestAgent(a) && !isContainerAgent(a)) ?? null
 	const members = useMemo(
 		() =>
 			fleetList({
@@ -258,12 +212,6 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 		setListPreferred(n)
 		if (persist) writeListWidth(n)
 	}
-	const physicalHost = (hostId?: string) => {
-		const id = hostId || SERVER_FLEET_ID
-		if (id === SERVER_FLEET_ID) return {name: serverName, hostname: undefined as string | undefined}
-		const agent = agents.find((a) => a.id === id)
-		return {name: agent?.name || 'This computer', hostname: agent?.info?.hostname}
-	}
 	const openDesktop = () => {
 		haptic(8)
 		if (!desk) setServerOpen(false)
@@ -282,22 +230,12 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 		onTerminal?.()
 	}
 	const wide = desk != null
-	// The account remembers Compact. A browser that stored it before that is copied up once, then the old key goes away.
-	const compact = prefs?.machinesCompact == null ? readCompact() : prefs.machinesCompact
-	useEffect(() => {
-		if (!setPrefs) return
-		if (prefs?.machinesCompact != null) {
-			try {
-				localStorage.removeItem(COMPACT_KEY)
-			} catch {
-				/* private mode */
-			}
-			return
-		}
-		if (!readCompact()) return
-		applyPrefsUpdate(setPrefs, (current) => (current.machinesCompact != null ? current : {...current, machinesCompact: true}))
-	}, [prefs?.machinesCompact, setPrefs])
-	const showCompact = wide && compact
+	const memberName = (kind: 'server' | 'computer' | 'guest' | 'container', id: string) => {
+		if (kind === 'server') return serverName
+		if (kind === 'computer') return agents.find((a) => a.id === id)?.name ?? 'Computer'
+		if (kind === 'container') return containerRows.find((c) => containerFleetId(c) === id)?.name ?? 'Container'
+		return list.find((m) => m.id === id)?.name ?? 'Machine'
+	}
 	const selectedKey = serverOpen
 		? `server:${SERVER_FLEET_ID}`
 		: computerId
@@ -307,61 +245,98 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 				: selected
 					? `guest:${selected.id}`
 					: null
-	const setCompactMode = (on: boolean) => {
-		if (!setPrefs) return
-		transitionMachines(() => {
-			applyPrefsUpdate(setPrefs, (current) => ({...current, machinesCompact: on}))
-		})
+	const openFeature = (id: DrillId) => {
+		if (!desk) return
+		if (id === 'files' || id === 'apps' || id === 'clips') {
+			desk.open(id)
+			return
+		}
+		if (id !== 'services') return
+		if (computer) desk.open('section', {section: 'services', agent: {id: computer.id, name: computer.name}, name: `Services · ${computer.name}`})
+		else if (serverOpen) desk.open('section', {section: 'services', host: true, name: `Services · ${serverName}`})
+		else if (selected) {
+			const guest = guestAgent(agents, selected.id)
+			if (guest) desk.open('section', {section: 'services', agent: {id: guest.id, name: selected.name}, name: `Services · ${selected.name}`})
+		} else if (selectedContainer) {
+			const linked = containerAgent(agents, selectedContainer.name)
+			if (linked) desk.open('section', {section: 'services', agent: {id: linked.id, name: selectedContainer.name}, name: `Services · ${selectedContainer.name}`})
+		}
 	}
-	const detail = (
-		<>
-			{selected && !consoleMachine && (
-				<MachineSheet
-					bare={wide}
-					machine={selected}
-					onClose={() => setSelectedId(null)}
-					onConsole={() => {
-						haptic(8)
-						if (desk) desk.openConsole(selected.id)
-						else setConsoleId(selected.id)
-					}}
-				/>
-			)}
-			{selectedContainer &&
-				(wide ? (
-					<ContainerDetail c={selectedContainer} all={containerRows} onBack={() => setContainerId(null)} onOpen={(name) => setContainerId(name)} />
-				) : (
-					<ContainerSheet c={selectedContainer} all={containerRows} onClose={() => setContainerId(null)} onOpen={(name) => setContainerId(name)} />
-				))}
-			<LocalSwarm
-				bare={wide}
-				hideList
-				selectedId={computerId}
-				onSelect={(id) => (id ? openMember('computer', id) : setComputerId(null))}
-				adding={adding}
-				onAdding={setAdding}
-				vms={list}
-				onCreateVm={setCreateHost}
-				onOpenVm={(id) => openMember('guest', id)}
-				onOpenApp={onOpenApp}
-			/>
-			{serverOpen && (
-				<ServerSheet
-					bare={wide}
-					name={serverName}
-					owner={owner}
-					vms={hostedVms(list, SERVER_FLEET_ID)}
-					onClose={() => setServerOpen(false)}
-					onDesktop={openDesktop}
-					onTerminal={openServerTerminal}
-					onOpenVm={(id) => openMember('guest', id)}
-					onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
-					onOpenApp={onOpenApp}
-				/>
-			)}
-		</>
-	)
-	const manager = (lines: boolean) => (
+	const openGuestConsole = (id: string) => {
+		haptic(8)
+		if (desk) desk.openConsole(id)
+		else setConsoleId(id)
+	}
+	const openMachine = (shell: 'phone' | 'desktop') => {
+		if (shell === 'phone') {
+			return (
+				<>
+					{selected && !consoleMachine && (
+						<PhoneStack onBack={() => setSelectedId(null)} label={selected.name}>
+							<VmMachinePage machine={selected} onClose={() => setSelectedId(null)} onConsole={() => openGuestConsole(selected.id)} />
+						</PhoneStack>
+					)}
+					{selectedContainer && (
+						<PhoneStack onBack={() => setContainerId(null)} label={selectedContainer.name}>
+							<ContainerDetail page headerBack={false} c={selectedContainer} all={containerRows} onBack={() => setContainerId(null)} onOpen={(name) => setContainerId(name)} />
+						</PhoneStack>
+					)}
+					{computer && (
+						<PhoneStack onBack={() => setComputerId(null)} label={computer.name}>
+							<ComputerMachinePage
+								a={computer}
+								selectedId={computerId}
+								bare={false}
+								vms={hostedVms(list, computer.id)}
+								onCreateVm={() => setCreateHost({id: computer.id, name: computer.name})}
+								onOpenVm={(id) => openMember('guest', id)}
+								onOpenApp={onOpenApp}
+								onClose={() => setComputerId(null)}
+							/>
+						</PhoneStack>
+					)}
+					<LocalSwarm
+						bare={false}
+						hideList
+						selectedId={null}
+						onSelect={(id) => (id ? openMember('computer', id) : setComputerId(null))}
+						adding={adding}
+						onAdding={setAdding}
+						vms={list}
+						onCreateVm={setCreateHost}
+						onOpenVm={(id) => openMember('guest', id)}
+						onOpenApp={onOpenApp}
+					/>
+					{serverOpen && (
+						<PhoneStack onBack={() => setServerOpen(false)} label={serverName}>
+							<ServerSheet
+								bare={false}
+								name={serverName}
+								owner={owner}
+								vms={hostedVms(list, SERVER_FLEET_ID)}
+								onClose={() => setServerOpen(false)}
+								onDesktop={openDesktop}
+								onTerminal={openServerTerminal}
+								onOpenVm={(id) => openMember('guest', id)}
+								onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
+								onOpenApp={onOpenApp}
+							/>
+						</PhoneStack>
+					)}
+				</>
+			)
+		}
+		// end phone pages
+		return null
+	}
+	const onManage = (kind: 'server' | 'computer' | 'guest' | 'container', id: string) => {
+		if (desk && !flat) {
+			desk.open('machine', {machine: {kind, id}, name: memberName(kind, id)})
+			return
+		}
+		openMember(kind, id)
+	}
+	const manager = (lines: boolean, toolbar?: ReactNode) => (
 		<>
 			<TransferJobs kinds={['guest']} presentation="shelf" />
 			<MachineManager
@@ -377,12 +352,13 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 				containers={containerRows}
 				agents={agents}
 				lines={lines}
+				toolbar={toolbar}
 				selectedKey={selectedKey}
 				queryValue={wide ? queryText : undefined}
 				onQueryText={wide ? setQueryText : undefined}
 				filterValue={wide ? filter : undefined}
 				onFilter={wide ? setFilter : undefined}
-				onManage={openMember}
+				onManage={onManage}
 				onServerTerminal={openServerTerminal}
 				onServerDesktop={openDesktop}
 				onGuestDesktop={(id) => {
@@ -400,80 +376,78 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 				/>
 		</>
 	)
+	const flatButton = wide && !flat ? (
+		<button type="button" className="btn" onClick={() => (haptic(6), desk.open('machines', {flat: true}))}>
+			<Icon name="open" size={18} /> Flat
+		</button>
+	) : null
 	return (
 		<div className={wide ? 'machines-frame' : 'stagger'}>
-			{wide && (
-				<div className={showCompact ? 'machines-compact-bar is-titled' : 'machines-compact-bar'}>
-					{showCompact && <h1 className="title">Machines</h1>}
-					<div className="machines-compact-switch">
-						<span aria-hidden="true">Flat</span>
-						<Switch on={compact} label="Flat" onChange={setCompactMode} />
-					</div>
-				</div>
-			)}
 			<div className="machines-body">
-				{showCompact ? (
+				{flat ? (
 					<MachinesSplit
 						preferred={listPreferred}
 						onPreferred={onListWidth}
 						list={manager(true)}
 						detail={
 							<>
-								{computerId ? (
-									<LocalSwarm
-										hideList
-										onlyId={computerId}
-										selectedId={computerId}
-										layout="nav"
-										onSelect={(id) => {
-											if (!id) setComputerId(null)
-										}}
-										bare
-										adding={adding}
-										onAdding={setAdding}
-										vms={hostedVms(list, computerId)}
-										onCreateVm={setCreateHost}
-										onOpenVm={(id) => openMember('guest', id)}
-										onOpenApp={onOpenApp}
-									/>
+								{computer ? (
+									<DesktopShell mode="flat" onOpen={openFeature}>
+										<ComputerMachinePage
+											a={computer}
+											selectedId={computerId}
+											layout="nav"
+											bare
+											vms={hostedVms(list, computer.id)}
+											onCreateVm={() => setCreateHost({id: computer.id, name: computer.name})}
+											onOpenVm={(id) => openMember('guest', id)}
+											onOpenApp={onOpenApp}
+											onClose={() => setComputerId(null)}
+											onBack={() => setComputerId(null)}
+										/>
+									</DesktopShell>
 								) : selected ? (
-									<VmView
-										key={selected.id}
-										m={selected}
-										physicalName={physicalHost(selected.hostId).name}
-										hostname={selected.hostId && selected.hostId !== SERVER_FLEET_ID ? (physicalHost(selected.hostId).hostname ?? null) : undefined}
-										panel={pvePanel}
-										setPanel={setPvePanel}
-										onGone={() => setSelectedId(null)}
-										backLabel={`Back to ${physicalHost(selected.hostId).name}`}
-										onBack={() => {
-											const hostId = selected.hostId || SERVER_FLEET_ID
-											if (hostId === SERVER_FLEET_ID) openMember('server', SERVER_FLEET_ID)
-											else openMember('computer', hostId)
-										}}
-									/>
+									<DesktopShell mode="flat" onOpen={openFeature}>
+										<VmMachinePage
+											key={selected.id}
+											bare
+											machine={selected}
+											onClose={() => setSelectedId(null)}
+											onBack={() => {
+												const hostId = selected.hostId || SERVER_FLEET_ID
+												if (hostId === SERVER_FLEET_ID) openMember('server', SERVER_FLEET_ID)
+												else openMember('computer', hostId)
+											}}
+											onConsole={() => openGuestConsole(selected.id)}
+										/>
+									</DesktopShell>
 								) : selectedContainer ? (
-									<ContainerDetail
-										key={containerFleetId(selectedContainer)}
-										c={selectedContainer}
-										all={containerRows}
-										onBack={() => (selectedContainer.hostId && selectedContainer.hostId !== SERVER_FLEET_ID ? openMember('computer', selectedContainer.hostId) : openMember('server', SERVER_FLEET_ID))}
-										onOpen={(name) => setContainerId(name)}
-									/>
+									<DesktopShell mode="flat" onOpen={openFeature}>
+										<ContainerDetail
+											page
+											key={containerFleetId(selectedContainer)}
+											c={selectedContainer}
+											all={containerRows}
+											onBack={() => (selectedContainer.hostId && selectedContainer.hostId !== SERVER_FLEET_ID ? openMember('computer', selectedContainer.hostId) : openMember('server', SERVER_FLEET_ID))}
+											onOpen={(name) => setContainerId(name)}
+										/>
+									</DesktopShell>
 								) : (
-									<ServerSheet
-										layout="nav"
-										bare
-										name={serverName}
-										owner={owner}
-										vms={hostedVms(list, SERVER_FLEET_ID)}
-										onClose={() => setServerOpen(false)}
-										onDesktop={openDesktop}
-										onTerminal={() => desk?.openTerminal()}
-										onOpenVm={(id) => openMember('guest', id)}
-										onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
-										onOpenApp={onOpenApp}
-									/>
+									<DesktopShell mode="flat" onOpen={openFeature}>
+										<ServerSheet
+											layout="nav"
+											bare
+											name={serverName}
+											owner={owner}
+											vms={hostedVms(list, SERVER_FLEET_ID)}
+											onClose={() => setServerOpen(false)}
+											onDesktop={openDesktop}
+											onTerminal={() => desk?.openTerminal()}
+											onOpenVm={(id) => openMember('guest', id)}
+											onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
+											onOpenApp={onOpenApp}
+										/>
+									</DesktopShell>
 								)}
 								{adding && !computerId && (
 									<LocalSwarm hideList bare adding={adding} onAdding={setAdding} selectedId={null} vms={list} onCreateVm={setCreateHost} onOpenVm={(id) => openMember('guest', id)} />
@@ -481,12 +455,26 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 							</>
 						}
 					/>
-				) : wide && (selected || computerId || selectedContainer || serverOpen) ? (
-					<MachinesSplit preferred={listPreferred} onPreferred={onListWidth} list={manager(false)} detail={detail} />
+					/* end flat pages */
 				) : (
 					<>
-						{manager(false)}
-						{detail}
+						{manager(false, flatButton)}
+						{wide ? (
+							<LocalSwarm
+								bare
+								hideList
+								selectedId={null}
+								onSelect={(id) => (id ? desk.open('machine', {machine: {kind: 'computer', id}, name: memberName('computer', id)}) : undefined)}
+								adding={adding}
+								onAdding={setAdding}
+								vms={list}
+								onCreateVm={setCreateHost}
+								onOpenVm={(id) => desk.open('machine', {machine: {kind: 'guest', id}, name: memberName('guest', id)})}
+								onOpenApp={onOpenApp}
+							/>
+						) : (
+							openMachine('phone')
+						)}
 					</>
 				)}
 			</div>
@@ -516,151 +504,4 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs}: {on
 	)
 }
 
-function MachineSheet({machine: m, onClose, onConsole, bare}: {machine: Machine; onClose: () => void; onConsole: () => void; bare?: boolean}) {
-	const status = machineStatus(m.state)
-	const details = useMachineDetails(m.id)
-	const d = details.data
-	const power = usePowerActions({id: m.id, name: m.name, state: m.state, protected: m.protected})!
-	const machineAction = useMachineAction()
-	const [moving, setMoving] = useState(false)
-	const busy = status.kind === 'busy' || power.pending
-	const os = osLook(m.osId)
-	// A machine that isn't running opens on Power, where Start is.
-	const [tab, setTab] = useState(m.state === 'running' ? 'files' : 'power')
-	const [storage, setStorage] = useState<{agentId: string; name: string} | null>(null)
-	const [guestTerm, setGuestTerm] = useState<{id: string; name: string; input?: string} | null>(null)
-	const hostTabs = PANELS.filter((p) => p.id !== 'backups' && (p.id !== 'cloudinit' || d?.cloudInit))
-	const panel = (id: PanelId) => {
-		if (!d) return <div className="skeleton" style={{height: 160, borderRadius: 20}} />
-		if (id === 'summary') return <SummaryPanel d={d} />
-		if (id === 'hardware') return <HardwarePanel d={d} />
-		if (id === 'cloudinit') return <CloudInitPanel d={d} />
-		if (id === 'options') return <OptionsPanel d={d} />
-		if (id === 'network') return <PortForwarding machine={m} />
-		if (id === 'usb') return <DevicesPanel guest={{kind: 'machine', id: m.id, name: m.name, hostId: m.hostId}} />
-		if (id === 'clips') return <GuestClips machine={m} />
-		if (id === 'snapshots') return <SnapshotsPanel d={d} />
-		if (id === 'history') return <HistoryPanel d={d} />
-		return <MonitorPanel d={d} />
-	}
-	const powerBody = (
-		<>
-			<div className="actions mx-power">
-				{m.state !== 'running' && (
-					<button className="action" onClick={power.paused ? power.resume : power.start} disabled={busy || !(power.canStart || power.paused)}>
-						{busy ? <span className="spinner" /> : <Icon name="play" size={22} />}
-						{busy ? 'Working…' : m.state === 'hibernated' || power.paused ? 'Resume' : 'Start'}
-					</button>
-				)}
-				<button className="action" onClick={power.reboot} disabled={busy || m.state !== 'running'}>
-					<Icon name="restart" size={22} />
-					Reboot
-				</button>
-				<button className="action" onClick={power.shutdown} disabled={busy || !power.on}>
-					<Icon name="power" size={22} />
-					Shut down
-				</button>
-				<button className="action" onClick={power.paused ? power.resume : power.pause} disabled={busy || !power.on}>
-					<Icon name={power.paused ? 'play' : 'pulse'} size={22} />
-					{power.paused ? 'Resume' : 'Pause'}
-				</button>
-				<button className="action" onClick={power.hibernate} disabled={busy || m.state !== 'running'}>
-					<Icon name="download" size={22} />
-					Hibernate
-				</button>
-				<button className="action" onClick={power.stop} disabled={busy || !power.on}>
-					<Icon name="stop" size={22} />
-					Stop
-				</button>
-				<button className="action" onClick={power.clone} disabled={busy || !power.canStart || m.state === 'error'}>
-					<Icon name="copy" size={22} />
-					Clone
-				</button>
-				<button className="action" onClick={() => setMoving(true)} disabled={busy}>
-					<Icon name="share" size={22} />
-					Move to…
-				</button>
-			</div>
-			<div className="stack" style={{marginTop: 18}}>
-				<button className="btn danger block" onClick={() => power.remove(onClose)} disabled={busy}>
-					<Icon name="trash" size={18} />
-					Delete machine
-				</button>
-			</div>
-		</>
-	)
 
-	if (guestTerm) {
-		return (
-			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-				<TerminalScreen agent={{id: guestTerm.id, name: guestTerm.name}} input={guestTerm.input} onClose={() => setGuestTerm(null)} />
-			</Suspense>
-		)
-	}
-
-	if (storage) return <StoragePanel bare={bare} target={storage} onClose={() => setStorage(null)} />
-
-	return (
-		<MachineShell bare={bare} label={m.name} onClose={onClose}>
-			<MoveGuestSheet open={moving} onClose={() => setMoving(false)} kind="vm" id={m.id} name={m.name} currentHostId={m.hostId || 'server'} />
-			<SheetHeader
-				icon={
-					<span className="vm-os" style={{width: 64, height: 64, borderRadius: 19, background: os.bg}}>
-						<Icon name={os.icon} size={32} />
-					</span>
-				}
-				title={m.name}
-				subtitle={
-					<span style={{display: 'inline-flex', gap: 8, alignItems: 'center'}}>
-						<StatusPill {...status} />
-						{m.vmid !== undefined && <span className="muted mono">ID {m.vmid}</span>}
-					</span>
-				}
-				onClose={onClose}
-			/>
-			{m.errorMessage && (
-				<div className="error" role="alert">
-					<Icon name="alert" size={18} />
-					{/^\[[\w-]+\]$/.test(m.errorMessage) ? m.errorMessage.slice(1, -1).replace(/-/g, ' ') : m.errorMessage}
-				</div>
-			)}
-			<GuestLive machine={m} pin={<PinButton pin={{kind: 'vm', id: m.id, computer: SERVER_FLEET_ID}} name={m.name} />} onOpenStore={() => (onClose(), openStore({id: m.id, kind: 'guest', name: m.name}))} onOpenDesktop={onConsole} onOpenStorage={setStorage} onBackups={() => setTab('backups')} onOpenTerminal={(agent, input) => setGuestTerm({id: agent.id, name: agent.name, input})} tabs={(sections) => {
-				const rows: MachineTab[] = [
-					...(sections.files ? [{id: 'files', label: 'Files', body: sections.files}] : []),
-					...(sections.apps ? [{id: 'apps', label: 'Apps', body: sections.apps}] : []),
-					...(sections.storage ? [{id: 'storage', label: 'Storage', body: sections.storage}] : []),
-					...(sections.backups ? [{id: 'backups', label: 'Backups', body: d ? <BackupsPanel d={d} /> : sections.backups}] : []),
-					{id: 'power', label: 'Power', body: powerBody},
-					...(m.nixos
-						? [
-								{
-									id: 'config',
-									label: 'Config',
-									body: (
-										<NixosConfigPanel
-											id={m.id}
-											kind="vm"
-											busy={busy || machineAction.isPending}
-											running={m.state === 'running'}
-											onApply={() =>
-												machineAction.mutate({
-													path: 'machines.applyNixosConfig',
-													input: {id: m.id},
-													done: 'Restarting so the guest picks up the configuration',
-												})
-											}
-											readConfig={() => query<{config: string; present: boolean}>('machines.nixosConfig', {id: m.id})}
-											saveConfig={(config) => mutate('machines.setNixosConfig', {id: m.id, config})}
-										/>
-									),
-								},
-							]
-						: []),
-					...(sections.manage ? [{id: 'manage', label: 'Manage', body: sections.manage}] : []),
-					...hostTabs.map((p) => ({id: p.id, label: p.label, body: panel(p.id)})),
-				]
-				return <MachineTabs label={`${m.name} sections`} tabs={rows} tab={tab} onTab={setTab} />
-			}} />
-		</MachineShell>
-	)
-}
