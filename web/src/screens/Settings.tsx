@@ -189,7 +189,7 @@ export function Settings({
 		save.mutate({path: 'user.revokeOtherSessions', done: 'Other devices signed out', refresh: ['user.listSessions']})
 	}
 	if (page === 'unraid' && owner) return <UnraidPage onBack={() => openPage('main')} />
-	if (page === 'connect' && connectShown) return <ConnectPage onBack={() => openPage('main')} />
+	if (page === 'connect' && owner) return <ConnectPage onBack={() => openPage('main')} />
 	if (page === 'assistant') return <AssistantPage onBack={() => openPage('main')} />
 	// Drives, pools, drive health and sleep on the host server (also under Machines › the server).
 	if (page === 'storage' && owner) return <StoragePage onBack={() => openPage('main')} target="host" />
@@ -275,7 +275,7 @@ export function Settings({
 					<Row icon="info" color="var(--blue)" label="Restore tutorials" sub="Show the notes you have dismissed" onClick={() => setPrefs({...prefs, dismissedTutorials: []})} />
 					{owner && <Row icon="disk" color="var(--teal)" label="Storage" sub="Drives, pools, drive health and sleep" onClick={() => openPage('storage')} />}
 					{owner && <Row icon="move" color="var(--orange, #f59e0b)" label="Move from Unraid" onClick={() => openPage('unraid')} />}
-					{connectShown && <Row icon="link" color="var(--accent)" label="MODC Connect" sub="Link this server to myowndatacenter.com" value={connectSummary(connect.data)} onClick={() => openPage('connect')} />}
+					{owner && <Row icon="link" color="var(--accent)" label="MODC Cloud Connect" sub="Reach this server from anywhere, at your own address" value={connectShown ? connectSummary(connect.data) : 'Set up'} onClick={() => openPage('connect')} />}
 				</div>
 			</div>
 
@@ -411,13 +411,13 @@ export function Settings({
 						icon="link"
 						color="var(--accent)"
 						label="Pre-release Cloud Connect"
-						sub={prealpha.data?.locked ? 'On while this server is paired. Disconnect it in Settings → MODC Connect to turn this off.' : 'Shows MODC Connect in Settings. An early test: it can change or break.'}
+						sub={prealpha.data?.locked ? 'On while this server is paired. Disconnect it in Settings → MODC Cloud Connect to turn this off.' : 'Turned on by Set up in Settings → MODC Cloud Connect. An early test: it can change or break.'}
 						trailing={
 							<Switch
 								on={!!prealpha.data?.on}
 								disabled={!prealpha.data || prealpha.data.locked || save.isPending}
 								label="Pre-release Cloud Connect"
-								onChange={(v) => save.mutate({path: 'connect.setPrealpha', input: {on: v}, done: v ? 'MODC Connect is in Settings' : 'MODC Connect is hidden', refresh: ['connect.prealpha', 'connect.status']})}
+								onChange={(v) => save.mutate({path: 'connect.setPrealpha', input: {on: v}, done: v ? 'Cloud Connect is on' : 'Cloud Connect is off', refresh: ['connect.prealpha', 'connect.status']})}
 							/>
 						}
 					/>
