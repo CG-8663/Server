@@ -96,6 +96,9 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const catalogUrl = storeDir ? fileUrl(join(storeDir, 'machines', 'catalog.json')) : undefined
 	// Filled in once usb exists: removing an app or machine takes its attached sticks' udev rules out.
 	let usbReleased = async () => {}
+	// Filled in once chats, clips, and transfers exist. Until then it returns false and the sweep waits.
+	let forgetGuests = null
+	let forgetContainers = null
 	// The account a machines.* request came from, for the machine's task history. It follows the
 	// request through its awaits, so machines.mjs needs no account passed into each action.
 	const taskAsker = new AsyncLocalStorage()
@@ -115,6 +118,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			releaseGuests: (id) => connector?.releaseGuests?.(id),
 			releaseAbsentGuests: (ids) => connector?.releaseAbsentGuests?.(ids),
 		},
+		forgetGuests: (info) => (typeof forgetGuests === 'function' ? forgetGuests(info) : false),
 		...machineOptions,
 	})
 	// Containers (LXC through per-user Incus): list/status for everyone; Incus mutations owner-only.
@@ -132,6 +136,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			releaseContainers: (name) => connector?.releaseContainers?.(name),
 			releaseAbsentContainers: (names) => connector?.releaseAbsentContainers?.(names),
 		},
+		forgetContainers: (info) => (typeof forgetContainers === 'function' ? forgetContainers(info) : false),
+		liveMachineNames: () => machines.machineLabels(),
 		...containerOptions,
 	})
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
@@ -776,6 +782,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		fetchImpl: assistantOptions.fetchImpl,
 		chatgptOptions: assistantOptions.chatgpt ?? {},
 		mcpTargets: () => apps.mcpTargets(),
+		containerNames: () => containers.containerNames(),
 		runProcedure: (name, input, auth) => {
 			const p = procedures[name]
 			if (!p) throw new RpcError('NOT_FOUND', 'Unknown tool')
@@ -913,6 +920,34 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	}
 	machines.bindJobs(guestJobs)
 	containers.bindJobs(guestJobs)
+	forgetGuests = async ({id, name, liveIds, liveNames} = {}) => {
+		const chats = await assistant.conversations.scrubGuests({liveIds, liveNames}).catch((error) => {
+			console.error('[omarchyd] guest chats', error?.message ?? error)
+			return {names: []}
+		})
+		const names = Array.isArray(chats?.names) ? chats.names : []
+		await clips.forgetGuestMachines?.({id, name, names, keepIds: liveIds}).catch((error) => console.error('[omarchyd] guest clips', error?.message ?? error))
+		const labels = [...new Set([name, ...names].map((item) => String(item ?? '').trim()).filter(Boolean))]
+		for (const label of labels) await transfers.forgetGuest?.(label).catch((error) => console.error('[omarchyd] guest transfers', error?.message ?? error))
+		return {names: labels}
+	}
+	forgetContainers = async ({name = '', liveNames, liveVmNames, liveVmIds, only = false} = {}) => {
+		const vmNames = liveVmNames instanceof Set ? liveVmNames : new Set()
+		const vmIds = liveVmIds instanceof Set ? liveVmIds : new Set()
+		const listed = liveNames instanceof Set ? liveNames : null
+		const kept = new Set([...(listed ?? []), ...vmNames, ...vmIds])
+		const onlyContainers = only ? new Set([String(name ?? '')].filter((item) => item && !kept.has(item))) : null
+		if (only && onlyContainers.size === 0) return {names: []}
+		const chats = await assistant.conversations.scrubGuests({liveNames: kept, liveContainers: listed, liveVmIds: vmIds, onlyContainers}).catch((error) => {
+			console.error('[omarchyd] container chats', error?.message ?? error)
+			return {containers: []}
+		})
+		const found = Array.isArray(chats?.containers) ? chats.containers : []
+		const labels = [...new Set([...(onlyContainers ?? []), ...found].map((item) => String(item ?? '').trim()).filter((item) => item && !kept.has(item)))]
+		await clips.forgetGuestContainers?.({name: only ? name : '', names: labels, keepNames: listed instanceof Set ? kept : null}).catch((error) => console.error('[omarchyd] container clips', error?.message ?? error))
+		for (const label of labels) await transfers.forgetGuest?.(label).catch((error) => console.error('[omarchyd] container transfers', error?.message ?? error))
+		return {names: labels}
+	}
 	Object.assign(procedures, {
 		'files.transfer': {
 			kind: 'mutation',

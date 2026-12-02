@@ -33,10 +33,21 @@ export const READ_TOOLS = [
 		category: {type: 'string'},
 		limit: {type: 'integer', description: 'Max results, 1–24'},
 	}),
-	tool('machines_list', 'machines.list', 'Virtual machines on this server, with the notes written on each one'),
+	tool('machines_list', 'machines.list', 'Virtual machines on this server and on joined computers, with the notes written on each one'),
 	tool('machines_details', 'machines.details', 'One virtual machine', {id: {type: 'string', description: 'Machine id'}}),
 	tool('machines_osImages', 'machines.osImages', 'Operating system images available for a new machine'),
 	tool('machines_capabilities', 'machines.capabilities', 'What this server can give a virtual machine'),
+	tool('machines_movePreview', 'machines.movePreview', 'Whether a virtual machine can move to a computer, and whether a live move is allowed. Call this before machines_move.', {
+		id: {type: 'string', description: 'Machine id from machines_list'},
+		hostId: {type: 'string', description: 'Destination computer id from swarm_list, or server for this server'},
+	}, true),
+	tool('containers_movePreview', 'containers.movePreview', 'Whether a system container can move to a computer, and whether a live move is allowed. Call this before containers_move.', {
+		name: {type: 'string', description: 'Container name'},
+		hostId: {type: 'string', description: 'Computer it is on now. Omit when only one computer has that name'},
+		toHostId: {type: 'string', description: 'Destination computer id from swarm_list, or server'},
+	}, true),
+	tool('transfers_list', 'transfers.list', 'File, clip, and guest transfers, with state and how far along each one is'),
+	tool('clips_list', 'clips.list', 'Clips in the clip book'),
 	tool('containers_status', 'containers.status', 'Whether system containers (LXC/Incus) are set up on this server'),
 	tool('containers_list', 'containers.list', 'System containers (LXC) on this server — machines that share this server’s kernel, not App Store apps'),
 	tool('usb_list', 'usb.list', 'USB serial and Zigbee sticks plugged into this server, and which app or virtual machine holds each one'),
@@ -94,11 +105,17 @@ export const WRITE_TOOLS = [
 		memoryGb: {type: 'integer'},
 		diskSizeGb: {type: 'integer'},
 		username: {type: 'string'},
+		hostId: {type: 'string', description: 'Computer to create it on: server, or an id from swarm_list. Omit for this server'},
 	}, false, ['name', 'osId']),
 	mutation('machines_start', 'machines.start', 'Start a virtual machine', {id: {type: 'string'}}, false, ['id']),
 	mutation('machines_stop', 'machines.stop', 'Stop a virtual machine', {id: {type: 'string'}}, false, ['id']),
 	mutation('machines_restart', 'machines.restart', 'Restart a virtual machine', {id: {type: 'string'}}, false, ['id']),
 	mutation('machines_uninstall', 'machines.uninstall', 'Remove a virtual machine', {id: {type: 'string'}}, false, ['id']),
+	mutation('machines_move', 'machines.move', 'Move a virtual machine onto this server or another Local swarm computer. Call machines_movePreview first. Offline leaves it shut down on the destination. Live moves it while it is running, only when the preview allows that.', {
+		id: {type: 'string', description: 'Machine id'},
+		hostId: {type: 'string', description: 'Destination computer id, or server'},
+		mode: {type: 'string', enum: ['offline', 'live']},
+	}, true, ['id', 'hostId', 'mode']),
 	mutation('machines_updateSettings', 'machines.updateSettings', 'Change a virtual machine’s port forwards', {
 		id: {type: 'string'},
 		portForwards: {
@@ -117,7 +134,7 @@ export const WRITE_TOOLS = [
 	mutation('containers_start', 'containers.start', 'Start a system container (LXC)', {name: {type: 'string', description: 'Container name'}}, true, ['name']),
 	mutation('containers_stop', 'containers.stop', 'Shut down a system container (LXC)', {name: {type: 'string', description: 'Container name'}}, true, ['name']),
 	mutation('containers_restart', 'containers.restart', 'Restart a system container (LXC)', {name: {type: 'string', description: 'Container name'}}, true, ['name']),
-	mutation('containers_create', 'containers.create', 'Create a system container (LXC) on this server', {
+	mutation('containers_create', 'containers.create', 'Create a system container (LXC) on this server or a joined computer', {
 		name: {type: 'string', description: 'Lowercase name'},
 		image: {type: 'string', description: 'Library alias such as debian/12, or template:modc/name'},
 		cpus: {type: 'integer'},
@@ -126,12 +143,35 @@ export const WRITE_TOOLS = [
 		autostart: {type: 'boolean'},
 		rootPassword: {type: 'string'},
 		sshKey: {type: 'string'},
+		hostId: {type: 'string', description: 'Computer to create it on: server, or an id from swarm_list. Omit for this server'},
+		connector: {type: 'boolean', description: 'Install the connector in the new container'},
+		connectorUsername: {type: 'string', description: 'Account inside the container for the connector'},
 	}, true, ['name', 'image']),
 	mutation('containers_delete', 'containers.delete', 'Delete a system container (LXC)', {name: {type: 'string', description: 'Container name'}}, true, ['name']),
+	mutation('containers_move', 'containers.move', 'Move a system container onto this server or another Local swarm computer. Call containers_movePreview first. Offline leaves it shut down. Live moves it while it is running, only when the preview allows that.', {
+		name: {type: 'string', description: 'Container name'},
+		hostId: {type: 'string', description: 'Computer it is on now, when more than one has that name'},
+		toHostId: {type: 'string', description: 'Destination computer id, or server'},
+		mode: {type: 'string', enum: ['offline', 'live']},
+	}, true, ['name', 'toHostId', 'mode']),
 	mutation('containers_installConnector', 'containers.installConnector', 'Install the connector inside a system container so Files and Terminal can use it', {
 		name: {type: 'string', description: 'Container name'},
 		username: {type: 'string', description: 'Lower-case Linux account inside the container'},
 	}, true, ['name', 'username']),
+	mutation('transfers_resume', 'transfers.resume', 'Resume a paused file or clip transfer', {id: {type: 'string', description: 'Transfer id from transfers_list'}}, false, ['id']),
+	mutation('clips_paste', 'clips.paste', 'Paste a clip onto this server, a swarm computer, or into a system container. A folder bigger than a container disk is refused before the copy starts.', {
+		id: {type: 'string', description: 'Clip id from clips_list'},
+		dest: {
+			type: 'object',
+			description: 'Where it goes. folder is a path such as /Home. computer is a swarm computer id. For a container, set container to the host id, containerName to the container, and folder to the path inside it.',
+			properties: {
+				folder: {type: 'string'},
+				computer: {type: 'string'},
+				container: {type: 'string'},
+				containerName: {type: 'string'},
+			},
+		},
+	}, false, ['id', 'dest']),
 	mutation('usb_attach', 'usb.attach', 'Bind a host USB serial or Zigbee stick to one virtual machine or app on this server. Exclusive: only one guest can hold a stick. A running app may need a restart.', {
 		deviceId: {type: 'string', description: 'Stable USB id from usb_list'},
 		guest: {

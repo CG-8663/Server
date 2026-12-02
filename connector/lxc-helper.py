@@ -484,6 +484,13 @@ def delete_container(run=None, name=None):
     run = run or default_run
     valid_name(name)
     run(incus_path(), ["delete", name, "--force"], timeout=120)
+    home = configs_home()
+    config = os.path.join(home, name)
+    if os.path.isdir(config):
+        real_config = os.path.realpath(config)
+        config_root = os.path.realpath(home)
+        if os.path.basename(real_config) == name and inside(real_config, config_root) and real_config != config_root:
+            shutil.rmtree(real_config)
     return json.dumps({"ok": True})
 
 

@@ -340,7 +340,7 @@ export function execIncus(bin, args, {timeout = 60_000, input, binary = false, o
  * @param {{pair?: Function, list?: Function, call?: Function, caCertificate?: Function}} [o.connector] local swarm for connector install and remote Incus
  * @param {string} [o.dataDir] MODC data dir (NixOS config shares live under `{dataDir}/nixos-configs/`)
  */
-export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null} = {}) {
+export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null} = {}) {
 	// Containers that don't exist yet (being created, cloned or restored), and work on existing ones
 	// (backing up, saving as a template, first-time setup). A failure stays visible for 10 minutes.
 	const pending = new Map() // name -> {what, from?, error?, at}
@@ -348,6 +348,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	let library = null // {at, value}
 	const samples = new Map() // name -> [{t, cpu, rx, tx}]
 	let lastSample = -Infinity
+	let containerTracesSwept = false
+	let knownContainers = null
 
 	const message = (error) => {
 		const text = String(error?.stderr || error?.message || error).trim()
@@ -533,10 +535,56 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (!found.complete || found.rows.some((row) => row.name === n)) return
 		await connector.releaseContainers(n).catch((error) => console.error('[omarchyd] container connector', error?.message ?? error))
 	}
+	async function dropContainerShare(n) {
+		// Eight hex digits is a virtual machine's NixOS share. That sweep owns those directories.
+		if (!dataDir || !NAME.test(n) || /^[a-f0-9]{8}$/.test(n)) return
+		await rm(join(dataDir, 'nixos-configs', n), {recursive: true, force: true}).catch((error) => console.error('[omarchyd] container nixos config', error?.message ?? error))
+	}
+	async function sweepContainerShares(live) {
+		if (!dataDir) return
+		const names = await readdir(join(dataDir, 'nixos-configs')).catch(() => [])
+		for (const dir of names) {
+			if (!NAME.test(dir) || /^[a-f0-9]{8}$/.test(dir) || live.has(dir)) continue
+			await dropContainerShare(dir)
+		}
+	}
+	async function machineLabels() {
+		if (typeof liveMachineNames !== 'function') return {names: new Set(), ids: new Set()}
+		const labels = await Promise.resolve(liveMachineNames()).catch(() => null)
+		return labels
+	}
+	async function forgetContainerTraces({name = '', live, only = false} = {}) {
+		if (typeof forgetContainers !== 'function') return false
+		const machines = await machineLabels()
+		if (machines == null) return false
+		const vmNames = machines.names instanceof Set ? machines.names : new Set()
+		const vmIds = machines.ids instanceof Set ? machines.ids : new Set()
+		const liveNames = live instanceof Set ? live : new Set()
+		const goneName = liveNames.has(name) || vmNames.has(name) || vmIds.has(name) ? '' : name
+		return Promise.resolve(forgetContainers({name: goneName, liveNames, liveVmNames: vmNames, liveVmIds: vmIds, only})).catch((error) => {
+			console.error('[omarchyd] container traces', error?.message ?? error)
+			return false
+		})
+	}
+	function liveNameSet(rows) {
+		return new Set(rows.map((row) => row?.name).filter((item) => typeof item === 'string' && NAME.test(item)))
+	}
 	async function list() {
 		// This server's own Incus can be missing. A joined computer's containers still list.
 		const found = await gatherContainers()
-		if (found.complete) await releaseAbsentContainerConnectors(found.rows)
+		if (found.complete) {
+			await releaseAbsentContainerConnectors(found.rows)
+			const live = liveNameSet(found.rows)
+			knownContainers = live
+			// Once, after every computer has answered. An offline computer must not look like "no containers".
+			// A callback that is not wired yet returns false, and the sweep waits for the next list.
+			if (!containerTracesSwept && typeof forgetContainers === 'function') {
+				containerTracesSwept = true
+				const ran = await forgetContainerTraces({live})
+				if (ran === false) containerTracesSwept = false
+				else await sweepContainerShares(live)
+			}
+		}
 		return found.rows.sort((a, b) => a.name.localeCompare(b.name))
 	}
 
@@ -931,6 +979,22 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return {ok: true}
 	}
 
+	async function finishRemove(n, hostId) {
+		let found = null
+		try {
+			found = await gatherContainers()
+		} catch {
+			found = null
+		}
+		const still = !!found?.rows?.some((row) => row.name === n)
+		// The share on this server belongs to the local container. A same-named container on
+		// another computer keeps its own copy. Scrub notes only when no computer still has this name.
+		if (hostId === 'server' || (found?.complete && !still)) await dropContainerShare(n)
+		if (!found?.complete || still) return
+		const live = liveNameSet(found.rows)
+		knownContainers = live
+		await forgetContainerTraces({name: n, live, only: true})
+	}
 	async function remove(input = {}) {
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
@@ -941,7 +1005,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			pending.delete(n)
 			jobs.delete(n)
 			await releaseContainerConnector(n)
-			if (!real) return {ok: true}
+			if (!real) {
+				if (hostId === 'server') await dropContainerShare(n)
+				return {ok: true}
+			}
 		}
 		notBusy(n)
 		// Protection is enforced by Incus too; this gives the reason in plain words.
@@ -951,11 +1018,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			await remoteContainerCall(connector, hostId, 'lxc-delete', {name: n}, 120_000)
 			samples.delete(n)
 			await releaseContainerConnector(n)
+			await finishRemove(n, hostId)
 			return {ok: true}
 		}
 		await incus(['delete', n, '--force'], {timeout: 120_000})
 		samples.delete(n)
 		await releaseContainerConnector(n)
+		await finishRemove(n, hostId)
 		return {ok: true}
 	}
 
@@ -2366,6 +2435,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 
 	return {
 		bindJobs,
+		containerNames() {
+			return knownContainers ? new Set(knownContainers) : null
+		},
 		shellFor,
 		writeFile,
 		statFile,

@@ -2,13 +2,14 @@
 // download URL cannot serve it. A file on the server or another computer is a reference. The bytes
 // move only when the person pastes. A damaged book is left byte-for-byte and new clips are refused.
 import {createReadStream, createWriteStream} from 'node:fs'
-import {chmod, mkdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
+import {chmod, mkdir, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import {once} from 'node:events'
 import {finished} from 'node:stream/promises'
 import {randomBytes} from 'node:crypto'
 import {join} from 'node:path'
 
 import {readJsonState, writeAtomic, plainObject} from './atomic.mjs'
+import {clipIsGoneContainer, clipIsGoneGuest} from './guest-traces.mjs'
 import {RpcError, sendError, sendJson} from './rpc.mjs'
 import {FOLDER_FROM_COMPUTER, FOLDER_TO_COMPUTER, MISSING_FILE} from './transferRules.mjs'
 
@@ -1096,6 +1097,64 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 	async function resetAll() {
 		await rm(join(dataDir, 'clips'), {recursive: true, force: true})
 	}
+	// id is one machine that was just deleted. keepIds is every machine still on the server.
+	// names are display names no remaining machine uses, taken from the chats that named them.
+	async function forgetGuestMachines({id = '', name = '', names = [], keepIds = null} = {}) {
+		let users = []
+		try {
+			users = await readdir(join(dataDir, 'clips'))
+		} catch {
+			return 0
+		}
+		let removed = 0
+		for (const userId of users) {
+			if (!USER_ID.test(userId)) continue
+			await withBook(userId, async () => {
+				const book = await load(userId)
+				if (book.damaged || !book.clips) return
+				const stay = []
+				const drop = []
+				for (const clip of book.clips) {
+					if (clipIsGoneGuest(clip, {id, name, names, keepIds})) drop.push(clip)
+					else stay.push(clip)
+				}
+				if (!drop.length) return
+				removed += drop.length
+				await writeAtomic(book.file, JSON.stringify({clips: stay}, null, '\t'))
+				for (const clip of drop) await rm(join(bookDir(userId), `${clip.id}.blob`), {force: true})
+			})
+		}
+		return removed
+	}
+	// name is one container that was just deleted. keepNames is every container and virtual machine
+	// that is still here. names are container names no remaining guest uses.
+	async function forgetGuestContainers({name = '', names = [], keepNames = null} = {}) {
+		let users = []
+		try {
+			users = await readdir(join(dataDir, 'clips'))
+		} catch {
+			return 0
+		}
+		let removed = 0
+		for (const userId of users) {
+			if (!USER_ID.test(userId)) continue
+			await withBook(userId, async () => {
+				const book = await load(userId)
+				if (book.damaged || !book.clips) return
+				const stay = []
+				const drop = []
+				for (const clip of book.clips) {
+					if (clipIsGoneContainer(clip, {name, names, keepNames})) drop.push(clip)
+					else stay.push(clip)
+				}
+				if (!drop.length) return
+				removed += drop.length
+				await writeAtomic(book.file, JSON.stringify({clips: stay}, null, '\t'))
+				for (const clip of drop) await rm(join(bookDir(userId), `${clip.id}.blob`), {force: true})
+			})
+		}
+		return removed
+	}
 
 	function browser(req) {
 		const auth = authenticate(req)
@@ -1198,5 +1257,5 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		'clips.fleetList': {kind: 'query', run: fleetList},
 	}
 
-	return {procedures, resetAll, httpText, httpImage, httpItem}
+	return {procedures, resetAll, forgetGuestMachines, forgetGuestContainers, httpText, httpImage, httpItem}
 }

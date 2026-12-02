@@ -274,6 +274,42 @@ class NixosShare(unittest.TestCase):
                 )
             self.assertIn("Invalid filesystem", str(bad.exception))
 
+    def test_undefine_removes_the_nixos_share_and_does_not_create_one(self):
+        def run(cmd, args, input=None):
+            if "list" in args:
+                return " Id   Name                 State\n--------------------------------------\n -    omarchy-abcd1234     shut off\n"
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            guest = "abcd1234"
+            os.makedirs(os.path.join(d, "vms", guest))
+            open(os.path.join(d, "vms", guest, "disk.qcow2"), "wb").close()
+            share = os.path.join(d, "nixos-configs", guest)
+            os.makedirs(share)
+            with open(os.path.join(share, "configuration.nix"), "w", encoding="utf-8") as fh:
+                fh.write("# guest\n")
+            kept = os.path.join(d, "nixos-configs", "eeeeeeee")
+            os.makedirs(kept)
+            named = os.path.join(d, "nixos-configs", "nixos-1")
+            os.makedirs(named)
+            outside = os.path.join(d, "outside")
+            os.makedirs(outside)
+            with open(os.path.join(outside, "keep"), "w", encoding="utf-8") as fh:
+                fh.write("stay\n")
+            os.symlink(outside, os.path.join(d, "nixos-configs", "bbbbbbbb"))
+            self.assertEqual(handle("undefine", [guest], run=run, data_dir=d, uid=1000), "ok")
+            self.assertFalse(os.path.exists(os.path.join(d, "vms", guest)))
+            self.assertFalse(os.path.exists(share))
+            self.assertTrue(os.path.isdir(kept))
+            self.assertTrue(os.path.isdir(named))
+            self.assertTrue(os.path.islink(os.path.join(d, "nixos-configs", "bbbbbbbb")))
+            with open(os.path.join(outside, "keep"), encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "stay\n")
+
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(handle("undefine", ["abcd1234"], run=lambda cmd, args, input=None: "", data_dir=d, uid=1000), "ok")
+            self.assertFalse(os.path.exists(os.path.join(d, "nixos-configs")))
+
 
 class SeedFileNames(unittest.TestCase):
     def test_a_seed_file_name_that_starts_with_a_dash_is_refused(self):

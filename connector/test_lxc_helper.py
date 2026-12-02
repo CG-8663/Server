@@ -85,6 +85,29 @@ class LxcHelperNixos(unittest.TestCase):
                     lxc_helper.write_nixos_config(body={"name": "web", "configuration": "x" * (512 * 1024 + 1)})
                 self.assertIn("too large", str(big.exception))
 
+    def test_delete_removes_the_nixos_share_and_leaves_the_others(self):
+        def fake_run(cmd, args, input=None, timeout=120):
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                home = os.path.join(tmp, "omarchy-connector", "nixos-configs")
+                os.makedirs(os.path.join(home, "web"))
+                os.makedirs(os.path.join(home, "debian-1"))
+                outside = os.path.join(tmp, "outside")
+                os.makedirs(outside)
+                with open(os.path.join(outside, "keep"), "w", encoding="utf-8") as fh:
+                    fh.write("stay\n")
+                os.symlink(outside, os.path.join(home, "linked"))
+                with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+                    out = json.loads(lxc_helper.delete_container(run=fake_run, name="web"))
+                self.assertTrue(out["ok"])
+                self.assertFalse(os.path.exists(os.path.join(home, "web")))
+                self.assertTrue(os.path.isdir(os.path.join(home, "debian-1")))
+                self.assertTrue(os.path.islink(os.path.join(home, "linked")))
+                with open(os.path.join(outside, "keep"), encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "stay\n")
+
     def test_ensure_nixos_image_refuses_other_urls(self):
         with self.assertRaises(lxc_helper.HelperError) as err:
             lxc_helper.ensure_nixos_image(body={"url": "https://evil.example/bundle.tar.xz"})

@@ -130,7 +130,7 @@ function catalogInstallKind(img) {
 	return 'cloud'
 }
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null}) {
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -139,6 +139,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	const domain = (id) => `omarchy-${id}`
 
 	let machines = [] // persisted metadata, never secrets
+	let guestTracesSwept = false
 	// False until a missing file (new install) or a readable registry is loaded. save() must not
 	// replace a damaged machines.json with this in-memory list.
 	let loaded = false
@@ -827,6 +828,15 @@ function domainXml(m, kvm, uuid = '') {
 		if (loaded && typeof connector?.releaseAbsentGuests === 'function') {
 			await connector.releaseAbsentGuests(new Set(machines.map((row) => row.id))).catch((error) => console.error('[omarchyd] guest connectors', error?.message ?? error))
 		}
+		// Once, after the registry is known: NixOS shares and assistant notes for machines that are already gone.
+		// A callback that is not wired yet returns false, and the sweep waits for the next list.
+		if (loaded && !guestTracesSwept && typeof forgetGuests === 'function') {
+			guestTracesSwept = true
+			const liveIds = new Set(machines.map((row) => row.id))
+			const ran = await Promise.resolve(forgetGuests({liveIds, liveNames: new Set(machines.map((row) => row.name))})).catch((error) => console.error('[omarchyd] guest traces', error?.message ?? error))
+			if (ran === false) guestTracesSwept = false
+			else await sweepNixosShares(liveIds)
+		}
 		return rows
 	}
 
@@ -1447,6 +1457,34 @@ function domainXml(m, kvm, uuid = '') {
 		if (typeof connector?.releaseGuests !== 'function') return
 		await connector.releaseGuests(id).catch((error) => console.error('[omarchyd] guest connector', error?.message ?? error))
 	}
+	function forgetRuntime(id) {
+		series.delete(id)
+		seriesAt.delete(id)
+		lastPoint.delete(id)
+		lastRaw.delete(id)
+		busy.delete(id)
+	}
+	async function dropNixosShare(id) {
+		if (!/^[a-f0-9]{8}$/.test(String(id ?? ''))) return
+		await rm(join(dataDir, 'nixos-configs', id), {recursive: true, force: true}).catch((error) => console.error('[omarchyd] nixos config', error?.message ?? error))
+	}
+	async function sweepNixosShares(liveIds) {
+		const names = await readdir(join(dataDir, 'nixos-configs')).catch(() => [])
+		for (const name of names) {
+			if (!/^[a-f0-9]{8}$/.test(name) || liveIds.has(name)) continue
+			await dropNixosShare(name)
+		}
+	}
+	// Chats, clips, and transfers that still name this machine. Backups in Home stay.
+	async function forgetMachineTraces(m) {
+		forgetRuntime(m.id)
+		await dropNixosShare(m.id)
+		await releaseGuestConnectors(m.id)
+		if (typeof forgetGuests !== 'function') return
+		const liveIds = new Set(machines.map((row) => row.id))
+		const liveNames = new Set(machines.map((row) => row.name))
+		await Promise.resolve(forgetGuests({id: m.id, name: liveNames.has(m.name) ? '' : m.name, liveIds, liveNames})).catch((error) => console.error('[omarchyd] guest traces', error?.message ?? error))
+	}
 	async function uninstall(input, ctx) {
 		await ready
 		const m = find(input?.id)
@@ -1464,7 +1502,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (Array.isArray(swarm) && !swarm.some((a) => a?.id === hostOf(m))) {
 				machines = machines.filter((x) => x.id !== m.id)
 				await save()
-				await releaseGuestConnectors(m.id)
+				await forgetMachineTraces(m)
 				return true
 			}
 			const {hostId, hostName, agent} = await hostAgent(m)
@@ -1477,7 +1515,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			machines = machines.filter((x) => x.id !== m.id)
 			await save()
-			await releaseGuestConnectors(m.id)
+			await forgetMachineTraces(m)
 			return true
 		}
 		const live = await readDomainState(m)
@@ -1492,7 +1530,7 @@ function domainXml(m, kvm, uuid = '') {
 		await rm(join(vmsDir, m.id), {recursive: true, force: true})
 		machines = machines.filter((x) => x.id !== m.id)
 		await save()
-		await releaseGuestConnectors(m.id)
+		await forgetMachineTraces(m)
 		// The sticks it had attached: their udev rules go too (as when a stick is detached).
 		await usbReleased?.(m.usbDevices ?? [])
 		return true
@@ -3832,6 +3870,10 @@ function domainXml(m, kvm, uuid = '') {
 	return {
 		bindJobs,
 		ready,
+		machineLabels() {
+			if (!loaded) return null
+			return {ids: new Set(machines.map((row) => row.id)), names: new Set(machines.map((row) => row.name).filter(Boolean))}
+		},
 		usage,
 		uninstallAll,
 		importVm,

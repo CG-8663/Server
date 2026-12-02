@@ -234,6 +234,10 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'machines_details',
 		'machines_osImages',
 		'machines_capabilities',
+		'machines_movePreview',
+		'containers_movePreview',
+		'transfers_list',
+		'clips_list',
 		'containers_status',
 		'containers_list',
 		'usb_list',
@@ -287,6 +291,29 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.equal(toolsFor('member').some((t) => t.name === 'containers_list'), true)
 	assert.equal(toolsFor('member').some((t) => t.name === 'containers_start'), false)
 	assert.equal(toolsFor('owner').some((t) => t.name === 'containers_installConnector'), true)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'machines_movePreview').rpc, 'machines.movePreview')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'machines_movePreview').ownerOnly, true)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'containers_movePreview').rpc, 'containers.movePreview')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'transfers_list').ownerOnly, false)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'clips_list').rpc, 'clips.list')
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'machines_move').rpc, 'machines.move')
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'machines_move').ownerOnly, true)
+	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'machines_move').parameters.required, ['id', 'hostId', 'mode'])
+	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'containers_move').parameters.required, ['name', 'toHostId', 'mode'])
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'containers_move').ownerOnly, true)
+	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'transfers_resume').parameters.required, ['id'])
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'transfers_resume').ownerOnly, false)
+	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'clips_paste').parameters.required, ['id', 'dest'])
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'machines_create').parameters.properties.hostId.type, 'string')
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'containers_create').parameters.properties.connector.type, 'boolean')
+	assert.equal(toolsFor('member').some((t) => t.name === 'machines_move' || t.name === 'containers_move' || t.name === 'machines_movePreview'), false)
+	assert.equal(toolsFor('member').some((t) => t.name === 'transfers_list' || t.name === 'clips_list' || t.name === 'clips_paste'), true)
+	assert.equal([...READ_TOOLS, ...WRITE_TOOLS].some((t) => /sudo|password/i.test(t.name)), false)
+	assert.match(SYSTEM_PROMPT, /machines_movePreview/)
+	assert.match(SYSTEM_PROMPT, /transfers_resume/)
+	assert.match(SYSTEM_PROMPT, /clips_paste/)
+	assert.match(SYSTEM_PROMPT, /current list/)
+	assert.match(SYSTEM_PROMPT, /System containers:/)
 	assert.ok(READ_TOOLS.find((t) => t.name === 'omarchy_plugins').parameters.properties.q)
 	assert.ok(READ_TOOLS.find((t) => t.name === 'appStore_search').parameters.properties.limit)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'omarchy_listBackgrounds').rpc, 'omarchy.backgrounds')
@@ -576,7 +603,7 @@ test('an unknown tool is not executed', async () => {
 	const box = await withAssistant({runProcedure, fetchImpl})
 	try {
 		await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'run id', emit: () => {}})
-		assert.ok(calls.every((c) => ['system.getHostname', 'system.device', 'apps.list', 'swarm.list'].includes(c.name)))
+		assert.ok(calls.every((c) => ['system.getHostname', 'system.device', 'apps.list', 'machines.list', 'swarm.list'].includes(c.name)))
 		const tool = seen[1].body.messages.find((m) => m.role === 'tool')
 		assert.equal(tool.tool_call_id, 'call_x')
 		assert.equal(tool.content, 'unknown tool')
