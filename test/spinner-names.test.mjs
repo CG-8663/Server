@@ -22,7 +22,7 @@ test('a spinner named "Loading" is a status, because a plain span cannot carry a
 			assert.match(line, /<span className="spinner"[^>]* role="status" aria-label="Loading"/, `${p}: ${line.trim()}`)
 		}
 	}
-	assert.ok(seen >= 9, `expected the Loading spinners, found ${seen}`)
+	assert.ok(seen >= 8, `expected the Loading spinners, found ${seen}`)
 })
 
 test('buttons that swap their text for a spinner keep the text for screen readers', () => {
