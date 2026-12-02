@@ -4,6 +4,15 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.125',
+		date: '2026-12-01',
+		title: 'MODC Cloud Connect in one press',
+		added: [
+			'Settings has a MODC Cloud Connect row. Press Set up and myowndatacenter.com opens with this server’s code already filled in: sign in or create your account, choose your address, press Connect, and remote access turns on by itself. Why: before, Cloud Connect was hidden behind a switch in Software update, and the code had to be copied across by hand.',
+			'Set up is what turns Cloud Connect on. The Pre-release Cloud Connect switch in Software update stays, to turn it off again.',
+		],
+	},
+	{
 		version: '0.9.124',
 		date: '2026-12-01',
 		title: 'Import a Compose file, and a copy shows how far it has gone',

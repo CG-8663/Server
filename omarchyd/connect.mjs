@@ -74,6 +74,17 @@ const siteUrl = (v) => {
 	}
 }
 
+// The link Set up opens: the website's own page with this server's code filled in, so nobody types it.
+const withCode = (href, code) => {
+	try {
+		const u = new URL(href)
+		if (u.origin === SITE_ORIGIN && u.pathname === '/data-centers' && !u.searchParams.has('pair') && /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(String(code))) u.searchParams.set('pair', code)
+		return u.href
+	} catch {
+		return href
+	}
+}
+
 function validState(v) {
 	if (!plainObject(v)) return false
 	if (v.device != null) {
@@ -406,7 +417,7 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 
 	async function pair(input) {
 		await ready
-		if (!enabled()) throw new RpcError('PRECONDITION_FAILED', 'MODC Connect is a pre-release. Turn on Pre-release Cloud Connect in Settings → Software update first.')
+		if (!enabled()) throw new RpcError('PRECONDITION_FAILED', 'MODC Cloud Connect isn’t on for this server. Press Set up in Settings → MODC Cloud Connect.')
 		return serial(async () => {
 			if (state.device?.credential) throw new RpcError('CONFLICT', 'This server is already connected. Disconnect it first to pair it again.')
 			// A code still waiting: show the same one (codes are limited to five per network per 10 minutes).
@@ -430,7 +441,7 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 			const ttl = Number(b.expires_in)
 			const end = Number.isFinite(expiresAt) ? Math.min(expiresAt, now() + 600_000) : now() + (Number.isFinite(ttl) && ttl > 0 ? Math.min(ttl, 600) : 600) * 1000
 			if (!CODE.test(String(b.code)) || !HEX64.test(String(b.polling_secret))) throw new RpcError('BAD_GATEWAY', 'The website’s answer wasn’t usable. Try again in a few minutes.')
-			state.pairing = {code: b.code, pollingSecret: b.polling_secret, expiresAt: end, interval: Math.max(5, Number(b.interval) || 5), pairUrl: siteUrl(b.pair_url), name, startedAt: now()}
+			state.pairing = {code: b.code, pollingSecret: b.polling_secret, expiresAt: end, interval: Math.max(5, Number(b.interval) || 5), pairUrl: withCode(siteUrl(b.pair_url), b.code), name, startedAt: now()}
 			state.notice = null
 			state.device = null // a revoked record is replaced by the new pairing
 			live.problem = null
@@ -491,7 +502,7 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		await ready
 		const on = input?.on === true
 		return serial(async () => {
-			if (!on && engaged()) throw new RpcError('CONFLICT', 'This server is paired with myowndatacenter.com. Disconnect it in Settings → MODC Connect first.')
+			if (!on && engaged()) throw new RpcError('CONFLICT', 'This server is paired with myowndatacenter.com. Disconnect it in Settings → MODC Cloud Connect first.')
 			await mkdir(dir, {recursive: true, mode: 0o700})
 			if (on) await writeFile(prealphaFile, 'Pre-release Cloud Connect is on for this server.\n', {mode: 0o600})
 			else await rm(prealphaFile, {force: true})
@@ -500,10 +511,19 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 		})
 	}
 
+	// Settings → MODC Cloud Connect → Set up: the owner's press is the opt-in, so turn Cloud Connect on and
+	// get a code in one step. The page then opens myowndatacenter.com with the code in the link.
+	async function setup(input) {
+		await ready
+		if (!enabled()) await setPrealpha({on: true})
+		return pair(input ?? {})
+	}
+
 	return {
 		ready,
 		enabled: async () => (await ready, enabled()),
 		setPrealpha,
+		setup,
 		status: async () => (await ready, full()),
 		tunnel,
 		remote,
@@ -532,6 +552,7 @@ export function createConnect({dataDir, apiBase = CONNECT_API, fetchImpl = fetch
 			'connect.prealpha': {kind: 'query', run: async () => (await ready, prealphaStatus())},
 			'connect.setPrealpha': {kind: 'mutation', run: (input) => setPrealpha(input)},
 			'connect.pair': {kind: 'mutation', run: (input) => pair(input)},
+			'connect.setup': {kind: 'mutation', run: (input) => setup(input)},
 			'connect.cancel': {kind: 'mutation', run: () => cancel()},
 			'connect.dismiss': {kind: 'mutation', run: () => dismiss()},
 			'connect.disconnect': {kind: 'mutation', run: () => disconnect()},

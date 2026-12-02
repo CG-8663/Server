@@ -69,7 +69,7 @@ test('pairing: the code, countdown and website link are shown; the polling secre
 		const s = await t.connect.pair({name: 'Home server'})
 		assert.equal(s.state, 'pairing')
 		assert.equal(s.pairing.code, 'ABCD-EFGH')
-		assert.equal(s.pairing.pairUrl, 'https://myowndatacenter.com/data-centers')
+		assert.equal(s.pairing.pairUrl, 'https://myowndatacenter.com/data-centers?pair=ABCD-EFGH', 'the code rides in the link')
 		assert.ok(s.pairing.expiresAt > Date.now())
 		noSecrets(s)
 		noSecrets(await t.connect.status())
@@ -334,7 +334,7 @@ test('only the website’s own address is shown or put in the QR code; names are
 	const t = await setup({'POST /pair': (_c) => new Response(JSON.stringify({code: 'WXYZ-1234', polling_secret: SECRET, expires_at: new Date(Date.now() + 600_000).toISOString(), expires_in: 600, interval: 5, pair_url: 'https://evil.example/phish'}), {status: 201})})
 	try {
 		await assert.rejects(t.connect.pair({name: 'x'.repeat(61)}), (e) => e.code === 'BAD_REQUEST')
-		assert.equal((await t.connect.pair({name: '  Den  '})).pairing.pairUrl, 'https://myowndatacenter.com/data-centers')
+		assert.equal((await t.connect.pair({name: '  Den  '})).pairing.pairUrl, 'https://myowndatacenter.com/data-centers?pair=WXYZ-1234', 'never another site; our page with the code')
 		assert.deepEqual(t.site.calls.at(-1).body, {name: 'Den'})
 	} finally {
 		await t.cleanup()
@@ -405,7 +405,7 @@ test('through omarchyd: owner only, never a secret in an answer, and the server 
 		assert.equal((await call('mutation', 'connect.setPrealpha', {on: true}, member)).status, 403)
 		const notYet = await call('mutation', 'connect.pair', {name: 'Home server'}, owner)
 		assert.notEqual(notYet.status, 200)
-		assert.match(notYet.text, /pre-release/)
+		assert.match(notYet.text, /Set up in Settings → MODC Cloud Connect/)
 		assert.equal(site.calls.length, 0)
 		assert.equal((await call('mutation', 'connect.setPrealpha', {on: true}, owner)).status, 200)
 		const paired = await call('mutation', 'connect.pair', {name: 'Home server'}, owner)
@@ -433,7 +433,7 @@ test('pre-release Cloud Connect: off by default, remembered across restarts, and
 		await off.ready
 		assert.equal(await off.enabled(), false)
 		assert.deepEqual(off.procedures['connect.prealpha'].run && (await off.procedures['connect.prealpha'].run()), {on: false, locked: false})
-		await assert.rejects(off.pair({name: 'Home'}), /pre-release/)
+		await assert.rejects(off.pair({name: 'Home'}), /isn’t on for this server/)
 		assert.equal(t.site.calls.length, 0, 'nothing reaches the website while it is off')
 		assert.equal(off.remoteGate().connect, false)
 		// Ticked: saved owner-only, and still on after a restart.
@@ -469,5 +469,25 @@ test('pre-release Cloud Connect: off by default, remembered across restarts, and
 		paired.close()
 	} finally {
 		await rm(t.root, {recursive: true, force: true})
+	}
+})
+
+test('Set up (Settings → MODC Cloud Connect): one press turns Cloud Connect on and gets a code with a link to the website', async () => {
+	const t = await setup()
+	try {
+		const off = t.make({prealpha: false})
+		await off.ready
+		const s = await off.procedures['connect.setup'].run({})
+		assert.equal(s.state, 'pairing')
+		assert.match(s.pairing.code, /^[A-Z0-9]{4}-[A-Z0-9]{4}$/)
+		assert.equal(new URL(s.pairing.pairUrl).searchParams.get('pair'), s.pairing.code, 'the link carries the code')
+		assert.equal(await off.enabled(), true, 'the press is the opt-in')
+		assert.equal((await stat(join(t.root, 'connect', 'prealpha'))).mode & 0o777, 0o600)
+		// Pressed again while the code is still good: the same code, not a new one.
+		const again = await off.procedures['connect.setup'].run({})
+		assert.equal(again.pairing.code, s.pairing.code)
+		off.close()
+	} finally {
+		await t.cleanup()
 	}
 })
