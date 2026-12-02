@@ -4,6 +4,21 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.126',
+		date: '2026-12-02',
+		title: 'Every machine opens on one page',
+		added: [
+			'This server, a joined computer, a virtual machine, and a system container open on one page. The page keeps the sections that machine can use. How it is doing sits above power. On the desktop, Manage opens that machine in its own window.',
+			'Summary shows status, services, and logs on this server, a joined computer, a virtual machine, and a system container.',
+			'Orchestrator has a tab for Terminal, connector updates, operating system updates, backup, snapshot, and move. Each tab lists the machines that can do that.',
+		],
+		fixed: [
+			'Deleting a virtual machine or a system container removes the NixOS share, the clips that point at it, and a finished move of that name. A backup in Home stays. An offline computer is not treated as having no containers.',
+			'The assistant can preview and move a virtual machine or a system container, list transfers, and paste a clip. Those changes wait until you approve them. A saved chat stays as it was written.',
+			'Moving a running guest that has to be off asks to shut it down, waits until it is off, then starts the move. After a guest starts, the connector waits for a network route and then connects again.',
+		],
+	},
+	{
 		version: '0.9.125',
 		date: '2026-12-01',
 		title: 'MODC Cloud Connect in one press',
