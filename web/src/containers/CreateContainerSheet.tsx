@@ -26,7 +26,7 @@ export function NewContainerSheet({onClose}: {onClose: () => void}) {
 					<div className="skeleton" style={{height: 160, borderRadius: 16}} />
 				) : status.data && !status.data.available ? (
 					<>
-						<div style={{display: 'flex', alignItems: 'center', gap: 8}}>
+						<div className="sheet-drag" style={{display: 'flex', alignItems: 'center', gap: 8}}>
 							<button type="button" className="btn small" onClick={onClose}>
 								<Icon name="close" size={15} /> Close
 							</button>
@@ -37,7 +37,7 @@ export function NewContainerSheet({onClose}: {onClose: () => void}) {
 				) : status.isError ? (
 					<p className="quiet">{(status.error as Error).message}</p>
 				) : (
-					<CreateContainer onDone={onClose} existing={(list.data ?? []).map((c) => c.name)} backLabel="Close" serverName={undefined} />
+					<CreateContainer onDone={onClose} existing={(list.data ?? []).map((c) => c.name)} backLabel="Close" serverName={undefined} dragTitle />
 				)}
 			</div>
 		</Sheet>
@@ -203,6 +203,7 @@ export function CreateContainer({
 	backLabel = 'LXC containers',
 	serverName = 'This server',
 	lockedHost,
+	dragTitle = false,
 }: {
 	onDone: () => void
 	existing: string[]
@@ -210,6 +211,8 @@ export function CreateContainer({
 	serverName?: string
 	/** Skip the host picker. Creation stays on this computer. */
 	lockedHost?: CreateHost
+	/** The title row is the sheet's pull-down handle. */
+	dragTitle?: boolean
 }) {
 	const swarm = useSwarm()
 	const computers = (swarm.data ?? []).filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
@@ -295,7 +298,7 @@ export function CreateContainer({
 	if (!host) {
 		return (
 			<div className="ct-col" style={{display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
-				<div style={{display: 'flex', alignItems: 'center', gap: 8}}>
+				<div className={dragTitle ? 'sheet-drag' : undefined} style={{display: 'flex', alignItems: 'center', gap: 8}}>
 					<button type="button" className="btn small" onClick={onDone}>
 						<Icon name={backLabel === 'Close' ? 'close' : 'back'} size={15} /> {backLabel}
 					</button>
@@ -312,7 +315,7 @@ export function CreateContainer({
 	const remoteBlocked = remote && hostReady.data && !hostReady.data.available
 	return (
 		<div className="ct-col" style={{display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
-			<div style={{display: 'flex', alignItems: 'center', gap: 8}}>
+			<div className={dragTitle ? 'sheet-drag' : undefined} style={{display: 'flex', alignItems: 'center', gap: 8}}>
 				<button type="button" className="btn small" onClick={lockedHost || hosts.length <= 1 ? onDone : () => setHost(null)}>
 					<Icon name={!lockedHost && hosts.length > 1 ? 'back' : backLabel === 'Close' ? 'close' : 'back'} size={15} /> {!lockedHost && hosts.length > 1 ? 'Hosts' : backLabel}
 				</button>

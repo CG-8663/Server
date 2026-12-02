@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {canStartMove, initialMoveMode, moveDestinations} from '../web/src/fleet/moveGuest.ts'
+import {canStartMove, initialMoveMode, moveDestinations, offlineShutdownPlan} from '../web/src/fleet/moveGuest.ts'
 
 const sheet = readFileSync(new URL('../web/src/fleet/MoveGuestSheet.tsx', import.meta.url), 'utf8')
 const phone = readFileSync(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
@@ -39,6 +39,12 @@ test('Move to… is on machines and containers and prefers Offline when Live is 
 	assert.match(sheet, /initialMoveMode/)
 	assert.match(sheet, /Live/)
 	assert.match(sheet, /Offline/)
+	assert.match(sheet, /Shut down now\?/)
+	assert.match(sheet, /offlineShutdownPlan/)
+	assert.equal(offlineShutdownPlan('offline', 'running'), 'ask')
+	assert.equal(offlineShutdownPlan('offline', 'stopping'), 'wait')
+	assert.equal(offlineShutdownPlan('offline', 'stopped'), 'ready')
+	assert.equal(offlineShutdownPlan('live', 'running'), 'ready')
 	assert.match(phone, /onMove/)
 	assert.match(phone, /OptionsSection/)
 	assert.match(containers, /OptionsSection/)

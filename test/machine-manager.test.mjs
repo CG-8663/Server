@@ -402,6 +402,17 @@ test('the list uses the account drawing and does not keep a separate dial choice
 	assert.doesNotMatch(leaveList, /setDials/)
 })
 
+test('a container card uses the shared stats when its connector is online', async () => {
+	const ui = await read('../web/src/fleet/MachineManager.tsx')
+	const row = ui.slice(ui.indexOf('function ContainerFleetRow'), ui.indexOf('export function MachineManager'))
+	assert.match(row, /const connectorOnline = !!agent\?\.online/)
+	assert.match(row, /connectorOnline \? \(\s*<LiveStats metrics=\{agent\?\.metrics\}/)
+	assert.match(row, /empty=\{noReadings\}/)
+	assert.match(row, /\) : \(\s*quiet\s*\)/)
+	assert.match(row, /className="quiet"/)
+	assert.match(row, /GB memory in use/)
+})
+
 test('a joined computer’s manage page can create a virtual machine', async () => {
 	const swarm = await read('../web/src/swarm/Swarm.tsx')
 	assert.match(swarm, /onCreateVm/)

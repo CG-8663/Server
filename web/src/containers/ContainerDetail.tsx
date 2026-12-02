@@ -21,7 +21,11 @@ import {SnapshotsSection} from '../machines/page/SnapshotsSection'
 import {autostartHint} from '../machines/page/sections'
 import type {FeatureId, MachineCaps, MachinePowerState, PowerActionId} from '../machines/page/features'
 import {NixosConfigPanel} from '../nixos/NixosConfigPanel'
+import {usePhoneStack} from '../machines/page/PhoneStack'
+import {useSectionPlace} from '../machines/page/sectionPlace'
+import {ConnectorLogs, coresLabel, loadLabel, ServicesSummaryRow, SummaryEnd} from '../machines/page/SummaryEnd'
 import {containerAgent, linuxConnectorOs} from '../swarm/guestLink'
+import {AgentServices} from '../swarm/AgentServices'
 import {agentMay, ConnectorControls, useSwarm, type Agent} from '../swarm/Swarm'
 import type {SwarmMetrics} from '../swarm/gauges'
 import {Group, PortalRoot, Row, Sheet, SheetHeader, StatusPill, haptic, useConfirm, useToast} from '../ui'
@@ -227,6 +231,13 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	const [installUser, setInstallUser] = useState('')
 	const [installing, setInstalling] = useState(false)
 	const [agentTerm, setAgentTerm] = useState<string | null>(null)
+	const [services, setServices] = useState(false)
+	const place = useSectionPlace()
+	const phone = usePhoneStack()
+	const openServices = () => {
+		if (!agent) return
+		place('services', <AgentServices id={agent.id} name={c.name} onClose={() => phone?.pop()} chrome="bare" />, () => setServices(true))
+	}
 	const live = useContainerLive(c, agent)
 	const pill = containerPill(c)
 	const busy = action.isPending || pill.kind === 'busy' || installing || c.job === 'installing connector'
@@ -294,8 +305,10 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 		clips: false,
 		snapshots: true,
 		backups: true,
+		vms: false,
+		containers: false,
 		config: !!c.nixos,
-		manage: false,
+		manage: !!agent,
 		hardware: false,
 		cloudinit: false,
 		monitor: false,
@@ -379,10 +392,6 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 							pin={<PinButton pin={pin} name={c.name} />}
 						/>
 					)}
-					{agent && (
-						<ConnectorControls a={agent} power={false} onTerminal={(input) => setAgentTerm(input ?? '')} />
-					)}
-
 					{showEmbeddedContainerTerminal(c) ? (
 						<EmbeddedConsole name={c.name} hostId={c.hostId} onFull={() => setTerm('console')} />
 					) : page ? null : c.status === 'running' && !(agent?.online && agentMay(agent, 'terminal')) ? (
@@ -425,11 +434,23 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 						tab={tab}
 						onTab={setTab}
 						tabs={[
-							{id: 'summary', label: 'Summary', body: (<div className="ct-col" style={{display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
+							{id: 'summary', label: 'Summary', body: services && agent ? (
+								<AgentServices id={agent.id} name={c.name} onClose={() => setServices(false)} chrome="page" />
+							) : (
+							<div className="ct-col" style={{display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 12, minWidth: 0}}>
 					{agent?.online ? <AgentHourly agentId={agent.id} /> : <IncusCharts name={c.name} running={c.status === 'running'} />}
 					{agent?.online && agent.metrics?.disks ? <ExtraDisks disks={agent.metrics.disks} /> : null}
 					<Resources key={`${c.cpus}-${c.memory}-${c.disk}-${c.cpuAllowance}-${c.cpuPriority}-${c.swap}`} c={c} busy={busy} run={run} />
-							</div>)},
+					<SummaryEnd
+						cpu={coresLabel(agent?.metrics?.cores ?? c.cpus)}
+						load={loadLabel(agent?.metrics?.load)}
+						virtualization="Incus"
+						machines={<b>–</b>}
+						services={<ServicesSummaryRow agent={agent} onOpen={openServices} />}
+						logs={<ConnectorLogs agent={agent} />}
+					/>
+							</div>
+							)},
 							{id: 'network', label: 'Network', body: (
 					<NetworkSection
 						footer={remoteHost ? `Opens a port on ${hostLabel}, the computer that hosts this container, and passes it through. Only the ports listed here are reachable from outside that computer.` : 'Opens a port on this server to your home network and passes it to the container. Only the ports listed here are reachable from outside the server.'}
@@ -518,6 +539,9 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 											),
 										},
 									]
+								: []),
+							...(agent
+								? [{id: 'manage', label: 'Manage', body: <ConnectorControls a={agent} power={false} onTerminal={(input) => setAgentTerm(input ?? '')} />}]
 								: []),
 							{id: 'options', label: 'Options', body: (
 					<OptionsSection

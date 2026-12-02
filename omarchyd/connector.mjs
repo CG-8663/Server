@@ -1767,6 +1767,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 							threads: num(s?.threads),
 							memoryMb: num(s?.memoryMb),
 							freeGb: num(s?.freeGb),
+							libvirtVersion: typeof s?.libvirtVersion === 'string' ? s.libvirtVersion : null,
+							qemuVersion: typeof s?.qemu === 'string' ? s.qemu : null,
 							videoModels: models,
 							...(libvirt && !kvm ? {performanceWarning: 'Hardware virtualization (KVM) isn’t available, so machines run much slower. Turn on VT-x/AMD-V in the BIOS, or nested virtualization if this is itself a VM.'} : {}),
 						}
@@ -1956,6 +1958,23 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				run: async (input) => {
 					const a = await requireAbility(input, 'services', 'Services')
 					return call(a.id, 'services-control', {kind: String(input?.kind ?? ''), name: String(input?.name ?? ''), action: String(input?.action ?? '')}, 60_000)
+				},
+			},
+			// The computer’s own journal. Connector is its user unit. System is the host journal. An older connector has no host-logs yet.
+			'swarm.hostLogs': {
+				kind: 'query',
+				run: async (input) => {
+					const a = await requireAbility(input, 'manage', 'Manage')
+					const type = input?.type === 'system' ? 'system' : 'connector'
+					const lines = Math.max(50, Math.min(5000, Number(input?.lines) || 1500))
+					try {
+						const data = await call(a.id, 'host-logs', {type, lines}, 20_000)
+						const text = typeof data === 'string' ? data : String(data?.logs ?? '')
+						return {logs: text.length > 400_000 ? text.slice(-400_000) : text}
+					} catch (e) {
+						if (/unknown action/i.test(String(e?.message ?? ''))) throw new RpcError('PRECONDITION_FAILED', `Update the connector on ${a.name} to read its logs.`)
+						throw e
+					}
 				},
 			},
 			'swarm.files.read': {

@@ -6,7 +6,7 @@
 // Hibernate's button is `download`. Suspend's button is `power`, the same glyph as Shut down.
 // Start and Resume share `play`, matching the single button on the machine and container pages.
 
-export const FEATURE_ORDER = ['summary', 'files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage'] as const
+export const FEATURE_ORDER = ['summary', 'files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'vms', 'containers', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage'] as const
 
 export type FeatureId = (typeof FEATURE_ORDER)[number]
 
@@ -23,6 +23,8 @@ export type MachineCaps = {
 	clips: boolean
 	snapshots: boolean
 	backups: boolean
+	vms: boolean
+	containers: boolean
 	config: boolean
 	manage: boolean
 	hardware: boolean
@@ -51,6 +53,8 @@ export const FEATURES: Record<FeatureId, FeatureSpec> = {
 	clips: feature('clips', 'Clip book', 'clipboard', 'var(--teal)'),
 	snapshots: feature('snapshots', 'Snapshots', 'history', 'var(--yellow)'),
 	backups: feature('backups', 'Backups', 'save', 'var(--green)'),
+	vms: feature('vms', 'Virtual machines', 'machine', 'var(--teal)'),
+	containers: feature('containers', 'LXC containers', 'category', 'var(--accent)'),
 	config: feature('config', 'Config', 'file-text', 'var(--mauve)'),
 	options: feature('options', 'Options', 'settings', 'var(--fg)'),
 	hardware: feature('hardware', 'Hardware', 'cpu', 'var(--accent)'),
@@ -74,12 +78,13 @@ export const POWER: Record<PowerActionId, PowerSpec> = {
 // A container cannot do Apps, Storage, or Devices. Devices is USB, so a server or a computer still gets it when that cap is on.
 const CONTAINER_BLOCK: ReadonlySet<FeatureId> = new Set(['apps', 'storage', 'devices'])
 
-/** Ids in FEATURE_ORDER. Summary is always on. Options is a virtual machine or a system container. Hardware, Cloud-Init, Monitor, and Task history are virtual-machine caps. */
+/** Ids in FEATURE_ORDER. Summary is always on. Options is a virtual machine or a system container. Hardware, Cloud-Init, Monitor, and Task history are virtual-machine caps. Virtual machines and system containers are this server and a joined computer. */
 export function featuresFor(kind: MachineKind, caps: MachineCaps): FeatureId[] {
 	return FEATURE_ORDER.filter((id) => {
 		if (id === 'summary') return true
 		if (id === 'options') return kind === 'vm' || kind === 'container'
 		if (id === 'hardware' || id === 'cloudinit' || id === 'monitor' || id === 'history') return kind === 'vm' && caps[id]
+		if (id === 'vms' || id === 'containers') return (kind === 'server' || kind === 'computer') && caps[id]
 		if (kind === 'container' && CONTAINER_BLOCK.has(id)) return false
 		return caps[id]
 	})

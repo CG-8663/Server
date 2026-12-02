@@ -6,7 +6,6 @@ import {useAction, useSystemNet} from '../data'
 import {Icon} from '../icons'
 import {PinButton} from './PinButton'
 import {useServerGaugeMetrics, useSystemHistory} from './serverGauges'
-import {SheetGroup} from './sheetGroup'
 import {themeAction} from '../theme/themeAction'
 import {ThemePicker} from '../theme/ThemePicker'
 import {Row, haptic, useConfirm, useToast} from '../ui'
@@ -18,6 +17,11 @@ import {StoragePage} from '../screens/Storage'
 import {useNode} from '../machines/api'
 import {BackupsPage} from '../backups'
 import {ServerLogs, ServerNetwork} from '../screens/machineHost'
+import {AgentServices} from '../swarm/AgentServices'
+import {LogsCard} from '../machines/page/LogsCard'
+import {HostStatus} from '../machines/page/HostStatus'
+import {usePhoneStack} from '../machines/page/PhoneStack'
+import {useSectionPlace} from '../machines/page/sectionPlace'
 import {ContainersPanel} from '../containers/Containers'
 import {ClipBook} from '../clips/ClipBook'
 import {serverHere} from '../clips/view'
@@ -73,8 +77,13 @@ export function ServerSheet({
 	const toast = useToast()
 	const currentTheme = installed.find((t) => t.current)?.name ?? ''
 	const [tab, setTab] = useState<FeatureId>(layout === 'nav' ? 'summary' : 'files')
-	const [containersOpen, setContainersOpen] = useState(false)
 	const [logsOpen, setLogsOpen] = useState(false)
+	const [services, setServices] = useState(false)
+	const place = useSectionPlace()
+	const phone = usePhoneStack()
+	const openServices = () => {
+		place('services', <AgentServices api="server" name={name} onClose={() => phone?.pop()} chrome="bare" />, () => setServices(true))
+	}
 	const online = !node.isError
 	const caps: MachineCaps = {
 		files: true,
@@ -85,6 +94,8 @@ export function ServerSheet({
 		clips: true,
 		snapshots: false,
 		backups: owner,
+		vms: true,
+		containers: owner,
 		config: false,
 		manage: owner,
 		hardware: false,
@@ -122,7 +133,7 @@ export function ServerSheet({
 				]
 			: []),
 		{
-			id: 'machines',
+			id: 'vms',
 			label: 'Virtual machines',
 			body: (
 				<>
@@ -138,6 +149,19 @@ export function ServerSheet({
 			? [
 					{id: 'network', label: 'Network', body: <ServerNetwork />},
 					{id: 'logs', label: 'Logs', body: <ServerLogs />},
+					{
+						id: 'services',
+						label: 'Services',
+						body: (
+							<Row
+								icon="server"
+								color="#6366f1"
+								label="Services"
+								sub="User services, failed system units, and containers"
+								onClick={() => (haptic(8), openServices())}
+							/>
+						),
+					},
 					{
 						id: 'manage',
 						label: 'Manage',
@@ -185,6 +209,9 @@ export function ServerSheet({
 			onBack={onBack}
 		>
 			{current === 'summary' ? (
+				services ? (
+					<AgentServices api="server" name={name} onClose={() => setServices(false)} chrome="page" />
+				) : (
 				<>
 					{n?.performanceWarning && (
 						<div className="error" role="alert">
@@ -197,24 +224,20 @@ export function ServerSheet({
 						range={historyRange}
 						onRange={setHistoryRange}
 					/>
-					<SheetGroup title="Status">
-						<Row icon="cpu" color="var(--accent)" label="CPU" sub={n ? `${n.threads} × ${n.cpuModel}` : '–'} />
-						<Row icon="activity" color="var(--accent)" label="Load average" trailing={n ? <b>{n.loadAverage.map((x) => x.toFixed(2)).join(', ')}</b> : undefined} />
-						<Row icon="machine" color="#8e8e93" label="Virtualization" sub={n ? `${n.kvmAvailable ? 'KVM' : 'Software only (slow)'} · libvirt ${n.libvirtVersion ?? '?'} · QEMU ${n.qemuVersion ?? '?'}` : '–'} />
-						<Row icon="machine" color="var(--accent)" label="Machines" trailing={n ? <b>{`${n.counts.running} of ${n.counts.total} online`}</b> : undefined} />
-					</SheetGroup>
-					{hostOnly('machines')}
-					{(hostOnly('containers') || hostOnly('logs')) && (
-						<div className="glass group">
-							{hostOnly('containers') && (
-								<Row icon="category" label="LXC containers" expanded={containersOpen} onClick={() => (haptic(6), setContainersOpen((open) => !open))} />
-							)}
-							{hostOnly('logs') && <Row icon="logs" label="Logs" expanded={logsOpen} onClick={() => (haptic(6), setLogsOpen((open) => !open))} />}
-						</div>
+					<HostStatus
+						cpu={n ? `${n.threads} × ${n.cpuModel}` : '–'}
+						load={n ? <b>{n.loadAverage.map((x) => x.toFixed(2)).join(', ')}</b> : undefined}
+						virtualization={n ? `${n.kvmAvailable ? 'KVM' : 'Software only (slow)'} · libvirt ${n.libvirtVersion ?? '?'} · QEMU ${n.qemuVersion ?? '?'}` : '–'}
+						machines={n ? <b>{`${n.counts.running} of ${n.counts.total} online`}</b> : undefined}
+					/>
+					{hostOnly('services') && <div className="glass group machine-summary-card">{hostOnly('services')}</div>}
+					{hostOnly('logs') && (
+						<LogsCard open={logsOpen} onToggle={() => setLogsOpen((open) => !open)}>
+							<ServerLogs />
+						</LogsCard>
 					)}
-					{containersOpen && hostOnly('containers')}
-					{logsOpen && hostOnly('logs')}
 				</>
+				)
 			) : current === 'apps' ? (
 				<>
 					<button type="button" className="btn small" title={`Installs on ${name}`} onClick={() => (haptic(6), onClose(), openStore({id: SERVER_FLEET_ID, kind: 'server', name}))}>

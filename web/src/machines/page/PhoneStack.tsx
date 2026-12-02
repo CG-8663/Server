@@ -33,9 +33,11 @@ export function PhoneStack({children, onBack, label = 'Machine'}: {children: Rea
 	return (
 		<PhoneStackContext.Provider value={{push, pop}}>
 			<Sheet open onClose={back} label={label} tall>
-				<button type="button" className="round-btn" aria-label="Back" onClick={back}>
-					<Icon name="back" size={18} />
-				</button>
+				<div className="sheet-drag" style={{display: 'flex', alignItems: 'center', minHeight: 44}}>
+					<button type="button" className="round-btn" aria-label="Back" onClick={back}>
+						<Icon name="back" size={18} />
+					</button>
+				</div>
 				{top}
 			</Sheet>
 		</PhoneStackContext.Provider>

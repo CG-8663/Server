@@ -3242,7 +3242,28 @@ def supported_abilities(abilities, windows=None, mac=None, lxc=None):
     return abilities
 
 
-ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend}
+def host_logs(args):
+    """This computer's journal. connector is the connector unit. system is the host journal."""
+    kind = str((args or {}).get("type") or "connector")
+    try:
+        lines = max(50, min(5000, int((args or {}).get("lines") or 1500)))
+    except (TypeError, ValueError):
+        lines = 1500
+    if kind == "connector":
+        cmd = ["journalctl", "--user", "-u", "omarchy-connector.service", "-n", str(lines), "--no-pager", "-o", "short-iso"]
+    elif kind == "system":
+        cmd = ["journalctl", "-n", str(lines), "--no-pager", "-o", "short-iso"]
+    else:
+        raise RuntimeError("Unknown log")
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise RuntimeError(str(e) or "Couldn’t read the logs")
+    text = r.stdout or r.stderr or "No log lines."
+    return {"logs": text[-400_000:]}
+
+
+ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs}
 HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
 VM_HELPER = os.path.join(DATA_DIR, "vm-helper.py")
 LXC_HELPER = os.path.join(DATA_DIR, "lxc-helper.py")

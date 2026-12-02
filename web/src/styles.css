@@ -8658,6 +8658,49 @@ html.page-locked .auth {
 	display: flow-root;
 	min-width: 0;
 }
+/* Summary cards under the charts. The log lines stay inside the card, with the same gap as Status. */
+.machine-summary-card,
+.machine-logs {
+	margin-top: 20px;
+}
+.machine-logs-body {
+	padding: 4px 14px 14px;
+}
+.machine-logs .row[aria-expanded='true'] .chev {
+	transform: rotate(90deg);
+}
+.machine-logs .logs {
+	flex: none;
+	min-height: 10rem;
+	max-height: min(24rem, 50vh);
+	margin: 8px 0 0;
+	padding: 14px 16px;
+	border-radius: 12px;
+}
+/* Options fields are bare inputs. Their intrinsic width is wider than a phone unless they shrink to the page. */
+.machine-options,
+.machine-options > section,
+.machine-options .group,
+.machine-options .mx-field,
+.machine-options label {
+	min-width: 0;
+	max-width: 100%;
+}
+.machine-options input.field,
+.machine-options textarea.field,
+.machine-options .field,
+.machine-options .field input,
+.machine-options .field textarea,
+.machine-options .btn.block {
+	width: 100%;
+	max-width: 100%;
+	min-width: 0;
+}
+.machine-options .row .main span {
+	white-space: normal;
+	overflow: visible;
+	text-overflow: clip;
+}
 /* One tab row for every machine. The selected tab keeps the same size. The underline is a border,
    so it stays visible when color is forced. Arrow keys move focus and do not open a section. */
 .machine-tabs {
@@ -11173,6 +11216,30 @@ button.file-tree-chev {
 }
 .filter-bar .segmented button[aria-pressed='true'] {
 	border-radius: 10px;
+	background: var(--glass-2);
+	box-shadow:
+		0 2px 8px rgba(0, 0, 0, 0.18),
+		inset 0 0 0 1px var(--line);
+	color: var(--fg);
+}
+.orch-tabs.segmented {
+	width: max-content;
+	max-width: 100%;
+	margin: 8px 0 4px;
+	grid-auto-columns: max-content;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.orch-tabs.segmented::-webkit-scrollbar {
+	display: none;
+}
+.orch-tabs.segmented button {
+	height: 32px;
+	padding-inline: 12px;
+	white-space: nowrap;
+}
+.orch-tabs.segmented button[aria-selected='true'] {
+	border-radius: 11px;
 	background: var(--glass-2);
 	box-shadow:
 		0 2px 8px rgba(0, 0, 0, 0.18),

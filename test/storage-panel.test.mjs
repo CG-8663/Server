@@ -15,9 +15,9 @@ test('storage and backups stay in the machine tab', async () => {
 	assert.match(server, /<HostExtraDisks \/>/)
 	assert.match(server, /<StoragePage target="host" \/>/)
 	assert.match(server, /<BackupsPage \/>/)
+	assert.match(server, /place\('services'/)
 	assert.doesNotMatch(server, /place\('storage'/)
 	assert.doesNotMatch(server, /place\('backups'/)
-	assert.doesNotMatch(server, /phone\?\.pop\(\)/)
 	assert.doesNotMatch(server, /if \(more === 'storage'\) return/)
 
 	const guest = await read('../web/src/fleet/GuestLive.tsx')
@@ -50,7 +50,8 @@ test('storage and backups stay in the machine tab', async () => {
 	assert.match(containers, /<ComputerBackups id=\{agent\.id\} name=\{c\.name\}/)
 	assert.match(containers, /chrome="bare"/)
 	assert.doesNotMatch(containers, /place\('backups'/)
-	assert.doesNotMatch(containers, /phone\?\.pop\(\)/)
+	assert.doesNotMatch(containers, /place\('storage'/)
+	assert.match(containers, /place\('services'/)
 
 	const open = await read('../web/src/screens/Machines.tsx')
 	const feature = open.slice(open.indexOf('const openFeature'), open.indexOf('const openGuestConsole'))

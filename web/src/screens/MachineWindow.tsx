@@ -11,7 +11,7 @@ import {hostedVms} from '../fleet/hostedVms'
 import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'
 import {ServerSheet} from '../fleet/ServerSheet'
 import {ContainerDetail, useContainers, useContainerStatus} from '../containers/Containers'
-import {isContainerAgent, isGuestAgent} from '../swarm/guestLink'
+import {containerAgent, guestAgent, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
 import {useSwarm} from '../swarm/Swarm'
 import {haptic} from '../ui'
 
@@ -50,8 +50,16 @@ export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id:
 			desk.open(feature)
 			return
 		}
-		if (feature !== 'services' || kind !== 'computer' || !computer) return
-		desk.open('section', {section: 'services', agent: {id: computer.id, name: computer.name}, name: `Services · ${computer.name}`})
+		if (feature !== 'services') return
+		if (kind === 'computer' && computer) desk.open('section', {section: 'services', agent: {id: computer.id, name: computer.name}, name: `Services · ${computer.name}`})
+		else if (kind === 'server') desk.open('section', {section: 'services', host: true, name: `Services · ${serverName}`})
+		else if (kind === 'guest' && selected) {
+			const guest = guestAgent(agents, selected.id)
+			if (guest) desk.open('section', {section: 'services', agent: {id: guest.id, name: selected.name}, name: `Services · ${selected.name}`})
+		} else if (kind === 'container' && selectedContainer) {
+			const linked = containerAgent(agents, selectedContainer.name)
+			if (linked) desk.open('section', {section: 'services', agent: {id: linked.id, name: selectedContainer.name}, name: `Services · ${selectedContainer.name}`})
+		}
 	}
 	const page = (
 		<DesktopShell mode="window" onOpen={openFeature}>

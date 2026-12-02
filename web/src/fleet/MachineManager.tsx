@@ -285,6 +285,13 @@ function RowFrame({
 
 const noReadings = <p className="quiet mm-noread">No readings yet.</p>
 
+function containerDiskGb(disk: string | null): number | null {
+	const m = /^(\d+(?:\.\d+)?)GiB$/.exec(disk ?? '')
+	if (!m) return null
+	const n = Number(m[1])
+	return Number.isFinite(n) && n > 0 ? n : null
+}
+
 function ServerRow({
 	member,
 	health,
@@ -490,6 +497,7 @@ function GuestRow({
 
 function ContainerFleetRow({
 	c,
+	agent,
 	health,
 	open,
 	lines,
@@ -499,6 +507,7 @@ function ContainerFleetRow({
 	onTerminal,
 }: {
 	c: Container
+	agent?: Agent
 	health: ManagerHealth
 	open: boolean
 	lines: boolean
@@ -510,20 +519,29 @@ function ContainerFleetRow({
 	const action = useContainerAction()
 	const state = containerState(c)
 	const reach = reachLabel('container', c.status === 'running', state)
+	const connectorOnline = !!agent?.online
 	const busy = action.isPending || containerPill(c).kind === 'busy'
 	const run = (path: string, done: string) =>
 		action.mutate({path, input: {name: c.name, ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {})}, done})
 	if (lines) return <LineButton name={c.name} icon="category" iconBg={osColor(c.os)} reach={reach} selected={selected} onSelect={onManage} />
+	const quiet = (
+		<p className="quiet" style={{margin: 0, overflowWrap: 'anywhere'}}>
+			{c.progress ||
+				[c.os ? c.os[0].toUpperCase() + c.os.slice(1) : '', c.addresses.find((a) => a.family === 'IPv4')?.address, c.memoryUsedGiB !== null ? `${c.memoryUsedGiB} GB memory in use` : null]
+					.filter(Boolean)
+					.join(' · ') ||
+				'Container'}
+		</p>
+	)
 	return (
 		<RowFrame open={open} name={c.name} icon="category" iconBg={osColor(c.os)} reach={reach} health={healthPill(health)} onToggle={onToggle}>
 			<div className="mm-panel">
-				<p className="quiet" style={{margin: 0, overflowWrap: 'anywhere'}}>
-					{c.progress ||
-						[c.os ? c.os[0].toUpperCase() + c.os.slice(1) : '', c.addresses.find((a) => a.family === 'IPv4')?.address, c.memoryUsedGiB !== null ? `${c.memoryUsedGiB} GB memory in use` : null]
-							.filter(Boolean)
-							.join(' · ') ||
-						'Container'}
-				</p>
+				{connectorOnline ? (
+					<LiveStats metrics={agent?.metrics} temp={typeof agent?.metrics?.temp === 'number' ? agent.metrics.temp : null} diskSizeGb={containerDiskGb(c.disk)} posture={agent?.info?.posture} machineName={c.name} empty={noReadings} />
+				) : (
+					quiet
+				)}
+				{connectorOnline && c.progress ? quiet : null}
 				{!c.pending && (
 					<div style={{display: 'flex', gap: 8, flexWrap: 'wrap'}}>
 						{c.status !== 'running' ? (
@@ -890,6 +908,7 @@ export function MachineManager({
 							<MotionSlot key={slot.id} phase={slot.phase}>
 								<ContainerFleetRow
 									c={c}
+									agent={agent}
 									health={member.health}
 									open={open}
 									lines={lines}

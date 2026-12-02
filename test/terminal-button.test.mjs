@@ -28,7 +28,7 @@ test('Terminal opens from the server screen, not the Apps page', async () => {
 	const ui = await read('../web/src/ui.tsx')
 	assert.match(ui, /sheet-chrome/)
 	assert.match(ui, /sheet-scroll/)
-	assert.match(ui, /sheet-chrome, \.sheet-head/)
+	assert.match(ui, /sheet-chrome, \.sheet-head, \.page-head, \.sheet-drag/)
 	const machines = await read('../web/src/machines/page/VmMachinePage.tsx')
 	assert.match(machines, /pin=\{<PinButton pin=\{\{kind: 'vm'/)
 	const swarm = await read('../web/src/swarm/Swarm.tsx')

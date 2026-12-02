@@ -25,7 +25,7 @@ import {pipeline} from 'node:stream/promises'
 import {fileURLToPath} from 'node:url'
 
 import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fetch-error.mjs'
-import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from './guest-install.mjs'
+import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand, readUntilGateway} from './guest-install.mjs'
 import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchyConfiguration, omarchyCredentials, windowsAnswerFile} from './machine-media.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
@@ -1683,11 +1683,17 @@ function domainXml(m, kvm, uuid = '') {
 			}
 		}
 		if (!up) return
-		let dial = ''
-		if (hostOf(m) === 'server') {
-			dial = String(await readGuestGateway(agent, m) ?? '').trim()
-			if (!dial) return
+		// The route shows up after qemu-ga on every computer the guest boots on. Restarting
+		// before it exists leaves the connector with no way out.
+		const routeDeadline = Date.now() + 3 * 60_000
+		const gateway = await readUntilGateway(() => readGuestGateway(agent, m), {deadline: routeDeadline, sleep: sleepUnref})
+		if (!gateway) {
+			void accountNotice(null, {text: `${m.name}’s connector didn’t reconnect.`, href: '#/machines', level: 'problem', expireAt: null})
+			return
 		}
+		// This server's guest shares its LAN address, so the connector dials the passt gateway.
+		// Another computer's guest uses the saved server address once its own route is up.
+		const dial = hostOf(m) === 'server' ? gateway : ''
 		const cmd = guestConnectorDialRefresh({username, dial})
 		const result = await guestExecExit(agent, m, isNixosGuest(m.osId, m.nixos) ? nixosGuestExec(cmd) : cmd)
 		if (result.exitcode !== 0) {

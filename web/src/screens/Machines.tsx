@@ -251,8 +251,16 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 			desk.open(id)
 			return
 		}
-		if (id !== 'services' || !computer) return
-		desk.open('section', {section: 'services', agent: {id: computer.id, name: computer.name}, name: `Services · ${computer.name}`})
+		if (id !== 'services') return
+		if (computer) desk.open('section', {section: 'services', agent: {id: computer.id, name: computer.name}, name: `Services · ${computer.name}`})
+		else if (serverOpen) desk.open('section', {section: 'services', host: true, name: `Services · ${serverName}`})
+		else if (selected) {
+			const guest = guestAgent(agents, selected.id)
+			if (guest) desk.open('section', {section: 'services', agent: {id: guest.id, name: selected.name}, name: `Services · ${selected.name}`})
+		} else if (selectedContainer) {
+			const linked = containerAgent(agents, selectedContainer.name)
+			if (linked) desk.open('section', {section: 'services', agent: {id: linked.id, name: selectedContainer.name}, name: `Services · ${selectedContainer.name}`})
+		}
 	}
 	const openGuestConsole = (id: string) => {
 		haptic(8)

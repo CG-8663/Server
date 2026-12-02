@@ -35,6 +35,9 @@ import {wakeOffer} from './wake'
 import {StoragePage} from '../screens/Storage'
 import {useDesktop} from '../desktop/Desktop'
 import {FilesSection} from '../machines/page/FilesSection'
+import {HostStatus} from '../machines/page/HostStatus'
+import {LogsCard} from '../machines/page/LogsCard'
+import {ComputerLogs} from '../screens/machineHost'
 import {MachinePage} from '../machines/page/MachinePage'
 import {Readings} from '../machines/page/Readings'
 import {featuresFor, type FeatureId, type MachineCaps, type PowerActionId} from '../machines/page/features'
@@ -508,13 +511,25 @@ export function ComputerMachinePage({
 	const owner = isOwner(user.data)
 	const [name, setName] = useState(a.name)
 	const [services, setServices] = useState(false)
+	const [logsOpen, setLogsOpen] = useState(false)
 	const place = useSectionPlace()
 	const phone = usePhoneStack()
 	const [term, setTerm] = useState<{input?: string} | null>(null)
 	const [screenOn, setScreenOn] = useState(false)
-	const [containersOpen, setContainersOpen] = useState(false)
+
 	const [tab, setTab] = useState(layout === 'nav' ? 'summary' : 'files')
 	const m = a.metrics
+	const vmHost = useQuery({
+		queryKey: ['swarm.vms.status', a.id, 'summary'],
+		queryFn: () => query<{libvirt?: boolean; kvm?: boolean; libvirtVersion?: string | null; qemuVersion?: string | null}>('swarm.vms.status', {id: a.id}),
+		enabled: a.online && may(a, 'vms'),
+		staleTime: 60_000,
+	})
+	const virtualization = vmHost.data?.libvirt
+		? `${vmHost.data.kvm ? 'KVM' : 'Software only (slow)'} · libvirt ${vmHost.data.libvirtVersion ?? '?'} · QEMU ${vmHost.data.qemuVersion ?? '?'}`
+		: a.libvirt
+			? 'libvirt'
+			: 'Not available'
 	const desk = a.info?.desktop
 	const offline = !a.online
 	const wake = wakeOffer(a)
@@ -602,7 +617,7 @@ export function ComputerMachinePage({
 		...((may(a, 'vms') && a.libvirt) || vms.length
 			? [
 					{
-						id: 'machines',
+						id: 'vms',
 						label: 'Virtual machines',
 						body: (
 							<>
@@ -698,6 +713,8 @@ export function ComputerMachinePage({
 		clips: true,
 		snapshots: false,
 		backups: true,
+		vms: (!!may(a, 'vms') && !!a.libvirt) || vms.length > 0,
+		containers: may(a, 'containers'),
 		config: false,
 		manage: true,
 		hardware: false,
@@ -758,14 +775,24 @@ export function ComputerMachinePage({
 						</button>
 					)}
 					{wake && !wake.enabled && wake.why ? <p className="quiet">{wake.why}</p> : null}
-					{hostOnly('services')}
-					{hostOnly('machines')}
-					{hostOnly('containers') && (
-						<div className="glass group">
-							<Row icon="category" label="LXC containers" expanded={containersOpen} onClick={() => (haptic(6), setContainersOpen((open) => !open))} />
-						</div>
+					<HostStatus
+						cpu={m?.cores ? `${m.cores} ${m.cores === 1 ? 'core' : 'cores'}` : '–'}
+						load={m?.load?.length ? <b>{m.load.map((x) => x.toFixed(2)).join(', ')}</b> : undefined}
+						virtualization={virtualization}
+						machines={<b>{`${vms.filter((vm) => vm.state === 'running').length} of ${vms.length} online`}</b>}
+					/>
+					{hostOnly('services') && <div className="glass group machine-summary-card">{hostOnly('services')}</div>}
+					{owner && (
+						<LogsCard open={logsOpen} onToggle={() => setLogsOpen((open) => !open)}>
+							{!a.online ? (
+								<p className="quiet">Offline.</p>
+							) : !may(a, 'manage') ? (
+								<p className="quiet">Switched off. Turn Manage on under Manage.</p>
+							) : (
+								<ComputerLogs id={a.id} enabled={logsOpen} />
+							)}
+						</LogsCard>
 					)}
-					{containersOpen && hostOnly('containers')}
 				</>
 				)
 			) : current === 'apps' ? (

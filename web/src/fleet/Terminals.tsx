@@ -1,19 +1,22 @@
-// Machines that have granted a direct terminal. The same screen is the phone page and the desktop window.
-// One row opens at a time, and the shell draws inside that card.
+// Orchestrator. The same screen is the phone page and the desktop window.
+// One row opens at a time. For-Each opens the controls on every row the filter still shows.
 import {lazy, Suspense, useEffect, useMemo, useRef, useState} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
 import {query, type Machine} from '../api'
 import {queryProblem, useBrowserOnline} from '../connection'
+import {useContainers, type Container} from '../containers/containerModel'
 import {useBootstrap, useMachines, useUser} from '../data'
 import {Icon, type IconName} from '../icons'
 import {isOwner} from '../isOwner'
-import {guestAgent, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
+import {containerAgent, guestAgent, isContainerAgent, isGuestAgent, linuxConnectorOs} from '../swarm/guestLink'
 import {swarmGaugeItems, type SwarmMetrics} from '../swarm/gauges'
 import {agentMay, useSwarm, type Agent} from '../swarm/Swarm'
 import {FilterBar} from '../FilterBar'
 import {StatusPill, haptic} from '../ui'
-import {fleetList, guestFleetInput} from './list'
+import {SERVER_FLEET_ID, containerFleetId} from './list'
+import {ORCHESTRATOR_TABS, onOrchestratorTab, type OrchFacts, type OrchTab} from './orchestratorLogic'
+import {OrchAction, type OrchSubject} from './orchestratorCards'
 import {Ease, MOTION_MS, MotionSlot, useListMotion} from './MachineManager'
 import {
 	filterLabel,
@@ -49,9 +52,12 @@ type TermRow = {
 	online: boolean
 	health: ManagerHealth
 	agentId: string | null
+	/** The container's own login, when its connector shell is not the one to open. */
+	login?: {name: string; hostId?: string}
 	state?: string
 	icon: IconName
 	iconBg: string
+	subject: OrchSubject
 }
 
 function snaps(metrics: SwarmMetrics | null | undefined) {
@@ -61,7 +67,17 @@ function snaps(metrics: SwarmMetrics | null | undefined) {
 function look(kind: ManagerKind): {icon: IconName; iconBg: string} {
 	if (kind === 'server') return {icon: 'server', iconBg: 'linear-gradient(140deg,#2b2b2b,#0b0b0b)'}
 	if (kind === 'guest') return {icon: 'vm', iconBg: 'linear-gradient(140deg,#3a3a3c,#1c1c1e)'}
+	if (kind === 'container') return {icon: 'category', iconBg: 'linear-gradient(140deg,#3a3a3c,#1c1c1e)'}
 	return {icon: 'machine', iconBg: 'linear-gradient(140deg,#3a3a3c,#1c1c1e)'}
+}
+
+const ACTION_WORD: Record<OrchTab, string> = {
+	terminals: 'terminal',
+	connector: 'connector',
+	os: 'OS update',
+	backup: 'backup',
+	snapshot: 'snapshot',
+	move: 'move',
 }
 
 export function Terminals() {
@@ -75,18 +91,9 @@ export function Terminals() {
 	const serverName = boot.server?.device || 'This server'
 	const list = machines.data ?? []
 	const agents = swarm.data ?? []
-	const members = useMemo(
-		() =>
-			fleetList({
-				server: {name: serverName},
-				computers: agents.filter((a) => !isGuestAgent(a) && !isContainerAgent(a)).map((a) => ({id: a.id, name: a.name, online: a.online, allowed: a.allowed, on: a.on})),
-				guests: list.map((m) => {
-					const agent = guestAgent(agents, m.id)
-					return guestFleetInput({id: m.id, name: m.name, state: m.state, connector: !!agent, backup: !!(agent?.allowed.backup && agent.on.backup)})
-				}),
-			}),
-		[serverName, agents, list],
-	)
+	const [tab, setTab] = useState<OrchTab>('terminals')
+	const containers = useContainers(true)
+	const containerList = containers.data ?? []
 	const serverGauges = useServerGaugeMetrics()
 	const alertsQ = useQuery({
 		queryKey: ['swarm.alerts'],
@@ -95,9 +102,10 @@ export function Terminals() {
 		enabled: agents.length > 0,
 	})
 	const alerts = alertsQ.data ?? []
-	const machineById = new Map(list.map((m) => [m.id, m]))
-	const agentById = new Map(agents.filter((a) => !isGuestAgent(a)).map((a) => [a.id, a]))
-	const capable = terminalRows({members, agents, machineById, agentById, alerts, serverShell, serverMetrics: serverGauges.metrics})
+	const capable = useMemo(
+		() => orchRows({tab, serverName, serverShell, serverMetrics: serverGauges.metrics, agents, machines: list, containers: containerList, alerts}),
+		[tab, serverName, serverShell, serverGauges.metrics, agents, list, containerList, alerts],
+	)
 
 	const [queryText, setQueryText] = useState('')
 	const [filter, setFilter] = useState<ManagerFilter>('all')
@@ -151,6 +159,15 @@ export function Terminals() {
 		}
 	}, [menuOpen])
 
+	const choose = (next: OrchTab) => {
+		if (next === tab) return
+		haptic(6)
+		window.clearTimeout(endTimer.current)
+		setTab(next)
+		setPass(null)
+		setOpenId(null)
+		setMenuOpen(false)
+	}
 	const toggle = (id: string) => {
 		haptic(8)
 		setOpenId((cur) => (cur === id ? null : id))
@@ -181,7 +198,7 @@ export function Terminals() {
 	return (
 		<div className="mm tm">
 			<div className="mm-top">
-				<h1 className="title">Terminals</h1>
+				<h1 className="title">Orchestrator</h1>
 				<div className="mm-add" ref={menuRef}>
 					{pass ? (
 						<button ref={endBtn} type="button" className="btn small mm-add-btn" aria-label="End for-each mode" onClick={end}>
@@ -213,6 +230,13 @@ export function Terminals() {
 						</>
 					)}
 				</div>
+			</div>
+			<div className="orch-tabs segmented" role="tablist" aria-label="Orchestrator">
+				{ORCHESTRATOR_TABS.map((item) => (
+					<button key={item.id} type="button" role="tab" aria-selected={tab === item.id} onClick={() => choose(item.id)}>
+						{item.label}
+					</button>
+				))}
 			</div>
 			<p className="subtitle">
 				{machines.isLoading ? (
@@ -256,15 +280,19 @@ export function Terminals() {
 					{swarmProblem}
 				</div>
 			)}
-			{machines.isLoading && <div className="skeleton" style={{height: 64, borderRadius: 16, marginTop: 12}} />}
+			{(machines.isLoading || containers.isLoading) && <div className="skeleton" style={{height: 64, borderRadius: 16, marginTop: 12}} />}
 			<div className="mm-list screen-list glass">
 				{slots.map((slot) => {
 					const row = byId.get(slot.id)
 					if (!row) return null
-					const open = slot.phase === 'stay' && openId === row.id
+					const open = slot.phase === 'stay' && (!!pass || openId === row.id)
 					const done = !!pass?.done.includes(row.id)
 					const reach = reachLabel(row.kind, row.online, row.state)
 					const health = healthPill(row.health)
+					const word = ACTION_WORD[tab]
+					const openLabel = tab === 'terminals'
+						? (open ? `Close terminal on ${row.name}, ${reach.label}, ${health.label}` : `Open terminal on ${row.name}, ${reach.label}, ${health.label}`)
+						: (open ? `Close ${word} on ${row.name}, ${reach.label}, ${health.label}` : `Open ${word} on ${row.name}, ${reach.label}, ${health.label}`)
 					return (
 						<MotionSlot key={slot.id} phase={slot.phase}>
 							<article className={open ? 'mm-row is-open' : 'mm-row'}>
@@ -278,8 +306,10 @@ export function Terminals() {
 										type="button"
 										className="mm-head"
 										aria-expanded={open}
-										aria-label={open ? `Close terminal on ${row.name}, ${reach.label}, ${health.label}` : `Open terminal on ${row.name}, ${reach.label}, ${health.label}`}
-										onClick={() => toggle(row.id)}
+										aria-label={openLabel}
+										onClick={() => {
+											if (!pass) toggle(row.id)
+										}}
 									>
 										<span className="vm-os mm-ico" style={{background: row.iconBg}}>
 											<Icon name={row.icon} size={22} />
@@ -294,11 +324,19 @@ export function Terminals() {
 								</div>
 								<Ease open={open}>
 									<div className="tm-card">
-										{open && (
+										{open && tab === 'terminals' && (
 											<Suspense fallback={<div className="tm-wait"><span className="spinner" aria-label="Opening terminal" /></div>}>
-												<TerminalScreen inline agent={row.agentId ? {id: row.agentId, name: row.name} : undefined} machine={row.name} onClose={() => setOpenId((cur) => (cur === row.id ? null : cur))} />
+												<TerminalScreen
+													inline
+													agent={!row.login && row.agentId ? {id: row.agentId, name: row.name} : undefined}
+													container={row.login ? {name: row.login.name, mode: 'console', ...(row.login.hostId ? {agentId: row.login.hostId} : {})} : undefined}
+													input={row.login ? '\r' : undefined}
+													machine={row.name}
+													onClose={() => setOpenId((cur) => (cur === row.id ? null : cur))}
+												/>
 											</Suspense>
 										)}
+										{open && tab !== 'terminals' && <OrchAction tab={tab} subject={row.subject} />}
 									</div>
 								</Ease>
 							</article>
@@ -306,70 +344,124 @@ export function Terminals() {
 					)
 				})}
 			</div>
-			{!machines.isLoading && !pass && shownIds.length === 0 && <p className="quiet mm-empty">No machines match.</p>}
+			{!machines.isLoading && !containers.isLoading && !pass && shownIds.length === 0 && <p className="quiet mm-empty">No machines match.</p>}
 		</div>
 	)
 }
 
-function terminalRows(input: {
-	members: ReturnType<typeof fleetList>
-	agents: readonly Agent[]
-	machineById: Map<string, Machine>
-	agentById: Map<string, Agent>
-	alerts: readonly Alert[]
+function orchRows(input: {
+	tab: OrchTab
+	serverName: string
 	serverShell: boolean
 	serverMetrics: SwarmMetrics | null | undefined
+	agents: readonly Agent[]
+	machines: readonly Machine[]
+	containers: readonly Container[]
+	alerts: readonly Alert[]
 }): TermRow[] {
+	const names = input.containers.map((c) => c.name)
 	const rows: TermRow[] = []
-	for (const member of input.members) {
-		const art = look(member.kind)
-		if (member.kind === 'server') {
-			if (!supportsDirectTerminal({kind: 'server', granted: true, serverShell: input.serverShell})) continue
-			rows.push({
-				id: member.id,
-				kind: 'server',
-				name: member.name,
-				offline: isOffline('server', member.online),
-				online: isOnline('server', member.online),
-				health: managerHealth({kind: 'server', online: member.online, connectorOnline: true, alert: null, gauges: snaps(input.serverMetrics)}),
-				agentId: null,
-				...art,
-			})
-			continue
+	const keep = (facts: OrchFacts, granted: boolean) => {
+		if (input.tab === 'terminals' && !supportsDirectTerminal({kind: facts.kind, granted, serverShell: input.serverShell})) return false
+		return onOrchestratorTab(input.tab, facts)
+	}
+	const serverFacts: OrchFacts = {kind: 'server', serverShell: input.serverShell, canBackup: input.serverShell}
+	if (keep(serverFacts, true)) {
+		rows.push({
+			id: 'server',
+			kind: 'server',
+			name: input.serverName,
+			offline: isOffline('server', true),
+			online: isOnline('server', true),
+			health: managerHealth({kind: 'server', online: true, connectorOnline: true, alert: null, gauges: snaps(input.serverMetrics)}),
+			agentId: null,
+			subject: {kind: 'server', name: input.serverName},
+			...look('server'),
+		})
+	}
+	for (const agent of input.agents.filter((a) => !isGuestAgent(a) && !isContainerAgent(a))) {
+		const facts: OrchFacts = {
+			kind: 'computer',
+			terminal: agentMay(agent, 'terminal'),
+			hasConnector: true,
+			osUpdate: !!agent.info?.updateCommand,
+			canBackup: agentMay(agent, 'backup'),
 		}
-		if (member.kind === 'computer') {
-			const agent = input.agentById.get(member.id)
-			if (!agent || !supportsDirectTerminal({kind: 'computer', granted: agentMay(agent, 'terminal'), serverShell: input.serverShell})) continue
-			const alert = worstAlert(input.alerts.filter((a) => a.agentId === agent.id).map((a) => a.severity))
-			rows.push({
-				id: member.id,
-				kind: 'computer',
-				name: member.name,
-				offline: isOffline('computer', agent.online),
-				online: isOnline('computer', agent.online),
-				health: managerHealth({kind: 'computer', online: agent.online, connectorOnline: agent.online, alert, gauges: snaps(agent.metrics)}),
-				agentId: agent.id,
-				...art,
-			})
-			continue
-		}
-		const machine = input.machineById.get(member.id)
-		if (!machine) continue
-		const agent = guestAgent(input.agents, machine.id)
-		if (!agent || !supportsDirectTerminal({kind: 'guest', granted: agentMay(agent, 'terminal'), serverShell: input.serverShell})) continue
-		const connectorOnline = !!agent.online
+		if (!keep(facts, !!facts.terminal)) continue
 		const alert = worstAlert(input.alerts.filter((a) => a.agentId === agent.id).map((a) => a.severity))
+		rows.push({
+			id: agent.id,
+			kind: 'computer',
+			name: agent.name,
+			offline: isOffline('computer', agent.online),
+			online: isOnline('computer', agent.online),
+			health: managerHealth({kind: 'computer', online: agent.online, connectorOnline: agent.online, alert, gauges: snaps(agent.metrics)}),
+			agentId: agent.id,
+			subject: {kind: 'computer', agent},
+			...look('computer'),
+		})
+	}
+	for (const machine of input.machines) {
+		const agent = guestAgent(input.agents, machine.id) ?? null
+		const facts: OrchFacts = {
+			kind: 'guest',
+			terminal: !!agent && agentMay(agent, 'terminal'),
+			hasConnector: !!agent,
+			canInstallConnector: !agent && linuxConnectorOs(machine.osId),
+			osUpdate: !!agent?.info?.updateCommand,
+			canBackup: true,
+			canSnapshot: true,
+			canMove: true,
+		}
+		if (!keep(facts, !!facts.terminal)) continue
+		const connectorOnline = !!agent?.online
+		const alert = worstAlert(input.alerts.filter((a) => a.agentId === agent?.id).map((a) => a.severity))
 		const running = machine.state === 'running'
 		rows.push({
-			id: member.id,
+			id: machine.id,
 			kind: 'guest',
-			name: member.name,
+			name: machine.name,
 			offline: isOffline('guest', running, machine.state),
 			online: isOnline('guest', running, machine.state),
-			health: managerHealth({kind: 'guest', online: running, connectorOnline, alert, gauges: connectorOnline ? snaps(agent.metrics) : []}),
-			agentId: agent.id,
+			health: managerHealth({kind: 'guest', online: running, connectorOnline, alert, gauges: connectorOnline && agent ? snaps(agent.metrics) : []}),
+			agentId: agent?.id ?? null,
 			state: machine.state,
-			...art,
+			subject: {kind: 'guest', machine, agent},
+			...look('guest'),
+		})
+	}
+	for (const container of input.containers) {
+		if (container.pending) continue
+		const agent = containerAgent(input.agents, container.name) ?? null
+		const running = container.status === 'running'
+		const grant = !!agent && agentMay(agent, 'terminal')
+		const facts: OrchFacts = {
+			kind: 'container',
+			terminal: running || grant,
+			hasConnector: !!agent,
+			canInstallConnector: !agent && linuxConnectorOs(container.os) && running,
+			osUpdate: !!agent?.info?.updateCommand,
+			canBackup: true,
+			canSnapshot: true,
+			canMove: true,
+		}
+		if (!keep(facts, !!facts.terminal)) continue
+		const connectorOnline = !!agent?.online
+		const connectorShell = connectorOnline && grant
+		const alert = worstAlert(input.alerts.filter((a) => a.agentId === agent?.id).map((a) => a.severity))
+		const hostId = container.hostId && container.hostId !== SERVER_FLEET_ID ? container.hostId : undefined
+		rows.push({
+			id: containerFleetId(container),
+			kind: 'container',
+			name: container.name,
+			offline: isOffline('container', running, container.status),
+			online: isOnline('container', running, container.status),
+			health: managerHealth({kind: 'container', online: running, connectorOnline, alert, gauges: connectorOnline && agent ? snaps(agent.metrics) : []}),
+			agentId: agent?.id ?? null,
+			login: connectorShell || !running ? undefined : {name: container.name, hostId},
+			state: container.status,
+			subject: {kind: 'container', container, agent, names},
+			...look('container'),
 		})
 	}
 	return rows

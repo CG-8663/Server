@@ -23,12 +23,16 @@ import {autostartHint, snapshotFootnote} from './sections'
 import {SnapshotsSection} from './SnapshotsSection'
 import {DevicesPanel} from '../../usb'
 import {NixosConfigPanel} from '../../nixos/NixosConfigPanel'
+import {AgentServices} from '../../swarm/AgentServices'
 import {guestAgent} from '../../swarm/guestLink'
 import {agentMay, useSwarm} from '../../swarm/Swarm'
 import {bytes, haptic, machineStatus, useConfirm} from '../../ui'
 import {AddressList} from './HourlyCharts'
 import {featuresFor, type FeatureId, type MachineCaps, type MachinePowerState, type PowerActionId} from './features'
 import {MachinePage} from './MachinePage'
+import {usePhoneStack} from './PhoneStack'
+import {useSectionPlace} from './sectionPlace'
+import {ConnectorLogs, coresLabel, loadLabel, ServicesSummaryRow, SummaryEnd, useGuestVirtualization, useHostedMachineLabel} from './SummaryEnd'
 
 const TerminalScreen = lazy(() => import('../../Terminal').then((m) => ({default: m.TerminalScreen})))
 
@@ -49,6 +53,15 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack}: {machine
 	const swarm = useSwarm()
 	const agent = guestAgent(swarm.data ?? [], m.id)
 	const live = m.state === 'running' && !!agent?.online
+	const virtualization = useGuestVirtualization(agent)
+	const hosted = useHostedMachineLabel(m.id)
+	const [services, setServices] = useState(false)
+	const place = useSectionPlace()
+	const phone = usePhoneStack()
+	const openServices = () => {
+		if (!agent) return
+		place('services', <AgentServices id={agent.id} name={m.name} onClose={() => phone?.pop()} chrome="bare" />, () => setServices(true))
+	}
 	const [moving, setMoving] = useState(false)
 	const [section, setSection] = useState<FeatureId>('summary')
 	const [guestTerm, setGuestTerm] = useState<{id: string; name: string; input?: string} | null>(null)
@@ -62,6 +75,8 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack}: {machine
 		clips: true,
 		snapshots: true,
 		backups: true,
+		vms: false,
+		containers: false,
 		config: !!m.nixos,
 		manage: !!agent,
 		hardware: true,
@@ -169,7 +184,22 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack}: {machine
 							{/^\[[\w-]+\]$/.test(m.errorMessage) ? m.errorMessage.slice(1, -1).replace(/-/g, ' ') : m.errorMessage}
 						</div>
 					)}
-					{shown === 'summary' && panel('summary')}
+					{shown === 'summary' &&
+						(services && agent ? (
+							<AgentServices id={agent.id} name={m.name} onClose={() => setServices(false)} chrome="page" />
+						) : (
+							<>
+								{panel('summary')}
+								<SummaryEnd
+									cpu={coresLabel(agent?.metrics?.cores ?? (d ? d.hardware.sockets * d.hardware.cores : null))}
+									load={loadLabel(agent?.metrics?.load)}
+									virtualization={virtualization}
+									machines={hosted}
+									services={<ServicesSummaryRow agent={agent} onOpen={openServices} />}
+									logs={<ConnectorLogs agent={agent} />}
+								/>
+							</>
+						))}
 					{shown === 'files' && (
 							<FilesSection
 								name={m.name}

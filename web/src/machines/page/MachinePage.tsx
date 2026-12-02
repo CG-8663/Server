@@ -63,7 +63,8 @@ export function MachinePage({kind, name, status, caps, powerState, section, onSe
 	const floorKey = useRef('')
 	const [sectionFloor, setSectionFloor] = useState(0)
 	useEffect(() => {
-		tabRefs.current.get(selected)?.scrollIntoView({inline: 'nearest', block: 'nearest'})
+		// Scroll the tab strip only. Scrolling the sheet would leave it off the top, and a pull-down close starts only at the top.
+		tabRefs.current.get(selected)?.scrollIntoView({inline: 'nearest', block: 'nearest', container: 'nearest'} as ScrollIntoViewOptions)
 	}, [selected])
 	// A shorter tab keeps the height already taken by a taller one, up to the scrolling page.
 	useLayoutEffect(() => {

@@ -6,11 +6,11 @@ import {test} from 'node:test'
 
 import {FEATURE_ORDER, FEATURES, POWER, featuresFor, powerFor} from '../web/src/machines/page/features.ts'
 
-const CAP_KEYS = ['files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'config', 'manage', 'hardware', 'cloudinit', 'monitor', 'history']
+const CAP_KEYS = ['files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'vms', 'containers', 'config', 'manage', 'hardware', 'cloudinit', 'monitor', 'history']
 
-const LABELS = ['Summary', 'Files', 'Apps', 'Storage', 'Network', 'Devices', 'Clip book', 'Snapshots', 'Backups', 'Config', 'Options', 'Hardware', 'Cloud-Init', 'Monitor', 'Task history', 'Manage']
+const LABELS = ['Summary', 'Files', 'Apps', 'Storage', 'Network', 'Devices', 'Clip book', 'Snapshots', 'Backups', 'Virtual machines', 'LXC containers', 'Config', 'Options', 'Hardware', 'Cloud-Init', 'Monitor', 'Task history', 'Manage']
 
-const IDS = ['summary', 'files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage']
+const IDS = ['summary', 'files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'vms', 'containers', 'config', 'options', 'hardware', 'cloudinit', 'monitor', 'history', 'manage']
 
 function caps(on) {
 	return Object.fromEntries(CAP_KEYS.map((key) => [key, on]))
@@ -19,7 +19,7 @@ function caps(on) {
 const allCaps = caps(true)
 const noneCaps = caps(false)
 
-test('feature order is the sixteen ids, each with the label from the decision list', () => {
+test('feature order is the eighteen ids, each with the label from the decision list', () => {
 	assert.deepEqual([...FEATURE_ORDER], IDS)
 	assert.deepEqual(Object.keys(FEATURES), IDS)
 	for (let i = 0; i < IDS.length; i++) {
@@ -69,6 +69,8 @@ test('power labels match the buttons already on the machine pages', () => {
 test('featuresFor keeps FEATURE_ORDER and drops what that kind cannot do', () => {
 	const containerAll = ['summary', 'files', 'network', 'clips', 'snapshots', 'backups', 'config', 'options', 'manage']
 	assert.deepEqual(featuresFor('container', allCaps), containerAll)
+	assert.equal(featuresFor('container', allCaps).includes('vms'), false)
+	assert.equal(featuresFor('container', allCaps).includes('containers'), false)
 	assert.deepEqual(
 		featuresFor('container', {...allCaps, clips: false}),
 		containerAll.filter((id) => id !== 'clips'),
@@ -76,7 +78,10 @@ test('featuresFor keeps FEATURE_ORDER and drops what that kind cannot do', () =>
 	for (const id of ['apps', 'storage', 'devices', 'hardware', 'cloudinit', 'monitor']) {
 		assert.equal(featuresFor('container', allCaps).includes(id), false)
 	}
-	assert.deepEqual(featuresFor('vm', allCaps), [...FEATURE_ORDER])
+	assert.deepEqual(featuresFor('vm', allCaps), FEATURE_ORDER.filter((id) => id !== 'vms' && id !== 'containers'))
+	assert.equal(featuresFor('vm', allCaps).includes('vms'), false)
+	assert.equal(featuresFor('computer', {...allCaps, vms: false, containers: false}).includes('vms'), false)
+	assert.equal(featuresFor('server', {...allCaps, vms: false, containers: false}).includes('containers'), false)
 	assert.deepEqual(featuresFor('vm', noneCaps), ['summary', 'options'])
 	const computerAll = FEATURE_ORDER.filter((id) => !['hardware', 'cloudinit', 'monitor', 'history', 'options'].includes(id))
 	assert.deepEqual(featuresFor('computer', allCaps), [...computerAll])
@@ -153,7 +158,7 @@ test('the machine page puts feature tabs above the section and takes power label
 	assert.match(tabRegion, /overflowX:\s*'auto'/)
 	assert.match(tabRegion, /gridAutoColumns:\s*'max-content'/)
 	assert.match(tabRegion, /whiteSpace:\s*'nowrap'/)
-	assert.match(src, /scrollIntoView\(\{inline: 'nearest', block: 'nearest'\}\)/)
+	assert.match(src, /scrollIntoView\(\{inline: 'nearest', block: 'nearest', container: 'nearest'\} as ScrollIntoViewOptions\)/)
 	assert.doesNotMatch(tabRegion, /flexWrap:\s*'wrap'/)
 	assert.doesNotMatch(tabRegion, /aria-pressed/)
 	assert.equal(src.includes('FilterBar'), false)
@@ -166,6 +171,8 @@ test('the machine page puts feature tabs above the section and takes power label
 	assert.doesNotMatch(src, /var\(--glass-2\)/)
 	assert.doesNotMatch(src, /boxShadow/)
 	assert.match(css, /\.machine-page \.segmented button\[aria-selected='true'\] \{[^}]*background:\s*var\(--glass-2\)/)
+	assert.match(css, /\.machine-options input\.field,\s*\.machine-options textarea\.field[\s\S]*min-width:\s*0/)
+	assert.match(css, /\.machine-options \.row \.main span \{\s*white-space:\s*normal/)
 	assert.match(css, /:is\(\[data-theme='latte'\], \[data-theme='linen'\], \[data-theme='sky'\]\) \.machine-page \.segmented button\[aria-selected='true'\] \{\s*background:\s*#fff;\s*\}/)
 })
 
@@ -224,6 +231,46 @@ test('this server and a joined computer open on the shared machine page', () => 
 	assert.match(page, /<MachinePage[\s\S]*kind="computer"/)
 	assert.doesNotMatch(page, /DetailFrame/)
 	assert.doesNotMatch(server, /label: 'Virtual machines'[\s\S]*role="tab"/)
+	const serverSummary = server.slice(server.indexOf("current === 'summary'"), server.indexOf("current === 'apps'"))
+	assert.doesNotMatch(serverSummary, /hostOnly\('vms'\)/)
+	assert.doesNotMatch(serverSummary, /hostOnly\('containers'\)/)
+	assert.match(server, /id: 'vms'/)
+	assert.match(server, /id: 'containers'/)
+	assert.match(server, /vms: true/)
+	const computerPage = computer.slice(pageAt, computer.indexOf('export function AgentPlugins'))
+	const computerSummary = computerPage.slice(computerPage.indexOf("current === 'summary'"), computerPage.indexOf("current === 'apps'"))
+	assert.doesNotMatch(computerSummary, /hostOnly\('vms'\)/)
+	assert.doesNotMatch(computerSummary, /hostOnly\('containers'\)/)
+	assert.match(computerPage, /id: 'vms'/)
+	assert.match(computerPage, /id: 'containers'/)
+	assert.match(computerPage, /vms: \(!?\!?may\(a, 'vms'\) && !!a\.libvirt\) \|\| vms\.length > 0/)
+	assert.match(serverSummary, /<HostStatus/)
+	assert.match(serverSummary, /machine-summary-card/)
+	assert.match(serverSummary, /<LogsCard[\s\S]*<ServerLogs/)
+	assert.doesNotMatch(serverSummary, /logsOpen && hostOnly\('logs'\)/)
+	assert.match(computerSummary, /<HostStatus/)
+	assert.match(computerSummary, /machine-summary-card/)
+	assert.match(computerSummary, /<LogsCard[\s\S]*<ComputerLogs/)
+	const tail = readFileSync(new URL('../web/src/machines/page/SummaryEnd.tsx', import.meta.url), 'utf8')
+	assert.match(tail, /<HostStatus/)
+	assert.match(tail, /machine-summary-card/)
+	assert.match(tail, /<LogsCard[\s\S]*<ComputerLogs/)
+	assert.match(tail, /Install the connector to read its logs/)
+	const vm = readFileSync(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
+	const vmSummary = vm.slice(vm.indexOf("shown === 'summary'"), vm.indexOf("shown === 'files'"))
+	assert.match(vmSummary, /<SummaryEnd/)
+	assert.match(vmSummary, /<ServicesSummaryRow/)
+	assert.match(vmSummary, /<ConnectorLogs/)
+	const container = readFileSync(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
+	const containerSummary = container.slice(container.indexOf("id: 'summary'"), container.indexOf("id: 'network'"))
+	assert.match(containerSummary, /<SummaryEnd/)
+	assert.match(containerSummary, /virtualization="Incus"/)
+	assert.match(containerSummary, /<ServicesSummaryRow/)
+	assert.match(containerSummary, /<ConnectorLogs/)
+	const css = readFileSync(new URL('../web/src/styles.css', import.meta.url), 'utf8')
+	assert.match(css, /\.machine-logs \{\s*margin-top:\s*20px/)
+	assert.match(css, /\.machine-logs \.logs \{[\s\S]*margin:\s*8px 0 0/)
+	assert.match(css, /\.machine-logs \.logs \{[\s\S]*padding:\s*14px 16px/)
 })
 
 test('a container opened from the host list uses the shared page', () => {
@@ -237,6 +284,9 @@ test('a container opened from the host list uses the shared page', () => {
 	assert.match(detail, /busy \|\| placeholder \|\| c\.job/)
 	assert.doesNotMatch(detail, /className="actions mx-power"/)
 	assert.match(detail, /list=\{false\}/)
+	assert.match(detail, /manage: !!agent/)
+	assert.match(detail, /id: 'manage'[\s\S]{0,500}<ConnectorControls/)
+	assert.doesNotMatch(detail, /\{agent && \(\s*<ConnectorControls/)
 })
 
 test('a joined computer’s Options tab is not the manage body', () => {
