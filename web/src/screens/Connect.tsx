@@ -370,9 +370,23 @@ export function ConnectPage({onBack}: {onBack: () => void}) {
 		if (s?.state === 'pairing' && left <= 0) qc.invalidateQueries({queryKey: ['connect.status']})
 	}, [s?.state, left <= 0, qc])
 
-	const startPairing = () => {
+	// Set up: one press turns Cloud Connect on, gets a code, and opens myowndatacenter.com with the code in
+	// the link. The tab is opened during the press (a browser blocks one opened after waiting), then sent to
+	// the link once the code is here; if it couldn't open, the code and an Open button show below.
+	const startPairing = async () => {
 		haptic(6)
-		act.mutate({path: 'connect.pair', input: {name: (name ?? s?.defaultName ?? '').trim()}})
+		const tab = window.open('', '_blank')
+		try {
+			const data = await act.mutateAsync({path: 'connect.setup', input: {name: (name ?? s?.defaultName ?? '').trim()}})
+			qc.invalidateQueries({queryKey: ['connect.prealpha']})
+			const url = data?.pairing?.pairUrl
+			if (tab && url) {
+				tab.opener = null
+				tab.location.href = url
+			} else tab?.close()
+		} catch {
+			tab?.close()
+		}
 	}
 	const copyCode = async (code: string) => {
 		try {
@@ -413,7 +427,7 @@ export function ConnectPage({onBack}: {onBack: () => void}) {
 				<button className="round-btn" aria-label="Back" onClick={onBack}>
 					<Icon name="back" size={20} />
 				</button>
-				<h1 className="title">MODC Connect</h1>
+				<h1 className="title">MODC Cloud Connect</h1>
 			</div>
 			<p className="muted connect-intro">
 				Link this server to your myowndatacenter.com account so it shows up in My Data Centers. It checks in about once a minute. It doesn’t open this server to the internet, and sign-in here and
@@ -451,19 +465,15 @@ export function ConnectPage({onBack}: {onBack: () => void}) {
 			)}
 
 			{s?.state === 'none' && (
-				<Group title="Connect this server" footer="You’ll get a code to approve on myowndatacenter.com. Codes last 10 minutes.">
+				<Group title="Reach this server from anywhere" footer="Opens myowndatacenter.com: sign in or create your account, choose your address, press Connect. Remote access then turns on by itself.">
 					<div className="connect-form">
-						<Field
-							label="Name on myowndatacenter.com"
-							value={name ?? s.defaultName}
-							maxLength={60}
-							onChange={(e) => setName(e.target.value)}
-							onKeyDown={(e) => e.key === 'Enter' && startPairing()}
-							autoComplete="off"
-						/>
 						<button className="btn primary block" disabled={act.isPending || !(name ?? s.defaultName).trim()} onClick={startPairing}>
-							{act.isPending ? <span className="spinner" /> : <Icon name="link" size={18} />} Connect to myowndatacenter.com
+							{act.isPending ? <span className="spinner" /> : <Icon name="link" size={18} />} Set up
 						</button>
+						<details className="muted connect-name">
+							<summary>Server name: {name ?? s.defaultName}</summary>
+							<Field label="Name on myowndatacenter.com" value={name ?? s.defaultName} maxLength={60} onChange={(e) => setName(e.target.value)} autoComplete="off" />
+						</details>
 					</div>
 				</Group>
 			)}
@@ -485,17 +495,14 @@ export function ConnectPage({onBack}: {onBack: () => void}) {
 					</div>
 					<ol className="connect-steps">
 						<li>
-							Open{' '}
+							On{' '}
 							<a href={s.pairing.pairUrl} target="_blank" rel="noopener noreferrer">
-								myowndatacenter.com/data-centers
-							</a>{' '}
-							and sign in.
+								myowndatacenter.com
+							</a>
+							, sign in or create your account.
 						</li>
 						<li>
-							On your reserved data center, choose <b>Pair Device</b>.
-						</li>
-						<li>
-							Enter <b className="mono">{s.pairing.code}</b> and approve <b>{s.pairing.name}</b>.
+							Choose your address and press <b>Connect</b>. The code <b className="mono">{s.pairing.code}</b> is already filled in.
 						</li>
 					</ol>
 					<p className="connect-wait" aria-live="polite">

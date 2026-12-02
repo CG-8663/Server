@@ -27,7 +27,7 @@ import {hashId, newSessionId} from './store.mjs'
 import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 
-export const VERSION = '0.9.124'
+export const VERSION = '0.9.125'
 
 /** Close codes the browser may see. 1011 carries why a console was refused. */
 export function relayCloseCode(code) {
@@ -398,6 +398,7 @@ export const ALLOWED = {
 	'connect.prealpha': 'query',
 	'connect.setPrealpha': 'mutation',
 	'connect.pair': 'mutation',
+	'connect.setup': 'mutation',
 	'connect.cancel': 'mutation',
 	'connect.dismiss': 'mutation',
 	'connect.disconnect': 'mutation',
