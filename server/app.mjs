@@ -1659,7 +1659,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	api.post('/prefs', catchSave(async (req, res) => {
 		const session = requireSession(req, res)
 		if (!session) return
-		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, solidColor, assistantLook, statView, machinesCompact, statPicks, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
+		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
 		const patch = {}
 		// How the assistant looks for this account (character, name, motion). Appearance only: it never
 		// reaches the assistant itself. Checked field by field; anything else is dropped.
@@ -1671,6 +1671,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (solidColor !== undefined) {
 			if (solidColor !== null && !/^#[0-9a-f]{6}$/i.test(String(solidColor))) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad colour'}})
 			patch.solidColor = solidColor === null ? null : String(solidColor).toLowerCase()
+		}
+		if (backgroundFit !== undefined) {
+			const fits = ['fit', 'stretch', 'letterbox', 'tile', 'center']
+			if (backgroundFit !== null && !fits.includes(backgroundFit)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown picture fit'}})
+			patch.backgroundFit = backgroundFit
 		}
 		if (omarchyBackground !== undefined) {
 			if (omarchyBackground !== null && (typeof omarchyBackground !== 'string' || !/^[0-9a-f]{16}$/.test(omarchyBackground))) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown background'}})

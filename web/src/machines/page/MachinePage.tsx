@@ -7,6 +7,7 @@ import {hasIcon, Icon} from '../../icons'
 import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from '../../roving'
 import {haptic} from '../../ui'
 import {FEATURES, featuresFor, POWER, powerFor, type FeatureId, type MachineCaps, type MachineKind, type MachinePowerState, type PowerActionId} from './features'
+import {machineKindLabel} from './kindLabel'
 
 /** The scrolling page this section lives in. A window, a phone sheet, and the desktop detail pane all scroll. */
 function scrollPort(el: HTMLElement): HTMLElement | null {
@@ -30,6 +31,8 @@ const STATUS_COLOR: Record<string, string> = {
 export type MachinePageProps = {
 	kind: MachineKind
 	name: string
+	/** Joined computer that hosts this virtual machine. Other kinds ignore it. */
+	hostName?: string
 	status: {kind: string; label: string}
 	caps: MachineCaps
 	powerState: MachinePowerState
@@ -53,7 +56,7 @@ export type MachinePageProps = {
 }
 
 /** Shared machine page. A missing `desktop` prop leaves the Desktop button out. A container passes nothing. */
-export function MachinePage({kind, name, status, caps, powerState, section, onSection, onPower, powerCaps, terminal, desktop, pin, install, stats, facts, onBack, backLabel, children}: MachinePageProps) {
+export function MachinePage({kind, name, hostName, status, caps, powerState, section, onSection, onPower, powerCaps, terminal, desktop, pin, install, stats, facts, onBack, backLabel, children}: MachinePageProps) {
 	const tabs = featuresFor(kind, caps)
 	const selected = tabs.includes(section) ? section : (tabs[0] ?? 'summary')
 	const power = powerFor(kind, powerState, powerCaps ?? caps)
@@ -97,9 +100,10 @@ export function MachinePage({kind, name, status, caps, powerState, section, onSe
 						<Icon name="back" size={18} />
 					</button>
 				)}
-				<h1 className="title" style={{flex: 1, minWidth: 0}}>
-					{name}
-				</h1>
+				<div className="machine-page-name">
+					<h1 className="title">{name}</h1>
+					<span className="machine-page-kind">{machineKindLabel(kind, hostName)}</span>
+				</div>
 				<span className={`pill${status.kind === 'busy' ? ' busy' : ''}`} style={{'--c': STATUS_COLOR[status.kind] ?? 'var(--muted)'} as CSSProperties}>
 					<i />
 					{status.label}

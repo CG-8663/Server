@@ -9,10 +9,12 @@ import {useState, type CSSProperties, type ReactNode} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
+import {FilterBar} from '../FilterBar'
 import {poweredOnText} from '../plural'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {Icon} from '../icons'
 import {poolCheckText, storageDrivesView, storageStatusMessage} from '../storageList'
+import {nextStorageFilter, poolUnhealthy, storageSlots, visibleStorage, type StorageFact, type StorageFilter} from '../storageFilter'
 import {ZFS_INSTALL_COMMAND, poolCreatedToast, poolImportedToast} from './storageCopy'
 import {canFormat, canMount, canUnmount, formatConfirmToken, formatPhraseMatches, type FormatKind} from '../storageTools'
 import {MachineShell} from '../fleet/MachineTabs'
@@ -143,6 +145,9 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 	const toast = useToast()
 	const confirm = useConfirm()
 	const [drive, setDrive] = useState<Drive | null>(null)
+	const [queryText, setQueryText] = useState('')
+	const [filter, setFilter] = useState<StorageFilter>('all')
+	const [refreshing, setRefreshing] = useState(false)
 	const [creating, setCreating] = useState(false)
 	const [adding, setAdding] = useState<Pool | null>(null)
 	const [importing, setImporting] = useState<Importable | null>(null)
@@ -157,7 +162,34 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 	const importQ = useQuery({queryKey: [rpc('importable'), args()], queryFn: () => query<Importable[]>(rpc('importable'), args())})
 	const drives = disksQ.data ?? []
 	const pools = poolsQ.data ?? []
+	const imports = importQ.data ?? []
 	const blank = drives.filter((d) => d.role === 'blank')
+	const driveFacts: (StorageFact & {drive: Drive})[] = drives.map((d) => ({
+		kind: 'drive',
+		name: [d.model, d.name, d.serial, d.pool].filter(Boolean).join(' '),
+		mounted: d.mounted,
+		unhealthy: driveIssues(d).length > 0,
+		drive: d,
+	}))
+	const poolFacts: (StorageFact & {pool: Pool})[] = pools.map((p) => ({
+		kind: 'pool',
+		name: p.name,
+		mounted: p.mounted,
+		unhealthy: poolUnhealthy(p),
+		pool: p,
+	}))
+	const importFacts: (StorageFact & {item: Importable})[] = imports.map((item) => ({
+		kind: 'import',
+		name: item.label ?? 'Unnamed filesystem',
+		mounted: false,
+		unhealthy: !!item.otherSystem,
+		item,
+	}))
+	const shownDrives = visibleStorage(driveFacts, filter, queryText)
+	const shownPools = visibleStorage(poolFacts, filter, queryText)
+	const shownImports = visibleStorage(importFacts, filter, queryText)
+	const listed = drives.length + pools.length + imports.length
+	const shown = shownDrives.length + shownPools.length + shownImports.length
 	const ready = status.data?.helperAvailable
 	const browserOnline = useBrowserOnline()
 	const poolsProblem = queryProblem(poolsQ, browserOnline)
@@ -165,7 +197,8 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 	const statusMessage = storageStatusMessage(status)
 
 	const refresh = () => {
-		for (const k of [rpc('disks'), rpc('pools'), rpc('importable'), 'system.diskUsage']) qc.invalidateQueries({queryKey: [k]})
+		setRefreshing(true)
+		void Promise.all([rpc('disks'), rpc('pools'), rpc('importable'), 'system.diskUsage'].map((k) => qc.invalidateQueries({queryKey: [k]}))).finally(() => setRefreshing(false))
 	}
 	const act = async (name: string, extra: object, done: string) => {
 		setBusy(true)
@@ -209,11 +242,20 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 				<h1 className="title" style={{flex: 1}}>
 					{swarm ? `Storage · ${target.name}` : 'Storage'}
 				</h1>
-				<button className="btn scan-btn" onClick={() => (haptic(6), refresh())}>
-					<Icon name="restart" size={17} />
-					Refresh
+				<button type="button" className="btn small stores-btn" aria-label="Refresh" title="Refresh" disabled={refreshing} onClick={() => (haptic(5), refresh())}>
+					{refreshing ? <span className="spinner" /> : <Icon name="restart" size={17} />}
 				</button>
 			</div>
+			<FilterBar
+				query={queryText}
+				onQuery={setQueryText}
+				queryLabel="Find a drive or pool"
+				placeholder="Name"
+				slotsLabel="Which drives and pools"
+				slots={storageSlots(filter)}
+				onSlot={(slot) => setFilter((current) => nextStorageFilter(current, slot))}
+			/>
+			{listed > 0 && shown !== listed && shown > 0 && <p className="subtitle">{shown} of {listed} shown</p>}
 
 			{statusMessage && (
 				<div className="error" role="alert" style={{marginBottom: 14}}>
@@ -263,8 +305,10 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 					</div>
 				) : pools.length === 0 ? (
 					<div className="row static muted">No pools yet</div>
+				) : shownPools.length === 0 ? (
+					<div className="row static muted">Nothing matches</div>
 				) : (
-					pools.map((p) => {
+					shownPools.map(({pool: p}) => {
 						const used = p.size && p.free != null ? (p.size - p.free) / p.size : 0
 						const warn = !p.mounted || p.errors > 0 || (p.scrub?.errors ?? '') !== '' || (p.health !== undefined && p.health !== 'ONLINE')
 						return (
@@ -319,9 +363,9 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 				)}
 			</Section>
 
-			{(importQ.data ?? []).length > 0 && (
+			{shownImports.length > 0 && (
 				<Section title="Existing pools found" footer="These drives already hold a pool. Importing it changes nothing on the drives.">
-					{importQ.data!.map((i) => (
+					{shownImports.map(({item: i}) => (
 						<div key={i.uuid} className="row static">
 							<span className="row-ico" style={{'--c': 'var(--blue)', width: 40, height: 40, borderRadius: 11} as CSSProperties}>
 								<Icon name="download" size={20} />
@@ -346,8 +390,10 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 						<Icon name="alert" size={18} />
 						{drivesView.error}
 					</div>
+				) : shownDrives.length === 0 && drives.length > 0 ? (
+					<div className="row static muted">Nothing matches</div>
 				) : (
-					drives.map((d) => <DriveRow key={d.path} d={d} onClick={() => setDrive(d)} />)
+					shownDrives.map(({drive: d}) => <DriveRow key={d.path} d={d} onClick={() => setDrive(d)} />)
 				)}
 			</Section>
 

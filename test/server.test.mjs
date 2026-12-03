@@ -363,6 +363,11 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		assert.equal((await touch.req('POST', '/api/prefs', {solidColor: 'red; background:url(x)'})).status, 400)
 		r = await touch.req('POST', '/api/prefs', {solidColor: null})
 		assert.equal(r.body.prefs.solidColor, null)
+		r = await touch.req('POST', '/api/prefs', {backgroundFit: 'letterbox'})
+		assert.equal(r.body.prefs.backgroundFit, 'letterbox')
+		assert.equal((await touch.req('POST', '/api/prefs', {backgroundFit: 'zoom'})).status, 400)
+		r = await touch.req('POST', '/api/prefs', {backgroundFit: null})
+		assert.equal(r.body.prefs.backgroundFit, null)
 		assert.equal(r.body.prefs.theme, 'tokyo', 'the rest is untouched')
 		// The account's stat drawing. A bad value is refused and does not wipe the theme.
 		r = await touch.req('POST', '/api/prefs', {statView: 'gauges'})

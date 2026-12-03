@@ -3,6 +3,8 @@ export type ImageLike = {
 	onload: ((ev: never) => unknown) | null
 	onerror: ((ev: never) => unknown) | null
 	src: string
+	naturalWidth?: number
+	naturalHeight?: number
 }
 
 export function loadWallpaper(
@@ -13,7 +15,7 @@ export function loadWallpaper(
 		createImage = () => new Image(),
 	}: {
 		fallback?: string
-		onLoad: (loadedUrl: string) => void
+		onLoad: (loadedUrl: string, size?: {width: number; height: number}) => void
 		createImage?: () => ImageLike
 	},
 ): () => void {
@@ -33,7 +35,9 @@ export function loadWallpaper(
 		active = img
 		img.onload = () => {
 			if (cancelled || active !== img) return
-			onLoad(u)
+			const width = img.naturalWidth ?? 0
+			const height = img.naturalHeight ?? 0
+			onLoad(u, width > 0 && height > 0 ? {width, height} : undefined)
 		}
 		img.onerror = () => {
 			if (cancelled || active !== img) return

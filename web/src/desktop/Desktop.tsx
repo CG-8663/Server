@@ -26,6 +26,7 @@ import {hasOpenDialog, pickFocusTarget, useDialogFocus, useInert, useMenuFocus} 
 import {ScreenErrorBoundary} from '../screenBoundary'
 import {queryClearsOnSignOut} from '../signOutQueries'
 import {ThemeModeButton} from '../theme/ThemeModeButton'
+import {backgroundFitClass, tileBackgroundSize} from '../backgroundFit'
 import {AppIcon, AssistantIcon, InWindow, PortalRoot, StatChip, StoreIcon, TerminalIcon, TerminalsIcon, VersionTag, customBackgroundUrl, omarchyBackgroundUrl, setLayoutPref, useConfirm, useOmarchyThemes, useToast, wallpaperUrl, type Prefs} from '../ui'
 import {resetDeskConfig, solidOf, useDeskConfig, withTerminals, type DeskConfig, type DeskIcon} from './config'
 import {placeableKeys} from './places'
@@ -1538,7 +1539,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 				className={`desk style-${cfg.style} dock-${cfg.dock.position}${cfg.dock.floating ? ' dock-floating' : ''}${cfg.dock.autohide ? ' dock-autohide' : ''} dock-hover-${cfg.dock.hover}${dragging ? ' dragging' : ''}${overview ? ` overview-on ov-${overview}` : ''}${hypr ? ' shell-hypr' : ''}${grab.keysLocked ? ' keys-locked' : ''}`}
 				style={deskStyle as CSSProperties}
 			>
-				{solid ? <div className="desk-wall" aria-hidden="true" style={{background: solid}} /> : wallUrl && <Wall url={wallUrl} />}
+				{solid ? <div className="desk-wall" aria-hidden="true" style={{background: solid}} /> : wallUrl && <Wall url={wallUrl} fit={backgroundFitClass(prefs.backgroundFit)} />}
 				{/* The assistant's floating character: opens (or brings forward) the Assistant window. */}
 				{!overview && !wins.some((w) => w.kind === 'assistant' && !w.min) && <AssistantCharacterWidget onOpen={() => open('assistant')} />}
 				<TopBar
@@ -1795,19 +1796,30 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	)
 }
 
-function Wall({url}: {url: string}) {
+function Wall({url, fit}: {url: string; fit: string}) {
 	const [layers, setLayers] = useState<string[]>([])
+	const [picture, setPicture] = useState<{width: number; height: number} | null>(null)
+	const [screen, setScreen] = useState(() => ({width: window.innerWidth, height: window.innerHeight}))
+	useEffect(() => {
+		const onResize = () => setScreen({width: window.innerWidth, height: window.innerHeight})
+		window.addEventListener('resize', onResize)
+		return () => window.removeEventListener('resize', onResize)
+	}, [])
 	useEffect(
 		() =>
 			loadWallpaper(url, {
-				onLoad: (u) => setLayers((l) => [...l.filter((x) => x !== u).slice(-1), u]),
+				onLoad: (u, size) => {
+					setLayers((l) => [...l.filter((x) => x !== u).slice(-1), u])
+					if (size) setPicture(size)
+				},
 			}),
 		[url],
 	)
+	const tile = fit === 'bg-tile' && picture ? tileBackgroundSize(picture, screen) : undefined
 	return (
 		<div className="desk-wall" aria-hidden="true">
 			{layers.map((u, i) => (
-				<div key={u} className={`wall-layer${i === layers.length - 1 ? ' in' : ''}`} style={{backgroundImage: `url(${u})`}} />
+				<div key={u} className={`wall-layer${i === layers.length - 1 ? ' in' : ''}${fit ? ` ${fit}` : ''}`} style={{backgroundImage: `url(${u})`, ...(tile ? {backgroundSize: tile} : {})}} />
 			))}
 		</div>
 	)
