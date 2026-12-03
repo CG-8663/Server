@@ -2506,6 +2506,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const final = []
 		const taken = new Set(held.keys())
 		for (const p of publishedHostPorts(text, expand)) {
+			// Ports below 1024 have their own step (the low-ports permission, and a helper that binds them).
+			if (p.host < 1024) {
+				final.push(p.host)
+				continue
+			}
 			if (moves[p.host]) {
 				final.push(moves[p.host])
 				continue
