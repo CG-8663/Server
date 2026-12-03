@@ -10,6 +10,7 @@ import {SERVER_DESKTOP, logout, mutate, query, type Bootstrap, type Machine, typ
 import {HyprlandView, supportsWebCodecs, type HyprlandApp, type HyprlandStatus, type HyprlandWindow} from '../HyprlandView'
 import {StreamProfilerSheet} from '../screens/StreamProfiler'
 import {AppSheet} from '../AppSheet'
+import {appFramePolicy} from '../appFrame'
 import {askApp, explainProbe} from '../openApp'
 import {appUrl, useAction, useApps, useBootstrap, useCpu, useMachines, useMemory, useNotifications, useUpdates, useUser} from '../data'
 import {useServerReachable} from '../connection'
@@ -3271,6 +3272,22 @@ const checkAccess = (appId: string): Promise<Access> =>
 		.then((b) => (['ok', 'signin', 'not-shared'].includes(b?.state) ? b.state : 'unknown'))
 		.catch(() => 'unknown' as const)
 
+// An installed app in a desktop window or the phone viewer. Not the sign-in hand-off.
+function InstalledAppFrame({src, title, onLoad}: {src: string; title: string; onLoad: () => void}) {
+	const {sandbox, allow} = appFramePolicy(src, location.href)
+	return (
+		<iframe
+			className="app-frame"
+			src={src}
+			title={title}
+			onLoad={onLoad}
+			sandbox={sandbox}
+			allow={allow}
+			allowFullScreen
+		/>
+	)
+}
+
 // An app through Touch's relay: ask for its address, check it's reachable, then show it.
 function RelayedFrame({app}: {app: UserApp}) {
 	const [src, setSrc] = useState<string | null>(null)
@@ -3333,16 +3350,7 @@ function RelayedFrame({app}: {app: UserApp}) {
 					<span className="spinner" />
 				</div>
 			)}
-			{src && (
-				<iframe
-					className="app-frame"
-					src={src}
-					title={name}
-					onLoad={() => setLoaded(true)}
-					allow="clipboard-read; clipboard-write; fullscreen; camera; microphone; display-capture"
-					allowFullScreen
-				/>
-			)}
+			{src && <InstalledAppFrame src={src} title={name} onLoad={() => setLoaded(true)} />}
 		</>
 	)
 }
@@ -3503,15 +3511,7 @@ export function AppFrame({app, url, onClose}: {app?: UserApp; url: string | null
 		return (
 			<>
 				{!loaded && <SlowLoad key={`slow-${reloadKey}`} app={app} url={url} onRetry={() => (setLoaded(false), setReloadKey((n) => n + 1))} />}
-				<iframe
-					key={`frame-${reloadKey}`}
-					className="app-frame"
-					src={src}
-					title={name}
-					onLoad={() => setLoaded(true)}
-					allow="clipboard-read; clipboard-write; fullscreen; camera; microphone; display-capture"
-					allowFullScreen
-				/>
+				<InstalledAppFrame key={`frame-${reloadKey}`} src={src} title={name} onLoad={() => setLoaded(true)} />
 			</>
 		)
 	}
@@ -3623,15 +3623,7 @@ export function AppFrame({app, url, onClose}: {app?: UserApp; url: string | null
 	return (
 		<>
 			{!loaded && <SlowLoad key={`slow-${reloadKey}`} app={app} url={url} onRetry={() => (setLoaded(false), setReloadKey((n) => n + 1))} />}
-			<iframe
-				key={`frame-${reloadKey}`}
-				className="app-frame"
-				src={src}
-				title={name}
-				onLoad={() => setLoaded(true)}
-				allow="clipboard-read; clipboard-write; fullscreen; camera; microphone; display-capture"
-				allowFullScreen
-			/>
+			<InstalledAppFrame key={`frame-${reloadKey}`} src={src} title={name} onLoad={() => setLoaded(true)} />
 		</>
 	)
 }
