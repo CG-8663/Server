@@ -24,11 +24,14 @@ test('quick transfer links end after 10 minutes, when stopped, or when their mak
 
 test('a transfer link names a server file or a file on a joined computer', () => {
 	assert.deepEqual(transferPlace('/Home/a.txt'), {where: 'server', path: '/Home/a.txt'})
+	assert.deepEqual(transferPlace('/Home/Documents/a.txt'), {where: 'server', path: '/Home/Documents/a.txt'})
+	assert.deepEqual(transferPlace('/Home'), {where: 'server', path: '/Home'})
 	assert.deepEqual(transferPlace('/External/drive'), {where: 'server', path: '/External/drive'})
+	assert.deepEqual(transferPlace('/External'), {where: 'server', path: '/External'})
 	assert.deepEqual(transferPlace('::computer/agent-1/notes.txt'), {where: 'computer', id: 'agent-1', remote: '/Home/notes.txt', path: '::computer/agent-1/notes.txt'})
 	assert.deepEqual(transferPlace('::computer/agent-1/Docs/a.txt'), {where: 'computer', id: 'agent-1', remote: '/Home/Docs/a.txt', path: '::computer/agent-1/Docs/a.txt'})
 	assert.deepEqual(transferPlace('::computer/agent-1'), {where: 'computer', id: 'agent-1', remote: '/Home', path: '::computer/agent-1'})
-	for (const path of ['/Trash/x', '/etc/passwd', '/Home/../etc', 'Home/Documents', '::computer/../x', '::computer/agent-1/../secret', '::guest/abc/file', '']) assert.equal(transferPlace(path), null, path)
+	for (const path of ['/Trash/x', '/etc/passwd', '/Home/../etc', 'Home/Documents', '/Home/.ssh/id_ed25519', '/Home/Documents/.cache/a.txt', '::computer/../x', '::computer/agent-1/../secret', '::computer/agent-1/.ssh/id_ed25519', '::computer/agent-1/Docs/.hidden/a.txt', '::guest/abc/file', '']) assert.equal(transferPlace(path), null, path)
 })
 
 test('portal theme, background and upload names are cleaned', () => {

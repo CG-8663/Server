@@ -171,7 +171,8 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 	async function resolve(virtual, {mustExist = true} = {}) {
 		if (typeof virtual !== 'string' || !virtual.startsWith('/') || virtual.includes('\0')) throw new RpcError('BAD_REQUEST', '[invalid-path]')
 		const parts = virtual.split('/').filter(Boolean)
-		if (parts.some((p) => p === '..' || p === '.')) throw new RpcError('BAD_REQUEST', '[invalid-path]')
+		// A dot segment is a hidden name (.ssh) or a climb (. / ..). Listing never shows those names.
+		if (parts.some((p) => p.startsWith('.'))) throw new RpcError('BAD_REQUEST', '[invalid-path]')
 		const [top, ...rest] = parts
 		const base = top === 'Home' ? await roots() : top === 'Trash' ? trashFiles : top === 'External' ? drivesDir : null
 		if (!base) throw new RpcError('NOT_FOUND', '[does-not-exist]')
