@@ -32,7 +32,7 @@ test('a 2FA code can’t be used twice', async () => {
 		await a.createOwner({name: 'Chris', password: 'correct horse'})
 		const totpUri = 'otpauth://totp/Omarchy%20Server:Chris?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Omarchy%20Server'
 		const secret = secretFromUri(totpUri)
-		await a.enable2fa('owner', {totpUri, totpToken: totpCode(secret)})
+		await a.enable2fa('owner', {totpUri, totpToken: totpCode(secret), password: 'correct horse'})
 		const code = totpCode(secret)
 		assert.ok((await a.loginNative({userId: 'owner', password: 'correct horse', totpToken: code, client: {id: 't'}})).accessToken)
 		await assert.rejects(a.loginNative({userId: 'owner', password: 'correct horse', totpToken: code, client: {id: 't'}}), /already used/)
@@ -47,7 +47,7 @@ test('after signing in with a 2FA code, the web app gets its console session wit
 	const a = await openAccounts(join(root, 'data'))
 	await a.createOwner({name: 'Chris', password: 'correct horse'})
 	const totpUri = 'otpauth://totp/x?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'
-	await a.enable2fa('owner', {totpUri, totpToken: totpCode(secretFromUri(totpUri))})
+	await a.enable2fa('owner', {totpUri, totpToken: totpCode(secretFromUri(totpUri)), password: 'correct horse'})
 	const d = await startOmarchyd({port: 0, dataDir: join(root, 'data'), home: root})
 	try {
 		const post = (path, body, headers = {}) => fetch(`${d.url}/trpc/${path}`, {method: 'POST', headers: {'content-type': 'application/json', ...headers}, body: JSON.stringify(body)})

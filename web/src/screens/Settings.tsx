@@ -1521,9 +1521,14 @@ function TwoFactorSheet({open, enabled, onClose}: {open: boolean; enabled: boole
 	// drops that key so the next open asks for a new one.
 	const uri = useQ<string>('user.generateTotpUri', undefined, {enabled: open && !enabled, staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false})
 	const [code, setCode] = useState('')
-	useEffect(() => setCode(''), [open])
+	const [password, setPassword] = useState('')
+	useEffect(() => {
+		setCode('')
+		setPassword('')
+	}, [open])
 	const secret = uri.data ? (new URL(uri.data).searchParams.get('secret') ?? '') : ''
 	const done = {refresh: ['user.is2faEnabled']}
+	const digits = code.replace(/\s/g, '')
 	return (
 		<FormSheet
 			open={open}
@@ -1536,12 +1541,12 @@ function TwoFactorSheet({open, enabled, onClose}: {open: boolean; enabled: boole
 			submit={enabled ? 'Turn off' : 'Turn on'}
 			danger={enabled}
 			busy={save.isPending}
-			disabled={code.replace(/\s/g, '').length !== 6 || (!enabled && !uri.data)}
+			disabled={digits.length !== 6 || (!enabled && (!uri.data || !password))}
 			onSubmit={() =>
 				save.mutate(
 					enabled
-						? {path: 'user.disable2fa', input: {totpToken: code.replace(/\s/g, '')}, done: 'Two-factor is off', ...done}
-						: {path: 'user.enable2fa', input: {totpUri: uri.data, totpToken: code.replace(/\s/g, '')}, done: 'Two-factor is on', ...done},
+						? {path: 'user.disable2fa', input: {totpToken: digits}, done: 'Two-factor is off', ...done}
+						: {path: 'user.enable2fa', input: {totpUri: uri.data, totpToken: digits, password}, done: 'Two-factor is on', ...done},
 					{onSuccess: () => {
 						clearTotpSetupQuery(qc, 'success')
 						onClose()
@@ -1577,10 +1582,11 @@ function TwoFactorSheet({open, enabled, onClose}: {open: boolean; enabled: boole
 						<span className="spinner" />
 					)}
 					<p className="prose" style={{margin: '14px 0 0'}}>
-						2. Enter the 6-digit code it shows.
+						2. Enter your password and the 6-digit code it shows.
 					</p>
 				</Card>
 			)}
+			{!enabled && <Field id="totp-password" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />}
 			<Field
 				id="code"
 				label={enabled ? 'Enter a code from your authenticator to turn it off' : '6-digit code'}

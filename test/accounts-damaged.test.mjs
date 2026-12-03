@@ -34,7 +34,7 @@ test('damaged accounts.json is refused and the bytes stay as they were', async (
 		const a = await openAccounts(root)
 		await a.createOwner({name: 'Chris', password: 'correct horse'})
 		const secret = secretFromUri(totpUri)
-		await a.enable2fa('owner', {totpUri, totpToken: totpCode(secret)})
+		await a.enable2fa('owner', {totpUri, totpToken: totpCode(secret), password: 'correct horse'})
 		const saved = await readFile(file)
 		assert.ok(saved.length > 40, 'a real saved file is long enough to cut')
 		assert.ok(saved.includes(secret.toString('base64')), 'the saved file includes a totp secret')

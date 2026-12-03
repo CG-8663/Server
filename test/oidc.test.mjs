@@ -78,7 +78,7 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 	const accounts = await openAccounts(dir)
 	await accounts.createOwner({name: 'Nate', password: 'super-secret-password'})
 	const totpUri = accounts.totpUri('owner')
-	await accounts.enable2fa('owner', {totpUri, totpToken: totpNow(totpUri)})
+	await accounts.enable2fa('owner', {totpUri, totpToken: totpNow(totpUri), password: 'super-secret-password'})
 
 	const audited = []
 	const oidc = createOidc({dataDir: dir, accounts, audit: {record: async (e) => audited.push(e)}})

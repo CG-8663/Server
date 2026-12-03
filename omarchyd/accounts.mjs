@@ -325,12 +325,23 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 			const label = encodeURIComponent(`MODC:${u?.name ?? 'owner'}`)
 			return `otpauth://totp/${label}?secret=${base32(randomBytes(20))}&issuer=${encodeURIComponent('MODC')}&algorithm=SHA1&digits=6&period=30`
 		},
-		async enable2fa(userId, {totpUri, totpToken} = {}) {
+		// The account password is required every time. A secret that is already stored is replaced
+		// only when a current code from that secret matches. A code from the new secret is not enough.
+		async enable2fa(userId, {totpUri, totpToken, password, currentTotpToken} = {}) {
 			const u = userById(userId)
 			const secret = secretFromUri(totpUri)
 			if (!u || !secret) throw new RpcError('BAD_REQUEST', 'Scan the code again')
+			const verified = await verify({userId: u.userId, password}, {twoFactor: false})
+			const previous = verified.totp ?? null
+			if (previous && !totpOk(Buffer.from(previous, 'base64'), currentTotpToken)) throw new RpcError('BAD_REQUEST', 'That code isn’t right. Enter the one your app shows now.')
 			if (!totpOk(secret, totpToken)) throw new RpcError('BAD_REQUEST', 'That code isn’t right. Enter the one your app shows now.')
-			await commit((s) => ({...s, users: s.users.map((user) => (user.userId === u.userId ? {...user, totp: secret.toString('base64')} : user))}))
+			await commit((s) => {
+				const user = s.users.find((x) => x.userId === verified.userId)
+				// The secret may have changed while the password was being checked. Do not overwrite it
+				// with a code that was not checked against the one stored now.
+				if (!user || (user.totp ?? null) !== previous) throw new RpcError('BAD_REQUEST', 'Scan the code again')
+				return {...s, users: s.users.map((x) => (x.userId === verified.userId ? {...x, totp: secret.toString('base64')} : x))}
+			})
 		},
 		async disable2fa(userId, {totpToken} = {}) {
 			const u = userById(userId)

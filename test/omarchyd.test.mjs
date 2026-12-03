@@ -79,8 +79,8 @@ describe('omarchyd', () => {
 		const uri = (await call('query', 'user.generateTotpUri', undefined, native)).body.result.data
 		assert.match(uri, /^otpauth:\/\/totp\/MODC%3AChris\?secret=[A-Z2-7]{32}&issuer=MODC/)
 		const secret = secretFromUri(uri)
-		assert.equal((await call('mutation', 'user.enable2fa', {totpUri: uri, totpToken: '000000'}, native)).status, 400)
-		assert.equal((await call('mutation', 'user.enable2fa', {totpUri: uri, totpToken: totpCode(secret)}, native)).status, 200)
+		assert.equal((await call('mutation', 'user.enable2fa', {totpUri: uri, totpToken: '000000', password: 'correct horse'}, native)).status, 400)
+		assert.equal((await call('mutation', 'user.enable2fa', {totpUri: uri, totpToken: totpCode(secret), password: 'correct horse'}, native)).status, 200)
 		const login = (input) => call('mutation', 'user.loginNative', {userId: 'owner', password: 'correct horse', client: {id: 't'}, ...input})
 		const noCode = await login({})
 		assert.equal(noCode.status, 401)
