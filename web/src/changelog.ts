@@ -4,6 +4,20 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.127',
+		date: '2026-12-03',
+		title: 'Change an app’s ports, and remote desktop on Windows',
+		added: [
+			'An app’s page has Ports: its web page’s port and every other port it uses. Type a new one and press Save and restart. A port another app or program has, a port below 1024 and the ports this server keeps are refused with the reason. An update keeps the ports you chose. An app on the server’s own network keeps its web port.',
+			'Remote desktop on a joined Windows computer. The connector installer offers to install TightVNC, reachable only through the connector. A TightVNC you already have is left as it is.',
+			'The App Store shows each app once, even when two stores have it: the copy you installed, otherwise the first store’s. Importing a Compose file of an app a store already has points to that one.',
+			'The App Store has a Newly added row: apps a store added in the last two weeks.',
+		],
+		fixed: [
+			'Every port an app opens is checked before it installs. One another app already uses moves to a free port, and the app’s Ports shows where. A port other devices look for (DNS, discovery, VPN) stays put, and the install stops first and says which app has it.',
+		],
+	},
+	{
 		version: '0.9.126',
 		date: '2026-12-02',
 		title: 'Every machine opens on one page',
