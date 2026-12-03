@@ -32,6 +32,27 @@ export function installNeedsReview(review: InstallReview | null | undefined) {
 	return Boolean(review.permissions?.length || review.setup?.length || review.folders?.length || review.requiredFolders?.length || review.gpuAccess)
 }
 
+// What Approve does with an install-review result. A thrown review stays pending: approving
+// here would send no grant, and an app that asks for nothing extra would still install.
+// A grant is sent only from the Before you install sheet, never from this result.
+export type InstallReviewNext =
+	| {next: 'approve'}
+	| {next: 'ask'; appName: string}
+	| {next: 'pending'; message: string}
+
+export function installReviewNext(
+	title: string,
+	outcome: {ok: true; review: InstallReview | null | undefined} | {ok: false; error: unknown},
+): InstallReviewNext {
+	if (!outcome.ok) {
+		const raw = outcome.error instanceof Error ? outcome.error.message.trim() : ''
+		return {next: 'pending', message: raw || 'Couldn’t check what this app needs'}
+	}
+	if (!installNeedsReview(outcome.review)) return {next: 'approve'}
+	const appName = title.replace(/^Install\s+/, '').trim() || 'this app'
+	return {next: 'ask', appName}
+}
+
 export function reviewInstallInput(review: InstallReview, allowed: boolean, placed: Placed, enableOidc = false): ReviewInstallInput | null {
 	const access = review.permissions ?? []
 	if (access.some((p) => p.id === 'refused')) return null

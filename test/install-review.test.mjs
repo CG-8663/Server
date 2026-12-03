@@ -4,7 +4,7 @@ import {test} from 'node:test'
 
 import {folderAllowed} from '../omarchyd/apps.mjs'
 import {cardAction} from '../web/src/assistant.ts'
-import {folderPathOk, installNeedsReview, reviewInstallInput} from '../web/src/installReview.ts'
+import {folderPathOk, installNeedsReview, installReviewNext, reviewInstallInput} from '../web/src/installReview.ts'
 
 const home = '/home/chris'
 const perm = (id) => ({id, label: id, detail: '', what: [], appId: 'jellyfin', appName: 'Jellyfin'})
@@ -67,11 +67,34 @@ test('the assistant reuses the store review and cancel rejects the install', asy
 	const store = await readFile(new URL('../web/src/screens/Store.tsx', import.meta.url), 'utf8')
 	const review = await readFile(new URL('../web/src/beforeInstall.tsx', import.meta.url), 'utf8')
 	assert.match(assistant, /BeforeInstall/)
-	assert.match(assistant, /installNeedsReview/)
+	assert.match(assistant, /installReviewNext/)
 	assert.match(assistant, /setInstallGate\(null\)[\s\S]*assistant\.reject/)
+	assert.match(assistant, /void decide\(gate\.actionId, 'assistant\.approve', input\)/)
 	assert.match(store, /<BeforeInstall/)
 	assert.match(review, /I understand\. Allow this/)
 	assert.doesNotMatch(store, /I understand\. Allow this/)
+})
+
+test('a failed install review stays pending and does not approve', async () => {
+	const plain = {requiredFolders: [], gpuAccess: false}
+	assert.deepEqual(installReviewNext('Install Notes', {ok: true, review: plain}), {next: 'approve'})
+	assert.deepEqual(installReviewNext('Install Jellyfin', {ok: true, review: {...plain, permissions: [perm('containers')]}}), {next: 'ask', appName: 'Jellyfin'})
+	assert.deepEqual(installReviewNext('Install ', {ok: true, review: {...plain, gpuAccess: true}}), {next: 'ask', appName: 'this app'})
+	const failed = installReviewNext('Install Notes', {ok: false, error: new Error('Store is offline')})
+	assert.deepEqual(failed, {next: 'pending', message: 'Store is offline'})
+	assert.notEqual(failed.next, 'approve')
+	assert.equal('grant' in failed, false)
+	assert.deepEqual(installReviewNext('Install Notes', {ok: false, error: new Error('   ')}), {next: 'pending', message: 'Couldn’t check what this app needs'})
+	assert.deepEqual(installReviewNext('Install Notes', {ok: false, error: 'nope'}), {next: 'pending', message: 'Couldn’t check what this app needs'})
+
+	const assistant = await readFile(new URL('../web/src/screens/Assistant.tsx', import.meta.url), 'utf8')
+	const fn = assistant.slice(assistant.indexOf('const maybeReview'), assistant.indexOf('const cancelInstall'))
+	const caught = fn.match(/catch \(err\) \{([\s\S]*?)\n\t\t\}/)
+	assert.ok(caught, 'review failure is caught')
+	assert.doesNotMatch(caught[1], /approve|decide/)
+	assert.match(fn, /step\.next === 'pending'[\s\S]*setTurnError\(step\.message\)[\s\S]*return/)
+	assert.match(fn, /step\.next === 'approve'[\s\S]*decide\(action\.id, 'assistant\.approve'\)/)
+	assert.doesNotMatch(fn, /decide\(action\.id, 'assistant\.approve',/)
 })
 
 test('folderPathOk rejects home itself, double slashes, and dot segments while allowing dots inside names', () => {

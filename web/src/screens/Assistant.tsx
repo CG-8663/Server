@@ -4,7 +4,7 @@ import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {ApiError, mutate, query, type AssistantAction, type AssistantKey, type InstallReview} from '../api'
 import {BeforeInstall} from '../beforeInstall'
-import {installNeedsReview, type ReviewInstallInput} from '../installReview'
+import {installReviewNext, type ReviewInstallInput} from '../installReview'
 import {answeredBy, assistantKeyLabel, cardAction, markReopenAssistant, streamAssistant, threadItems, type AssistantConversation, type AssistantConversationSummary, type AssistantItem, type AssistantStreamBody} from '../assistant'
 import {useUser} from '../data'
 import {Icon} from '../icons'
@@ -599,18 +599,25 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 
 	const maybeReview = async (action: AssistantAction) => {
 		if (!action.appId || installGate?.actionId === action.id || deciding.current.has(action.id)) return
+		let outcome: {ok: true; review: InstallReview} | {ok: false; error: unknown}
 		try {
 			const review = await query<InstallReview>('apps.installReview', {appId: action.appId})
 			qc.setQueryData(['apps.installReview', action.appId], review)
-			if (!installNeedsReview(review)) {
-				void decide(action.id, 'assistant.approve')
-				return
-			}
-			const appName = action.title.replace(/^Install\s+/, '').trim() || 'this app'
-			setInstallGate({actionId: action.id, appId: action.appId, appName})
-		} catch {
-			void decide(action.id, 'assistant.approve')
+			outcome = {ok: true, review}
+		} catch (err) {
+			outcome = {ok: false, error: err}
 		}
+		const step = installReviewNext(action.title, outcome)
+		if (step.next === 'pending') {
+			setTurnError(step.message)
+			return
+		}
+		setTurnError(null)
+		if (step.next === 'approve') {
+			void decide(action.id, 'assistant.approve')
+			return
+		}
+		setInstallGate({actionId: action.id, appId: action.appId, appName: step.appName})
 	}
 
 	const cancelInstall = () => {
