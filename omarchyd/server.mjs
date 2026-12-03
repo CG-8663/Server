@@ -108,7 +108,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		files,
 		usbReleased: (devices) => usbReleased(devices),
 		...(catalogUrl ? {catalogUrl} : {}),
-		isOwner: (ctx) => accounts.getUser(ctx?.auth?.userId)?.role !== 'member',
+		isOwner: (ctx) => accounts.getUser(ctx?.auth?.userId)?.role === 'owner',
 		connector: {
 			pair: (input) => connector.procedures['swarm.pair'].run(input),
 			list: () => connector.procedures['swarm.list'].run(),
@@ -283,7 +283,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	// Runs a machines.* procedure with its asker's account name on hand for the task history.
 	const askedBy = ([name, p]) => [name, {...p, run: (input, ctx) => taskAsker.run(accounts.getUser(ctx?.auth?.userId)?.name ?? null, () => p.run(input, ctx))}]
 	const ownerOnly = (auth, what = 'change the desktop’s theme') => {
-		if (accounts.getUser(auth.userId)?.role === 'member') throw new RpcError('FORBIDDEN', `Only the server’s owner can ${what}`)
+		if (accounts.getUser(auth?.userId)?.role !== 'owner') throw new RpcError('FORBIDDEN', `Only the server’s owner can ${what}`)
 	}
 	const themeCall = async (fn) => {
 		try {

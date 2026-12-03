@@ -92,6 +92,7 @@ test('the offer is the only provider another account can use, and they can refus
 		await box.keys.clearDefault(owner)
 		await assert.rejects(() => box.keys.resolveForUser('lee'), /Add an API key/)
 		await assert.rejects(() => box.keys.clearDefault(sam), /owner/)
+		await assert.rejects(() => box.keys.clearDefault({userId: 'owner'}), /owner/)
 	} finally {
 		await box.close()
 	}
