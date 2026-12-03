@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {canClearTransfer, transferCounts} from '../web/src/transfers/counts.ts'
+import {canClearTransfer, transferCounts, transferPercent} from '../web/src/transfers/counts.ts'
 
 const job = (state, over = {}) => ({state, progress: {done: 1, total: 1}, ...over})
 
@@ -21,4 +21,14 @@ test('the title counts work in progress and failures, and a finished transfer ca
 	assert.equal(canClearTransfer(job('cancelled')), true)
 	assert.equal(canClearTransfer(job('running')), false)
 	assert.equal(canClearTransfer(job('paused')), false)
+})
+
+test('a transfer percent is the share of the total, and stays hidden until a total exists', () => {
+	assert.equal(transferPercent(0, 0), null)
+	assert.equal(transferPercent(0, 4), 0)
+	assert.equal(transferPercent(1, 4), 25)
+	assert.equal(transferPercent(3, 4), 75)
+	assert.equal(transferPercent(4, 4), 100)
+	assert.equal(transferPercent(9, 4), 100)
+	assert.equal(transferPercent(Number.NaN, 4), null)
 })

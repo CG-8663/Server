@@ -46,6 +46,41 @@ export function guestDialAddress(input = {}) {
 	return passtDial(input).gateway
 }
 
+// A guest that moved off this server must drop the old passt gateway. Dialing the new computer's
+// gateway reaches that computer, not this server. A guest running here still needs the gateway,
+// because passt does not hairpin.
+export function guestConnectorDialRefresh({username, dial = ''} = {}) {
+	const user = String(username ?? '')
+	if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(user) || user === 'root') throw new Error('Use a lower-case username')
+	const peer = ipv4(dial)
+	if (String(dial ?? '').trim() && !peer) throw new Error('Bad dial')
+	const assign = peer ? `export MODC_DIAL=${sh(peer)}` : 'unset MODC_DIAL'
+	const script = [
+		assign,
+		'python3 - <<\'PY\'',
+		'import json, os',
+		'path = os.path.expanduser("~/.config/omarchy-connector/config.json")',
+		'with open(path) as handle:',
+		'    cfg = json.load(handle)',
+		'dial = os.environ.get("MODC_DIAL", "")',
+		'if dial:',
+		'    cfg["dial"] = dial',
+		'else:',
+		'    cfg.pop("dial", None)',
+		'tmp = path + ".tmp"',
+		'with open(tmp, "w") as handle:',
+		'    json.dump(cfg, handle)',
+		'    handle.write("\\n")',
+		'os.chmod(tmp, 0o600)',
+		'os.replace(tmp, path)',
+		'PY',
+		'export XDG_RUNTIME_DIR=/run/user/$(id -u)',
+		'export DBUS_SESSION_BUS_ADDRESS=unix:path="$XDG_RUNTIME_DIR/bus"',
+		'systemctl --user restart omarchy-connector.service',
+	].join('\n')
+	return {path: 'runuser', args: ['-u', user, '--', 'bash', '-lc', script]}
+}
+
 export function guestReachableUrl({addresses = [], port, exclude = [], gateway} = {}) {
 	const n = Number(port)
 	if (!Number.isInteger(n) || n < 1 || n > 65535) return ''
@@ -90,6 +125,17 @@ export function guestDefaultGateway(routes = []) {
 }
 
 // Some guest agents have no guest-network-get-routes. `ip route` still prints the passt gateway.
+/** Keep asking until the guest has a default gateway, or the deadline passes. A just-booted guest answers qemu-ga before passt’s route exists. */
+export async function readUntilGateway(read, {deadline, now = Date.now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), intervalMs = 1000} = {}) {
+	for (;;) {
+		const dial = String((await read()) ?? '').trim()
+		if (dial) return dial
+		const left = deadline - now()
+		if (left <= 0) return ''
+		await sleep(Math.min(intervalMs, left))
+	}
+}
+
 export function guestGatewayFromIpRoute(text = '') {
 	const match = /(?:^|\n)\s*default via (\S+)/.exec(String(text ?? ''))
 	const gw = match?.[1] ?? ''

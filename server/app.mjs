@@ -27,7 +27,7 @@ import {hashId, newSessionId} from './store.mjs'
 import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 
-export const VERSION = '0.9.123'
+export const VERSION = '0.9.126'
 
 /** Close codes the browser may see. 1011 carries why a console was refused. */
 export function relayCloseCode(code) {
@@ -99,6 +99,7 @@ export const ALLOWED = {
 	'system.deviceName': 'query',
 	'system.cpuTemperature': 'query',
 	'system.stats': 'query',
+	'system.history': 'query',
 	'system.bootStart': 'query',
 	'system.enableBootStart': 'mutation',
 	'system.cpuUsage': 'query',
@@ -172,6 +173,8 @@ export const ALLOWED = {
 	'apps.install': 'mutation',
 	'appStore.addRepository': 'mutation',
 	'appStore.removeRepository': 'mutation',
+	'apps.importCompose': 'mutation',
+	'apps.removeComposeImport': 'mutation',
 	'appStore.refresh': 'mutation',
 	'omarchy.plugins': 'query',
 	'swarm.list': 'query',
@@ -396,6 +399,7 @@ export const ALLOWED = {
 	'connect.prealpha': 'query',
 	'connect.setPrealpha': 'mutation',
 	'connect.pair': 'mutation',
+	'connect.setup': 'mutation',
 	'connect.cancel': 'mutation',
 	'connect.dismiss': 'mutation',
 	'connect.disconnect': 'mutation',
@@ -419,6 +423,10 @@ export const ALLOWED = {
 	'apps.setOidc': 'mutation',
 	// Settings: advanced (omarchyd itself re-checks the password for factory reset)
 	'system.logs': 'query',
+	'system.services.list': 'query',
+	'system.services.logs': 'query',
+	'system.services.control': 'mutation',
+	'swarm.hostLogs': 'query',
 	'system.factoryReset': 'mutation',
 	// Files (NAS)
 	'files.list': 'query',
@@ -485,7 +493,7 @@ export const ALLOWED = {
 }
 
 // Long-running mutations: omarchyd answers when the operation finishes.
-export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.rename', 'containers.trash', 'containers.mkdir', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.update', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'containers.move'])
+export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.rename', 'containers.trash', 'containers.mkdir', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.update', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'apps.importCompose', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'containers.move'])
 export const timeoutFor = (path) => (SLOW.has(path) ? 30 * 60 * 1000 : 20_000)
 
 // An IPv6 address in a URL needs brackets; req.hostname and URL.hostname may already have them.
@@ -1034,6 +1042,8 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const jsonAssistant = express.json({limit: 100_000})
 	api.use((req, res, next) => {
 		if (req.path === '/rpc/hyprland.clipboardWrite') return jsonClipboard(req, res, next)
+		// A pasted docker-compose.yml can be up to 200 KB.
+		if (req.path === '/rpc/apps.importCompose') return jsonClipboard(req, res, next)
 		if (req.path === '/assistant/stream') return jsonAssistant(req, res, next)
 		return json64k(req, res, next)
 	})
@@ -2903,7 +2913,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 					const session = url.searchParams.get('session') ?? ''
 					if (session && !/^[A-Za-z0-9._-]{1,40}$/.test(session)) return refuse('400 Bad Request')
 					const taskName = url.searchParams.get('task') ?? ''
-					if (taskName && (!agentId || !/^(update|screen-share|permissions)$/.test(taskName))) return refuse('400 Bad Request')
+					if (taskName && (!agentId || !/^(update|screen-share|permissions|connector)$/.test(taskName))) return refuse('400 Bad Request')
 					params = {...(appId ? {appId} : {}), ...(agentId ? {agentId} : {}), ...(containerId ? {containerId, containerMode} : {}), ...(session ? {session} : {}), cols: String(cols), rows: String(rows), ...(url.searchParams.get('fresh') === '1' ? {fresh: '1'} : {}), ...(url.searchParams.get('setup') === '1' && agentId ? {setup: '1'} : {}), ...(taskName ? {task: taskName} : {})}
 				}
 				const needsOwner = route === 'terminal' || route === 'hyprland' || params.machineId === 'desktop' || /^agent-[0-9a-f]{12}$/.test(params.machineId ?? '')

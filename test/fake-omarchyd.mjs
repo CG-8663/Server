@@ -168,9 +168,9 @@ export async function startFakeserverd({
 		portForwards: [],
 		snapshots: [{name: 'fresh-install', description: 'Right after setup', createdAt: now - 86_400_000 * 2}],
 		tasks: [
-			{id: 't3', type: 'start', status: 'ok', startedAt: now - 3_600_000, endedAt: now - 3_598_000},
+			{id: 't3', type: 'start', by: 'Chris', status: 'ok', startedAt: now - 3_600_000, endedAt: now - 3_598_000},
 			{id: 't2', type: 'snapshot', detail: 'fresh-install', status: 'ok', startedAt: now - 86_400_000 * 2, endedAt: now - 86_400_000 * 2 + 4000},
-			{id: 't1', type: 'create', status: 'ok', startedAt: now - 86_400_000 * 3, endedAt: now - 86_400_000 * 3 + 90_000},
+			{id: 't1', type: 'create', by: 'Chris', status: 'ok', startedAt: now - 86_400_000 * 3, endedAt: now - 86_400_000 * 3 + 90_000},
 		],
 		guestIps: [],
 	})
@@ -414,7 +414,7 @@ export async function startFakeserverd({
 				uptime: 1_234_567,
 			}),
 		},
-		'system.installerStatus': {kind: 'query', run: () => ({needed: false, reasons: []})},
+		'system.installerStatus': {kind: 'query', run: () => ({needed: false, reasons: [], command: 'curl -fsSL https://raw.githubusercontent.com/MyOwnDataCenter/server/main/install.sh | OMARCHY_SERVER_FROM_APP=1 OMARCHY_SERVER_PORT=7780 bash'})},
 		'apps.list': {kind: 'query', run: () => apps},
 		'apps.state': {kind: 'query', run: ({appId}) => apps.find((a) => a.id === appId) ?? {state: 'not-installed', progress: 0}},
 		'apps.updates': {kind: 'query', run: () => [{id: 'nextcloud', version: '30.0.4'}]},

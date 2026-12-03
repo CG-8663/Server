@@ -11,8 +11,11 @@ export function classifySpace({requiredBytes, freeBytes, mode}) {
 	return {ok: true, hard: false, reason: SPACE}
 }
 
-export function requireConnectorCurrent({updateAvailable, helperUpdateAvailable}) {
-	if (updateAvailable || helperUpdateAvailable) return {ok: false, reason: STALE}
+export function requireConnectorCurrent({updateAvailable}) {
+	// The root helper (helper.py) is not part of this. Update connector cannot replace it:
+	// that file is root-owned, and passwordless sudo may run it but not install it. A move
+	// uses the container or virtual-machine helper, which Update connector does replace.
+	if (updateAvailable) return {ok: false, reason: STALE}
 	return {ok: true}
 }
 

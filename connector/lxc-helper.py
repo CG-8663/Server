@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import http.client
+import io
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import zipfile
@@ -49,6 +51,7 @@ VERBS = frozenset((
     "migrate-probe",
     "restore-backup",
     "delete-backup",
+    "allow-backups",
     "copy",
     "publish",
     "delete-template",
@@ -87,6 +90,7 @@ ARITY = {
     "migrate-probe": (0, 0),
     "restore-backup": (0, 0),
     "delete-backup": (0, 0),
+    "allow-backups": (0, 0),
     "copy": (0, 0),
     "publish": (0, 0),
     "delete-template": (0, 0),
@@ -121,9 +125,11 @@ JSON_VERBS = frozenset((
     "templates",
 ))
 GUEST_EXEC_PATHS = frozenset((
+    "sh",
     "bash",
     "loginctl",
     "runuser",
+    "systemctl",
     "/bin/sh",
     "/bin/bash",
     "/run/current-system/sw/bin/bash",
@@ -317,11 +323,17 @@ def read_nixos_config(name=None):
     valid_name(name)
     home = configs_home()
     cfg_path = os.path.join(home, name, "configuration.nix")
+    cache = ""
+    cache_path = os.path.join(home, name, "nix-cache.conf")
+    if os.path.isfile(cache_path):
+        require_inside(cache_path, home)
+        with open(cache_path, encoding="utf-8") as fh:
+            cache = fh.read()
     if not os.path.isfile(cfg_path):
-        return json.dumps({"config": "", "present": False})
+        return json.dumps({"config": "", "present": False, "cacheConf": cache})
     require_inside(cfg_path, home)
     with open(cfg_path, encoding="utf-8") as fh:
-        return json.dumps({"config": fh.read(), "present": True})
+        return json.dumps({"config": fh.read(), "present": True, "cacheConf": cache})
 
 
 def alias_present(run, alias):
@@ -427,23 +439,7 @@ def launch_containers(run=None, body=None):
     args.extend(["--device", "root,size=%dGiB" % disk_gib])
     run(incus, args, timeout=20 * 60)
     if body.get("nixosShare"):
-        share_dir = config_root(name)
-        os.makedirs(share_dir, mode=0o700, exist_ok=True)
-        run(
-            incus,
-            [
-                "config",
-                "device",
-                "add",
-                name,
-                "modc-nixos-config",
-                "disk",
-                "source=" + share_dir,
-                "path=" + NIXOS_GUEST_MOUNT,
-                "readonly=true",
-            ],
-            timeout=120,
-        )
+        _attach_nixos_share(run, name)
     return json.dumps({"name": name})
 
 
@@ -488,6 +484,13 @@ def delete_container(run=None, name=None):
     run = run or default_run
     valid_name(name)
     run(incus_path(), ["delete", name, "--force"], timeout=120)
+    home = configs_home()
+    config = os.path.join(home, name)
+    if os.path.isdir(config):
+        real_config = os.path.realpath(config)
+        config_root = os.path.realpath(home)
+        if os.path.basename(real_config) == name and inside(real_config, config_root) and real_config != config_root:
+            shutil.rmtree(real_config)
     return json.dumps({"ok": True})
 
 
@@ -1071,6 +1074,72 @@ def list_backups(run=None, body=None):
     return json.dumps(rows)
 
 
+HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
+# The joined computer never has machines-add-lxc on its PATH. The server runs that setup
+# through the connector, and this sentence is what the move page matches.
+BACKUP_SETUP = "This computer has to allow container moves. Set it up from the server, then move again."
+
+
+def _passwordless_failed(error):
+    text = str(error)
+    return any(
+        part in text
+        for part in (
+            "Unknown action",
+            "No such file",
+            "not installed",
+            "password is required",
+            "not allowed",
+            "a terminal is required",
+            "no tty",
+            "sudo:",
+        )
+    )
+
+
+def _project_allows_backups(run):
+    """True when this account's Incus project already lets a container be exported."""
+    incus = incus_path()
+    for project in ("default", "user-%s" % os.getuid()):
+        try:
+            out = run(incus, ["project", "get", project, "restricted.backups"], timeout=20)
+        except HelperError:
+            continue
+        if str(out).strip() == "allow":
+            return True
+    return False
+
+
+def allow_backups(run=None):
+    """Let this computer export a container. The user's own Incus certificate cannot change that
+    project setting. The connector's passwordless root helper can, and so can root's incus.
+    When neither can run without a password, the server sets it up through the connector."""
+    run = run or default_run
+    if _project_allows_backups(run):
+        return json.dumps({"ok": True})
+    attempts = (
+        ("sudo", ["-n", HELPER, "incus-allow-backups"]),
+        ("sudo", ["-n", "incus", "project", "set", "user-%s" % os.getuid(), "restricted.backups=allow"]),
+    )
+    for cmd, args in attempts:
+        try:
+            run(cmd, args, timeout=30)
+            return json.dumps({"ok": True})
+        except HelperError as error:
+            if _passwordless_failed(error):
+                continue
+            raise
+    if _project_allows_backups(run):
+        return json.dumps({"ok": True})
+    raise HelperError(BACKUP_SETUP)
+
+
+def _backup_refused(error):
+    if "doesn't allow for backup creation" in str(error):
+        raise HelperError(BACKUP_SETUP)
+    raise error
+
+
 def create_backup(run=None, body=None):
     run = run or default_run
     body = require_fields(body, {"name", "file"})
@@ -1082,26 +1151,375 @@ def create_backup(run=None, body=None):
     dest = backup_file_path(file)
     try:
         run(incus_path(), ["export", name, dest, "--instance-only"], timeout=29 * 60)
-    except HelperError:
+    except HelperError as error:
         if os.path.isfile(dest):
             os.remove(dest)
-        raise
+        _backup_refused(error)
     return json.dumps({"file": file})
+
+
+# Incus strips these on a copy, but a backup import keeps them and a restricted project then
+# refuses the import ("Setting volatile.… is forbidden"). The safe ones are the ones Incus itself
+# still allows a restricted project to set.
+_VOLATILE_KEPT = frozenset((
+    "volatile.apply_template",
+    "volatile.base_image",
+    "volatile.last_state.power",
+))
+
+
+def _volatile_kept(key):
+    if key in _VOLATILE_KEPT:
+        return True
+    return key.startswith("volatile.") and (key.endswith(".hwaddr") or key.endswith(".apply_quota"))
+
+
+def _share_path(path):
+    if not isinstance(path, str) or len(path) > 400 or not path.startswith("/") or "\n" in path or "\r" in path or "\0" in path:
+        return None
+    return path
+
+
+def scrub_backup_yaml(text, share_path=None):
+    """Drop volatile keys a restricted project cannot set. The NixOS config disk names the
+    computer the container came from. When share_path is this computer's own folder, point the
+    disk there. Otherwise drop it and the caller mounts a local copy after import."""
+    share_path = _share_path(share_path)
+    lines = text.splitlines(keepends=True)
+    out = []
+    skip_at = None
+    share_at = None
+    had_share = False
+    for line in lines:
+        indent = len(line) - len(line.lstrip(" "))
+        stripped = line.lstrip(" ")
+        if skip_at is not None:
+            if line.strip() and indent > skip_at:
+                continue
+            skip_at = None
+        if share_at is not None:
+            if line.strip() and indent <= share_at:
+                share_at = None
+            elif stripped.startswith("source:"):
+                newline = "\n" if line.endswith("\n") else ""
+                out.append("%ssource: %s%s" % (" " * indent, json.dumps(share_path), newline))
+                continue
+        if stripped.startswith("modc-nixos-config:") and stripped.split(":", 1)[1].strip() == "":
+            had_share = True
+            if share_path:
+                share_at = indent
+                out.append(line)
+            else:
+                skip_at = indent
+            continue
+        if stripped.startswith("volatile."):
+            key = stripped.split(":", 1)[0].strip()
+            if not _volatile_kept(key):
+                skip_at = indent
+                continue
+        out.append(line)
+    return "".join(out), had_share
+
+
+def scrub_instance_backup(path, share_path=None):
+    """Rewrite an Incus backup so a restricted project can import it. Not a tarball: leave it.
+    Returns True when the backup carried the NixOS config disk."""
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        src = tarfile.open(path, "r:gz")
+    except (tarfile.TarError, OSError):
+        return False
+    fd, tmp = tempfile.mkstemp(prefix=".scrub-", dir=os.path.dirname(path) or ".")
+    os.close(fd)
+    members = ("backup/index.yaml", "backup/container/backup.yaml")
+    had_share = False
+    try:
+        with src, tarfile.open(tmp, "w:gz") as dst:
+            for member in src:
+                extracted = src.extractfile(member) if member.isfile() else None
+                if member.name in members and extracted is not None:
+                    scrubbed, share = scrub_backup_yaml(extracted.read().decode("utf-8", "replace"), share_path)
+                    had_share = had_share or share
+                    raw = scrubbed.encode("utf-8")
+                    member.size = len(raw)
+                    dst.addfile(member, io.BytesIO(raw))
+                elif extracted is not None:
+                    dst.addfile(member, extracted)
+                else:
+                    dst.addfile(member)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    return had_share
+
+
+def _attach_nixos_share(run, name):
+    share_dir = config_root(name)
+    os.makedirs(share_dir, mode=0o700, exist_ok=True)
+    run(
+        incus_path(),
+        [
+            "config",
+            "device",
+            "add",
+            name,
+            "modc-nixos-config",
+            "disk",
+            "source=" + share_dir,
+            "path=" + NIXOS_GUEST_MOUNT,
+            "readonly=true",
+        ],
+        timeout=120,
+    )
+
+
+# A restricted project refuses a backup import: Incus adds volatile.cloud-init.instance-id
+# after the backup is read, and that key is not one a restricted project may set.
+# Publishing an image and running init does not have that second check. Publish itself
+# drops limits and the NixOS marker, so those are passed again on init.
+_CONFIG_KEPT = re.compile(r"^(?:boot\.autostart|security\.nesting|(?:limits|user|image)\.[A-Za-z0-9_.-]+)$")
+_DISK_SIZE = re.compile(r"^[1-9][0-9]{0,6}(?:GiB|MiB|TiB|GB|MB|TB)$")
+_ARCH = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "aarch64", "arm64": "aarch64"}
+_ROOTFS_PREFIX = "backup/container/rootfs/"
+
+
+def _yaml_scalar(raw):
+    value = raw.strip()
+    if not value or value in ("|", ">", "|-", ">-", "|+", ">+"):
+        return None
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+        value = value[1:-1]
+    if not value or "\n" in value or "\r" in value or len(value) > 200:
+        return None
+    return value
+
+
+def _first_block(text, key):
+    """Lines inside the first `key:` map. `config` does not match `expanded_config`."""
+    lines = text.splitlines()
+    indent = None
+    start = None
+    for i, line in enumerate(lines):
+        stripped = line.lstrip(" ")
+        name = stripped.split(":", 1)[0] if ":" in stripped else ""
+        if name == key and stripped.split(":", 1)[1].strip() == "":
+            indent = len(line) - len(stripped)
+            start = i + 1
+            break
+    if start is None:
+        return []
+    block = []
+    for line in lines[start:]:
+        if line.strip():
+            this = len(line) - len(line.lstrip(" "))
+            if this <= indent:
+                break
+        block.append(line)
+    return block
+
+
+def _direct_lines(block):
+    indents = [len(line) - len(line.lstrip(" ")) for line in block if line.strip()]
+    if not indents:
+        return []
+    base = min(indents)
+    return [line.lstrip(" ") for line in block if line.strip() and len(line) - len(line.lstrip(" ")) == base]
+
+
+def _plan_from_yaml(text):
+    arch = _ARCH.get("x86_64")
+    for line in text.splitlines():
+        stripped = line.lstrip(" ")
+        if stripped.startswith("architecture:"):
+            found = _ARCH.get(_yaml_scalar(stripped.split(":", 1)[1]) or "")
+            if found:
+                arch = found
+            break
+    configs = []
+    for line in _direct_lines(_first_block(text, "config")):
+        if ":" not in line:
+            continue
+        key, raw = line.split(":", 1)
+        key = key.strip()
+        if not _CONFIG_KEPT.fullmatch(key) or key.startswith("volatile."):
+            continue
+        value = _yaml_scalar(raw)
+        if value is None:
+            continue
+        configs.append("%s=%s" % (key, value))
+    disk = None
+    devices = _first_block(text, "devices")
+    direct = _direct_lines(devices)
+    root_at = None
+    for i, line in enumerate(devices):
+        stripped = line.lstrip(" ")
+        if stripped in direct and stripped.startswith("root:") and stripped.split(":", 1)[1].strip() == "":
+            root_at = len(line) - len(stripped)
+            rest = devices[i + 1:]
+            break
+    if root_at is not None:
+        for line in rest:
+            if not line.strip():
+                continue
+            indent = len(line) - len(line.lstrip(" "))
+            if indent <= root_at:
+                break
+            stripped = line.lstrip(" ")
+            if stripped.startswith("size:"):
+                size = _yaml_scalar(stripped.split(":", 1)[1])
+                if size and _DISK_SIZE.fullmatch(size):
+                    disk = size
+                break
+    return configs, disk, arch
+
+
+def _remap_rootfs(name):
+    if name.startswith("./"):
+        name = name[2:]
+    if not name.startswith(_ROOTFS_PREFIX):
+        return None
+    rel = name[len(_ROOTFS_PREFIX):]
+    if not rel or any(part == ".." for part in rel.split("/")):
+        return None
+    return "rootfs/" + rel
+
+
+def _gzip_file(path):
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(2) == b"\x1f\x8b"
+    except OSError:
+        return False
+
+
+def plan_instance_import(path):
+    """Turn an Incus backup into an image tarball plus the config init must set.
+
+    The image file sits next to the backup. The caller deletes it after import.
+    """
+    if not path or not os.path.isfile(path):
+        raise HelperError("No such backup")
+    try:
+        src = tarfile.open(path, "r:gz")
+    except (tarfile.TarError, OSError):
+        raise HelperError("No such backup")
+    yaml_text = None
+    try:
+        for name in ("backup/container/backup.yaml", "backup/index.yaml"):
+            try:
+                member = src.getmember(name)
+            except KeyError:
+                continue
+            extracted = src.extractfile(member)
+            if extracted is None:
+                continue
+            yaml_text = extracted.read().decode("utf-8", "replace")
+            break
+    finally:
+        src.close()
+    if not yaml_text:
+        raise HelperError("No such backup")
+    configs, disk, arch = _plan_from_yaml(yaml_text)
+    alias = "modc-move-" + secrets.token_hex(4)
+    fd, image = tempfile.mkstemp(prefix=".modc-image-", suffix=".tar.gz", dir=os.path.dirname(path) or ".")
+    os.close(fd)
+    meta = (
+        "architecture: %s\ncreation_date: %d\nproperties:\n  description: Moved container\ntemplates: {}\n"
+        % (arch, int(time.time()))
+    ).encode("utf-8")
+    try:
+        with tarfile.open(path, "r:gz") as src, tarfile.open(image, "w:gz") as dst:
+            info = tarfile.TarInfo("metadata.yaml")
+            info.size = len(meta)
+            info.mode = 0o644
+            info.mtime = int(time.time())
+            dst.addfile(info, io.BytesIO(meta))
+            for member in src:
+                new_name = _remap_rootfs(member.name)
+                if not new_name:
+                    continue
+                if member.islnk():
+                    linked = _remap_rootfs(member.linkname or "")
+                    if not linked:
+                        continue
+                    member.linkname = linked
+                data = src.extractfile(member) if member.isfile() else None
+                headers = dict(member.pax_headers or {})
+                headers.pop("path", None)
+                if member.islnk():
+                    headers.pop("linkpath", None)
+                member.pax_headers = headers
+                member.name = new_name
+                if data is not None:
+                    dst.addfile(member, data)
+                else:
+                    dst.addfile(member)
+        os.chmod(image, 0o600)
+    except Exception as error:
+        try:
+            os.remove(image)
+        except OSError:
+            pass
+        raise HelperError("That backup can’t be opened") from error
+    return {"image": image, "alias": alias, "configs": configs, "disk": disk}
+
+
+def _open_planned_instance(run, plan, as_name):
+    alias = plan["alias"]
+    image = plan.get("image")
+    try:
+        run(incus_path(), ["image", "import", image, "--alias", alias], timeout=29 * 60)
+        try:
+            args = ["init", alias, as_name]
+            for cfg in plan.get("configs") or []:
+                if isinstance(cfg, str) and cfg and "\n" not in cfg and not cfg.startswith("volatile."):
+                    args.extend(["--config", cfg])
+            disk = plan.get("disk")
+            if isinstance(disk, str) and disk:
+                args.extend(["--device", "root,size=" + disk])
+            run(incus_path(), args, timeout=29 * 60)
+        finally:
+            try:
+                run(incus_path(), ["image", "delete", alias], timeout=120)
+            except HelperError:
+                pass
+    finally:
+        if image and os.path.isfile(image):
+            try:
+                os.remove(image)
+            except OSError:
+                pass
 
 
 def restore_backup(run=None, body=None):
     run = run or default_run
-    body = require_fields(body, {"file", "as"})
+    body = require_fields(body, {"file", "as", "nixosShare"})
     file = body.get("file")
     match = BACKUP_FILE.fullmatch(file) if isinstance(file, str) else None
     if not match:
         raise HelperError("No such backup")
     as_name = body.get("as") or match.group(1)
     valid_name(as_name)
+    if body.get("nixosShare") not in (None, False, True):
+        raise HelperError("Unknown action")
     src = backup_file_path(file)
     if not os.path.isfile(src):
         raise HelperError("No such backup")
-    run(incus_path(), ["import", src, as_name], timeout=29 * 60)
+    had_share = scrub_instance_backup(src)
+    # A real export is gzip. Opening that as an image is what a restricted project allows.
+    # Anything else is not one of our backups; the plain import is only there for that case.
+    if _gzip_file(src):
+        _open_planned_instance(run, plan_instance_import(src), as_name)
+    else:
+        run(incus_path(), ["import", src, as_name], timeout=29 * 60)
+    if body.get("nixosShare") is True or had_share:
+        _attach_nixos_share(run, as_name)
     return json.dumps({"name": as_name})
 
 
@@ -1323,6 +1741,8 @@ def main():
             sys.stdout.write(migrate_probe())
         elif verb == "restore-backup":
             sys.stdout.write(restore_backup(body=body))
+        elif verb == "allow-backups":
+            sys.stdout.write(allow_backups())
         elif verb == "delete-backup":
             sys.stdout.write(delete_backup(body=body))
         elif verb == "copy":

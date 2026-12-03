@@ -4,21 +4,68 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.126',
+		date: '2026-12-02',
+		title: 'Every machine opens on one page',
+		added: [
+			'This server, a joined computer, a virtual machine, and a system container open on one page. The page keeps the sections that machine can use. How it is doing sits above power. On the desktop, Manage opens that machine in its own window.',
+			'Summary shows status, services, and logs on this server, a joined computer, a virtual machine, and a system container.',
+			'Orchestrator has a tab for Terminal, connector updates, operating system updates, backup, snapshot, and move. Each tab lists the machines that can do that.',
+		],
+		fixed: [
+			'Deleting a virtual machine or a system container removes the NixOS share, the clips that point at it, and a finished move of that name. A backup in Home stays. An offline computer is not treated as having no containers.',
+			'The assistant can preview and move a virtual machine or a system container, list transfers, and paste a clip. Those changes wait until you approve them. A saved chat stays as it was written.',
+			'Moving a running guest that has to be off asks to shut it down, waits until it is off, then starts the move. After a guest starts, the connector waits for a network route and then connects again.',
+		],
+	},
+	{
+		version: '0.9.125',
+		date: '2026-12-01',
+		title: 'MODC Cloud Connect in one press',
+		added: [
+			'Settings has a MODC Cloud Connect row. Press Set up and myowndatacenter.com opens with this server’s code already filled in: sign in or create your account, choose your address, press Connect, and remote access turns on by itself. Why: before, Cloud Connect was hidden behind a switch in Software update, and the code had to be copied across by hand.',
+			'Set up is what turns Cloud Connect on. The Pre-release Cloud Connect switch in Software update stays, to turn it off again.',
+		],
+	},
+	{
+		version: '0.9.124',
+		date: '2026-12-01',
+		title: 'Import a Compose file, and a copy shows how far it has gone',
+		added: [
+			'App Store → Stores → Import Docker Compose: paste a docker-compose.yml or choose the file. It becomes an app in Imported Docker Compose. You see what it may use before it installs, and its page stays behind your sign-in.',
+			'Runtipi is a suggested store, with about 260 Docker Compose apps. An app that needs settings this App Store can’t ask for yet says so.',
+			'Settings → Software update has Reinstall next to Check and Update. Copy the installer command, or open it in Terminal. Only the owner can see that command.',
+		],
+		fixed: [
+			'A file or folder copy shows how far it has gone. A folder that cannot fit on a system container’s disk is refused before the copy starts. A full disk pauses on the first try.',
+			'Moving a system container keeps the account you are signed in as, so the transfer can start. Leaving Move does not stop a container or virtual machine move.',
+			'A virtual machine moved onto this server keeps the path to its disk, so it can start.',
+			'A container moved onto this server opens from an image when a backup import is refused. A move does not ask you to run setup again when container moves are already allowed.',
+			'Update connector asks for your password once in Terminal, updates each connector file, and does not keep the password. Install connector on a new container installs the tools that system needs, and opens your session, before it connects.',
+		],
+	},
+	{
 		version: '0.9.123',
 		date: '2026-11-30',
-		title: 'Remote desktop on Windows computers',
-		added: [
-			'You can see and use a Windows computer’s screen from here. Its install command offers to add TightVNC, a free screen sharing program, with one Windows permission prompt. Why: Windows has nothing built in that the connector could share, so Desktop only worked on Linux.',
-			'TightVNC is set to accept connections from that PC only. The connector signs in to it there and shows you the screen through its own encrypted connection, so TightVNC’s password never leaves the PC. A TightVNC you already had is left as it is.',
-			'On a Windows computer that joined before, open it in Swarm, tap Change permissions with Desktop on, run the command it gives on that PC, and answer yes to remote desktop.',
+		title: 'A container can move, and Files can make a folder',
+		fixed: [
+			'Moving a system container exports it before the copy. Why: if the export is refused, the container stays running instead of being left shut down.',
+			'A virtual machine that already joined points its connector back at this server when it starts. The account it already has stays.',
+			'Files can make a new folder in a machine’s home or a container’s home, from that row. A folder you pinned keeps New folder on that folder.',
 		],
 	},
 	{
 		version: '0.9.122',
 		date: '2026-11-30',
-		title: 'Apps opened from the shared screen show up on it',
+		title: 'Task history names who asked, and Desktop keeps what you open',
+		added: [
+			'Task history names the account that asked for an action. An older action, or one nobody asked for, stays blank. Why: the record should say who asked, and it should not pretend someone approved it.',
+		],
 		fixed: [
-			'Opening an app (Chrome, say) from the server’s shared screen could say it was launching and never show it. Why: it had opened on the hidden screen that apps opened from this web desktop use, because that screen had the focus. Now pressing a key or clicking in the shared screen puts the focus back on it first, so what you open appears where you can see it.',
+			'The list of copies, uploads, and pastes stays on the global file manager. A folder opened on its own, or Files opened inside a machine, does not show that list.',
+			'A system container’s in-page terminal stays only while it starts or the connector installs. After that, Terminal is one button.',
+			'Adding a container from a machine’s own list keeps it on that machine. Adding one from Machines still asks where it should run.',
+			'An app opened from Desktop shows on Desktop. Why: a key or a click puts the focus back on Desktop first, so the app does not open on the hidden screen.',
 		],
 	},
 	{

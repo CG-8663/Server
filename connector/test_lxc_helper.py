@@ -31,6 +31,9 @@ class LxcGuestExec(unittest.TestCase):
             )
         self.assertTrue(out["ok"])
         self.assertEqual(calls[0][1][:5], ["exec", "web", "--", "bash", "-lc"])
+        self.assertIn("sh", lxc_helper.GUEST_EXEC_PATHS)
+        self.assertIn("systemctl", lxc_helper.GUEST_EXEC_PATHS)
+        self.assertIn("/bin/sh", lxc_helper.GUEST_EXEC_PATHS)
         self.assertEqual(calls[0][2], "pem")
         self.assertGreaterEqual(calls[0][3], 600)
         with self.assertRaises(lxc_helper.HelperError):
@@ -70,7 +73,7 @@ class LxcHelperNixos(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
                 out = json.loads(lxc_helper.read_nixos_config("app"))
-                self.assertEqual(out, {"config": "", "present": False})
+                self.assertEqual(out, {"config": "", "present": False, "cacheConf": ""})
 
     def test_write_config_rejects_null_and_oversized(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -81,6 +84,29 @@ class LxcHelperNixos(unittest.TestCase):
                 with self.assertRaises(lxc_helper.HelperError) as big:
                     lxc_helper.write_nixos_config(body={"name": "web", "configuration": "x" * (512 * 1024 + 1)})
                 self.assertIn("too large", str(big.exception))
+
+    def test_delete_removes_the_nixos_share_and_leaves_the_others(self):
+        def fake_run(cmd, args, input=None, timeout=120):
+            return ""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                home = os.path.join(tmp, "omarchy-connector", "nixos-configs")
+                os.makedirs(os.path.join(home, "web"))
+                os.makedirs(os.path.join(home, "debian-1"))
+                outside = os.path.join(tmp, "outside")
+                os.makedirs(outside)
+                with open(os.path.join(outside, "keep"), "w", encoding="utf-8") as fh:
+                    fh.write("stay\n")
+                os.symlink(outside, os.path.join(home, "linked"))
+                with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+                    out = json.loads(lxc_helper.delete_container(run=fake_run, name="web"))
+                self.assertTrue(out["ok"])
+                self.assertFalse(os.path.exists(os.path.join(home, "web")))
+                self.assertTrue(os.path.isdir(os.path.join(home, "debian-1")))
+                self.assertTrue(os.path.islink(os.path.join(home, "linked")))
+                with open(os.path.join(outside, "keep"), encoding="utf-8") as fh:
+                    self.assertEqual(fh.read(), "stay\n")
 
     def test_ensure_nixos_image_refuses_other_urls(self):
         with self.assertRaises(lxc_helper.HelperError) as err:
@@ -332,6 +358,57 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
                     lxc_helper.push_file(run=fake_run, body={"name": "web", "path": "/root/up.txt", "data": "eHl6"})
                 self.assertIn("100 MB", str(big.exception))
 
+    def test_allow_backups_uses_the_connector_root_helper(self):
+        self.assertTrue(hasattr(lxc_helper, "allow_backups"))
+        calls = []
+
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            calls.append((cmd, list(args)))
+            if cmd != "sudo":
+                raise lxc_helper.HelperError("not installed")
+            return ""
+
+        out = json.loads(lxc_helper.allow_backups(run=fake_run))
+        self.assertEqual(out["ok"], True)
+        sudo_calls = [call for call in calls if call[0] == "sudo"]
+        self.assertEqual(sudo_calls[0][1][:2], ["-n", "/usr/local/libexec/omarchy-connector/helper.py"])
+        self.assertEqual(sudo_calls[0][1][-1], "incus-allow-backups")
+
+    def test_allow_backups_is_done_when_the_project_already_allows_them(self):
+        calls = []
+
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            calls.append((cmd, list(args)))
+            if args[:3] == ["project", "get", "default"]:
+                return "allow\n"
+            raise lxc_helper.HelperError("not asked")
+
+        out = json.loads(lxc_helper.allow_backups(run=fake_run))
+        self.assertEqual(out["ok"], True)
+        self.assertEqual([args for _cmd, args in calls], [["project", "get", "default", "restricted.backups"]])
+        self.assertFalse(any(cmd == "sudo" for cmd, _args in calls))
+
+    def test_allow_backups_asks_the_server_to_set_it_up_when_sudo_needs_a_password(self):
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            if cmd == "incus":
+                raise lxc_helper.HelperError("incus is not installed")
+            raise lxc_helper.HelperError("sudo: a password is required")
+
+        with self.assertRaises(lxc_helper.HelperError) as err:
+            lxc_helper.allow_backups(run=fake_run)
+        self.assertIn("has to allow container moves", str(err.exception))
+        self.assertNotIn("machines-add-lxc", str(err.exception))
+
+    def test_export_says_to_rerun_setup_when_the_project_blocks_backups(self):
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            raise lxc_helper.HelperError('Error: Fetch instance backup file: Project "user-1000" doesn\'t allow for backup creation')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": tmp}, clear=False):
+                with self.assertRaises(lxc_helper.HelperError) as err:
+                    lxc_helper.create_backup(run=fake_run, body={"name": "web", "file": "web--20261126T180000Z.tar.gz"})
+        self.assertIn("has to allow container moves", str(err.exception))
+
     def test_backups_live_under_the_connector_data_dir(self):
         calls = []
 
@@ -397,6 +474,175 @@ class LxcFilesBackupsTemplates(unittest.TestCase):
             self.assertEqual(calls[-1], ["image", "delete", "modc/saved"])
             with self.assertRaises(lxc_helper.HelperError):
                 lxc_helper.copy_instance(run=fake_run, body={"name": "web", "as": "web-2", "command": "rm -rf /"})
+
+
+class LxcBackupScrub(unittest.TestCase):
+    def test_import_drops_forbidden_volatile_keys_and_the_source_disk(self):
+        yaml = """config:
+  volatile.base_image: abc
+  volatile.cloud-init.instance-id: 3695
+  volatile.eth0.hwaddr: 10:66:6a:54:15:69
+  volatile.idmap.current: '[{"Isuid":true}]'
+  volatile.last_state.power: STOPPED
+devices:
+  modc-nixos-config:
+    path: /modc/nixos-config
+    source: /home/joseph/.local/share/omarchy-server/omarchyd/nixos-configs/nixos-1
+    type: disk
+  root:
+    path: /
+    pool: default
+    type: disk
+"""
+        scrubbed, had_share = lxc_helper.scrub_backup_yaml(yaml)
+        self.assertTrue(had_share)
+        self.assertIn("volatile.base_image: abc", scrubbed)
+        self.assertIn("volatile.eth0.hwaddr: 10:66:6a:54:15:69", scrubbed)
+        self.assertIn("volatile.last_state.power: STOPPED", scrubbed)
+        self.assertNotIn("cloud-init", scrubbed)
+        self.assertNotIn("idmap", scrubbed)
+        self.assertNotIn("modc-nixos-config", scrubbed)
+        self.assertNotIn("/home/joseph", scrubbed)
+        self.assertIn("root:", scrubbed)
+        self.assertIn("pool: default", scrubbed)
+        rewritten, still = lxc_helper.scrub_backup_yaml(yaml, "/home/jules/.local/share/omarchy-connector/nixos-configs/nixos-1")
+        self.assertTrue(still)
+        self.assertNotIn("idmap", rewritten)
+        self.assertNotIn("/home/joseph", rewritten)
+        self.assertIn('source: "/home/jules/.local/share/omarchy-connector/nixos-configs/nixos-1"', rewritten)
+        self.assertIn("modc-nixos-config:", rewritten)
+
+    def test_restore_scrubs_before_import_and_remounts_nixos_config(self):
+        import io
+        import tarfile
+
+        calls = []
+
+        def fake_run(cmd, args, input=None, timeout=120, binary=False):
+            calls.append(list(args))
+            return ""
+
+        payload = b"""container:
+  architecture: x86_64
+  config:
+    limits.memory: 1024MiB
+    security.nesting: "true"
+    user.modc.nixos: "true"
+    volatile.idmap.current: '[]'
+    volatile.base_image: abc
+    volatile.cloud-init.instance-id: abc
+  devices:
+    modc-nixos-config:
+      source: /home/old/nixos-1
+      path: /modc/nixos-config
+      type: disk
+    root:
+      path: /
+      size: 8GiB
+      type: disk
+"""
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            info = tarfile.TarInfo("backup/index.yaml")
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+            info = tarfile.TarInfo("backup/container/backup.yaml")
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+            info = tarfile.TarInfo("backup/container/rootfs/etc/hostname")
+            raw = b"nixos-1\n"
+            info.size = len(raw)
+            tar.addfile(info, io.BytesIO(raw))
+        file = "web--20260101T000000Z.tar.gz"
+        with tempfile.TemporaryDirectory() as home:
+            with patch.dict(os.environ, {"XDG_DATA_HOME": home}):
+                folder = os.path.join(home, "omarchy-connector", "container-backups")
+                os.makedirs(folder)
+                dest = os.path.join(folder, file)
+                with open(dest, "wb") as fh:
+                    fh.write(buf.getvalue())
+                with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+                    lxc_helper.restore_backup(run=fake_run, body={"file": file, "as": "web", "nixosShare": True})
+                with tarfile.open(dest, "r:gz") as tar:
+                    text = tar.extractfile("backup/index.yaml").read().decode()
+                    self.assertNotIn("idmap", text)
+                    self.assertIn("volatile.base_image: abc", text)
+                    self.assertNotIn("modc-nixos-config", text)
+                    self.assertEqual(tar.extractfile("backup/container/rootfs/etc/hostname").read(), b"nixos-1\n")
+                self.assertEqual(calls[0][:2], ["image", "import"])
+                self.assertTrue(calls[0][2].startswith(folder))
+                self.assertTrue(calls[0][2].endswith(".tar.gz"))
+                alias = calls[0][4]
+                self.assertTrue(alias.startswith("modc-move-"))
+                init = calls[1]
+                self.assertEqual(init[:3], ["init", alias, "web"])
+                self.assertIn("--config", init)
+                self.assertIn("limits.memory=1024MiB", init)
+                self.assertIn("security.nesting=true", init)
+                self.assertIn("user.modc.nixos=true", init)
+                self.assertNotIn("volatile.cloud-init.instance-id=abc", init)
+                self.assertIn("root,size=8GiB", init)
+                self.assertEqual(calls[2][:3], ["image", "delete", alias])
+                self.assertFalse(any(name.startswith(".modc-image-") for name in os.listdir(folder)))
+                mount = next(a for a in calls if "modc-nixos-config" in a)
+                self.assertEqual(mount[:6], ["config", "device", "add", "web", "modc-nixos-config", "disk"])
+                self.assertTrue(mount[6].startswith("source=" + os.path.join(home, "omarchy-connector", "nixos-configs", "web")))
+
+    def test_plan_builds_an_image_the_restricted_project_can_init(self):
+        import io
+        import tarfile
+
+        payload = b"""container:
+  architecture: arm64
+  config:
+    limits.cpu: "1"
+    volatile.cloud-init.instance-id: abc
+    image.description: NixOS Vicuna
+  devices:
+    root:
+      size: 8GiB
+      type: disk
+expanded_config:
+  volatile.idmap.current: '[]'
+pool:
+  config:
+    source: /var/lib/incus/storage-pools/default
+"""
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+            info = tarfile.TarInfo("backup/container/backup.yaml")
+            info.size = len(payload)
+            tar.addfile(info, io.BytesIO(payload))
+            info = tarfile.TarInfo("backup/container/rootfs/etc/hostname")
+            raw = b"nixos-1\n"
+            info.size = len(raw)
+            tar.addfile(info, io.BytesIO(raw))
+            info = tarfile.TarInfo("backup/container/rootfs/etc/../secret")
+            info.size = 1
+            tar.addfile(info, io.BytesIO(b"x"))
+        with tempfile.TemporaryDirectory() as folder:
+            dest = os.path.join(folder, "web--20260101T000000Z.tar.gz")
+            with open(dest, "wb") as fh:
+                fh.write(buf.getvalue())
+            plan = lxc_helper.plan_instance_import(dest)
+            try:
+                self.assertTrue(plan["alias"].startswith("modc-move-"))
+                self.assertEqual(plan["disk"], "8GiB")
+                self.assertIn("limits.cpu=1", plan["configs"])
+                self.assertIn("image.description=NixOS Vicuna", plan["configs"])
+                self.assertFalse(any(item.startswith("volatile.") for item in plan["configs"]))
+                self.assertNotIn("source=/var/lib/incus/storage-pools/default", plan["configs"])
+                with tarfile.open(plan["image"], "r:gz") as tar:
+                    meta = tar.extractfile("metadata.yaml").read().decode()
+                    self.assertIn("architecture: aarch64", meta)
+                    self.assertNotIn("volatile", meta)
+                    self.assertEqual(tar.extractfile("rootfs/etc/hostname").read(), b"nixos-1\n")
+                    names = tar.getnames()
+                    self.assertIn("rootfs/etc/hostname", names)
+                    self.assertTrue(all(".." not in name.split("/") for name in names))
+            finally:
+                if os.path.isfile(plan["image"]):
+                    os.remove(plan["image"])
 
 
 class LxcBackupTransfer(unittest.TestCase):

@@ -2,7 +2,7 @@ import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSPropertie
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {PluginBrowser} from './Plugins'
 
-import {mutate, query, type RegistryApp, type UserApp} from '../api'
+import {mutate, query, type Registry, type RegistryApp, type UserApp} from '../api'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {plural} from '../plural'
 import {appUrl, useAction, useApps, useBootstrap, useMachines, useRegistry, useUser} from '../data'
@@ -16,7 +16,7 @@ import {useDesktop} from '../desktop/Desktop'
 import {explainProbe, openApp} from '../openApp'
 import {Icon, hasIcon} from '../icons'
 import {rovingKeyDown, TAB_SELECTOR} from '../roving'
-import {AppIcon, Sheet, SheetHeader, StatusPill, appStatus, bytes, haptic, isAppBusy, useToast} from '../ui'
+import {AppIcon, Sheet, SheetHeader, StatusPill, appStatus, bytes, haptic, isAppBusy, useConfirm, useToast} from '../ui'
 import {SearchField} from './Apps'
 import {remainingSuggestedStores, type StoreRepo} from '../storeSuggestions'
 import {isClamped} from '../textClamp'
@@ -299,6 +299,15 @@ export function Store({onOpenInstalled, onBack, onTerminal, bound = null}: {onOp
 						setCategory('all')
 						setStores(false)
 					}}
+					onImported={async (appId) => {
+						setStores(false)
+						const reg = await qc.fetchQuery({queryKey: ['appStore.registry'], queryFn: () => query<Registry>('appStore.registry'), staleTime: 0})
+						const repo = reg.find((r) => r.apps.some((a) => a.id === appId))
+						const app = repo?.apps.find((a) => a.id === appId)
+						if (!app) return toast(`Imported. It’s in the App Store under ${COMPOSE_STORE_NAME}.`)
+						toast(`${app.name} is ready to install`)
+						pick({...app, repo: storeDisplayName(repo!.meta.name)}, true)
+					}}
 				/>
 			)}
 
@@ -336,6 +345,11 @@ const SUGGESTED_STORES = [
 		name: 'MODC community',
 		blurb: 'Apps submitted by the community, checked automatically and reviewed before they’re added.',
 	},
+	{
+		url: 'https://github.com/runtipi/runtipi-appstore',
+		name: 'Runtipi',
+		blurb: 'About 260 Docker Compose apps, updated daily. A few need settings this App Store can’t ask for yet; those say so.',
+	},
 ]
 
 /** "Have an app?": where to submit one, for anyone signed in. */
@@ -362,7 +376,7 @@ function SubmitApp({compact = false}: {compact?: boolean}) {
 		</div>
 	)
 }
-function CommunityStores({owner, onClose, onView}: {owner: boolean; onClose: () => void; onView: (key: string) => void}) {
+function CommunityStores({owner, onClose, onView, onImported}: {owner: boolean; onClose: () => void; onView: (key: string) => void; onImported?: (appId: string) => void}) {
 	const qc = useQueryClient()
 	const toast = useToast()
 	const repos = useQuery({queryKey: ['appStore.repositories'], queryFn: () => query<StoreRepo[]>('appStore.repositories')})
@@ -497,10 +511,113 @@ function CommunityStores({owner, onClose, onView}: {owner: boolean; onClose: () 
 						{add.isPending && <p className="muted" style={{fontSize: 13, margin: '8px 4px 0'}}>Downloading the store’s catalog. This can take a minute.</p>}
 					</>
 				)}
+				{owner && onImported && (
+					<>
+						<h4 className="list-head">Import Docker Compose</h4>
+						<ImportCompose onImported={onImported} />
+					</>
+				)}
 				<h4 className="list-head">Submit an app</h4>
 				<SubmitApp />
 			</div>
 		</Sheet>
+	)
+}
+
+const COMPOSE_STORE_NAME = 'Imported Docker Compose'
+/** An imported Compose app that isn't installed can be taken back out of the App Store. */
+function RemoveComposeImport({app, onRemoved}: {app: StoreApp; onRemoved: () => void}) {
+	const user = useUser()
+	const qc = useQueryClient()
+	const toast = useToast()
+	const confirm = useConfirm()
+	const remove = useMutation({
+		mutationFn: () => mutate('apps.removeComposeImport', {appId: app.id}),
+		onSuccess: async () => {
+			toast(`${app.name} removed from the App Store`)
+			await qc.invalidateQueries({queryKey: ['appStore.registry']})
+			onRemoved()
+		},
+		onError: (e) => toast((e as Error).message, true),
+	})
+	if (!isOwner(user.data)) return null
+	return (
+		<div style={{marginBottom: 14}}>
+			<button
+				type="button"
+				className="btn"
+				disabled={remove.isPending}
+				onClick={async () => {
+					const ok = await confirm({title: `Remove ${app.name}?`, body: 'It leaves the App Store. An installed copy stays until you uninstall it.', confirm: 'Remove', danger: true, icon: 'trash'})
+					if (ok) remove.mutate()
+				}}
+			>
+				<Icon name="trash" size={18} />
+				{remove.isPending ? 'Removing…' : 'Remove from App Store'}
+			</button>
+		</div>
+	)
+}
+
+/** Paste or choose a docker-compose.yml. It becomes an app in “Imported Docker Compose”, installed from its own sheet. */
+function ImportCompose({onImported}: {onImported: (appId: string) => void}) {
+	const toast = useToast()
+	const [name, setName] = useState('')
+	const [text, setText] = useState('')
+	const file = useRef<HTMLInputElement>(null)
+	const imp = useMutation({
+		mutationFn: () => mutate<{appId: string; name: string; port: number | null}>('apps.importCompose', {name: name.trim(), compose: text}),
+		onSuccess: (r) => {
+			setName('')
+			setText('')
+			onImported(r.appId)
+		},
+		onError: (e) => toast((e as Error).message, true),
+	})
+	const choose = async (f: File | undefined) => {
+		if (!f) return
+		if (f.size > 200_000) return toast('That file is too large to be a Compose file', true)
+		setText(await f.text())
+		if (!name.trim()) {
+			const base = f.name.replace(/\.(ya?ml)$/i, '').replace(/^(docker-)?compose$/i, '')
+			if (base) setName(base)
+		}
+	}
+	const ready = !!name.trim() && !!text.trim() && !imp.isPending
+	return (
+		<form
+			className="glass card compose-import"
+			onSubmit={(e) => {
+				e.preventDefault()
+				if (ready) imp.mutate()
+			}}
+		>
+			<p className="muted" style={{margin: 0, fontSize: 13}}>
+				Paste a docker-compose.yml or choose the file. It runs like any app here: its page behind sign-in, its own data folder, and you choose what it may use before it installs.
+			</p>
+			<input className="field" placeholder="App name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} aria-label="App name" />
+			<textarea
+				className="field mono"
+				rows={8}
+				spellCheck={false}
+				autoCapitalize="off"
+				autoCorrect="off"
+				placeholder={'services:\n  web:\n    image: nginx\n    ports:\n      - "8080:80"'}
+				value={text}
+				onChange={(e) => setText(e.target.value)}
+				aria-label="Docker Compose file"
+			/>
+			<input ref={file} type="file" accept=".yml,.yaml,text/yaml,application/x-yaml" hidden onChange={(e) => (choose(e.target.files?.[0]), (e.target.value = ''))} />
+			<div className="compose-import-actions">
+				<button type="button" className="btn small" onClick={() => file.current?.click()}>
+					<Icon name="upload" size={16} />
+					Choose file
+				</button>
+				<button type="submit" className="btn primary" disabled={!ready}>
+					{imp.isPending ? 'Importing…' : 'Import'}
+				</button>
+			</div>
+		</form>
 	)
 }
 
@@ -846,6 +963,7 @@ function StoreSheet({
 							))}
 						</div>
 					)}
+					{app.repo === COMPOSE_STORE_NAME && !live && <RemoveComposeImport app={app} onRemoved={onClose} />}
 					{app.caution && !live && (
 						<div className="glass card" style={{display: 'flex', gap: 12, alignItems: 'center', marginBottom: 16, borderRadius: 18}}>
 							<span className="row-ico" style={{'--c': 'var(--blue)'} as React.CSSProperties}>

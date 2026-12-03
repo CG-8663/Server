@@ -5,7 +5,8 @@ Installed at /usr/local/libexec/omarchy-connector/helper.py. A sudoers rule lets
 installed the connector run it (and nothing else) without a password. Every argument is treated as
 hostile. Verbs:
 
-  ping           is the helper installed and allowed?
+  ping                  is the helper installed and allowed?
+  incus-allow-backups   let this account export containers (a move or a backup)
   smart DEV      drive health (smartctl JSON)
   umount DEV     unmount every mountpoint on a non-system, non-pool whole disk
   mount DEV      mount each filesystem on a non-system, non-pool extra disk at /run/media/$USER
@@ -541,6 +542,11 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
         return pools
 
     if verb == "ping":
+        return "ok"
+    # The per-user certificate cannot change its own project. This helper runs as root, on the
+    # admin socket, which can. A restricted project blocks `incus export` until this is allow.
+    if verb == "incus-allow-backups":
+        run("incus", ["project", "set", "user-%s" % uid, "restricted.backups=allow"])
         return "ok"
     if verb == "smart":
         d = resolve_disk(args[0] if args else "")

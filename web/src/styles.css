@@ -3863,6 +3863,20 @@ html.screen-locked .auth {
 	align-items: center;
 	gap: 2px;
 }
+.transfer-meter {
+	display: block;
+	height: 4px;
+	margin-top: 6px;
+	border-radius: 99px;
+	background: color-mix(in oklab, var(--muted) 28%, transparent);
+	overflow: hidden;
+}
+.transfer-meter > span {
+	display: block;
+	height: 100%;
+	border-radius: inherit;
+	background: var(--accent);
+}
 .transfer-row .nu-recent-row,
 .transfer-row .clip-job {
 	flex: 1;
@@ -7417,6 +7431,24 @@ html:not(.desk-mode) .upload-panel {
 }
 .store-add .field:focus { border-color: var(--accent); }
 .store-add .field::placeholder { color: var(--muted); }
+.compose-import { display: flex; flex-direction: column; gap: 10px; border-radius: 18px; }
+.compose-import .field {
+	padding: 10px 14px;
+	border-radius: 14px;
+	border: 1px solid var(--line-2);
+	background: var(--glass-2);
+	color: var(--fg);
+	font: inherit;
+	font-size: 15px;
+	outline: none;
+	width: 100%;
+	box-sizing: border-box;
+}
+.compose-import textarea.field { font-family: var(--mono, ui-monospace, monospace); font-size: 13px; resize: vertical; min-height: 140px; }
+.compose-import .field:focus { border-color: var(--accent); }
+.compose-import .field::placeholder { color: var(--muted); }
+.compose-import-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.compose-import-actions .btn { gap: 6px; }
 
 /* Console: the paste key hides a real text field so press-and-hold shows the phone's Paste bubble. */
 .console-keys .paste-key {
@@ -8136,7 +8168,7 @@ html.page-locked .auth {
 	grid-template-columns: 52px minmax(0, 1.4fr) auto 50px 90px 70px 18px;
 }
 .mx-table.tasks .mx-tr {
-	grid-template-columns: 150px 150px minmax(0, 1fr) minmax(60px, 0.6fr);
+	grid-template-columns: 150px 150px minmax(0, 1fr) minmax(60px, 0.4fr) minmax(60px, 0.6fr);
 }
 .mx-tr + .mx-tr {
 	border-top: 1px solid var(--line);
@@ -8261,37 +8293,11 @@ html.page-locked .auth {
 	gap: 6px;
 	align-items: center;
 }
-/* The Machines window is the phone screen. A wide window puts the list beside the open machine.
+/* The Machines window is the phone list. Flat is a second window: the list beside the open machine.
    The query is on the frame, so a narrow window on a wide screen stacks instead of overflowing. */
 .machines-frame {
 	container-type: inline-size;
 	container-name: machines;
-}
-.machines-compact-bar {
-	display: flex;
-	justify-content: flex-end;
-	align-items: center;
-	gap: 12px;
-	margin: 0 4px 8px;
-	min-height: 36px;
-}
-.machines-compact-bar.is-titled {
-	justify-content: space-between;
-	margin-bottom: 2px;
-}
-.machines-compact-bar.is-titled .title {
-	margin: 0;
-}
-.machines-compact-switch {
-	display: flex;
-	align-items: center;
-	gap: 8px;
-	margin-left: auto;
-	flex: none;
-}
-.machines-compact-bar span {
-	font-size: 13px;
-	font-weight: 650;
 }
 .mm.is-lines .mm-top {
 	margin-bottom: 10px;
@@ -8303,20 +8309,6 @@ html.page-locked .auth {
 }
 .machines-body {
 	min-width: 0;
-}
-.machines-frame.is-vt .machines-body {
-	view-transition-name: machines-body;
-}
-html.machines-vt::view-transition-old(root),
-html.machines-vt::view-transition-new(root) {
-	animation-duration: 0s;
-}
-@media (prefers-reduced-motion: reduce) {
-	html.machines-vt::view-transition-group(*),
-	html.machines-vt::view-transition-old(*),
-	html.machines-vt::view-transition-new(*) {
-		animation: none;
-	}
 }
 .machines-pick {
 	margin: 48px 16px;
@@ -8615,6 +8607,99 @@ html.machines-vt::view-transition-new(root) {
 }
 .machine-page {
 	min-width: 0;
+}
+/* One size for every power button. Empty tracks stay, so a wrapped button matches the others. */
+.machine-page-power {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 8.5rem), 1fr));
+	gap: 10px;
+	min-width: 0;
+	margin-bottom: 14px;
+}
+.machine-page-power > .action {
+	min-width: 0;
+	text-wrap: balance;
+}
+.machine-page-stats {
+	display: grid;
+	gap: 12px;
+	min-width: 0;
+	margin-bottom: 14px;
+}
+.machine-page-facts {
+	display: grid;
+	min-width: 0;
+	margin-bottom: 14px;
+}
+/* Up for, network rate, and address share one group. The icon and label stay left. The reading stays right. */
+.machine-facts:not(:has(.row)) {
+	display: none;
+}
+.machine-facts .row .trail {
+	margin-left: auto;
+	text-align: right;
+	max-width: min(62%, 36rem);
+	white-space: normal;
+	overflow: visible;
+	text-overflow: clip;
+}
+.machine-page-install:empty,
+.machine-page-stats:empty,
+.machine-page-facts:empty {
+	display: none;
+	margin: 0;
+}
+/* Short tabs keep a block of space, and the height of a taller tab already opened on this machine. */
+.machine-page-section {
+	min-width: 0;
+	min-height: max(18rem, var(--section-floor, 0px));
+}
+.machine-page-section-body {
+	display: flow-root;
+	min-width: 0;
+}
+/* Summary cards under the charts. The log lines stay inside the card, with the same gap as Status. */
+.machine-summary-card,
+.machine-logs {
+	margin-top: 20px;
+}
+.machine-logs-body {
+	padding: 4px 14px 14px;
+}
+.machine-logs .row[aria-expanded='true'] .chev {
+	transform: rotate(90deg);
+}
+.machine-logs .logs {
+	flex: none;
+	min-height: 10rem;
+	max-height: min(24rem, 50vh);
+	margin: 8px 0 0;
+	padding: 14px 16px;
+	border-radius: 12px;
+}
+/* Options fields are bare inputs. Their intrinsic width is wider than a phone unless they shrink to the page. */
+.machine-options,
+.machine-options > section,
+.machine-options .group,
+.machine-options .mx-field,
+.machine-options label {
+	min-width: 0;
+	max-width: 100%;
+}
+.machine-options input.field,
+.machine-options textarea.field,
+.machine-options .field,
+.machine-options .field input,
+.machine-options .field textarea,
+.machine-options .btn.block {
+	width: 100%;
+	max-width: 100%;
+	min-width: 0;
+}
+.machine-options .row .main span {
+	white-space: normal;
+	overflow: visible;
+	text-overflow: clip;
 }
 /* One tab row for every machine. The selected tab keeps the same size. The underline is a border,
    so it stays visible when color is forced. Arrow keys move focus and do not open a section. */
@@ -10969,6 +11054,13 @@ button.file-tree-chev {
 .mm-top .title {
 	margin: 0;
 }
+.mm-top-actions {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-left: auto;
+	flex: none;
+}
 .mm-tools {
 	display: flex;
 	flex-wrap: nowrap;
@@ -11123,6 +11215,39 @@ button.file-tree-chev {
 	white-space: nowrap;
 }
 .filter-bar .segmented button[aria-pressed='true'] {
+	border-radius: 10px;
+	background: var(--glass-2);
+	box-shadow:
+		0 2px 8px rgba(0, 0, 0, 0.18),
+		inset 0 0 0 1px var(--line);
+	color: var(--fg);
+}
+.orch-tabs.segmented {
+	width: max-content;
+	max-width: 100%;
+	margin: 8px 0 4px;
+	grid-auto-columns: max-content;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.orch-tabs.segmented::-webkit-scrollbar {
+	display: none;
+}
+.orch-tabs.segmented button {
+	height: 32px;
+	padding-inline: 12px;
+	white-space: nowrap;
+}
+.orch-tabs.segmented button[aria-selected='true'] {
+	border-radius: 11px;
+	background: var(--glass-2);
+	box-shadow:
+		0 2px 8px rgba(0, 0, 0, 0.18),
+		inset 0 0 0 1px var(--line);
+	color: var(--fg);
+}
+/* Same fill as a pressed filter button. aria-selected, not aria-pressed, so a tab cannot toggle off. */
+.machine-page .segmented button[aria-selected='true'] {
 	border-radius: 10px;
 	background: var(--glass-2);
 	box-shadow:
@@ -11414,6 +11539,9 @@ button.clip-job {
 	flex: none;
 }
 :is([data-theme='latte'], [data-theme='linen'], [data-theme='sky']) .filter-bar .segmented button[aria-pressed='true'] {
+	background: #fff;
+}
+:is([data-theme='latte'], [data-theme='linen'], [data-theme='sky']) .machine-page .segmented button[aria-selected='true'] {
 	background: #fff;
 }
 .mm-tip {

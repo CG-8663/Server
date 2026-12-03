@@ -1,4 +1,4 @@
-// The list filter row. Machines, Terminals, and Clip book share it: a name field, then one track of chips.
+// The list filter row. Machines, Terminals, Clip book, and Services share it: a name field, then one track of chips.
 // A chip can stay pressed while another is pressed. Tapping a chip is the caller's choice.
 import {type ReactNode} from 'react'
 

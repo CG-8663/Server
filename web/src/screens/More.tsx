@@ -140,7 +140,7 @@ export function More({prefs, setPrefs, onSignedOut, onSettings, onClips, onTermi
 				</div>
 				<div className="glass group" style={{'--inset': '62px'} as CSSProperties}>
 					{onClips && <Row icon="clipboard" color="var(--teal)" label="Clip book" onClick={onClips} />}
-					{onTerminals && <Row icon="terminals" color="var(--green)" label="Terminals" onClick={onTerminals} />}
+					{onTerminals && <Row icon="terminals" color="var(--green)" label="Orchestrator" onClick={onTerminals} />}
 					<Row icon="settings" color="#8e8e93" label="Settings" onClick={onSettings} />
 					<Row icon="open" color="var(--blue)" label="Open this server" href={boot.server?.url} />
 					<Row icon="signout" color="#8e8e93" label="Sign out of this device" onClick={signOut} />

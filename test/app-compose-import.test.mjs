@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict'
+import {mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises'
+import os from 'node:os'
+import {join} from 'node:path'
+import {test} from 'node:test'
+import YAML from 'yaml'
+
+import {createApps, importComposePlan} from '../omarchyd/apps.mjs'
+
+const OWNER = {auth: {userId: 'owner'}}
+
+test('a Compose file becomes a listing: relative folders move under the app’s data, the first port is its web page', () => {
+	const plan = importComposePlan(
+		`services:
+  web:
+    image: ghcr.io/example/notes:1.2
+    ports: ["8090:80"]
+    volumes:
+      - ./config:/config
+      - .:/app
+      - type: bind
+        source: ./db
+        target: /db
+  worker:
+    image: redis:7
+`,
+		{name: 'My Notes!'},
+	)
+	assert.equal(plan.id, 'my-notes')
+	assert.equal(plan.name, 'My Notes!')
+	assert.deepEqual(plan.listing.web, {service: 'web', port: 80})
+	assert.equal(plan.preferredPort, 8090)
+	assert.deepEqual(plan.compose.services.web.volumes.slice(0, 2), ['${APP_DATA_DIR}/data/config:/config', '${APP_DATA_DIR}/data:/app'])
+	assert.equal(plan.compose.services.web.volumes[2].source, '${APP_DATA_DIR}/data/db')
+	assert.equal(plan.compose.services.worker.image, 'redis:7')
+})
+
+test('a Compose file that can’t be imported says why', () => {
+	const bad = (text, re, opts = {name: 'x'}) => assert.throws(() => importComposePlan(text, opts), re)
+	bad('services:\n  web:\n    image: nginx\n', /name/, {name: '  '})
+	bad('', /Paste a Docker Compose file/)
+	bad('services: [\n', /valid YAML/)
+	bad('version: "3"\n', /no services/)
+	bad('services:\n  web:\n    build: .\n', /ready-made images/)
+	bad('services:\n  web:\n    ports: ["80:80"]\n', /no image/)
+	bad('services:\n  web:\n    image: nginx\n    env_file: .env\n', /env_file/)
+	bad('services:\n  web:\n    image: nginx\n    volumes: ["../secrets:/s"]\n', /outside its own/)
+	bad('services:\n  web:\n    image: nginx\n', /no service called/, {name: 'x', webService: 'api'})
+	bad(`a: &a [1,1,1,1,1,1,1,1,1,1]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b,*b]\nd: [*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c,*c]\n`, /valid YAML/)
+})
+
+test('importing puts the app in the App Store under “Imported Docker Compose”, and it can be taken out again', async (t) => {
+	const root = await realpath(await mkdtemp(join(os.tmpdir(), 'compose-import-')))
+	t.after(() => rm(root, {recursive: true, force: true}))
+	const apps = createApps({dataDir: join(root, 'data'), home: join(root, 'home'), defaultStores: [], systemApps: null, run: async () => ''})
+	t.after(() => apps.close())
+	const compose = 'services:\n  app:\n    image: nginx:1.27\n    ports: ["38080:80"]\n    volumes: ["./html:/usr/share/nginx/html:ro"]\n'
+
+	await assert.rejects(apps.procedures['apps.importCompose'].run({compose, name: 'Site'}, {auth: {userId: 'someone'}}), /owner/)
+	const out = await apps.procedures['apps.importCompose'].run({compose, name: 'Site'}, OWNER)
+	assert.equal(out.appId, 'site')
+	assert.ok(Number.isInteger(out.port) && out.port >= 1024)
+
+	const reg = await apps.procedures['appStore.registry'].run()
+	const store = reg.find((r) => r.meta.name === 'Imported Docker Compose')
+	assert.ok(store, 'the imported store is listed')
+	const app = store.apps.find((a) => a.id === 'site')
+	assert.equal(app.name, 'Site')
+	assert.equal(app.port, out.port)
+
+	const dir = apps.composeStoreDir
+	const written = YAML.parse(await readFile(join(dir, 'site', 'docker-compose.yml'), 'utf8'))
+	assert.deepEqual(written.services.app.volumes, ['${APP_DATA_DIR}/data/html:/usr/share/nginx/html:ro'])
+
+	// The same name again, while it isn’t installed, replaces that listing.
+	const again = await apps.procedures['apps.importCompose'].run({compose, name: 'Site'}, OWNER)
+	assert.equal(again.appId, 'site')
+
+	await apps.procedures['apps.removeComposeImport'].run({appId: 'site'}, OWNER)
+	const after = await apps.procedures['appStore.registry'].run()
+	assert.ok(!after.some((r) => r.apps.some((a) => a.id === 'site')))
+	await assert.rejects(apps.procedures['apps.removeComposeImport'].run({appId: 'site'}, OWNER), /wasn’t imported/)
+})
+
+test('an imported Compose app installs and runs like any store app', async (t) => {
+	const root = await realpath(await mkdtemp(join(os.tmpdir(), 'compose-import-run-')))
+	t.after(() => rm(root, {recursive: true, force: true}))
+	const prevDockerHost = process.env.DOCKER_HOST
+	t.after(() => {
+		if (prevDockerHost === undefined) delete process.env.DOCKER_HOST
+		else process.env.DOCKER_HOST = prevDockerHost
+	})
+	const sock = join(root, 'podman.sock')
+	await writeFile(sock, '')
+	process.env.DOCKER_HOST = `unix://${sock}`
+	const up = new Set()
+	const run = async (cmd, args) => {
+		if (cmd === 'docker-compose') {
+			if (args[0] === 'version') return 'Docker Compose version v2.30.0'
+			const verb = args.find((a) => ['up', 'stop', 'restart', 'pull', 'ps', 'down'].includes(a))
+			if (verb === 'up' || verb === 'restart') up.add(args[1])
+			if (verb === 'stop' || verb === 'down') up.delete(args[1])
+			if (verb === 'ps') return JSON.stringify([{Service: 'app', State: up.has(args[1]) ? 'running' : 'exited'}])
+			return ''
+		}
+		if (cmd === 'podman') {
+			if (args[0] === 'info') return '{}'
+			if (args[0] === 'ps') return JSON.stringify([...up].map((p) => ({Labels: {'com.docker.compose.project': p}, State: 'running'})))
+			return ''
+		}
+		return ''
+	}
+	const apps = createApps({dataDir: join(root, 'data'), home: join(root, 'home'), gatewayHost: '127.0.0.1', defaultStores: [], systemApps: null, run})
+	t.after(() => apps.close())
+	const out = await apps.procedures['apps.importCompose'].run({name: 'Static Site', compose: 'services:\n  app:\n    image: nginx:1.27\n    ports: ["8080:80"]\n    volumes: ["./html:/usr/share/nginx/html:ro"]\n'}, OWNER)
+	await apps.procedures['apps.install'].run({appId: out.appId})
+	let row
+	for (let i = 0; i < 150; i++) {
+		row = (await apps.procedures['apps.list'].run()).find((a) => a.id === out.appId)
+		if (row && row.state !== 'installing') break
+		await new Promise((r) => setTimeout(r, 40))
+	}
+	assert.equal(row?.state, 'running', row?.error)
+	assert.equal(row.port, out.port)
+	// It runs the way store apps do: its web page only on 127.0.0.1, reached through sign-in.
+	const ran = YAML.parse(await readFile(join(apps.appDirFor(out.appId), 'compose.omarchy.yml'), 'utf8'))
+	assert.match(String(ran.services.app.ports[0]), /^127\.0\.0\.1:\d+:80$/)
+	assert.deepEqual(ran.services.app.volumes, ['${APP_DATA_DIR}/data/html:/usr/share/nginx/html:ro'])
+})
+
+test('an imported Compose file gets no more than a store app would: host folders and the Docker socket still need the owner’s say', async (t) => {
+	const root = await realpath(await mkdtemp(join(os.tmpdir(), 'compose-import-perm-')))
+	t.after(() => rm(root, {recursive: true, force: true}))
+	const prevDockerHost = process.env.DOCKER_HOST
+	t.after(() => {
+		if (prevDockerHost === undefined) delete process.env.DOCKER_HOST
+		else process.env.DOCKER_HOST = prevDockerHost
+	})
+	await writeFile(join(root, 'podman.sock'), '')
+	process.env.DOCKER_HOST = `unix://${join(root, 'podman.sock')}`
+	const run = async (cmd, args) => (cmd === 'podman' && args[0] === 'info' ? '{}' : '')
+	const apps = createApps({dataDir: join(root, 'data'), home: join(root, 'home'), defaultStores: [], systemApps: null, run})
+	t.after(() => apps.close())
+	await apps.procedures['apps.importCompose'].run({name: 'Agent', compose: 'services:\n  a:\n    image: portainer/agent\n    privileged: true\n    volumes: ["/var/run/docker.sock:/var/run/docker.sock", "/etc:/host-etc"]\n'}, OWNER)
+	const detail = await apps.procedures['appStore.app'].run({appId: 'agent'})
+	assert.deepEqual([...detail.permissions].sort(), ['containers', 'privileged', 'refused'])
+	await assert.rejects(apps.procedures['apps.install'].run({appId: 'agent', grant: []}), /never gives an app: \/etc/)
+})

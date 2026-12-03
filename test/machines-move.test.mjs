@@ -77,7 +77,7 @@ function agent(id, extra = {}) {
 	return {id, name: id, online: true, allowed: {vms: true}, on: {vms: true}, ...extra}
 }
 
-async function moveHarness(machine, {failImport = false, running = false} = {}) {
+async function moveHarness(machine, {failImport = false, running = false, holdBackup = null} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'move-vm-run-'))
 	const data = join(root, 'data')
 	await mkdir(join(data, 'machines'), {recursive: true})
@@ -96,7 +96,11 @@ async function moveHarness(machine, {failImport = false, running = false} = {}) 
 				if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', freeGb: 40}
 				if (name === 'vm-state') return {'omarchy-abcd1234': running ? 'running' : 'shut off'}
 				if (name === 'vm-suspend' || name === 'vm-resume' || name === 'vm-start') return 'ok'
-				if (name === 'vm-backup' || name === 'vm-undefine' || name === 'vm-backup-delete' || name === 'vm-define') return 'ok'
+				if (name === 'vm-backup') {
+					if (holdBackup) await holdBackup
+					return 'ok'
+				}
+				if (name === 'vm-undefine' || name === 'vm-backup-delete' || name === 'vm-define') return 'ok'
 				if (name === 'vm-backup-files') return {files: Object.entries(blobs).map(([file, buf]) => ({name: file, size: buf.length}))}
 				if (name === 'vm-backup-chunk') {
 					const buf = blobs[args.name]
@@ -207,6 +211,98 @@ test('a NixOS machine copies its configuration onto the destination', async () =
 		assert.equal(write.id, B)
 		assert.match(write.args.configuration, /stateVersion/)
 	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+const remoteLayout = {
+	firmware: 'bios',
+	machineType: 'q35',
+	nic: 'virtio',
+	video: 'vga',
+	disks: [
+		{id: 'disk0', file: 'disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 8},
+		{id: 'seed', role: 'seed', file: 'seed.iso', device: 'cdrom', bus: 'sata', format: 'raw'},
+	],
+}
+
+test('a move onto this server gives libvirt the disk path', async () => {
+	const {root, machines} = await moveHarness({...stopped, layout: remoteLayout, boot: ['disk0']})
+	try {
+		const result = await machines.procedures['machines.move'].run({id: 'abcd1234', hostId: 'server', mode: 'offline'})
+		assert.deepEqual(result, {id: 'abcd1234', hostId: 'server'})
+		const dir = join(root, 'data', 'machines', 'vms', 'abcd1234')
+		const disk = join(dir, 'disk.qcow2')
+		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
+		const row = saved.machines.find((item) => item.id === 'abcd1234')
+		assert.equal(row.hostId, 'server')
+		assert.equal(row.layout.disks.find((d) => d.id === 'disk0').file, disk)
+		assert.equal(row.layout.disks.find((d) => d.id === 'seed').file, join(dir, 'seed.iso'))
+		const xml = await readFile(join(dir, 'domain.xml'), 'utf8')
+		assert.ok(xml.includes(`<source file='${disk}'/>`))
+		assert.ok(xml.includes(`<source startupPolicy='optional' file='${join(dir, 'seed.iso')}'/>`))
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a server machine saved with a bare disk name is pointed at the file on load', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'move-vm-anchor-'))
+	const data = join(root, 'data')
+	await mkdir(join(data, 'machines'), {recursive: true})
+	await writeFile(
+		join(data, 'machines', 'machines.json'),
+		JSON.stringify({machines: [{...stopped, hostId: 'server', layout: {...remoteLayout, disks: [...remoteLayout.disks, {id: 'disk1', file: '..', device: 'disk', bus: 'virtio', format: 'qcow2', sizeGb: 1}]}, boot: ['disk0']}]}),
+	)
+	const calls = []
+	const machines = createMachines({
+		dataDir: data,
+		run: async (cmd, args) => {
+			calls.push([cmd, ...(args ?? [])])
+			return cmd === 'virsh' ? '10\n' : ''
+		},
+		kvmDevice: join(root, 'no-kvm'),
+		connector: {list: async () => [], call: async () => ({})},
+	})
+	try {
+		await machines.ready
+		const dir = join(data, 'machines', 'vms', 'abcd1234')
+		const disk = join(dir, 'disk.qcow2')
+		const saved = JSON.parse(await readFile(join(data, 'machines', 'machines.json'), 'utf8'))
+		assert.equal(saved.machines[0].layout.disks.find((d) => d.id === 'disk0').file, disk)
+		assert.equal(saved.machines[0].layout.disks.find((d) => d.id === 'disk1').file, '..')
+		const xml = await readFile(join(dir, 'domain.xml'), 'utf8')
+		assert.ok(xml.includes(`<source file='${disk}'/>`))
+		assert.equal(calls.some((args) => args[0] === 'virsh' && args.includes('define')), true)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a virtual machine move answers before the copy and keeps going', async () => {
+	let releaseBackup
+	const held = new Promise((resolve) => {
+		releaseBackup = resolve
+	})
+	const {root, machines, calls} = await moveHarness(stopped, {holdBackup: held})
+	try {
+		const result = await Promise.race([
+			machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'offline'}, {req: {}}),
+			new Promise((_, reject) => setTimeout(() => reject(new Error('the move waited for the copy')), 200)),
+		])
+		assert.deepEqual(result, {id: 'abcd1234', hostId: B, jobId: null})
+		assert.equal(calls.some((call) => call.name === 'vm-undefine'), false)
+		await assert.rejects(() => machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'offline'}, {req: {}}), /busy/)
+		releaseBackup()
+		const start = Date.now()
+		while (!calls.some((call) => call.name === 'vm-undefine')) {
+			if (Date.now() - start > 5000) throw new Error('the move did not finish after the screen left')
+			await new Promise((resolve) => setTimeout(resolve, 10))
+		}
+		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
+		assert.equal(saved.machines.find((row) => row.id === 'abcd1234').hostId, B)
+	} finally {
+		releaseBackup()
 		await rm(root, {recursive: true, force: true})
 	}
 })

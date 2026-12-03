@@ -83,7 +83,7 @@ function switchedOff(name, ability) {
 	return `${what} isn’t switched on for ${name}`
 }
 // A named task follows the ability that owns it. Change permissions is the connection itself.
-const TASK_ABILITY = {update: 'manage', 'screen-share': 'desktop', permissions: null}
+const TASK_ABILITY = {update: 'manage', 'screen-share': 'desktop', permissions: null, connector: 'manage'}
 function channelAbility(channel) {
 	if (!channel) return null
 	if (channel.kind === 'pty') return 'terminal'
@@ -182,7 +182,7 @@ export function connectorScriptName(pathname) {
 	return m && CONNECTOR_SCRIPT_NAMES.has(m[1]) ? m[1] : ''
 }
 
-const CONNECTOR_TASKS = new Set(['update', 'screen-share', 'permissions'])
+const CONNECTOR_TASKS = new Set(['update', 'screen-share', 'permissions', 'connector'])
 const LXC_NAME = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
 
 /** A joined computer's container setup, a named task, or that computer's container console. */
@@ -209,13 +209,19 @@ export function describeConnectorUpdate(files) {
 	const behind = (Array.isArray(files) ? files : []).filter((f) => f && f.current === false)
 	if (!behind.length) return 'Up to date. Downloads the connector again and reconnects.'
 	const bits = behind.map((f) => {
-		if (f.name === 'helper.py') return 'Storage helper needs Change permissions'
+		if (f.name === 'helper.py') return 'Storage helper needs your password'
 		const label = f.label || FILE_LABEL[f.name] || f.name
 		if (!f.installed) return `${label} is missing → ${shortSha(f.available)}`
 		return `${label} ${shortSha(f.installed)} → ${shortSha(f.available)}`
 	})
 	const copies = behind.some((f) => f.name !== 'helper.py')
-	return `${bits.join('. ')}. ${copies ? 'Downloads the current copies and reconnects.' : 'Downloads the connector again and reconnects.'}`
+	const password = behind.some((f) => f.name === 'helper.py')
+	const tail = password
+		? 'Update connector asks for that password and replaces every file.'
+		: copies
+			? 'Downloads the current copies and reconnects.'
+			: 'Downloads the connector again and reconnects.'
+	return `${bits.join('. ')}. ${tail}`
 }
 const MAC_RE = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i
 
@@ -368,7 +374,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const files = [fileStatus('agent.py', a.info.agentSha, bundledShas.agentSha)]
 		if (a.allowed?.vms && bundledShas.vmSha) files.push(fileStatus('vm-helper.py', a.info.vmHelperSha, bundledShas.vmSha))
 		if (a.allowed?.containers && bundledShas.lxcSha) files.push(fileStatus('lxc-helper.py', a.info.lxcHelperSha, bundledShas.lxcSha))
-		if (a.allowed?.storage && bundledShas.helperSha) files.push(fileStatus('helper.py', a.info.helperSha, bundledShas.helperSha))
+		if ((a.allowed?.storage || a.allowed?.containers) && bundledShas.helperSha) files.push(fileStatus('helper.py', a.info.helperSha, bundledShas.helperSha))
 		const current = files.every((f) => f.current)
 		return {current, summary: describeConnectorUpdate(files), files}
 	}
@@ -379,7 +385,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const files = [{name: 'agent.py', sha256: agent.sha256}]
 		if (a.allowed?.vms && bundledShas.vmSha) files.push({name: 'vm-helper.py', sha256: bundledShas.vmSha})
 		if (a.allowed?.containers && bundledShas.lxcSha) files.push({name: 'lxc-helper.py', sha256: bundledShas.lxcSha})
-		if (a.allowed?.storage && bundledShas.helperSha) files.push({name: 'helper.py', sha256: bundledShas.helperSha})
+		if ((a.allowed?.storage || a.allowed?.containers) && bundledShas.helperSha) files.push({name: 'helper.py', sha256: bundledShas.helperSha})
 		return {sha256: agent.sha256, files}
 	}
 	async function readAgentScript() {
@@ -506,7 +512,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			macs,
 			libvirt: a.info?.libvirt === true,
 			metrics: m,
-			updateAvailable: Boolean(a.info) && !connectorUpdate.current,
+			// helper.py is root-owned. Update connector skips it when sudo cannot replace the file,
+			// so a stale root helper must not keep offering an update that cannot finish.
+			updateAvailable: Boolean(a.info) && connectorUpdate.files.some((f) => f.name !== 'helper.py' && !f.current),
 			helperUpdateAvailable: Boolean(connectorUpdate.files.some((f) => f.name === 'helper.py' && !f.current)),
 			connectorUpdate,
 		}
@@ -1114,36 +1122,60 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			const ability = TASK_ABILITY[task]
 			const why = !a ? 'Unknown computer' : !l ? 'That computer is offline' : ability && !may(a, ability) ? switchedOff(a.name, ability) : ''
 			if (why) return closeSocket(browserWs, 1011, why)
-			const openMsg = {op: 'open', ch: 0, kind: 'task', task}
+			const attach = (liveAgent, extra) => {
+				if (browserWs.readyState !== browserWs.OPEN || liveAgent.ws.readyState !== liveAgent.ws.OPEN) return
+				const ch = ++liveAgent.nextCh
+				const openMsg = {op: 'open', ch, kind: 'task', task, ...extra}
+				liveAgent.channels.set(ch, {ws: browserWs, kind: 'task', task})
+				liveAgent.ws.send(JSON.stringify(openMsg))
+				const head = Buffer.alloc(4)
+				head.writeUInt32BE(ch)
+				browserWs.on('message', (d, isBinary) => {
+					if (liveAgent.ws.readyState !== liveAgent.ws.OPEN || isBinary) return
+					const text = Buffer.from(d)
+					if (!text.length || text.length > 1024) return
+					liveAgent.ws.send(Buffer.concat([head, text]), {binary: true})
+				})
+				const end = () => {
+					if (!liveAgent.channels.delete(ch)) return
+					if (liveAgent.ws.readyState === liveAgent.ws.OPEN) liveAgent.ws.send(JSON.stringify({op: 'close', ch}))
+				}
+				browserWs.on('close', end)
+				browserWs.on('error', end)
+			}
 			if (task === 'permissions') {
 				const pending = pendingReauth.get(a.id)
 				if (!pending || pending.expires < now()) {
 					pendingReauth.delete(a.id)
 					return closeSocket(browserWs, 1011, 'Change permissions again so this computer can update')
 				}
-				openMsg.token = pending.token
-				openMsg.ca = pending.ca
-				openMsg.allow = pending.allow
+				return attach(l, {token: pending.token, ca: pending.ca, allow: pending.allow})
 			}
-			const ch = ++l.nextCh
-			openMsg.ch = ch
-			l.channels.set(ch, {ws: browserWs, kind: 'task', task})
-			l.ws.send(JSON.stringify(openMsg))
-			const head = Buffer.alloc(4)
-			head.writeUInt32BE(ch)
-			browserWs.on('message', (d, isBinary) => {
-				if (l.ws.readyState !== l.ws.OPEN || isBinary) return
-				const text = Buffer.from(d)
-				if (!text.length || text.length > 1024) return
-				l.ws.send(Buffer.concat([head, text]), {binary: true})
-			})
-			const end = () => {
-				if (!l.channels.delete(ch)) return
-				if (l.ws.readyState === l.ws.OPEN) l.ws.send(JSON.stringify({op: 'close', ch}))
+			// The root helper is installed with sudo. The password is typed into this task, only
+			// while sudo asks, and it is not saved. Replace the connector first when it is older
+			// than this server, so the computer knows this task, then hand it the checksums.
+			// The browser names the task. It does not send the command or the password.
+			if (task === 'connector') {
+				void (async () => {
+					try {
+						await prepareAgent(a.id)
+						const current = find(a.id)
+						const liveAgent = live.get(a.id)
+						if (!current || !liveAgent || browserWs.readyState !== browserWs.OPEN) return
+						if (!may(current, 'manage')) return closeSocket(browserWs, 1011, switchedOff(current.name, 'manage'))
+						const payload = await updatePayload(current)
+						const files = (Array.isArray(payload.files) ? payload.files : [])
+							.filter((f) => f && f.name && f.name !== 'agent.py' && /^[0-9a-f]{64}$/.test(String(f.sha256 ?? '')))
+							.map((f) => ({name: f.name, sha256: f.sha256}))
+						attach(liveAgent, {files})
+					} catch (e) {
+						if (browserWs.readyState !== browserWs.OPEN) return
+						closeSocket(browserWs, 1011, e?.message || `Update the connector on ${a.name}, then try again.`)
+					}
+				})()
+				return
 			}
-			browserWs.on('close', end)
-			browserWs.on('error', end)
-			return
+			return attach(l, {})
 		}
 		// A container console on this computer: incus console or a root shell, under System containers.
 		// The browser names the container. It does not send the command.
@@ -1735,6 +1767,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 							threads: num(s?.threads),
 							memoryMb: num(s?.memoryMb),
 							freeGb: num(s?.freeGb),
+							libvirtVersion: typeof s?.libvirtVersion === 'string' ? s.libvirtVersion : null,
+							qemuVersion: typeof s?.qemu === 'string' ? s.qemu : null,
 							videoModels: models,
 							...(libvirt && !kvm ? {performanceWarning: 'Hardware virtualization (KVM) isn’t available, so machines run much slower. Turn on VT-x/AMD-V in the BIOS, or nested virtualization if this is itself a VM.'} : {}),
 						}
@@ -1924,6 +1958,23 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				run: async (input) => {
 					const a = await requireAbility(input, 'services', 'Services')
 					return call(a.id, 'services-control', {kind: String(input?.kind ?? ''), name: String(input?.name ?? ''), action: String(input?.action ?? '')}, 60_000)
+				},
+			},
+			// The computer’s own journal. Connector is its user unit. System is the host journal. An older connector has no host-logs yet.
+			'swarm.hostLogs': {
+				kind: 'query',
+				run: async (input) => {
+					const a = await requireAbility(input, 'manage', 'Manage')
+					const type = input?.type === 'system' ? 'system' : 'connector'
+					const lines = Math.max(50, Math.min(5000, Number(input?.lines) || 1500))
+					try {
+						const data = await call(a.id, 'host-logs', {type, lines}, 20_000)
+						const text = typeof data === 'string' ? data : String(data?.logs ?? '')
+						return {logs: text.length > 400_000 ? text.slice(-400_000) : text}
+					} catch (e) {
+						if (/unknown action/i.test(String(e?.message ?? ''))) throw new RpcError('PRECONDITION_FAILED', `Update the connector on ${a.name} to read its logs.`)
+						throw e
+					}
 				},
 			},
 			'swarm.files.read': {

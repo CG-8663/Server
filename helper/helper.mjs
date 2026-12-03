@@ -7,6 +7,7 @@
 // here, and each verb does one fixed thing:
 //
 //   ping                              is the helper installed and allowed?
+//   incus-allow-backups               let this account export containers (a move or a backup)
 //   smart DEV                         drive health (smartctl JSON)
 //   sleep DEV MINUTES                 spin-down time for a hard drive (0 = never), kept across boots
 //   usb-allow SERIAL                  udev uaccess so the owner’s session can open that USB serial
@@ -324,6 +325,12 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 
 	const verbs = {
 		ping: async () => 'ok',
+		// The per-user certificate cannot change its own project. Root's incus, on the admin socket,
+		// can. A restricted project blocks `incus export` until this is allow.
+		'incus-allow-backups': async () => {
+			await run('incus', ['project', 'set', `user-${user.uid}`, 'restricted.backups=allow'])
+			return 'ok'
+		},
 		// Sign the owner in to the Omarchy desktop when it's sitting at the sign-in screen (or after
 		// too many wrong passwords): clear the failed-attempt lockout, then let SDDM start the owner's
 		// session once. Only when nobody has a desktop session, so no one's open session is touched.

@@ -4,6 +4,51 @@ import {test} from 'node:test'
 
 import {connectorCloudInit, connectorInstallCommand, connectorKind, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from '../omarchyd/guest-install.mjs'
 
+test('a guest on another computer clears the saved passt dial', async () => {
+	const {guestConnectorDialRefresh} = await import('../omarchyd/guest-install.mjs')
+	assert.equal(typeof guestConnectorDialRefresh, 'function')
+	const cmd = guestConnectorDialRefresh({username: 'test', dial: ''})
+	const script = cmd.args.at(-1)
+	assert.equal(cmd.path, 'runuser')
+	assert.equal(cmd.args[1], 'test')
+	assert.match(script, /unset MODC_DIAL/)
+	assert.match(script, /pop\("dial", None\)/)
+	assert.match(script, /systemctl --user restart omarchy-connector\.service/)
+	assert.equal(script.includes('192.168'), false)
+})
+
+test('a guest on this server saves the passt gateway as its dial', async () => {
+	const {guestConnectorDialRefresh} = await import('../omarchyd/guest-install.mjs')
+	const cmd = guestConnectorDialRefresh({username: 'test', dial: '192.168.86.1'})
+	assert.match(cmd.args.at(-1), /MODC_DIAL='192\.168\.86\.1'/)
+	assert.throws(() => guestConnectorDialRefresh({username: 'test', dial: '192.168.86.1;rm'}), /dial/i)
+	assert.throws(() => guestConnectorDialRefresh({username: 'root', dial: ''}), /username/i)
+})
+
+test('readUntilGateway keeps asking until a route appears', async () => {
+	const {readUntilGateway} = await import('../omarchyd/guest-install.mjs')
+	let reads = 0
+	const dial = await readUntilGateway(async () => {
+		reads += 1
+		return reads < 3 ? '' : '192.168.86.1'
+	}, {deadline: 5_000, now: () => 0, sleep: async () => {}, intervalMs: 1000})
+	assert.equal(dial, '192.168.86.1')
+	assert.equal(reads, 3)
+})
+
+test('readUntilGateway stops when the deadline has passed', async () => {
+	const {readUntilGateway} = await import('../omarchyd/guest-install.mjs')
+	let now = 0
+	let reads = 0
+	const dial = await readUntilGateway(async () => {
+		reads += 1
+		now += 600
+		return ''
+	}, {deadline: 1000, now: () => now, sleep: async () => {}, intervalMs: 1000})
+	assert.equal(dial, '')
+	assert.equal(reads, 2)
+})
+
 test('guestReachableUrl skips loopback and prefers a LAN address', () => {
 	assert.equal(guestReachableUrl({addresses: [], port: 7780}), '')
 	assert.equal(guestReachableUrl({addresses: [{address: '127.0.0.1'}], port: 7780}), '')

@@ -452,7 +452,7 @@ export function Sheet({open, onClose, label, children, tall}: {open: boolean; on
 		if ((scrollRef.current?.scrollTop ?? 0) > 0) return
 		const target = e.target as HTMLElement
 		if (target.closest('.logs, .gallery, input, textarea')) return
-		if (!target.closest('.sheet-chrome, .sheet-head')) return
+		if (!target.closest('.sheet-chrome, .sheet-head, .page-head, .sheet-drag')) return
 		start.current = {y: e.touches[0].clientY, t: Date.now()}
 	}
 	const onTouchMove = (e: React.TouchEvent) => {
@@ -707,15 +707,17 @@ function ProvidersInner({children}: {children: ReactNode}) {
 				<Sheet open={!!pending} onClose={() => finish(false)} label={pending?.title ?? 'Confirm'}>
 					{pending && (
 						<div style={{textAlign: 'center', padding: '6px 4px 0'}}>
-							<span
-								className="row-ico"
-								style={{width: 56, height: 56, borderRadius: 18, margin: '0 auto 16px', '--c': pending.danger ? 'var(--red)' : 'var(--accent)'} as CSSProperties}
-							>
-								<Icon name={pending.icon ?? (pending.danger ? 'alert' : 'info')} size={28} />
-							</span>
-							<h3 style={{margin: '0 0 8px', fontSize: 21, fontWeight: 700, letterSpacing: '-0.02em'}}>{pending.title}</h3>
-							<div className="prose" style={{marginBottom: 24}}>
-								{pending.body}
+							<div className="sheet-drag">
+								<span
+									className="row-ico"
+									style={{width: 56, height: 56, borderRadius: 18, margin: '0 auto 16px', '--c': pending.danger ? 'var(--red)' : 'var(--accent)'} as CSSProperties}
+								>
+									<Icon name={pending.icon ?? (pending.danger ? 'alert' : 'info')} size={28} />
+								</span>
+								<h3 style={{margin: '0 0 8px', fontSize: 21, fontWeight: 700, letterSpacing: '-0.02em'}}>{pending.title}</h3>
+								<div className="prose" style={{marginBottom: 24}}>
+									{pending.body}
+								</div>
 							</div>
 							<div className="stack confirm-actions">
 								<button className={`btn block ${pending.danger ? 'danger solid' : 'primary'}`} onClick={() => finish(true)}>

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {installLxcConnector, lxcConnectorAbilities, lxcConnectorAllowList} from '../omarchyd/lxc-install.mjs'
+import {installLxcConnector, lxcBasePackagesCommand, lxcConnectorAbilities, lxcConnectorAllowList, lxcUserBusCommand} from '../omarchyd/lxc-install.mjs'
 import {guestConnectorPrep} from '../omarchyd/guest-install.mjs'
 import {createContainers} from '../omarchyd/containers.mjs'
 import {RpcError} from '../omarchyd/rpc.mjs'
@@ -98,7 +98,7 @@ test('an Alpine container is prepared with sh and apk before any bash command', 
 		enrollTimeoutMs: 100,
 	})
 	assert.equal(out.status, 'ok')
-	assert.equal(paths[0], 'sh')
+	assert.equal(paths[0], '/bin/sh')
 	assert.match(scripts[0], /adduser/)
 	assert.match(scripts[0], /joseph/)
 	const apkAt = scripts.findIndex((line) => /apk add/.test(line) && /bash/.test(line) && /python3/.test(line) && /curl/.test(line) && /runuser/.test(line))
@@ -140,6 +140,42 @@ test('a NixOS container installs Python from the root channel before enroll', as
 	assert.match(py.text, /PATH=\$home\/\.nix-profile\/bin:\/run\/current-system\/sw\/bin:\/usr\/bin:\/bin/)
 	assert.equal(/runuser\s+-u\s+\S+\s+--[^\n]*nix-env/.test(py.text), false)
 	assert.ok(py.timeout >= 10 * 60_000)
+	assert.equal(calls.some((c) => /apt-get install/.test(c.text)), false)
+	const busAt = calls.findIndex((c) => /systemctl start "user@\$\{uid\}\.service"/.test(c.text))
+	assert.ok(busAt >= 0 && enrollAt > busAt)
+})
+
+test('a template install prepares that system’s packages and opens the user session before enroll', async () => {
+	const packages = lxcBasePackagesCommand().args.at(-1)
+	assert.match(packages, /apt-get install -y python3 curl ca-certificates/)
+	assert.match(packages, /dnf install -y python3 curl ca-certificates/)
+	assert.match(packages, /pacman -Sy --needed --noconfirm python curl ca-certificates/)
+	assert.match(packages, /zypper --non-interactive install python3 curl ca-certificates/)
+	assert.match(packages, /apk add --no-cache bash python3 curl runuser ca-certificates/)
+	assert.match(packages, /xbps-install -Sy python3 curl ca-certificates bash/)
+	assert.match(lxcUserBusCommand('joseph').args.at(-1), /systemctl start "user@\$\{uid\}\.service"/)
+	const steps = []
+	const run = async (args) => {
+		steps.push(`${args[3]}\n${args.slice(4).join('\n')}`)
+		return ''
+	}
+	const out = await installLxcConnector({
+		name: 'web',
+		username: 'joseph',
+		osId: 'archlinux',
+		run,
+		pair: async () => ({token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}),
+		listAgents: async () => [{containerOf: 'web'}],
+		caCertificate: async () => '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----',
+		sleep: async () => {},
+		enrollTimeoutMs: 100,
+	})
+	assert.equal(out.status, 'ok')
+	const pkgAt = steps.findIndex((line) => /pacman -Sy --needed --noconfirm python curl ca-certificates/.test(line))
+	const lingerAt = steps.findIndex((line) => line.startsWith('loginctl'))
+	const busAt = steps.findIndex((line) => /systemctl start "user@\$\{uid\}\.service"/.test(line))
+	const enrollAt = steps.findIndex((line) => /--user-enroll-only/.test(line))
+	assert.ok(pkgAt >= 0 && lingerAt > pkgAt && busAt > lingerAt && enrollAt > busAt)
 })
 
 test('Update connector is offered for an online connector, including one that is current', async () => {
@@ -154,7 +190,10 @@ test('Update connector is offered for an online connector, including one that is
 
 test('the container page offers Install connector for the owner', async () => {
 	const {readFile} = await import('node:fs/promises')
-	const ui = await readFile(new URL('../web/src/containers/Containers.tsx', import.meta.url), 'utf8')
+	const ui = [
+		await readFile(new URL('../web/src/containers/CreateContainerSheet.tsx', import.meta.url), 'utf8'),
+		await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8'),
+	].join('\n')
 	assert.match(ui, /containers\.installConnector/)
 	assert.match(ui, /mutate<\{status: string; message\?: string\}>\('containers\.installConnector', \{name: c\.name, \.\.\.hostInput, username\}\)/)
 	assert.match(ui, /Install connector/)
@@ -243,7 +282,7 @@ test('installConnector on another computer runs inside that container', async ()
 	}
 	assert.equal(guest[0].id, host)
 	assert.equal(guest[0].args.name, 'debian-forky-1')
-	assert.equal(guest[0].args.path, 'sh')
+	assert.equal(guest[0].args.path, '/bin/sh')
 	assert.match(guest[0].args.args.join(' '), /useradd|id /)
 	assert.equal(guest.some((c) => c.args.path === 'loginctl'), true)
 	assert.equal(guest.some((c) => c.args.path === 'runuser'), true)

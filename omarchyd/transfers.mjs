@@ -8,7 +8,7 @@ import {readJsonState, writeAtomic} from './atomic.mjs'
 import {parseContainerPath} from './incus-files.mjs'
 import {RpcError} from './rpc.mjs'
 import {fromMachineFolder} from './toServerName.mjs'
-import {afterFailure, canResume, FOLDER_FROM_COMPUTER, FOLDER_TO_COMPUTER, jobToast, MISSING_FILE, resumeIds, TOAST_LIFE_MS, transferProgress} from './transferRules.mjs'
+import {afterFailure, canResume, FOLDER_FROM_COMPUTER, FOLDER_TO_COMPUTER, jobToast, keepsTrying, MISSING_FILE, resumeIds, TOAST_LIFE_MS, transferProgress} from './transferRules.mjs'
 
 const USER_ID = /^[A-Za-z0-9_-]{1,64}$/
 const JOB_ID = /^[0-9a-f]{16}$/
@@ -37,11 +37,26 @@ function reasonOf(error) {
 	if (code === 'CONFLICT' || /changed/i.test(message)) return 'changed'
 	if (code === 'NOT_FOUND' || /gone|isn’t in the book|isn't in the book/i.test(message) || MISSING_FILE.test(message)) return 'gone'
 	if (message.includes(FOLDER_TO_COMPUTER) || message.includes(FOLDER_FROM_COMPUTER)) return 'refused'
+	if (/out of space/i.test(message)) return 'space'
 	return 'transient'
 }
 
 function pick(job) {
-	return job.items.find((item) => item.state === 'waiting' || item.state === 'sending' || (item.state === 'failed' && item.reason === 'transient')) ?? null
+	return job.items.find((item) => keepsTrying(item)) ?? null
+}
+
+// A file or a folder is one item, so counting finished items stays at 0% until that item is saved.
+// Bytes already pushed fill the step. The last percent waits until the item itself is finished.
+function shownProgress(job) {
+	const kind = job.kind === 'file' || job.kind === 'guest' || job.kind === 'upload' ? job.kind : 'clip'
+	if (kind === 'guest' || kind === 'upload') return {done: Number(job.done) || 0, total: Number(job.total) || 0, current: job.step || null}
+	const items = transferProgress(job.items)
+	const totalBytes = Number(job.itemBytes)
+	const sent = Number(job.sent) || 0
+	if (job.state === 'running' && totalBytes > 0 && sent > 0) {
+		return {done: items.done + Math.min(sent / totalBytes, 0.994), total: items.total, current: job.step || items.current}
+	}
+	return items
 }
 
 export function createTransfers({dataDir, paste, stat = async () => null, toasts, now = () => Date.now()} = {}) {
@@ -82,6 +97,31 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		await chmod(dir, 0o700)
 		await writeAtomic(fileOf(userId), JSON.stringify({jobs}, null, '\t'))
 	}
+	function byteReporter(userId, jobId) {
+		let lastPct = -1
+		let writing = Promise.resolve()
+		return (sent, total, step) => {
+			const n = Number(sent)
+			const bytes = Number(total)
+			if (!Number.isFinite(n) || n < 0 || !Number.isFinite(bytes) || bytes <= 0) return writing
+			const pct = Math.floor((Math.min(n, bytes) / bytes) * 100)
+			if (pct === lastPct && n < bytes) return writing
+			lastPct = pct
+			const label = typeof step === 'string' ? step.trim().slice(0, 200) : ''
+			writing = writing.then(() => withFile(userId, async () => {
+				const book = await load(userId)
+				const job = book.jobs?.find((row) => row.id === jobId)
+				if (!job || job.state !== 'running') return
+				if (n >= (Number(job.sent) || 0)) job.sent = n
+				job.itemBytes = bytes
+				if (label) job.step = label
+				await save(userId, book.jobs)
+			})).catch((error) => {
+				console.error('[omarchyd] transfer progress:', error instanceof Error ? error.message : error)
+			})
+			return writing
+		}
+	}
 	function publish(job) {
 		const kind = job.kind === 'file' || job.kind === 'guest' || job.kind === 'upload' ? job.kind : 'clip'
 		const external = kind === 'guest' || kind === 'upload'
@@ -97,7 +137,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			canResume: canResume(job.state, job.items),
 			canCancel: !external && (job.state === 'running' || job.state === 'queued'),
 			canDismiss: job.state === 'done' || job.state === 'cancelled' || job.state === 'paused' || job.state === 'failed',
-			progress: external ? {done: Number(job.done) || 0, total: Number(job.total) || 0, current: job.step || null} : transferProgress(job.items),
+			progress: shownProgress(job),
 			items: job.items.map((item) => ({
 				clipId: item.clipId ?? null,
 				source: item.source ?? null,
@@ -167,6 +207,9 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 				}
 				if (item.state === 'sending' && item.path && item.size != null) return {kind: 'check', id: job.id, clipId: item.clipId, source: item.source, path: item.path, size: item.size}
 				item.state = 'sending'
+				job.sent = 0
+				job.itemBytes = 0
+				job.step = null
 				await save(userId, book.jobs)
 				if (item.source && !item.clipId) return {kind: 'file', id: job.id, source: item.source, toDirectory: job.dest?.folder, mode: job.mode === 'move' ? 'move' : 'copy', collision: job.naming === 'copy' ? 'copy' : 'keep-both', auth: job.auth}
 				return {kind: 'paste', id: job.id, clipId: item.clipId, dest: job.dest, auth: job.auth}
@@ -204,8 +247,9 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			}
 			let result = null
 			let error = null
+			const report = byteReporter(userId, step.id)
 			try {
-				result = step.kind === 'file' ? await moveFile(step.auth, {path: step.source, toDirectory: step.toDirectory, mode: step.mode, collision: step.collision || 'keep-both'}) : await paste(step.auth, step.clipId, step.dest)
+				result = step.kind === 'file' ? await moveFile(step.auth, {path: step.source, toDirectory: step.toDirectory, mode: step.mode, collision: step.collision || 'keep-both', report}) : await paste(step.auth, step.clipId, step.dest, report)
 			} catch (caught) {
 				error = caught
 			}
@@ -323,7 +367,7 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			await save(who, book.jobs)
 			return row
 		})
-		await writeToast(job.auth, 'started', job.name)
+		await writeToast(job.auth, 'started', job)
 		void pump(who)
 		return publish(job)
 	}
@@ -487,7 +531,8 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 			const done = Number(input?.done)
 			const total = Number(input?.total)
 			if (Number.isFinite(done) && done >= (Number(row.done) || 0)) row.done = done
-			if (Number.isFinite(total) && total >= 0) row.total = total
+			// A later step that does not know the size passes 0. That must not wipe a byte count.
+			if (Number.isFinite(total) && (total > 0 || !(Number(row.total) > 0))) row.total = total
 			if (typeof input?.step === 'string' && input.step.trim()) row.step = input.step.trim().slice(0, 200)
 			await save(who, book.jobs)
 			return row
@@ -569,6 +614,32 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 	async function resetAll() {
 		await rm(join(dataDir, 'transfers'), {recursive: true, force: true})
 	}
+	// A finished guest move keeps the machine's name. A running move is left alone.
+	async function forgetGuest(name) {
+		const label = String(name ?? '')
+		if (!label) return 0
+		let files = []
+		try {
+			files = await readdir(join(dataDir, 'transfers'))
+		} catch {
+			return 0
+		}
+		let removed = 0
+		for (const file of files) {
+			if (!file.endsWith('.json')) continue
+			const userId = file.slice(0, -5)
+			if (!USER_ID.test(userId)) continue
+			await withFile(userId, async () => {
+				const book = await load(userId)
+				if (!book.jobs) return
+				const next = book.jobs.filter((job) => !(job.kind === 'guest' && job.name === label && job.state !== 'running' && job.state !== 'queued'))
+				if (next.length === book.jobs.length) return
+				removed += book.jobs.length - next.length
+				await save(userId, next)
+			})
+		}
+		return removed
+	}
 	return {
 		procedures: {
 			'transfers.list': {kind: 'query', run: list},
@@ -587,5 +658,6 @@ export function createTransfers({dataDir, paste, stat = async () => null, toasts
 		},
 		kick,
 		resetAll,
+		forgetGuest,
 	}
 }

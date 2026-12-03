@@ -1,5 +1,8 @@
 // Containers (LXC through per-user Incus): the library, the list, and what reaches `incus`.
 import assert from 'node:assert/strict'
+import {access, mkdir, mkdtemp, rm} from 'node:fs/promises'
+import os from 'node:os'
+import {join} from 'node:path'
 import {test} from 'node:test'
 
 import {containerFrom, createContainers, importNixosImage, libraryFrom, setupCommand} from '../omarchyd/containers.mjs'
@@ -380,6 +383,64 @@ test('omarchyd: members can list containers; Incus mutations stay owner-only', a
 	}
 })
 
+test('a container move from another computer keeps the signed-in account on the transfer', async () => {
+	const {mkdtemp, rm} = await import('node:fs/promises')
+	const os = await import('node:os')
+	const {join} = await import('node:path')
+	const {openAccounts} = await import('../omarchyd/accounts.mjs')
+	const {startOmarchyd} = await import('../omarchyd/server.mjs')
+	const jules = 'a97bfffb5c03'
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchy-ct-move-'))
+	const data = join(root, 'd')
+	const accounts = await openAccounts(data)
+	await accounts.createOwner({name: 'Chris', password: 'correct horse'})
+	const d = await startOmarchyd({
+		port: 0,
+		dataDir: data,
+		home: root,
+		containerOptions: {
+			run: async (args) => {
+				if (args[0] === 'list') return '[]'
+				if (args[0] === 'project' && args[1] === 'get') return 'allow\n'
+				if (args[0] === 'info' || (args[0] === 'query' && args[1] === '/1.0')) return JSON.stringify({environment: {server_version: '6.8', project: 'default'}})
+				return ''
+			},
+			connector: {
+				list: async () => [{id: jules, name: 'jules', online: true, allowed: {containers: true}, on: {containers: true}}],
+				call: async (_id, verb) => {
+					if (verb === 'lxc-list') return JSON.stringify([{name: 'debian-1', type: 'container', status: 'Stopped', config: {}, devices: {}, expanded_devices: {root: {type: 'disk', path: '/', size: '8GiB'}}}])
+					if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8', project: 'default'})
+					if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
+					if (verb === 'lxc-allow-backups') return ''
+					throw Object.assign(new Error(`unexpected ${verb}`), {code: 'BAD_GATEWAY'})
+				},
+			},
+		},
+	})
+	try {
+		const login = await (await fetch(`${d.url}/trpc/user.loginNative`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({userId: 'owner', password: 'correct horse', client: {id: 's'}})})).json()
+		const owner = `Bearer ${login.result.data.accessToken}`
+		const moved = await (await fetch(`${d.url}/trpc/containers.move`, {method: 'POST', headers: {authorization: owner, 'content-type': 'application/json'}, body: JSON.stringify({name: 'debian-1', hostId: jules, toHostId: 'server', mode: 'offline'})})).json()
+		assert.equal(moved.error, undefined)
+		assert.match(moved.result.data.jobId, /^[0-9a-f]{16}$/)
+		assert.equal(moved.result.data.hostId, 'server')
+		const jobId = moved.result.data.jobId
+		let job = null
+		const deadline = Date.now() + 3000
+		while (Date.now() < deadline) {
+			const listed = await (await fetch(`${d.url}/trpc/transfers.list`, {headers: {authorization: owner}})).json()
+			job = (listed.result?.data ?? []).find((row) => row.id === jobId) ?? null
+			if (job && job.state !== 'running' && job.state !== 'queued') break
+			await new Promise((resolve) => setTimeout(resolve, 20))
+		}
+		assert.equal(job?.state, 'failed')
+		assert.doesNotMatch(String(job?.error ?? ''), /can’t keep transfers/)
+	} finally {
+		await d.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 // A fake incus that keeps state, for the newer actions.
 function statefulIncus() {
 	const calls = []
@@ -545,7 +606,11 @@ test('live graphs: CPU share and network speed between samples', async () => {
 	const web = f.cts.get('web')
 	web.state = {cpu: {usage: 2.5e9}, network: {eth0: {counters: {bytes_received: 512 * 1024 * 5, bytes_sent: 0}}}}
 	const s = await p['containers.stats'].run()
-	assert.deepEqual(s.web, {cpu: [50], rxKBs: [512], txKBs: [0]})
+	assert.deepEqual(s.web.cpu, [50])
+	assert.deepEqual(s.web.rxKBs, [512])
+	assert.deepEqual(s.web.txKBs, [0])
+	assert.ok(Array.isArray(s.web.t))
+	assert.equal(s.web.memPct, undefined)
 })
 
 test('files: list a folder, copy a file to the server, and refuse paths that climb out', async () => {
@@ -592,7 +657,7 @@ test('Machines → Add offers a computer, a virtual machine, and an LXC containe
 	const manager = await readFile(new URL('../web/src/fleet/MachineManager.tsx', import.meta.url), 'utf8')
 	const menu = manager.slice(manager.indexOf('role="menu"'), manager.indexOf('{newContainer && <NewContainerSheet'))
 	for (const item of ['Add a computer', 'Create a virtual machine', 'Add a container']) assert.match(menu, new RegExp(`>\\s*${item}\\s*<`), item)
-	const ui = await readFile(new URL('../web/src/containers/Containers.tsx', import.meta.url), 'utf8')
+	const ui = await readFile(new URL('../web/src/containers/CreateContainerSheet.tsx', import.meta.url), 'utf8')
 	assert.match(ui, /export function NewContainerSheet[\s\S]*<SetUp [\s\S]*<CreateContainer /)
 })
 
@@ -755,4 +820,103 @@ test('machines-add-lxc: when Incus never answers, it stops after about a minute 
 	assert.match(r.err, /Error: connection refused/)
 	assert.match(r.err, /FAIL .*after a minute/)
 	assert.doesNotMatch(r.out, /REACHED_END/)
+})
+
+test('a complete container list drops NixOS shares for containers that are gone', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-shares-'))
+	try {
+		for (const name of ['nixos-1', 'sweep-nixos', 'debian-1', 'abcd1234']) await mkdir(join(dir, 'nixos-configs', name), {recursive: true})
+		let sweeps = 0
+		const ct = createContainers({
+			run: fakeIncus({list: [{name: 'debian-1', type: 'container', status: 'Running'}]}).run,
+			dataDir: dir,
+			liveMachineNames: () => ({names: new Set(['Fedora Server']), ids: new Set(['7f0911e5'])}),
+			forgetContainers: () => {
+				sweeps++
+				return {names: []}
+			},
+		})
+		await ct.procedures['containers.list'].run()
+		await assert.rejects(() => access(join(dir, 'nixos-configs', 'nixos-1')))
+		await assert.rejects(() => access(join(dir, 'nixos-configs', 'sweep-nixos')))
+		await access(join(dir, 'nixos-configs', 'debian-1'))
+		await access(join(dir, 'nixos-configs', 'abcd1234'))
+		assert.deepEqual([...(ct.containerNames() ?? [])], ['debian-1'])
+		await ct.procedures['containers.list'].run()
+		assert.equal(sweeps, 1)
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('an incomplete container list leaves NixOS shares alone', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-shares-'))
+	try {
+		await mkdir(join(dir, 'nixos-configs', 'nixos-1'), {recursive: true})
+		const ct = createContainers({
+			run: fakeIncus({list: []}).run,
+			dataDir: dir,
+			connector: {list: async () => [{id: 'jules', online: false}], call: async () => { throw new Error('offline') }},
+			forgetContainers: () => ({names: []}),
+			liveMachineNames: () => ({names: new Set(), ids: new Set()}),
+		})
+		await ct.procedures['containers.list'].run()
+		await access(join(dir, 'nixos-configs', 'nixos-1'))
+		assert.equal(ct.containerNames(), null)
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('a callback that is not ready yet does not drop NixOS shares', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-shares-'))
+	try {
+		await mkdir(join(dir, 'nixos-configs', 'nixos-1'), {recursive: true})
+		const ct = createContainers({
+			run: fakeIncus({list: [{name: 'debian-1', type: 'container', status: 'Running'}]}).run,
+			dataDir: dir,
+			forgetContainers: () => false,
+		})
+		await ct.procedures['containers.list'].run()
+		await access(join(dir, 'nixos-configs', 'nixos-1'))
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
+})
+
+test('deleting a container removes its NixOS share and names it for the trace sweep', async () => {
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-shares-'))
+	try {
+		await mkdir(join(dir, 'nixos-configs', 'db'), {recursive: true})
+		await mkdir(join(dir, 'nixos-configs', 'abcd1234'), {recursive: true})
+		const cts = [{name: 'db', type: 'container', status: 'Running', config: {}}]
+		const run = async (args) => {
+			if (args[0] === 'list') return JSON.stringify(cts)
+			if (args[0] === 'query') return JSON.stringify({environment: {server_version: '6', project: 'user-1000'}})
+			if (args[0] === 'delete') {
+				cts.splice(0, cts.length)
+				return ''
+			}
+			return ''
+		}
+		const forgotten = []
+		const ct = createContainers({
+			run,
+			dataDir: dir,
+			liveMachineNames: () => ({names: new Set(['Fedora Server']), ids: new Set(['7f0911e5'])}),
+			forgetContainers: (info) => {
+				forgotten.push(info)
+				return {names: []}
+			},
+		})
+		await ct.procedures['containers.delete'].run({name: 'db'})
+		await assert.rejects(() => access(join(dir, 'nixos-configs', 'db')))
+		await access(join(dir, 'nixos-configs', 'abcd1234'))
+		const last = forgotten.at(-1)
+		assert.equal(last.only, true)
+		assert.equal(last.name, 'db')
+		assert.equal(last.liveNames.has('db'), false)
+	} finally {
+		await rm(dir, {recursive: true, force: true})
+	}
 })

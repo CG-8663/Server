@@ -40,7 +40,10 @@ export function usePins() {
 		const next = replacePin(pins, from, to)
 		if (next !== pins) write(next)
 	}
-	return {pins, toggle, remove, replace, has: (pin: DashboardPin) => hasPin(pins, pin)}
+	const commit = (next: DashboardPin[]) => {
+		if (next !== pins) write(next)
+	}
+	return {pins, toggle, remove, replace, commit, has: (pin: DashboardPin) => hasPin(pins, pin)}
 }
 
 export function PinButton({pin, name}: {pin: DashboardPin; name: string; mini?: boolean}) {

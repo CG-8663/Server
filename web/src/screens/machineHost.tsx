@@ -190,7 +190,6 @@ function ResetSheet({open, onClose, onDone}: {open: boolean; onClose: () => void
 /** This server’s name, address, and Wi-Fi. They belong on the server machine, not in Settings. */
 export function ServerNetwork() {
 	const hostname = useQ<string>('system.getHostname')
-	const ips = useQ<string[]>('system.getIpAddresses')
 	const wifiSupported = useQ<boolean>('wifi.supported')
 	const wifi = useQ<{status: 'connected' | 'disconnected'; ssid?: string}>('wifi.connected', undefined, {enabled: !!wifiSupported.data})
 	const tailscale = useQ<{available: boolean; backendState: string; self: {ips: string[]} | null}>('tailscale.status', undefined, {refetchInterval: 30_000})
@@ -201,7 +200,6 @@ export function ServerNetwork() {
 		<>
 			<div className="glass group">
 				<Row icon="network" color="var(--teal)" label="Device name" value={hostname.data ? `${hostname.data}.local` : ''} onClick={() => setSheet('hostname')} />
-				<Row icon="networking" color="var(--blue)" label="IP address" value={(ips.data ?? []).join(', ') || '–'} />
 				{wifiSupported.data && <Row icon="wifi" color="var(--blue)" label="Wi-Fi" value={wifiRowValue(wifi.data)} onClick={() => setSheet('wifi')} />}
 				<Row icon="networking" color="var(--purple, #8b5cf6)" label="Tailscale" value={tsValue} onClick={() => setSheet('tailscale')} />
 			</div>
@@ -212,14 +210,22 @@ export function ServerNetwork() {
 	)
 }
 
+function LogText({text, loading, error}: {text?: string; loading: boolean; error?: string}) {
+	const [el, setEl] = useState<HTMLPreElement | null>(null)
+	useEffect(() => {
+		if (el) el.scrollTop = el.scrollHeight
+	}, [el, text])
+	return (
+		<pre className="logs" ref={setEl}>
+			{loading ? 'Loading…' : error || text?.trim() || 'No log output.'}
+		</pre>
+	)
+}
+
 /** This server’s logs, on the server machine. Not a second sheet over the page. */
 export function ServerLogs() {
 	const [type, setType] = useState<'server' | 'system'>('server')
 	const logs = useQ<string>('system.logs', {type, lines: 1500, maxOutputBytes: 400_000})
-	const [el, setEl] = useState<HTMLPreElement | null>(null)
-	useEffect(() => {
-		if (el) el.scrollTop = el.scrollHeight
-	}, [el, logs.data])
 	return (
 		<>
 			<Segmented
@@ -231,9 +237,27 @@ export function ServerLogs() {
 					{id: 'system', label: 'System'},
 				]}
 			/>
-			<pre className="logs" ref={setEl}>
-				{logs.isLoading ? 'Loading…' : logs.error ? (logs.error as Error).message : logs.data?.trim() || 'No log output.'}
-			</pre>
+			<LogText text={logs.data} loading={logs.isLoading} error={logs.error ? (logs.error as Error).message : undefined} />
+		</>
+	)
+}
+
+/** A joined computer’s logs. Connector is its own unit. System is that computer’s journal. */
+export function ComputerLogs({id, enabled}: {id: string; enabled: boolean}) {
+	const [type, setType] = useState<'connector' | 'system'>('connector')
+	const logs = useQ<{logs: string}>('swarm.hostLogs', {id, type, lines: 1500}, {enabled})
+	return (
+		<>
+			<Segmented
+				label="Log"
+				value={type}
+				onChange={setType}
+				options={[
+					{id: 'connector', label: 'Connector'},
+					{id: 'system', label: 'System'},
+				]}
+			/>
+			<LogText text={logs.data?.logs} loading={enabled && logs.isLoading} error={!enabled ? undefined : logs.error ? (logs.error as Error).message : undefined} />
 		</>
 	)
 }

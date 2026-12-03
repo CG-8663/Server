@@ -22,5 +22,5 @@ test('storageRowSub asks to pair again only when Storage was not allowed', () =>
 test('Swarm.tsx uses storageRowSub while keeping offline check intact', async () => {
 	const src = await readFile(new URL('../web/src/swarm/Swarm.tsx', import.meta.url), 'utf8')
 	assert.match(src, /import \{storageRowSub\} from '\.\/storageHint'/)
-	assert.match(src, /sub=\{offline \? undefined : storageRowSub\(a\.allowed\.storage, a\.on\.storage\)\}/)
+	assert.match(src, /\{offline \? 'Offline\.' : storageRowSub\(a\.allowed\.storage, a\.on\.storage\)\}/)
 })

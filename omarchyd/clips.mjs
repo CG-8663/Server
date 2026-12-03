@@ -2,13 +2,14 @@
 // download URL cannot serve it. A file on the server or another computer is a reference. The bytes
 // move only when the person pastes. A damaged book is left byte-for-byte and new clips are refused.
 import {createReadStream, createWriteStream} from 'node:fs'
-import {chmod, mkdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
+import {chmod, mkdir, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import {once} from 'node:events'
 import {finished} from 'node:stream/promises'
 import {randomBytes} from 'node:crypto'
 import {join} from 'node:path'
 
 import {readJsonState, writeAtomic, plainObject} from './atomic.mjs'
+import {clipIsGoneContainer, clipIsGoneGuest} from './guest-traces.mjs'
 import {RpcError, sendError, sendJson} from './rpc.mjs'
 import {FOLDER_FROM_COMPUTER, FOLDER_TO_COMPUTER, MISSING_FILE} from './transferRules.mjs'
 
@@ -151,6 +152,41 @@ function chunker(stream) {
 	}
 }
 
+// One folder is one transfer item. Report bytes as each file is pushed so the row can move before the folder finishes.
+function trackBytes(total, report) {
+	let done = 0
+	const tell = async (at, name) => {
+		if (typeof report !== 'function' || !(total > 0)) return
+		await report(Math.max(0, Math.min(at, total)), total, name).catch(() => {})
+	}
+	return {
+		done: () => done,
+		async onChunk(fileNoted, name) {
+			await tell(done + fileNoted, name)
+		},
+		async landed(size, noted, name) {
+			done += noted > 0 ? noted : Number(size) || 0
+			await tell(done, name)
+		},
+	}
+}
+
+function streamedPush(readChunk, size, name, track) {
+	let noted = 0
+	return {
+		read: async (n) => {
+			const chunk = await readChunk(n)
+			const len = chunk?.length || 0
+			if (len) {
+				noted += len
+				await track?.onChunk(noted, name)
+			}
+			return chunk
+		},
+		finish: () => track?.landed(size, noted, name),
+	}
+}
+
 function disposition(name, inline) {
 	const ascii = String(name || 'clip').replace(/[^\w. -]/g, '_').slice(0, 100) || 'clip'
 	return `${inline ? 'inline' : 'attachment'}; filename="${ascii}"`
@@ -181,7 +217,20 @@ function statsPreview(scope, name, stats) {
 	return oneLine(`${name || 'Computer'} · ${cpuBit(stats?.cpu)} · ${memBit}`)
 }
 
-export function createClips({dataDir, files, fleet, incus = null, readers = {}, roleOf = () => 'member', authenticate = () => null, urlUser = () => null, limits: override = {}, now = () => Date.now()} = {}) {
+function amount(bytes) {
+	const gb = bytes / 1024 ** 3
+	if (gb >= 10) return `${Math.round(gb)} GB`
+	if (gb >= 1) return `${Math.round(gb * 10) / 10} GB`
+	return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`
+}
+
+// A container's disk is the Incus limit, not the pool the guest's df reports.
+export function diskFitMessage(name, diskBytes, needBytes) {
+	const who = String(name || 'That computer')
+	return `${who} is out of space for this. Its disk is ${amount(diskBytes)} and the copy needs ${amount(needBytes)}.`
+}
+
+export function createClips({dataDir, files, fleet, incus = null, readers = {}, roleOf = () => 'member', authenticate = () => null, urlUser = () => null, limits: override = {}, capacity = null, now = () => Date.now()} = {}) {
 	const limits = {...CLIP_LIMITS, ...override}
 	const tails = new Map()
 	const withBook = (userId, fn) => {
@@ -713,7 +762,7 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		budget.n += 1
 		if (budget.n > 5000) throw new RpcError('PRECONDITION_FAILED', TOO_WIDE)
 	}
-	async function copyServerDir(computer, parent, virtualPath, preferredName, depth, budget) {
+	async function copyServerDir(computer, parent, virtualPath, preferredName, depth, budget, track = null) {
 		if (depth > 40) throw new RpcError('PRECONDITION_FAILED', TOO_DEEP)
 		spend(budget)
 		const name = preferredName || (await files.inspect(virtualPath)).name
@@ -724,12 +773,14 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 			const listing = await files.procedures['files.list'].run({path: virtualPath})
 			if (listing?.hasMore) throw new RpcError('PRECONDITION_FAILED', TOO_WIDE)
 			for (const entry of listing?.files ?? []) {
-				if (entry.type === 'directory') await copyServerDir(computer, dest, entry.path, entry.name, depth + 1, budget)
+				if (entry.type === 'directory') await copyServerDir(computer, dest, entry.path, entry.name, depth + 1, budget, track)
 				else {
 					spend(budget)
 					const opened = await files.openRead(entry.path)
+					const streamed = streamedPush(chunker(opened.stream), opened.size, entry.name, track)
 					try {
-						await fleet.push(computer, joinComputer(dest, entry.name), opened.size, chunker(opened.stream))
+						await fleet.push(computer, joinComputer(dest, entry.name), opened.size, streamed.read)
+						await streamed.finish()
 					} finally {
 						opened.stream.destroy()
 					}
@@ -753,7 +804,7 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 			offset = next
 		}
 	}
-	async function copySwarmDir(fromId, source, computer, parent, preferredName, depth, budget) {
+	async function copySwarmDir(fromId, source, computer, parent, preferredName, depth, budget, track = null) {
 		if (fromId === computer && nests(source, parent)) throw new RpcError('BAD_REQUEST', 'That folder is inside itself')
 		if (depth > 40) throw new RpcError('PRECONDITION_FAILED', TOO_DEEP)
 		spend(budget)
@@ -767,14 +818,16 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 			for (const entry of listing?.entries ?? []) {
 				if (!entry?.name || entry.name.startsWith('.')) continue
 				const child = source ? `${source}/${entry.name}` : entry.name
-				if (entry.dir) await copySwarmDir(fromId, child, computer, dest, entry.name, depth + 1, budget)
+				if (entry.dir) await copySwarmDir(fromId, child, computer, dest, entry.name, depth + 1, budget, track)
 				else {
 					spend(budget)
 					const file = await fleet.stat(fromId, child)
 					const tmp = await pullToTemp({id: fromId, path: child, size: file.size, mtime: file.mtime})
 					const stream = createReadStream(tmp)
+					const streamed = streamedPush(chunker(stream), file.size, entry.name, track)
 					try {
-						await fleet.push(computer, joinComputer(dest, entry.name), file.size, chunker(stream))
+						await fleet.push(computer, joinComputer(dest, entry.name), file.size, streamed.read)
+						await streamed.finish()
 					} finally {
 						stream.destroy()
 						await rm(tmp, {force: true}).catch(() => {})
@@ -816,13 +869,52 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 			throw error
 		}
 	}
-	async function pasteFolderOntoComputer(who, clip, computer, destFolder) {
+	async function swarmBytes(id, source, depth, budget) {
+		if (depth > 40) throw new RpcError('PRECONDITION_FAILED', TOO_DEEP)
+		spend(budget)
+		let total = 0
+		for (const entry of await computerEntries(id, source)) {
+			if (!entry?.name || entry.name.startsWith('.')) continue
+			const child = source ? `${source}/${entry.name}` : entry.name
+			if (entry.dir) total += await swarmBytes(id, child, depth + 1, budget)
+			else {
+				spend(budget)
+				total += Number(entry.size) || 0
+			}
+		}
+		return total
+	}
+	async function folderBytes(virtualPath, depth, budget) {
+		if (depth > 40) throw new RpcError('PRECONDITION_FAILED', TOO_DEEP)
+		spend(budget)
+		const listing = await files.procedures['files.list'].run({path: virtualPath})
+		if (listing?.hasMore) throw new RpcError('PRECONDITION_FAILED', TOO_WIDE)
+		let total = 0
+		for (const entry of listing?.files ?? []) {
+			if (entry.type === 'directory') total += await folderBytes(entry.path, depth + 1, budget)
+			else {
+				spend(budget)
+				total += Number(entry.size) || 0
+			}
+		}
+		return total
+	}
+	async function refuseIfDiskTooSmall(computer, bytes) {
+		if (typeof capacity !== 'function' || !(bytes > 0)) return
+		const limit = await capacity(computer).catch(() => null)
+		if (!limit?.bytes || bytes <= limit.bytes) return
+		throw new RpcError('PRECONDITION_FAILED', diskFitMessage(limit.name, limit.bytes, bytes))
+	}
+	async function pasteFolderOntoComputer(who, clip, computer, destFolder, report = null) {
 		requireOwner(who)
 		const ref = clip.ref
 		if (ref.scope === 'machine') throw new RpcError('PRECONDITION_FAILED', STILL)
 		if (ref.scope === 'server') {
 			await freshServer(ref)
-			const path = await copyServerDir(computer, destFolder, ref.path, null, 0, {n: 0})
+			const need = await folderBytes(ref.path, 0, {n: 0})
+			await refuseIfDiskTooSmall(computer, need)
+			const track = typeof report === 'function' && need > 0 ? trackBytes(need, report) : null
+			const path = await copyServerDir(computer, destFolder, ref.path, null, 0, {n: 0}, track)
 			return {path, kept: clip.cut ? await dropCutSource(clip) : false}
 		}
 		if (ref.scope === 'swarm') {
@@ -835,7 +927,9 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 				const kept = op === fleet.copy && clip.cut ? await dropCutSource(clip) : false
 				return {path, kept}
 			}
-			const path = await copySwarmDir(ref.id, ref.path, computer, destFolder, null, 0, {n: 0})
+			const need = typeof report === 'function' ? await swarmBytes(ref.id, ref.path, 0, {n: 0}) : 0
+			const track = typeof report === 'function' && need > 0 ? trackBytes(need, report) : null
+			const path = await copySwarmDir(ref.id, ref.path, computer, destFolder, null, 0, {n: 0}, track)
 			return {path, kept: clip.cut ? await dropCutSource(clip) : false}
 		}
 		throw new RpcError('PRECONDITION_FAILED', STILL)
@@ -894,7 +988,7 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		const base = String(name || 'clip').replace(/[/\\]/g, '_').replace(/^\.+/, '') || 'clip'
 		return dir ? `${dir}/${base}` : base
 	}
-	async function ontoComputer(who, clip, computer, path) {
+	async function ontoComputer(who, clip, computer, path, report = null) {
 		requireOwner(who)
 		if (clip.kind === 'file' && !singleFolder(clip) && (clip.ref.dir || clip.ref.items?.some((item) => item.dir))) {
 			throw new RpcError('PRECONDITION_FAILED', FOLDER_TO_COMPUTER)
@@ -922,8 +1016,12 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 				size = clip.bytes
 				source = createReadStream(file)
 			}
+			const track = typeof report === 'function' && size > 0 ? trackBytes(size, report) : null
+			const streamed = streamedPush(chunker(source), size, clip.name, track)
 			try {
-				await fleet.push(computer, dest, size, chunker(source))
+				await refuseIfDiskTooSmall(computer, size)
+				await fleet.push(computer, dest, size, streamed.read)
+				await streamed.finish()
 			} finally {
 				source.destroy()
 			}
@@ -983,11 +1081,11 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 			return pasteIntoContainer(who, clip, dest)
 		}
 		if (typeof dest?.computer === 'string' && typeof dest?.folder === 'string') {
-			if (singleFolder(clip)) return pasteFolderOntoComputer(who, clip, dest.computer, dest.folder)
-			return ontoComputer(who, clip, dest.computer, joinComputer(dest.folder, clip.name))
+			if (singleFolder(clip)) return pasteFolderOntoComputer(who, clip, dest.computer, dest.folder, input?.report)
+			return ontoComputer(who, clip, dest.computer, joinComputer(dest.folder, clip.name), input?.report)
 		}
 		if (typeof dest?.folder === 'string') return intoFolder(who, clip, dest.folder)
-		if (typeof dest?.computer === 'string') return ontoComputer(who, clip, dest.computer, dest.path)
+		if (typeof dest?.computer === 'string') return ontoComputer(who, clip, dest.computer, dest.path, input?.report)
 		throw new RpcError('BAD_REQUEST', 'Choose where to paste it')
 	}
 	async function fleetList(input, ctx) {
@@ -998,6 +1096,64 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 
 	async function resetAll() {
 		await rm(join(dataDir, 'clips'), {recursive: true, force: true})
+	}
+	// id is one machine that was just deleted. keepIds is every machine still on the server.
+	// names are display names no remaining machine uses, taken from the chats that named them.
+	async function forgetGuestMachines({id = '', name = '', names = [], keepIds = null} = {}) {
+		let users = []
+		try {
+			users = await readdir(join(dataDir, 'clips'))
+		} catch {
+			return 0
+		}
+		let removed = 0
+		for (const userId of users) {
+			if (!USER_ID.test(userId)) continue
+			await withBook(userId, async () => {
+				const book = await load(userId)
+				if (book.damaged || !book.clips) return
+				const stay = []
+				const drop = []
+				for (const clip of book.clips) {
+					if (clipIsGoneGuest(clip, {id, name, names, keepIds})) drop.push(clip)
+					else stay.push(clip)
+				}
+				if (!drop.length) return
+				removed += drop.length
+				await writeAtomic(book.file, JSON.stringify({clips: stay}, null, '\t'))
+				for (const clip of drop) await rm(join(bookDir(userId), `${clip.id}.blob`), {force: true})
+			})
+		}
+		return removed
+	}
+	// name is one container that was just deleted. keepNames is every container and virtual machine
+	// that is still here. names are container names no remaining guest uses.
+	async function forgetGuestContainers({name = '', names = [], keepNames = null} = {}) {
+		let users = []
+		try {
+			users = await readdir(join(dataDir, 'clips'))
+		} catch {
+			return 0
+		}
+		let removed = 0
+		for (const userId of users) {
+			if (!USER_ID.test(userId)) continue
+			await withBook(userId, async () => {
+				const book = await load(userId)
+				if (book.damaged || !book.clips) return
+				const stay = []
+				const drop = []
+				for (const clip of book.clips) {
+					if (clipIsGoneContainer(clip, {name, names, keepNames})) drop.push(clip)
+					else stay.push(clip)
+				}
+				if (!drop.length) return
+				removed += drop.length
+				await writeAtomic(book.file, JSON.stringify({clips: stay}, null, '\t'))
+				for (const clip of drop) await rm(join(bookDir(userId), `${clip.id}.blob`), {force: true})
+			})
+		}
+		return removed
 	}
 
 	function browser(req) {
@@ -1101,5 +1257,5 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		'clips.fleetList': {kind: 'query', run: fleetList},
 	}
 
-	return {procedures, resetAll, httpText, httpImage, httpItem}
+	return {procedures, resetAll, forgetGuestMachines, forgetGuestContainers, httpText, httpImage, httpItem}
 }

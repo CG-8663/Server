@@ -36,6 +36,7 @@ function record(id, extra = {}) {
 		options: {agent: true},
 		tasks: [],
 		snapshots: [],
+		...(extra.hostId ? {hostId: extra.hostId} : {}),
 		...(extra.cloudInit !== undefined ? (extra.cloudInit ? {cloudInit: extra.cloudInit} : {}) : {cloudInit: {username: 'chris'}}),
 		layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'vga', disks: []},
 	}
@@ -88,7 +89,7 @@ function fakeAgent() {
 	}
 }
 
-async function open({machines, run, qemuAgent, connector, connectorEnrollTimeoutMs = 200}) {
+async function open({machines, run, qemuAgent, connector, connectorEnrollTimeoutMs = 200, connectorAgentWaitMs} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'guest-install-rpc-'))
 	const dataDir = join(root, 'data')
 	await mkdir(join(dataDir, 'machines'), {recursive: true})
@@ -104,6 +105,7 @@ async function open({machines, run, qemuAgent, connector, connectorEnrollTimeout
 		qemuAgent,
 		connector,
 		connectorEnrollTimeoutMs,
+		...(connectorAgentWaitMs != null ? {connectorAgentWaitMs} : {}),
 	})
 	await api.ready
 	return {root, dataDir, api, call: (name, input) => api.procedures[name].run(input)}
@@ -411,6 +413,119 @@ test('NixOS install does not call guest-network-get-route', async () => {
 		assert.match(joined, /ip -4 route show default/)
 		assert.match(joined, /--dial '\\''192\.168\.86\.1'\\''/)
 		assert.equal(joined.includes('https://192.168.86.1'), false)
+	} finally {
+		await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 20})
+	}
+})
+
+const JULES = 'a97bfffb5c03'
+
+test('starting a moved Arch machine clears the old passt dial instead of treating the offline connector as joined', async () => {
+	const id = '63654b6d'
+	const execs = []
+	let routeReads = 0
+	const {root, call} = await open({
+		machines: [record(id, {osId: 'arch-server-amd64', name: 'Arch Linux Server', hostId: JULES, cloudInit: {username: 'test'}})],
+		connectorAgentWaitMs: 400,
+		connector: {
+			list: async () => [
+				{id: JULES, name: 'Jules', online: true, allowed: {vms: true}, on: {vms: true}},
+				{id: 'fcc26f26609e', guestOf: id, online: false},
+			],
+			call: async (_host, name, args) => {
+				if (name === 'vm-state') return {}
+				if (name === 'vm-start') return 'ok'
+				if (name === 'vm-ga-ping') return {}
+				if (name === 'vm-ga-exec') {
+					execs.push(args)
+					return {pid: execs.length}
+				}
+				if (name === 'vm-ga-status') {
+					const cmd = execs[Number(args?.pid) - 1]
+					const route = JSON.stringify(cmd ?? {}).includes('ip -4 route show default')
+					routeReads += route ? 1 : 0
+					const ready = route && routeReads >= 2
+					return {exited: true, exitcode: 0, out: ready ? 'default via 10.1.1.1 dev enp1s0\n' : '', err: ''}
+				}
+				throw new Error(`unexpected ${name}`)
+			},
+		},
+	})
+	try {
+		await call('machines.start', {id})
+		const hit = await until(() => execs.find((row) => row?.path === 'runuser'), 8_000)
+		assert.ok(hit, 'the guest connector dial is rewritten')
+		assert.ok(routeReads >= 2, 'the restart waits until the guest has a route')
+		const script = String(hit.args?.at?.(-1) ?? hit.args?.[hit.args.length - 1] ?? '')
+		assert.match(script, /pop\("dial", None\)/)
+		assert.match(script, /systemctl --user restart omarchy-connector\.service/)
+		assert.equal(script.includes('10.1.1.1'), false)
+		assert.equal(script.includes('--token'), false)
+		assert.equal(script.includes('--dial'), false)
+	} finally {
+		await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 20})
+	}
+})
+
+test('starting an Arch machine on this server points its connector at the passt gateway', async () => {
+	const id = 'abcd1234'
+	const execs = []
+	const {root, call} = await open({
+		machines: [record(id, {osId: 'arch-server-amd64', cloudInit: {username: 'test'}})],
+		run: async (cmd) => (cmd === 'virsh' ? '' : ''),
+		connectorAgentWaitMs: 400,
+		qemuAgent: () => ({
+			ping: async () => {},
+			routes: async () => [{version: 4, destination: '0.0.0.0', gateway: '192.168.86.1'}],
+			exec: async (cmd) => {
+				execs.push(cmd)
+				return {pid: execs.length}
+			},
+			status: async () => ({exited: true, exitcode: 0, out: '', err: ''}),
+		}),
+		connector: {list: async () => [{guestOf: id, online: false}]},
+	})
+	try {
+		await call('machines.start', {id})
+		const hit = await until(() => execs.find((cmd) => cmd.path === 'runuser'))
+		assert.ok(hit)
+		assert.match(hit.args.at(-1), /MODC_DIAL='192\.168\.86\.1'/)
+		assert.equal(hit.args.at(-1).includes('--token'), false)
+	} finally {
+		await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 20})
+	}
+})
+
+test('starting on this server waits when qemu-ga answers before the default route exists', async () => {
+	const id = 'abcd1234'
+	const execs = []
+	let routes = 0
+	const {root, call} = await open({
+		machines: [record(id, {osId: 'fedora-server-amd64', name: 'Fedora Server', cloudInit: {username: 'test'}})],
+		run: async (cmd) => (cmd === 'virsh' ? '' : ''),
+		connectorAgentWaitMs: 400,
+		qemuAgent: () => ({
+			ping: async () => {},
+			routes: async () => {
+				routes += 1
+				if (routes < 3) return []
+				return [{version: 4, destination: '0.0.0.0', gateway: '192.168.86.1'}]
+			},
+			exec: async (cmd) => {
+				execs.push(cmd)
+				return {pid: execs.length}
+			},
+			status: async () => ({exited: true, exitcode: 0, out: '', err: ''}),
+		}),
+		connector: {list: async () => [{guestOf: id, online: false}]},
+	})
+	try {
+		await call('machines.start', {id})
+		const hit = await until(() => execs.find((cmd) => cmd.path === 'runuser'), 8_000)
+		assert.ok(hit, 'the dial is rewritten after the route appears')
+		assert.ok(routes >= 3)
+		assert.match(hit.args.at(-1), /MODC_DIAL='192\.168\.86\.1'/)
+		assert.equal(hit.args.at(-1).includes('--token'), false)
 	} finally {
 		await rm(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 20})
 	}

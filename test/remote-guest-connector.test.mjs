@@ -73,7 +73,11 @@ async function openRemote({state = 'running', online = true, vms = true, present
 					execs += 1
 					return JSON.stringify({pid: 42})
 				}
-				if (name === 'vm-ga-status') return JSON.stringify({exited: true, exitcode: 0, out: '', err: ''})
+				if (name === 'vm-ga-status') {
+					const lastExec = [...calls].reverse().find((c) => c.name === 'vm-ga-exec')
+					const route = JSON.stringify(lastExec?.args ?? {}).includes('ip -4 route show default')
+					return JSON.stringify({exited: true, exitcode: 0, out: route ? 'default via 192.168.86.1 dev enp1s0\n' : '', err: ''})
+				}
 				return 'ok'
 			},
 		},
@@ -190,8 +194,8 @@ test('starting a NixOS guest that skipped the connector at create does not insta
 	}
 })
 
-test('starting a NixOS guest that already has a connector does not open another connector task', async () => {
-	const {root, machines, calls} = await openRemote({
+test('starting a NixOS guest that already has a connector rewrites its dial and does not open another connector task', async () => {
+	const {root, machines, calls, pairCalls} = await openRemote({
 		osId: 'modc-nixos-24.11-amd64',
 		extra: {nixos: true},
 		enrolled: true,
@@ -199,10 +203,20 @@ test('starting a NixOS guest that already has a connector does not open another 
 	})
 	try {
 		assert.equal(await machines.procedures['machines.start'].run({id: ID}), true)
-		await new Promise((r) => setTimeout(r, 80))
+		const execs = await until(() => {
+			const rows = calls.filter((c) => c.name === 'vm-ga-exec')
+			return rows.some((c) => JSON.stringify(c.args).includes('unset MODC_DIAL')) ? rows : null
+		}, 4_000)
 		const tasks = await machines.procedures['machines.tasks'].run()
 		assert.equal(tasks.some((row) => row.type === 'connector'), false)
-		assert.equal(calls.some((c) => c.name === 'vm-ga-exec'), false)
+		assert.equal(pairCalls.length, 0)
+		assert.ok(execs.some((c) => JSON.stringify(c.args).includes('ip -4 route show default')))
+		const script = JSON.stringify(execs.find((c) => JSON.stringify(c.args).includes('unset MODC_DIAL')).args)
+		assert.match(script, /unset MODC_DIAL/)
+		assert.match(script, /systemctl --user restart omarchy-connector\.service/)
+		assert.equal(script.includes('--token'), false)
+		assert.equal(script.includes(TOKEN), false)
+		assert.equal(script.includes('--server'), false)
 	} finally {
 		await rm(root, {recursive: true, force: true})
 	}

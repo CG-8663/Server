@@ -6,7 +6,7 @@ const SCREEN_NAMES: Record<string, string> = {
 	apps: 'Apps',
 	files: 'Files',
 	machines: 'Machines',
-	terminals: 'Terminals',
+	terminals: 'Orchestrator',
 	more: 'System',
 	settings: 'Settings',
 	store: 'App Store',

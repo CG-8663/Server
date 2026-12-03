@@ -4,7 +4,7 @@ export const FOLDER_TO_COMPUTER: string
 export const FOLDER_FROM_COMPUTER: string
 export const MISSING_FILE: RegExp
 
-export type FailReason = 'transient' | 'gone' | 'changed' | 'refused'
+export type FailReason = 'transient' | 'gone' | 'changed' | 'refused' | 'space'
 export type TransferItemState = 'waiting' | 'sending' | 'done' | 'failed'
 export type TransferItem = {
 	clipId: string

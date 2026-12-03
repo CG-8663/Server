@@ -25,7 +25,7 @@ import {pipeline} from 'node:stream/promises'
 import {fileURLToPath} from 'node:url'
 
 import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fetch-error.mjs'
-import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from './guest-install.mjs'
+import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand, readUntilGateway} from './guest-install.mjs'
 import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchyConfiguration, omarchyCredentials, windowsAnswerFile} from './machine-media.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
@@ -36,6 +36,7 @@ import {stoppedMessage} from './exec-error.mjs'
 import {checkLink, fileNameFor, listDownloads, startDownload} from './download.mjs'
 import {nixCacheConfText, readNixCache} from './nix-cache.mjs'
 import {configDir, ensureConfigDir, readConfiguration, validateNixosConfig, writeCacheFragment, writeConfiguration} from './nixos-config.mjs'
+import {handOff, startGate} from './guest-handoff.mjs'
 import {buildMovePreview, combineLiveCapabilities, connectorEndsCurrent, estimateVmBackupBytes, sessionLiveCapability} from './guest-move.mjs'
 
 export const CATALOG_URL = 'https://raw.githubusercontent.com/MyOwnDataCenter/app-store/main/machines/catalog.json'
@@ -129,7 +130,7 @@ function catalogInstallKind(img) {
 	return 'cloud'
 }
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null}) {
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -138,6 +139,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	const domain = (id) => `omarchy-${id}`
 
 	let machines = [] // persisted metadata, never secrets
+	let guestTracesSwept = false
 	// False until a missing file (new install) or a readable registry is loaded. save() must not
 	// replace a damaged machines.json with this in-memory list.
 	let loaded = false
@@ -175,7 +177,14 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			// extra package: use the built-in standard VGA instead. Only while this server's QEMU lacks it:
 			// where it has virtio-vga, a machine set to VirtIO in the Hardware sheet keeps it.
 			if (!(await availableVideo()).includes('virtio')) for (const m of machines) if (m.layout?.video === 'virtio') m.layout.video = 'vga'
-			for (const m of machines) normalize(m)
+			for (const m of machines) {
+				const files = (m.layout?.disks ?? []).map((d) => d.file)
+				normalize(m)
+				const moved = hostOf(m) === 'server' && (m.layout?.disks ?? []).some((d, i) => d.file !== files[i])
+				// A move onto this server used to save the disk as "disk.qcow2". Libvirt looks
+				// that up in its working directory and refuses to start. Point it at the file.
+				if (moved) await define(m).catch((error) => console.error('[omarchyd] redefine', m.name, error?.message ?? error))
+			}
 			for (const m of machines) {
 				if (m.state !== 'installing') continue
 				const interrupted = hostOf(m) === 'server' ? 'Setup was interrupted. Delete this machine and create it again.' : 'Creating it was interrupted. Delete it and create it again.'
@@ -532,6 +541,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		if (!m.layout) m.layout = layoutFor('cloud', join(vmsDir, m.id))
 		if (m.layout) {
 			m.layout.machineType ??= 'q35'
+			anchorLocalDisks(m)
 			let disks = 0
 			let cds = 0
 			for (const d of m.layout.disks) {
@@ -817,6 +827,15 @@ function domainXml(m, kvm, uuid = '') {
 		// A damaged machines.json stays empty in memory and must not be treated as "no machines".
 		if (loaded && typeof connector?.releaseAbsentGuests === 'function') {
 			await connector.releaseAbsentGuests(new Set(machines.map((row) => row.id))).catch((error) => console.error('[omarchyd] guest connectors', error?.message ?? error))
+		}
+		// Once, after the registry is known: NixOS shares and assistant notes for machines that are already gone.
+		// A callback that is not wired yet returns false, and the sweep waits for the next list.
+		if (loaded && !guestTracesSwept && typeof forgetGuests === 'function') {
+			guestTracesSwept = true
+			const liveIds = new Set(machines.map((row) => row.id))
+			const ran = await Promise.resolve(forgetGuests({liveIds, liveNames: new Set(machines.map((row) => row.name))})).catch((error) => console.error('[omarchyd] guest traces', error?.message ?? error))
+			if (ran === false) guestTracesSwept = false
+			else await sweepNixosShares(liveIds)
 		}
 		return rows
 	}
@@ -1438,6 +1457,34 @@ function domainXml(m, kvm, uuid = '') {
 		if (typeof connector?.releaseGuests !== 'function') return
 		await connector.releaseGuests(id).catch((error) => console.error('[omarchyd] guest connector', error?.message ?? error))
 	}
+	function forgetRuntime(id) {
+		series.delete(id)
+		seriesAt.delete(id)
+		lastPoint.delete(id)
+		lastRaw.delete(id)
+		busy.delete(id)
+	}
+	async function dropNixosShare(id) {
+		if (!/^[a-f0-9]{8}$/.test(String(id ?? ''))) return
+		await rm(join(dataDir, 'nixos-configs', id), {recursive: true, force: true}).catch((error) => console.error('[omarchyd] nixos config', error?.message ?? error))
+	}
+	async function sweepNixosShares(liveIds) {
+		const names = await readdir(join(dataDir, 'nixos-configs')).catch(() => [])
+		for (const name of names) {
+			if (!/^[a-f0-9]{8}$/.test(name) || liveIds.has(name)) continue
+			await dropNixosShare(name)
+		}
+	}
+	// Chats, clips, and transfers that still name this machine. Backups in Home stay.
+	async function forgetMachineTraces(m) {
+		forgetRuntime(m.id)
+		await dropNixosShare(m.id)
+		await releaseGuestConnectors(m.id)
+		if (typeof forgetGuests !== 'function') return
+		const liveIds = new Set(machines.map((row) => row.id))
+		const liveNames = new Set(machines.map((row) => row.name))
+		await Promise.resolve(forgetGuests({id: m.id, name: liveNames.has(m.name) ? '' : m.name, liveIds, liveNames})).catch((error) => console.error('[omarchyd] guest traces', error?.message ?? error))
+	}
 	async function uninstall(input, ctx) {
 		await ready
 		const m = find(input?.id)
@@ -1455,7 +1502,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (Array.isArray(swarm) && !swarm.some((a) => a?.id === hostOf(m))) {
 				machines = machines.filter((x) => x.id !== m.id)
 				await save()
-				await releaseGuestConnectors(m.id)
+				await forgetMachineTraces(m)
 				return true
 			}
 			const {hostId, hostName, agent} = await hostAgent(m)
@@ -1468,7 +1515,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			machines = machines.filter((x) => x.id !== m.id)
 			await save()
-			await releaseGuestConnectors(m.id)
+			await forgetMachineTraces(m)
 			return true
 		}
 		const live = await readDomainState(m)
@@ -1483,7 +1530,7 @@ function domainXml(m, kvm, uuid = '') {
 		await rm(join(vmsDir, m.id), {recursive: true, force: true})
 		machines = machines.filter((x) => x.id !== m.id)
 		await save()
-		await releaseGuestConnectors(m.id)
+		await forgetMachineTraces(m)
 		// The sticks it had attached: their udev rules go too (as when a stick is detached).
 		await usbReleased?.(m.usbDevices ?? [])
 		return true
@@ -1520,9 +1567,11 @@ function domainXml(m, kvm, uuid = '') {
 	}
 
 	// ---- administration (the settings a Proxmox user expects) ----------------------------------------
-	// Task history: every action on a machine, with when it ran and how it ended.
+	// Task history: every action on a machine, with when it ran, how it ended, and the account that
+	// asked for it. `by` is absent when nobody asked: a scheduled backup, or work that follows a restart.
 	function beginTask(m, type, detail) {
-		const t = {id: randomBytes(4).toString('hex'), type, ...(detail ? {detail} : {}), status: 'running', startedAt: Date.now()}
+		const by = String(taskActor() ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 64)
+		const t = {id: randomBytes(4).toString('hex'), type, ...(detail ? {detail} : {}), ...(by ? {by} : {}), status: 'running', startedAt: Date.now()}
 		m.tasks = [t, ...(m.tasks ?? [])].slice(0, 100)
 		return t
 	}
@@ -1623,14 +1672,71 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	// NixOS has no cloud-init, so this wait creates the account. Alpine's cloud image starts
 	// qemu-ga only after the seed's install command, and a restart of this server drops the
-	// in-memory wait. Starting either continues it. Debian and Ubuntu are left alone.
+	// in-memory wait. Starting either continues it. Any guest that already joined gets its dial
+	// rewritten: the saved address is the previous host's passt gateway, which does not reach
+	// this server after a move. An offline guestOf record is not a live join.
 	function maybeResumeGuestConnector(m) {
 		if (!m || m.skipConnector) return
-		if (!isNixosGuest(m.osId, m.nixos) && !/alpine/i.test(String(m.osId ?? ''))) return
 		const user = String(m.cloudInit?.username ?? '').trim()
 		if (!user || connectorKind(m.osId) === 'unsupported') return
 		if ((m.tasks ?? []).some((row) => row.type === 'connector' && row.status === 'running')) return
-		waitForGuestConnector(m.id, user)
+		const installIfMissing = isNixosGuest(m.osId, m.nixos) || /alpine/i.test(String(m.osId ?? ''))
+		void reconcileGuestConnector(m, user, installIfMissing)
+	}
+	async function reconcileGuestConnector(m, username, installIfMissing) {
+		const listed = await connector?.list?.().catch(() => [])
+		const row = (Array.isArray(listed) ? listed : []).find((a) => a?.guestOf === m.id)
+		if (row?.online) return
+		if (row) {
+			await refreshGuestConnectorDial(m, username).catch(() => {})
+			return
+		}
+		if (installIfMissing) waitForGuestConnector(m.id, username)
+	}
+	async function readGuestGateway(agent, m) {
+		try {
+			const gateway = guestDefaultGateway(await agent.routes?.() ?? [])
+			if (gateway) return gateway
+		} catch {}
+		try {
+			const cmd = {path: 'bash', args: ['-lc', 'ip -4 route show default']}
+			const route = await guestExecExit(agent, m, isNixosGuest(m.osId, m.nixos) ? nixosGuestExec(cmd) : cmd)
+			if (route.exitcode === 0) return guestGatewayFromIpRoute(route.out)
+		} catch {}
+		return ''
+	}
+	async function refreshGuestConnectorDial(m, username) {
+		const agent = qemuAgentFor(m)
+		const deadline = Date.now() + connectorAgentWaitMs
+		let up = false
+		while (Date.now() < deadline) {
+			try {
+				await agent.ping()
+				up = true
+				break
+			} catch {
+				const left = deadline - Date.now()
+				if (left <= 0) break
+				await sleepUnref(Math.min(200, left))
+			}
+		}
+		if (!up) return
+		// The route shows up after qemu-ga on every computer the guest boots on. Restarting
+		// before it exists leaves the connector with no way out.
+		const routeDeadline = Date.now() + 3 * 60_000
+		const gateway = await readUntilGateway(() => readGuestGateway(agent, m), {deadline: routeDeadline, sleep: sleepUnref})
+		if (!gateway) {
+			void accountNotice(null, {text: `${m.name}’s connector didn’t reconnect.`, href: '#/machines', level: 'problem', expireAt: null})
+			return
+		}
+		// This server's guest shares its LAN address, so the connector dials the passt gateway.
+		// Another computer's guest uses the saved server address once its own route is up.
+		const dial = hostOf(m) === 'server' ? gateway : ''
+		const cmd = guestConnectorDialRefresh({username, dial})
+		const result = await guestExecExit(agent, m, isNixosGuest(m.osId, m.nixos) ? nixosGuestExec(cmd) : cmd)
+		if (result.exitcode !== 0) {
+			void accountNotice(null, {text: `${m.name}’s connector didn’t reconnect.`, href: '#/machines', level: 'problem', expireAt: null})
+		}
 	}
 	function waitForGuestConnector(id, username) {
 		const m = machines.find((row) => row.id === id)
@@ -3579,9 +3685,20 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		await remoteCall(host, 'vm-backup-put', {backupId, name: file.name, offset, data})
 	}
-	async function relayBackup(source, dest, backupId) {
+	async function relayBackup(source, dest, backupId, onBytes) {
 		const files = await listMoveFiles(source, backupId)
 		if (!files.length) throw new RpcError('BAD_GATEWAY', 'That backup has no files')
+		const total = files.reduce((sum, file) => sum + (Number(file.size) || 0), 0)
+		let done = 0
+		let reported = 0
+		const report = async (force) => {
+			if (!onBytes || !total) return
+			if (force || done === total || done - reported >= 1024 * 1024) {
+				reported = done
+				await onBytes(done, total)
+			}
+		}
+		await report(true)
 		for (const file of files) {
 			const size = Number(file.size) || 0
 			if (!size) {
@@ -3595,6 +3712,8 @@ function domainXml(m, kvm, uuid = '') {
 				if (!chunk.bytes) throw new RpcError('BAD_GATEWAY', 'The backup stopped early')
 				await writeMoveChunk(dest, backupId, file, offset, chunk.data)
 				offset += chunk.bytes
+				done += chunk.bytes
+				await report(false)
 			}
 		}
 	}
@@ -3611,8 +3730,23 @@ function domainXml(m, kvm, uuid = '') {
 			await run('qemu-img', ['convert', '-O', 'qcow2', join(dir, `${d.id}.qcow2`), join(guest, destName)], {timeout: 6 * 60 * 60_000})
 		}
 	}
-	function retargetLayout(m) {
+	// A joined computer keeps disks as names inside the guest folder. This server's libvirt
+	// needs the full path; a bare "disk.qcow2" fails with "Cannot access storage file".
+	function anchorLocalDisks(m, host = hostOf(m)) {
+		if (host !== 'server' || !m.layout?.disks) return
+		const dir = join(vmsDir, m.id)
+		for (const d of m.layout.disks) {
+			const file = String(d.file ?? '')
+			// A bare name is a file in this guest's folder. "." and ".." would leave that folder.
+			if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/.test(file) || file.startsWith('image:')) continue
+			if (d.device !== 'disk' && d.role !== 'seed') continue
+			d.file = join(dir, file)
+		}
+	}
+	function retargetLayout(m, dest) {
 		m.layout.disks = remoteCopyLayout(m, {cloneFrom: m})
+		// hostId still names the source here. The destination is what decides the path.
+		if (dest === 'server') anchorLocalDisks(m, 'server')
 		m.boot = (m.boot ?? []).filter((b) => b === 'net' || m.layout.disks.some((d) => d.id === b))
 		if (!m.boot.length) m.boot = [m.layout.disks.find((d) => d.device === 'disk')?.id ?? 'disk0']
 	}
@@ -3649,13 +3783,15 @@ function domainXml(m, kvm, uuid = '') {
 			if (host === 'server') await virsh(verb, domain(m.id))
 			else await remoteCall(host, `vm-${verb}`, {guestId: m.id})
 		}
+		const gate = startGate()
+		const work = (async () => {
 		busy.set(m.id, {state: 'moving', progress: 0})
 		let relayed = false
 		let suspended = false
 		let jobId = null
-		const note = async (step) => {
+		const note = async (step, done = 0, total = 0) => {
 			if (!jobId || !transferJobs?.progress) return
-			await transferJobs.progress(ctx.auth, jobId, 0, 0, step).catch(() => {})
+			await transferJobs.progress(ctx.auth, jobId, done, total, step).catch(() => {})
 		}
 		const settle = async (ok, error) => {
 			if (!jobId || !transferJobs?.finish) return
@@ -3668,6 +3804,8 @@ function domainXml(m, kvm, uuid = '') {
 				const started = await transferJobs.begin(ctx.auth, m.name).catch(() => null)
 				jobId = started?.id || null
 			}
+			// The screen can close now. The copy does not need that request to stay open.
+			gate.release({id: m.id, hostId: dest, jobId})
 			if (wasRunning) {
 				await note('Pausing it')
 				await guestPower(source, 'suspend')
@@ -3676,11 +3814,11 @@ function domainXml(m, kvm, uuid = '') {
 			await note('Saving a copy')
 			await createMoveBackup(m, backupId)
 			await note('Sending it')
-			await relayBackup(source, dest, backupId)
+			await relayBackup(source, dest, backupId, (done, total) => note('Sending it', done, total))
 			relayed = true
 			await note('Opening it there')
 			await importMoveBackup(m, dest, backupId)
-			retargetLayout(m)
+			retargetLayout(m, dest)
 			m.hostId = dest
 			try {
 				if (isNixosGuest(m.osId, m.nixos) && source !== 'server' && dest !== 'server') {
@@ -3690,6 +3828,7 @@ function domainXml(m, kvm, uuid = '') {
 				await define(m)
 				if (wasRunning) await guestPower(dest, 'start')
 				await save()
+				if (wasRunning) maybeResumeGuestConnector(m)
 			} catch (error) {
 				m.hostId = savedHost
 				m.layout = savedLayout
@@ -3723,11 +3862,18 @@ function domainXml(m, kvm, uuid = '') {
 			busy.delete(m.id)
 			await save().catch(() => {})
 		}
+		})()
+		work.catch((error) => gate.fail(error))
+		return handOff(ctx, work, gate.ready)
 	}
 
 	return {
 		bindJobs,
 		ready,
+		machineLabels() {
+			if (!loaded) return null
+			return {ids: new Set(machines.map((row) => row.id)), names: new Set(machines.map((row) => row.name).filter(Boolean))}
+		},
 		usage,
 		uninstallAll,
 		importVm,

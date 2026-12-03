@@ -3,6 +3,7 @@
 import {execFile} from 'node:child_process'
 import {lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink, unlink, writeFile} from 'node:fs/promises'
 import {randomBytes} from 'node:crypto'
+import {AsyncLocalStorage} from 'node:async_hooks'
 import http from 'node:http'
 import {fileURLToPath} from 'node:url'
 import net from 'node:net'
@@ -32,6 +33,7 @@ import {createUsb, listHostUsb} from './usb.mjs'
 import {createTerminalSessions, createTmux} from './terminal.mjs'
 import {createUpdater} from './updater.mjs'
 import {createSystemApps} from './system-apps.mjs'
+import {controlHostService, hostServiceLogs, listHostServices} from './host-services.mjs'
 import {createTailscale} from './tailscale.mjs'
 import {createConnect} from './connect.mjs'
 import {createOidc} from './oidc.mjs'
@@ -47,7 +49,7 @@ import {viewerBackpressure} from './backpressure.mjs'
 import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
 import {isNixosOs, writeCacheFragment} from './nixos-config.mjs'
 
-export const OMARCHYD_VERSION = '0.9.123'
+export const OMARCHYD_VERSION = '0.9.126'
 // Written by install.sh when the owner turns on unattended boot: the disk then unlocks itself at boot.
 export const UNATTENDED_BOOT_CONF = '/etc/mkinitcpio.conf.d/zz-modc-unattended.conf'
 
@@ -94,8 +96,15 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const catalogUrl = storeDir ? fileUrl(join(storeDir, 'machines', 'catalog.json')) : undefined
 	// Filled in once usb exists: removing an app or machine takes its attached sticks' udev rules out.
 	let usbReleased = async () => {}
+	// Filled in once chats, clips, and transfers exist. Until then it returns false and the sweep waits.
+	let forgetGuests = null
+	let forgetContainers = null
+	// The account a machines.* request came from, for the machine's task history. It follows the
+	// request through its awaits, so machines.mjs needs no account passed into each action.
+	const taskAsker = new AsyncLocalStorage()
 	const machines = createMachines({
 		dataDir,
+		taskActor: () => taskAsker.getStore() ?? null,
 		files,
 		usbReleased: (devices) => usbReleased(devices),
 		...(catalogUrl ? {catalogUrl} : {}),
@@ -109,6 +118,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			releaseGuests: (id) => connector?.releaseGuests?.(id),
 			releaseAbsentGuests: (ids) => connector?.releaseAbsentGuests?.(ids),
 		},
+		forgetGuests: (info) => (typeof forgetGuests === 'function' ? forgetGuests(info) : false),
 		...machineOptions,
 	})
 	// Containers (LXC through per-user Incus): list/status for everyone; Incus mutations owner-only.
@@ -126,6 +136,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			releaseContainers: (name) => connector?.releaseContainers?.(name),
 			releaseAbsentContainers: (names) => connector?.releaseAbsentContainers?.(names),
 		},
+		forgetContainers: (info) => (typeof forgetContainers === 'function' ? forgetContainers(info) : false),
+		liveMachineNames: () => machines.machineLabels(),
 		...containerOptions,
 	})
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
@@ -252,6 +264,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			battery: () => system.batteryUsage(),
 			disk: () => system.diskUsage(home, {dataDir}),
 			uptime: async () => Math.round(os.uptime()),
+			net: () => system.networkRates(),
 			breakdown: async () => {
 				try {
 					apps.refreshUsage?.()
@@ -267,6 +280,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	let clips
 	let toasts
 	let transfers
+	// Runs a machines.* procedure with its asker's account name on hand for the task history.
+	const askedBy = ([name, p]) => [name, {...p, run: (input, ctx) => taskAsker.run(accounts.getUser(ctx?.auth?.userId)?.name ?? null, () => p.run(input, ctx))}]
 	const ownerOnly = (auth, what = 'change the desktop’s theme') => {
 		if (accounts.getUser(auth.userId)?.role === 'member') throw new RpcError('FORBIDDEN', `Only the server’s owner can ${what}`)
 	}
@@ -321,9 +336,9 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'omarchy.plugins': {kind: 'query', run: (input) => themeCall(() => omarchyPlugins.list(input ?? {}))},
 		// Local swarm (connector.mjs): owner only.
 		...Object.fromEntries(
-			['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.wake', 'swarm.pair', 'swarm.reauthorize', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.remove', 'swarm.rename', 'swarm.setAbilities', 'swarm.action', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'swarm.storage.setSleep', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.list', 'swarm.files.read', 'swarm.files.write', 'swarm.files.recents', 'swarm.files.mkdir', 'swarm.files.rename', 'swarm.files.trash', 'swarm.files.copyToServer', 'swarm.files.copyFromServer'].map((name) => [
+			['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.wake', 'swarm.pair', 'swarm.reauthorize', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.remove', 'swarm.rename', 'swarm.setAbilities', 'swarm.action', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'swarm.storage.setSleep', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.hostLogs', 'swarm.files.list', 'swarm.files.read', 'swarm.files.write', 'swarm.files.recents', 'swarm.files.mkdir', 'swarm.files.rename', 'swarm.files.trash', 'swarm.files.copyToServer', 'swarm.files.copyFromServer'].map((name) => [
 				name,
-				{kind: ['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.services.list', 'swarm.services.logs', 'swarm.files.list', 'swarm.files.read', 'swarm.files.recents'].includes(name) ? 'query' : 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'manage the local swarm'), connector.procedures[name].run(input))},
+				{kind: ['swarm.list', 'swarm.history', 'swarm.alerts', 'swarm.desktopCheck', 'swarm.storage.status', 'swarm.vms.status', 'swarm.storage.disks', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.services.list', 'swarm.services.logs', 'swarm.hostLogs', 'swarm.files.list', 'swarm.files.read', 'swarm.files.recents'].includes(name) ? 'query' : 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'manage the local swarm'), connector.procedures[name].run(input))},
 			]),
 		),
 		'omarchy.installPlugin': {kind: 'mutation', run: (input, {auth}) => (ownerOnly(auth, 'install Omarchy plugins'), themeCall(() => omarchyPlugins.install(input)))},
@@ -368,6 +383,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			},
 		},
 		'system.stats': {kind: 'query', run: () => sampler.get()},
+		'system.history': {kind: 'query', run: (input) => ({range: input?.range === '24h' ? '24h' : '1h', points: sampler.history(input?.range)})},
 		'system.uptime': {kind: 'query', run: async () => (await sampler.get()).uptime},
 		'system.cpuUsage': {kind: 'query', run: async () => (await sampler.get()).cpu},
 		'system.memoryUsage': {kind: 'query', run: async () => (await sampler.get()).memory},
@@ -396,6 +412,29 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				const text = r.out || r.err || 'No log lines.'
 				const max = Math.max(10_000, Math.min(1_000_000, Number(input?.maxOutputBytes) || 400_000))
 				return text.length > max ? text.slice(-max) : text
+			},
+		},
+		'system.services.list': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see services'), listHostServices())},
+		'system.services.logs': {
+			kind: 'query',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'read a service log')
+				try {
+					return await hostServiceLogs(input)
+				} catch (e) {
+					throw new RpcError('BAD_REQUEST', e.message)
+				}
+			},
+		},
+		'system.services.control': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'change a service')
+				try {
+					return await controlHostService(input)
+				} catch (e) {
+					throw new RpcError('BAD_REQUEST', e.message)
+				}
 			},
 		},
 		'system.setHostname': {
@@ -647,7 +686,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			Object.entries(containers.procedures).map(([name, p]) =>
 				name === 'containers.list' || name === 'containers.status'
 					? [name, p]
-					: [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'manage containers'), p.run(input))}],
+					: [name, {kind: p.kind, run: (input, ctx) => (ownerOnly(ctx.auth, 'manage containers'), p.run(input, ctx))}],
 			),
 		),
 		...Object.fromEntries(
@@ -663,7 +702,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 							: name === 'machines.create'
 								? [name, {kind: p.kind, run: (input, ctx) => (input?.nixosConfig ? ownerOnly(ctx.auth, 'manage a NixOS configuration') : null, p.run(input, ctx))}]
 								: [name, p],
-			),
+			).map(askedBy),
 		),
 		...Object.fromEntries(
 			Object.entries(apps.procedures).map(([name, p]) =>
@@ -743,6 +782,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		fetchImpl: assistantOptions.fetchImpl,
 		chatgptOptions: assistantOptions.chatgpt ?? {},
 		mcpTargets: () => apps.mcpTargets(),
+		containerNames: () => containers.containerNames(),
 		runProcedure: (name, input, auth) => {
 			const p = procedures[name]
 			if (!p) throw new RpcError('NOT_FOUND', 'Unknown tool')
@@ -813,6 +853,20 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				}
 			},
 		},
+		capacity: async (id) => {
+			const agents = await connector.procedures['swarm.list'].run()
+			const agent = (Array.isArray(agents) ? agents : []).find((row) => row.id === id)
+			const linked = agent?.containerOf
+			if (!linked) return null
+			const rows = await containers.procedures['containers.list'].run()
+			const row = (Array.isArray(rows) ? rows : []).find((item) => item.name === linked)
+			const match = /^([0-9.]+)\s*(GiB|MiB|GB|MB)/i.exec(String(row?.disk ?? ''))
+			if (!match) return null
+			const n = Number(match[1])
+			const bytes = /g/i.test(match[2]) ? Math.round(n * 1024 ** 3) : Math.round(n * 1024 ** 2)
+			if (!bytes) return null
+			return {name: row.name, bytes}
+		},
 		roleOf: (userId) => accounts.getUser(userId)?.role,
 		authenticate: (req) => accounts.authenticate(req),
 		urlUser: (token, req) => accounts.checkUrlToken(token, req),
@@ -830,7 +884,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	transfers = createTransfers({
 		dataDir,
 		toasts,
-		paste: (auth, clipId, dest) => clips.procedures['clips.paste'].run({id: clipId, dest}, {auth}),
+		paste: (auth, clipId, dest, report) => clips.procedures['clips.paste'].run({id: clipId, dest, report}, {auth}),
 		stat: async (path) => {
 			try {
 				const info = await files.inspect(path)
@@ -866,6 +920,34 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	}
 	machines.bindJobs(guestJobs)
 	containers.bindJobs(guestJobs)
+	forgetGuests = async ({id, name, liveIds, liveNames} = {}) => {
+		const chats = await assistant.conversations.scrubGuests({liveIds, liveNames}).catch((error) => {
+			console.error('[omarchyd] guest chats', error?.message ?? error)
+			return {names: []}
+		})
+		const names = Array.isArray(chats?.names) ? chats.names : []
+		await clips.forgetGuestMachines?.({id, name, names, keepIds: liveIds}).catch((error) => console.error('[omarchyd] guest clips', error?.message ?? error))
+		const labels = [...new Set([name, ...names].map((item) => String(item ?? '').trim()).filter(Boolean))]
+		for (const label of labels) await transfers.forgetGuest?.(label).catch((error) => console.error('[omarchyd] guest transfers', error?.message ?? error))
+		return {names: labels}
+	}
+	forgetContainers = async ({name = '', liveNames, liveVmNames, liveVmIds, only = false} = {}) => {
+		const vmNames = liveVmNames instanceof Set ? liveVmNames : new Set()
+		const vmIds = liveVmIds instanceof Set ? liveVmIds : new Set()
+		const listed = liveNames instanceof Set ? liveNames : null
+		const kept = new Set([...(listed ?? []), ...vmNames, ...vmIds])
+		const onlyContainers = only ? new Set([String(name ?? '')].filter((item) => item && !kept.has(item))) : null
+		if (only && onlyContainers.size === 0) return {names: []}
+		const chats = await assistant.conversations.scrubGuests({liveNames: kept, liveContainers: listed, liveVmIds: vmIds, onlyContainers}).catch((error) => {
+			console.error('[omarchyd] container chats', error?.message ?? error)
+			return {containers: []}
+		})
+		const found = Array.isArray(chats?.containers) ? chats.containers : []
+		const labels = [...new Set([...(onlyContainers ?? []), ...found].map((item) => String(item ?? '').trim()).filter((item) => item && !kept.has(item)))]
+		await clips.forgetGuestContainers?.({name: only ? name : '', names: labels, keepNames: listed instanceof Set ? kept : null}).catch((error) => console.error('[omarchyd] container clips', error?.message ?? error))
+		for (const label of labels) await transfers.forgetGuest?.(label).catch((error) => console.error('[omarchyd] container transfers', error?.message ?? error))
+		return {names: labels}
+	}
 	Object.assign(procedures, {
 		'files.transfer': {
 			kind: 'mutation',
