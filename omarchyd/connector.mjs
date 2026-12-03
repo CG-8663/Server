@@ -20,6 +20,7 @@ import {basename, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {WebSocketServer} from 'ws'
 
+import {gateForwardedCompose} from './apps.mjs'
 import {readJsonState, writeAtomic} from './atomic.mjs'
 import {GUEST_PAIR_TTL} from './guest-install.mjs'
 import {createKeyedLock} from './locks.mjs'
@@ -1630,17 +1631,34 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
 		if (containerOf(agent)) throw new RpcError('PRECONDITION_FAILED', 'System containers don’t run the App Store. Install apps on this server, a joined computer, or a virtual machine.')
 		if (!live.has(agent.id)) throw new RpcError('PRECONDITION_FAILED', `${agent.name} is offline, so it can’t take an install.`)
+		// An older connector runs app-install with no ability check. Do not send it unless manage is on.
+		if (!may(agent, 'manage')) throw new RpcError('FORBIDDEN', `Managing ${agent.name} isn’t switched on`)
 		const apps = Array.isArray(payload?.apps) ? payload.apps : []
 		if (!apps.length || apps.length > 8) throw new RpcError('BAD_REQUEST', 'Nothing to install')
+		const grant = Array.isArray(payload?.grant) ? payload.grant.map(String) : []
+		const prepared = []
 		for (const app of apps) {
 			const id = String(app?.appId ?? '')
 			if (!APP_INSTALL_ID.test(id) || id.includes('..')) throw new RpcError('BAD_REQUEST', 'Unknown app')
 			if (typeof app?.compose !== 'string' || !app.compose || app.compose.length > 200_000 || app.compose.includes('\0')) throw new RpcError('PRECONDITION_FAILED', `${app?.name || id} has no compose file this computer can install.`)
+			const compose = gateForwardedCompose(id, app.compose, {
+				grant,
+				home: payload?.home,
+				dataDir,
+				name: app?.name || id,
+				dotenv: app?.dotenv,
+				env: app?.env,
+				folders: app?.folders,
+				folderIds: app?.folderIds,
+				web: app?.web ?? null,
+				mcp: app?.mcp ?? null,
+				shared: app?.shared === true,
+				publish: app?.publish === true,
+			})
+			prepared.push({appId: id, name: clip(app.name || id, 80), version: clip(app.version || '', 40), icon: typeof app.icon === 'string' ? app.icon.slice(0, 500) : '', compose})
 		}
-		await call(agent.id, 'app-install', {
-			apps: apps.map((app) => ({appId: String(app.appId), name: clip(app.name || app.appId, 80), version: clip(app.version || '', 40), icon: typeof app.icon === 'string' ? app.icon.slice(0, 500) : '', compose: app.compose})),
-		})
-		await rememberRemote(agent, apps)
+		await call(agent.id, 'app-install', {apps: prepared})
+		await rememberRemote(agent, prepared)
 		return true
 	}
 

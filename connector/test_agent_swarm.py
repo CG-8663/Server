@@ -174,6 +174,40 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertFalse(sent[0]["ok"])
         self.assertIn("managing", sent[0]["error"].lower())
 
+    def test_app_install_requires_manage_and_keeps_compose_checks(self):
+        refused = agent.Connection.__new__(agent.Connection)
+        refused.allowed = {"manage": False}
+        sent = []
+        refused.send = sent.append
+        with mock.patch.object(agent, "app_install", side_effect=AssertionError("must not install")):
+            refused.call({"id": 3, "name": "app-install", "args": {"apps": [{"appId": "demo", "compose": "services:\n  web:\n    image: x\n"}]}})
+        self.assertEqual(len(sent), 1)
+        self.assertFalse(sent[0]["ok"])
+        self.assertIn("managing", sent[0]["error"].lower())
+
+        allowed = agent.Connection.__new__(agent.Connection)
+        allowed.allowed = {"manage": True}
+        sent = []
+        allowed.send = sent.append
+        allowed.call({"id": 4, "name": "app-install", "args": {"apps": [{"appId": "../x", "compose": "services:\n  web:\n    image: x\n"}]}})
+        self.assertFalse(sent[0]["ok"])
+        self.assertIn("installed", sent[0]["error"].lower())
+
+        sent = []
+        allowed.send = sent.append
+        huge = "services:\n  web:\n    image: x\n" + ("#\n" * 200_000)
+        allowed.call({"id": 5, "name": "app-install", "args": {"apps": [{"appId": "demo", "compose": huge}]}})
+        self.assertFalse(sent[0]["ok"])
+        self.assertIn("installed", sent[0]["error"].lower())
+
+        sent = []
+        allowed.send = sent.append
+        with mock.patch.object(agent, "app_install", return_value=True) as install:
+            allowed.call({"id": 6, "name": "app-install", "args": {"apps": [{"appId": "demo", "compose": "services:\n  web:\n    image: x\n"}]}})
+        install.assert_called_once()
+        self.assertTrue(sent[0]["ok"])
+        self.assertEqual(sent[0]["data"], True)
+
 
 class TelemetryPowerAndSessionsTests(unittest.TestCase):
     def test_nvidia_gpus_parses_vram_temp_and_power(self):

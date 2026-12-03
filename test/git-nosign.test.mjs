@@ -29,6 +29,7 @@ const STORE_TESTS = [
 	'appstore-listings.test.mjs',
 	'appstore-sync.test.mjs',
 	'publish.test.mjs',
+	'remote-app-install.test.mjs',
 	'tailscale.test.mjs',
 ]
 

@@ -905,6 +905,179 @@ export function prepareCompose(appId, text, allocatePort, {shared = false, vars 
 	return {text: emitCompose(doc), internalPort, mcpInternalPort}
 }
 
+function rootlessSocketPath() {
+	const host = process.env.DOCKER_HOST ?? `unix://${process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.() ?? 1000}`}/podman/podman.sock`
+	return String(host).replace(/^unix:\/\//, '')
+}
+function forwardHome(home) {
+	if (typeof home !== 'string' || !home.startsWith('/') || home.includes('\0')) return os.homedir()
+	const base = resolve(home).replace(/\/+$/, '')
+	if (!base || base === '/' || ['/etc', '/usr', '/var', '/run', '/bin', '/home'].includes(base)) return os.homedir()
+	return base
+}
+function forwardDataRoot(dataDir, home) {
+	if (typeof dataDir === 'string' && dataDir.startsWith('/') && !dataDir.includes('\0')) {
+		const root = resolve(dataDir)
+		if (root !== '/' && !['/etc', '/usr', '/var', '/run', '/bin', '/home'].includes(root)) return root
+	}
+	return join(home, '.local', 'share', 'omarchy')
+}
+// A placed folder has to stay inside home after resolving the deepest directory that exists,
+// so a link cannot mark /etc as the app's own.
+function placedFolderOk(path, home) {
+	if (!folderAllowed(path, home)) return false
+	let probe = path
+	for (;;) {
+		try {
+			lstatSync(probe)
+			break
+		} catch {
+			const parent = probe.slice(0, probe.lastIndexOf('/')) || '/'
+			if (parent === probe) break
+			probe = parent
+		}
+	}
+	let real = probe
+	try {
+		real = realpathSync(probe)
+	} catch {
+		real = probe
+	}
+	if (real === probe) return true
+	const combined = `${real}${path.slice(probe.length)}`.replace(/\/+$/, '') || '/'
+	return folderAllowed(combined, home)
+}
+function socketSource(raw, expand) {
+	const source = String(raw ?? '').split(':')[0]
+	if (!source || source.includes('\0')) return false
+	if (SOCKET.test(source)) return true
+	if (!expand) return false
+	return SOCKET.test(String(expand(source)).split(':')[0])
+}
+// Local install only rewrites a short-syntax volume whose source text matches a socket.
+// A file that will run on another computer also rewrites long-syntax `source:` and a source
+// that expands to a socket, so granting containers cannot forward the root socket.
+function rewriteForwardSockets(text, sock, expand) {
+	const edited = YAML.parseDocument(String(text ?? ''))
+	if (edited.errors.length) throw edited.errors[0]
+	const services = edited.get('services')
+	if (!YAML.isMap(services)) return emitCompose(edited)
+	for (const pair of services.items) {
+		if (!YAML.isMap(pair.value)) continue
+		const volumes = pair.value.get('volumes')
+		if (!YAML.isSeq(volumes)) continue
+		for (const item of volumes.items) {
+			if (YAML.isScalar(item) && typeof item.value === 'string' && socketSource(item.value, expand)) {
+				item.value = [sock, ...item.value.split(':').slice(1)].join(':')
+				continue
+			}
+			if (!YAML.isMap(item)) continue
+			// Map.get unwraps a scalar to its string. The node is what emitCompose writes.
+			const source = item.get('source', true)
+			if (!YAML.isScalar(source) || typeof source.value !== 'string' || !socketSource(source.value, expand)) continue
+			source.value = sock
+		}
+	}
+	return emitCompose(edited)
+}
+function assertForwardPerms(text, where, {grant, publish, label}) {
+	const perms = appPermissions(text, where)
+	if (publish && !perms.some((p) => p.id === 'publish')) perms.push({id: 'publish', ...PERMISSIONS.publish, what: []})
+	const refused = perms.find((p) => p.id === 'refused')
+	if (refused) throw new RpcError('FORBIDDEN', `${label} asks for folders this server never gives an app: ${refused.what.join(', ')}.`)
+	const missing = perms.map((p) => p.id).filter((p) => !grant.has(p))
+	if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
+	return perms
+}
+function prepareFailure(label, error) {
+	if (error instanceof RpcError) throw error
+	const detail = String(error?.message ?? '').trim()
+	if (/lists no services|Compose file must|web interface|No free private port/i.test(detail)) throw new RpcError('PRECONDITION_FAILED', `${label}: ${detail}`.slice(0, 300))
+	throw new RpcError('PRECONDITION_FAILED', `${label} has no compose file this computer can install.`)
+}
+// Prepare a compose file before it is sent to another computer. Same permission rules as a
+// local install (including grant). The server's publish socket is not added: that file is
+// only meaningful on this machine.
+export function gateForwardedCompose(appId, text, options = {}) {
+	const id = String(appId ?? '')
+	if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$/.test(id) || id.includes('..')) throw new RpcError('BAD_REQUEST', 'Unknown app')
+	const label = String(options.name || id).slice(0, 80) || id
+	const body = String(text ?? '')
+	if (!body || body.length > 200_000 || body.includes('\0')) throw new RpcError('PRECONDITION_FAILED', `${label} has no compose file this computer can install.`)
+	const dotenvText = typeof options.dotenv === 'string' ? options.dotenv : ''
+	if (dotenvText.length > 200_000 || dotenvText.includes('\0')) throw new RpcError('PRECONDITION_FAILED', `${label} has no compose file this computer can install.`)
+	const home = forwardHome(options.home)
+	const root = forwardDataRoot(options.dataDir, home)
+	const dir = join(root, 'apps', 'installed', id)
+	const sharedRoot = join(root, 'apps', 'shared-root')
+	const grant = new Set((Array.isArray(options.grant) ? options.grant : []).map(String))
+	const extra = {}
+	if (options.env && typeof options.env === 'object' && !Array.isArray(options.env)) {
+		for (const [k, v] of Object.entries(options.env)) {
+			if (typeof v !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) continue
+			if (v.length > 8000 || v.includes('\0')) throw new RpcError('PRECONDITION_FAILED', `${label} has no compose file this computer can install.`)
+			extra[k] = v
+		}
+	}
+	const folderEnv = {}
+	const folderIds = [...(Array.isArray(options.folderIds) ? options.folderIds : []), ...(options.folders && typeof options.folders === 'object' && !Array.isArray(options.folders) ? Object.keys(options.folders) : [])]
+	for (const fid of folderIds) {
+		if (typeof fid !== 'string' || !/^[a-z][a-z0-9_]{0,30}$/.test(fid)) continue
+		const chosen = options.folders && typeof options.folders === 'object' ? options.folders[fid] : undefined
+		if (typeof chosen === 'string') {
+			const path = chosen.replace(/\/+$/, '')
+			if (!placedFolderOk(path, home)) throw new RpcError('BAD_REQUEST', `${label} can’t use ${path}: pick a folder inside your home folder (not a hidden one).`)
+			folderEnv[folderVar(fid)] = path
+		} else if (!folderEnv[folderVar(fid)]) folderEnv[folderVar(fid)] = join(dir, 'folders', fid)
+	}
+	const sock = rootlessSocketPath()
+	const fixed = {
+		HOME: home,
+		APP_DATA_DIR: dir,
+		APP_DATA_ROOT: dir,
+		APP_ID: id,
+		DOCKER_SOCKET: sock,
+		UMBREL_ROOT: sharedRoot,
+		...Object.fromEntries(Object.entries(USER_DIRS).map(([k, d]) => [k, join(home, d)])),
+		...folderEnv,
+	}
+	const merged = {...expandDotEnv(parseDotEnv(dotenvText), {...process.env, ...extra, ...fixed}), ...process.env, ...extra, ...fixed}
+	const allowed = [dir, sharedRoot, ...Object.values(USER_DIRS).map((d) => join(home, d)), ...Object.values(folderEnv)]
+	const where = {
+		home,
+		cwd: dir,
+		expand: (v) => expandVars(String(v), merged).replace(/^\.(?=\/|$)/, dir).replace(/^~(?=\/|$)/, home),
+		allowed,
+	}
+	const publish = options.publish === true
+	const asked = assertForwardPerms(body, where, {grant, publish, label})
+	let prepared
+	try {
+		const span = 9000
+		const base = 20_000
+		let next = base + (parseInt(createHash('sha256').update(id).digest('hex').slice(0, 4), 16) % span)
+		const used = new Set()
+		prepared = prepareCompose(id, body, () => {
+			for (let n = 0; n < span; n++) {
+				const cur = next
+				next = base + ((next - base + 1) % span)
+				if (!used.has(cur)) {
+					used.add(cur)
+					return cur
+				}
+			}
+			throw new Error(`No free private port for ${id}`)
+		}, {shared: options.shared === true, vars: merged, web: options.web ?? null, mcp: options.mcp ?? null})
+	} catch (error) {
+		prepareFailure(label, error)
+	}
+	let finalText = prepared.text
+	if (asked.some((p) => p.id === 'containers')) finalText = rewriteForwardSockets(finalText, sock, where.expand)
+	if (!finalText || finalText.length > 200_000 || finalText.includes('\0')) throw new RpcError('PRECONDITION_FAILED', `${label} has no compose file this computer can install.`)
+	assertForwardPerms(finalText, where, {grant, publish, label})
+	return finalText
+}
+
 // Can a browser use this app's web page right now? One answer for every screen:
 //   ready         its page answers (a sign-in page or a "not found" counts: the app is there)
 //   starting      not answering yet, and it was started only a moment ago
@@ -2533,15 +2706,40 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			if (typeof forwardInstall !== 'function') throw new RpcError('PRECONDITION_FAILED', 'That computer can’t take this install yet.')
 			await ready
 			const plan = await installPlan(id)
+			const granted = new Set(Array.isArray(input?.grant) ? input.grant.map(String) : [])
+			// Same folder rules as a local install. Nothing is created here: the folder is on the other computer.
+			const placed = new Map()
+			for (const f of Array.isArray(input?.folders) ? input.folders : []) {
+				const src = plan.find((p) => p.id === f?.appId)
+				if (!src || !(src.folders ?? []).some((c) => c.id === f.id) || !f.path) continue
+				const path = String(f.path).replace(/\/+$/, '')
+				if (!folderAllowed(path, home)) throw new RpcError('BAD_REQUEST', `${src.name} can’t use ${path}: pick a folder inside your home folder (not a hidden one).`)
+				let probe = path
+				while (!(await exists(probe))) probe = probe.slice(0, probe.lastIndexOf('/')) || '/'
+				const real = await realpath(probe)
+				if (real !== probe && !folderAllowed(join(real, path.slice(probe.length)), home)) throw new RpcError('BAD_REQUEST', `${path} leads outside your home folder, so ${src.name} can’t use it.`)
+				if ((await exists(path)) && !(await stat(path)).isDirectory()) throw new RpcError('BAD_REQUEST', `${path} isn’t a folder.`)
+				placed.set(`${src.id}/${f.id}`, path)
+			}
 			const payload = []
 			for (const src of plan) {
 				if (src.system) throw new RpcError('PRECONDITION_FAILED', `${src.name} installs on this server only.`)
 				const file = src.folder ? await readFirst(src.folder, COMPOSE_FILES) : null
 				const compose = file?.text ?? ''
 				if (!compose || compose.length > 200_000 || compose.includes('\0')) throw new RpcError('PRECONDITION_FAILED', `${src.name} has no compose file this computer can install.`)
-				payload.push({appId: src.id, name: src.name, version: src.version ?? '', icon: src.icon ?? '', compose})
+				const folderIds = (src.folders ?? []).map((f) => f.id)
+				const folders = Object.fromEntries(folderIds.filter((fid) => placed.has(`${src.id}/${fid}`)).map((fid) => [fid, placed.get(`${src.id}/${fid}`)]))
+				const perms = await permissionsOf({...src, folderIds, folders})
+				const refused = perms.find((p) => p.id === 'refused')
+				if (refused) throw new RpcError('FORBIDDEN', `${src.name} asks for folders this server never gives an app: ${refused.what.join(', ')}.`)
+				const missing = perms.map((p) => p.id).filter((p) => !granted.has(p))
+				if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
+				const dotenv = src.folder ? await readFile(join(src.folder, '.env'), 'utf8').catch(() => '') : ''
+				const exported = await listingExports({...src, folderIds, folders})
+				const env = composeEnv({id: src.id, port: src.port, version: src.version, folderIds, folders, exports: {...(src.exports ?? {}), ...exported}})
+				payload.push({appId: src.id, name: src.name, version: src.version ?? '', icon: src.icon ?? '', compose, dotenv, env, folders, folderIds, web: src.web ?? null, mcp: src.mcp ?? null, shared: !!src.shared, publish: src.publish === true})
 			}
-			await forwardInstall(target, {apps: payload})
+			await forwardInstall(target, {apps: payload, grant: [...granted], home})
 			return true
 		}
 		// Marked before the first await so uninstall cannot pass the busy check while prechecks run.
