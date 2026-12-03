@@ -48,6 +48,39 @@ test('a complete write tool call still gets its Approve card', async () => {
 	assert.ok(card, 'expected an action card')
 })
 
+test('clips_paste drops text, clipboard, and path and keeps the declared destination', async () => {
+	const events = await run('clips_paste', {
+		id: 'bbbbbbbbbbbbbbbb',
+		text: true,
+		dest: {
+			folder: '/Home',
+			computer: 'abc',
+			container: 'server',
+			containerName: 'web',
+			text: true,
+			clipboard: 'server',
+			path: '/etc/passwd',
+		},
+	})
+	const card = events.find((e) => e.event === 'action')
+	assert.ok(card, 'expected an action card')
+	assert.equal(card.data.title, 'Paste a clip')
+	assert.equal(card.data.detail, 'web on this server · /Home')
+	assert.deepEqual(card.data.rpc.input, {
+		id: 'bbbbbbbbbbbbbbbb',
+		dest: {folder: '/Home', computer: 'abc', container: 'server', containerName: 'web'},
+	})
+	assert.doesNotMatch(JSON.stringify(card.data.rpc.input), /clipboard|passwd|"text"/)
+})
+
+test('clips_paste does not treat text or clipboard as a destination', async () => {
+	for (const dest of ['text', {text: true}, {clipboard: 'server'}, {path: '/etc/passwd'}, {text: true, clipboard: 'server', path: '/tmp/x'}, {}, {folder: '  '}]) {
+		const events = await run('clips_paste', {id: 'bbbbbbbbbbbbbbbb', dest})
+		assert.equal(events.some((e) => e.event === 'action'), false, `${JSON.stringify(dest)} made a card`)
+		assert.equal(events.some((e) => e.event === 'tool' && e.data.state === 'error'), true, JSON.stringify(dest))
+	}
+})
+
 test('every write tool that needs a target says so in its schema', () => {
 	const need = new Map(WRITE_TOOLS.map((t) => [t.name, t.parameters.required ?? []]))
 	assert.deepEqual(need.get('apps_start'), ['appId'])

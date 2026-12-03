@@ -325,7 +325,24 @@ export function cardFor(name, args, names = {}) {
 		return {title: `Update the connector on ${host}`, detail: 'Downloads the current connector files and reconnects'}
 	}
 	if (name === 'transfers_resume') return {title: 'Resume this transfer', detail: ''}
-	if (name === 'clips_paste') return {title: 'Paste a clip', detail: ''}
+	if (name === 'clips_paste') {
+		const dest = a.dest && typeof a.dest === 'object' && !Array.isArray(a.dest) ? a.dest : {}
+		const field = (key) => (typeof dest[key] === 'string' ? dest[key].trim() : '')
+		const folder = field('folder')
+		const computer = field('computer')
+		const container = field('container')
+		const containerName = field('containerName')
+		// Same order as clips.paste. text, clipboard, and path are not destinations.
+		if (container && containerName && folder) return {title: 'Paste a clip', detail: `${containerName} on ${computerOf(container)} · ${folder}`}
+		if (computer && folder) return {title: 'Paste a clip', detail: `on ${computerOf(computer)} · ${folder}`}
+		if (folder) return {title: 'Paste a clip', detail: `on this server · ${folder}`}
+		if (computer) return {title: 'Paste a clip', detail: `on ${computerOf(computer)}`}
+		if (containerName || container) {
+			const guest = containerName || 'a container'
+			return {title: 'Paste a clip', detail: container ? `${guest} on ${computerOf(container)}` : guest}
+		}
+		return {title: 'Paste a clip', detail: ''}
+	}
 	if (name === 'swarm_update_connectors') {
 		return {title: 'Update connectors that are behind', detail: 'Downloads the current connector files and reconnects each one'}
 	}

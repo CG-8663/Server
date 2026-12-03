@@ -181,8 +181,12 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 			const rpcInput = {...(action.rpc?.input && typeof action.rpc.input === 'object' && !Array.isArray(action.rpc.input) ? action.rpc.input : {})}
 			delete rpcInput.password
 			if (spec) {
+				// Declared fields only, including inside dest, so text, clipboard, and path are not sent.
 				const kept = declaredArgs(spec, rpcInput)
-				for (const key of Object.keys(rpcInput)) if (!Object.hasOwn(kept, key)) delete rpcInput[key]
+				for (const key of Object.keys(rpcInput)) {
+					if (!Object.hasOwn(kept, key)) delete rpcInput[key]
+					else rpcInput[key] = kept[key]
+				}
 			}
 			// The model cannot attach grant. The person allows it on the store's install review, and that
 			// choice arrives on this Approve call.
