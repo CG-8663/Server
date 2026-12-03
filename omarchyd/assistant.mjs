@@ -1,7 +1,7 @@
 import {createChatGpt} from './assistant/chatgpt.mjs'
 import {createConversations} from './assistant/conversations.mjs'
 import {createKeyStore, customBasePermitted, normalizeBaseUrl, presetBaseUrl} from './assistant/keys.mjs'
-import {createLoop, publicAction} from './assistant/loop.mjs'
+import {createLoop, publicAction, publicSshKey} from './assistant/loop.mjs'
 import {callMcpTool} from './assistant/mcp.mjs'
 import {verifyKey} from './assistant/providers.mjs'
 import {coerceDeskShell, declaredArgs, writeTool} from './assistant/tools.mjs'
@@ -32,7 +32,7 @@ function stripSecrets(value) {
 	if (!value || typeof value !== 'object') return value
 	const out = {}
 	for (const [k, v] of Object.entries(value)) {
-		if (k === 'password' || k === 'apiKey' || k === 'credentials' || k === 'defaultPassword' || k === 'accessToken' || k === 'refreshToken' || k === 'idToken') continue
+		if (k === 'password' || k === 'rootPassword' || k === 'sshKey' || k === 'apiKey' || k === 'credentials' || k === 'defaultPassword' || k === 'accessToken' || k === 'refreshToken' || k === 'idToken') continue
 		out[k] = stripSecrets(v)
 	}
 	return out
@@ -174,12 +174,17 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 			const spec = writeTool(action.toolName)
 			if ((action.ownerOnly || spec?.ownerOnly) && who.role !== 'owner') {
 				const error = ownerMessage(action.toolName)
-				await conversations.saveAction(who.userId, {...action, status: 'error', error, resolvedAt: stamp()})
+				await conversations.saveAction(who.userId, {...action, status: 'error', error, resolvedAt: stamp(), sshKey: undefined, rootPassword: undefined})
 				throw new RpcError('FORBIDDEN', error)
 			}
 			const path = action.rpc?.path || spec?.rpc
 			const rpcInput = {...(action.rpc?.input && typeof action.rpc.input === 'object' && !Array.isArray(action.rpc.input) ? action.rpc.input : {})}
+			const container = action.toolName === 'containers_create' || path === 'containers.create'
+			// A model-supplied root password is never used. A public key may already be on the step, not in the transcript.
+			const typedKey = container ? publicSshKey(action.sshKey) || publicSshKey(rpcInput.sshKey) : ''
 			delete rpcInput.password
+			delete rpcInput.rootPassword
+			delete rpcInput.sshKey
 			if (spec) {
 				const kept = declaredArgs(spec, rpcInput)
 				for (const key of Object.keys(rpcInput)) if (!Object.hasOwn(kept, key)) delete rpcInput[key]
@@ -199,17 +204,19 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 				if (!/^[0-9a-f]{16}$/.test(chosen)) throw new RpcError('BAD_REQUEST', 'Pick a wallpaper first')
 				rpcInput.id = chosen
 			}
-			// A new machine's password is typed on the Approve card and passed only into the RPC: never
-			// stored, and the model never sees it. Checked before the step starts, so it stays open.
+			// A new machine's password, and a container's root password, are typed on the Approve card and
+			// passed only into the RPC: never stored, and the model never sees them. Checked before the
+			// step starts, so it stays open. A model-supplied rootPassword is ignored.
 			const vm = action.toolName === 'machines_create' || path === 'machines.create'
-			const secret = vm ? String(input?.password ?? '') : ''
+			const secret = vm || container ? String(input?.password ?? '') : ''
 			if (vm && (secret.length < 1 || secret.length > 256 || /[\r\n]/.test(secret))) throw new RpcError('BAD_REQUEST', 'Enter a password for the machine')
+			if (container && (secret.length < 8 || secret.length > 128 || /[\r\n:]/.test(secret))) throw new RpcError('BAD_REQUEST', 'Use 8 to 128 characters for the root password, without line breaks or colons')
 			if (action.toolName === 'desktop_setLayout') {
 				const shell = coerceDeskShell(rpcInput.shell)
 				if (!shell) throw new RpcError('BAD_REQUEST', 'Use gnome (Ubuntu) or hyprland')
 				rpcInput.shell = shell
 			}
-			const running = {...action, status: 'running', rpc: action.rpc ? {...action.rpc, input: {...rpcInput}} : action.rpc}
+			const running = {...action, status: 'running', sshKey: undefined, rootPassword: undefined, rpc: action.rpc ? {...action.rpc, input: {...rpcInput}} : action.rpc}
 			await conversations.saveAction(who.userId, running)
 			// Await so the in-flight lock stays until the MCP call finishes. A bare return would run finally first.
 			if (action.kind === 'mcp') return await approveMcp(who, action, running)
@@ -220,13 +227,16 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 				await appendOutcome(who, action, JSON.stringify({shell: rpcInput.shell}))
 				return publicAction(done)
 			}
-			if (secret) rpcInput.password = secret
+			if (vm && secret) rpcInput.password = secret
+			if (container && secret) rpcInput.rootPassword = secret
+			if (typedKey) rpcInput.sshKey = typedKey
+			const conceal = (text) => hide(hide(text, secret), typedKey)
 			let result
 			try {
 				if (!runProcedure || !path) throw new RpcError('PRECONDITION_FAILED', 'That step is not available')
 				result = await runProcedure(path, rpcInput, who)
 			} catch (e) {
-				const error = hide(e?.message || 'That step failed', secret)
+				const error = conceal(e?.message || 'That step failed')
 				await conversations.saveAction(who.userId, {...running, status: 'error', error, resolvedAt: stamp()})
 				await appendOutcome(who, action, error)
 				if (e instanceof RpcError) throw e
@@ -235,7 +245,7 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 			const done = {...running, status: 'done', resolvedAt: stamp()}
 			delete done.error
 			await conversations.saveAction(who.userId, done)
-			await appendOutcome(who, action, toolText(result, secret))
+			await appendOutcome(who, action, conceal(toolText(result, secret)))
 			return publicAction(done)
 		} finally {
 			inflight.delete(id)
@@ -248,7 +258,7 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 		try {
 			const {action} = await conversations.getAction(who.userId, id)
 			if (action.status !== 'pending') throw new RpcError('CONFLICT', 'That step was already handled')
-			const rejected = {...action, status: 'rejected', resolvedAt: stamp()}
+			const rejected = {...action, status: 'rejected', resolvedAt: stamp(), sshKey: undefined, rootPassword: undefined}
 			await conversations.saveAction(who.userId, rejected)
 			await appendOutcome(who, action, 'user rejected this step')
 			return publicAction(rejected)
@@ -436,7 +446,10 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 				},
 			},
 			'assistant.conversations': {kind: 'query', run: (_i, {auth}) => conversations.list(userIdOf(auth))},
-			'assistant.getConversation': {kind: 'query', run: (input, {auth}) => conversations.get(userIdOf(auth), String(input?.id ?? ''))},
+			'assistant.getConversation': {kind: 'query', run: async (input, {auth}) => {
+				const row = await conversations.get(userIdOf(auth), String(input?.id ?? ''))
+				return {...row, actions: Array.isArray(row.actions) ? row.actions.map(publicAction) : []}
+			}},
 			'assistant.deleteConversation': {kind: 'mutation', run: (input, {auth}) => conversations.remove(userIdOf(auth), String(input?.id ?? ''))},
 			// Stop the reply a chat is still writing. Only the person it belongs to can; nothing running is a no-op.
 			'assistant.stop': {

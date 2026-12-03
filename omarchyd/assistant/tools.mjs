@@ -134,15 +134,14 @@ export const WRITE_TOOLS = [
 	mutation('containers_start', 'containers.start', 'Start a system container (LXC)', {name: {type: 'string', description: 'Container name'}}, true, ['name']),
 	mutation('containers_stop', 'containers.stop', 'Shut down a system container (LXC)', {name: {type: 'string', description: 'Container name'}}, true, ['name']),
 	mutation('containers_restart', 'containers.restart', 'Restart a system container (LXC)', {name: {type: 'string', description: 'Container name'}}, true, ['name']),
-	mutation('containers_create', 'containers.create', 'Create a system container (LXC) on this server or a joined computer', {
+	mutation('containers_create', 'containers.create', 'Create a system container (LXC) on this server or a joined computer. The person types the root password on the Approve card.', {
 		name: {type: 'string', description: 'Lowercase name'},
 		image: {type: 'string', description: 'Library alias such as debian/12, or template:modc/name'},
 		cpus: {type: 'integer'},
 		memoryMiB: {type: 'integer'},
 		diskGiB: {type: 'integer'},
 		autostart: {type: 'boolean'},
-		rootPassword: {type: 'string'},
-		sshKey: {type: 'string'},
+		sshKey: {type: 'string', description: 'SSH public key for root (ssh-ed25519, ssh-rsa, or ecdsa). Never a private key.'},
 		hostId: {type: 'string', description: 'Computer to create it on: server, or an id from swarm_list. Omit for this server'},
 		connector: {type: 'boolean', description: 'Install the connector in the new container'},
 		connectorUsername: {type: 'string', description: 'Account inside the container for the connector'},
