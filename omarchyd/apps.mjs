@@ -716,6 +716,27 @@ function toDetail(a) {
 // Text that screens draw. A listing can write a list or a mapping where text belongs, and a screen
 // cannot draw that, so anything that is not text (or a number or true/false) is left out.
 const listingText = (v) => (typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : typeof v === 'boolean' ? String(v) : undefined)
+// A listing path is only a path on the app's own host. An absolute URL (https://…) or a
+// scheme-relative one (//…) would replace that host when a browser opens the app. Empty stays empty.
+const APP_PATH_BASE = 'http://app.invalid'
+export function appPath(raw) {
+	if (typeof raw !== 'string' || raw === '') return ''
+	let url
+	try {
+		url = new URL(raw, APP_PATH_BASE)
+	} catch {
+		return ''
+	}
+	if (url.origin !== APP_PATH_BASE) return ''
+	const path = `${url.pathname}${url.search}${url.hash}`
+	if (!path.startsWith('/') || path.startsWith('//')) return ''
+	try {
+		if (new URL(path, APP_PATH_BASE).origin !== APP_PATH_BASE) return ''
+	} catch {
+		return ''
+	}
+	return path
+}
 const stringList = (v) => (Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : typeof x === 'number' && Number.isFinite(x) ? String(x) : null)).filter(Boolean) : [])
 // The apps `id` needs, dependencies first (a depth-first post-order).
 function orderNeeds(id, byId, seen = new Set(), out = []) {
@@ -1017,7 +1038,14 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				Array.isArray(data.stores) &&
 				data.stores.every((s) => plain(s) && typeof s.url === 'string') &&
 				(data.recent === undefined || Array.isArray(data.recent))
-			if (ok) state = {...state, ...data, recent: Array.isArray(data.recent) ? data.recent : []}
+			if (ok) {
+				state = {...state, ...data, recent: Array.isArray(data.recent) ? data.recent : []}
+				for (const a of state.apps) {
+					if (typeof a.path !== 'string') continue
+					const path = appPath(a.path)
+					if (path !== a.path) a.path = path
+				}
+			}
 			else stateDamaged = true
 		}
 		if (stateDamaged) console.error('[omarchyd] couldn’t load apps.json; leaving it unchanged')
@@ -1477,7 +1505,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				version: a.version !== undefined ? String(a.version) : undefined,
 				...(installSize !== undefined ? {installSize} : {}),
 				port: Number(a.port) || undefined,
-				path: typeof a.path === 'string' ? a.path : '',
+				path: appPath(a.path),
 				description: listingText(a.description),
 				developer: listingText(a.developer),
 				website: listingText(a.website),
@@ -1633,7 +1661,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			/* nothing published */
 		}
 		// Apps that are part of the server itself (Tailscale) come first, so a store can't stand in for them.
-		if (systemApps) list.unshift({url: BUILTIN_STORE, meta: {id: 'omarchy-server', name: 'MODC'}, apps: systemApps.listings()})
+		if (systemApps) list.unshift({url: BUILTIN_STORE, meta: {id: 'omarchy-server', name: 'MODC'}, apps: systemApps.listings().map((a) => ({...a, path: appPath(a.path)}))})
 		const current = list.filter((l) => l.url === BUILTIN_STORE || l.url === IMPORTED_STORE || l.url === COMPOSE_STORE || l.url === PUBLISHED_STORE || stillAdded(l.url))
 		// Installed apps pick up how their listing says to open them (https, an https app inside),
 		// so an app installed before its listing changed doesn't need reinstalling.
@@ -2196,7 +2224,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				port: a.port,
 				internalPort: a.internalPort,
 				...(a.viewPort ? {viewPort: a.viewPort} : {}),
-				path: a.path ?? '',
+				path: appPath(a.path),
 				...(a.requiresHttps ? {requiresHttps: true} : {}),
 				...(a.system ? {system: true} : {}),
 				state: b?.state ?? (a.state === 'error' ? 'unknown' : (live.get(a.id) ?? 'unknown')),
@@ -2634,7 +2662,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				const leftover = state.apps.find((a) => a.id === src.id && a.state === 'error')
 				if (leftover) state.apps = state.apps.filter((a) => a !== leftover)
 				const oidcSpec = wantOidc && src.id === id && !src.system ? resolveAppOidcSpec(src.id, src.manifestOidc) : null
-				const app = {id: src.id, name: src.name, version: src.version, icon: src.icon, port: src.port, path: src.path, defaultUsername: src.defaultUsername, defaultPassword: src.defaultPassword, deterministicPassword: src.deterministicPassword, ...(src.requiresHttps ? {requiresHttps: true} : {}), ...(src.web?.https ? {internalHttps: true} : {}), ...(src.openPorts?.length ? {openPorts: src.openPorts} : {}), ...(src.mcp ? {mcp: src.mcp} : {}), ...(src.manifestOidc ? {manifestOidc: src.manifestOidc} : {}), ...(oidcSpec ? {oidc: {enabled: true, mode: oidcSpec.mode}} : {}), ...(src.store ? {store: src.store} : {}), ...(src.implements?.length ? {implements: src.implements} : {}), ...(src.needs?.length ? {needs: src.needs} : {}), ...(src.folders?.length ? {folderIds: src.folders.map((f) => f.id), folders: Object.fromEntries(src.folders.filter((f) => placed.has(`${src.id}/${f.id}`)).map((f) => [f.id, placed.get(`${src.id}/${f.id}`)]))} : {}), installedAt: Date.now(), state: 'installing', permissions: needs.get(src.id) ?? [], ownSecretsOnly: true}
+				const app = {id: src.id, name: src.name, version: src.version, icon: src.icon, port: src.port, path: appPath(src.path), defaultUsername: src.defaultUsername, defaultPassword: src.defaultPassword, deterministicPassword: src.deterministicPassword, ...(src.requiresHttps ? {requiresHttps: true} : {}), ...(src.web?.https ? {internalHttps: true} : {}), ...(src.openPorts?.length ? {openPorts: src.openPorts} : {}), ...(src.mcp ? {mcp: src.mcp} : {}), ...(src.manifestOidc ? {manifestOidc: src.manifestOidc} : {}), ...(oidcSpec ? {oidc: {enabled: true, mode: oidcSpec.mode}} : {}), ...(src.store ? {store: src.store} : {}), ...(src.implements?.length ? {implements: src.implements} : {}), ...(src.needs?.length ? {needs: src.needs} : {}), ...(src.folders?.length ? {folderIds: src.folders.map((f) => f.id), folders: Object.fromEntries(src.folders.filter((f) => placed.has(`${src.id}/${f.id}`)).map((f) => [f.id, placed.get(`${src.id}/${f.id}`)]))} : {}), installedAt: Date.now(), state: 'installing', permissions: needs.get(src.id) ?? [], ownSecretsOnly: true}
 				state.apps.push(app)
 				busy.set(app.id, {state: 'installing', progress: 0})
 				return {src, app}
@@ -2786,7 +2814,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			for (const p of app.openPorts ?? []) if (!nextPorts.includes(p)) await firewall?.close(p)
 			if (nextPorts.length) app.openPorts = nextPorts
 			else delete app.openPorts
-			Object.assign(app, {version: src.version, name: src.name, icon: src.icon, path: src.path, requiresHttps: src.requiresHttps || undefined, internalHttps: src.web?.https || undefined})
+			Object.assign(app, {version: src.version, name: src.name, icon: src.icon, path: appPath(src.path), requiresHttps: src.requiresHttps || undefined, internalHttps: src.web?.https || undefined})
 			if (src.mcp) app.mcp = src.mcp
 			else delete app.mcp
 			if (src.manifestOidc) app.manifestOidc = src.manifestOidc
@@ -3575,7 +3603,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 					tickets.set(t, {appId: app.id, userId: auth.userId, exp: Date.now() + 60_000})
 					// The view gateway's port when asked for it (or when the app has no gateway of its own).
 					const port = app.viewPort && (input?.view || !app.internalPort) ? app.viewPort : app.port
-					return {ticket: t, port, path: app.path ?? ''}
+					return {ticket: t, port, path: appPath(app.path)}
 				},
 			},
 			'appStore.registry': {kind: 'query', run: async () => (await registry()).map(({url, meta, apps}) => ({url, meta, apps: apps.map(toList)}))},
