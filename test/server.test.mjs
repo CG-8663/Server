@@ -639,6 +639,68 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		}
 	})
 
+	test('desktop screen sharing starts only from this page, not from another port', async () => {
+		const owner = await startTouch({backendUrl: fake.url})
+		try {
+			assert.equal((await owner.req('POST', '/api/auth/login', {username: 'Chris', password: 'correct horse'})).status, 200)
+			const u = new URL(owner.base)
+			const shares = () => fake.calls.filter((c) => c.path === 'system.desktopShare').length
+			const raw = (path, headers = {}) =>
+				new Promise((resolve, reject) => {
+					const req = http.request(
+						{hostname: u.hostname, port: u.port, path, method: 'GET', headers: {host: u.host, cookie: owner.getCookie(), ...headers}},
+						(res) => {
+							const chunks = []
+							res.on('data', (c) => chunks.push(c))
+							res.on('end', () => {
+								const text = Buffer.concat(chunks).toString()
+								let body = null
+								try {
+									body = text ? JSON.parse(text) : null
+								} catch {}
+								resolve({status: res.statusCode, body})
+							})
+						},
+					)
+					req.on('error', reject)
+					req.end()
+				})
+			const before = shares()
+			const otherPort = await raw('/api/console/check?machineId=desktop', {origin: `http://127.0.0.1:${Number(u.port) + 1}`})
+			assert.equal(otherPort.status, 403)
+			assert.equal(otherPort.body?.error?.message, 'Cross-site request refused')
+			const sameSite = await raw('/api/console/check?machineId=desktop', {'sec-fetch-site': 'same-site'})
+			assert.equal(sameSite.status, 403)
+			const missing = await raw('/api/console/check?machineId=desktop')
+			assert.equal(missing.status, 403)
+			assert.equal(missing.body?.error?.code, 'FORBIDDEN')
+			assert.equal(shares(), before, 'a cross-port GET does not start screen sharing')
+			const byOrigin = await raw('/api/console/check?machineId=desktop', {origin: `http://${u.host}`})
+			assert.equal(byOrigin.status, 200)
+			assert.equal(byOrigin.body.ok, true)
+			assert.equal(shares(), before + 1)
+			const byFetchSite = await raw('/api/console/check?machineId=desktop', {'sec-fetch-site': 'same-origin'})
+			assert.equal(byFetchSite.status, 200)
+			assert.equal(byFetchSite.body.ok, true)
+			assert.equal(shares(), before + 2)
+			const vmCheck = await raw('/api/console/check?machineId=ubuntu-1')
+			assert.equal(vmCheck.status, 200)
+			assert.equal(shares(), before + 2, 'a VM check does not start the desktop share')
+			const desktopWs = await new Promise((resolve) => {
+				const ws = new WebSocket(`${owner.base.replace('http', 'ws')}/api/console?machineId=desktop`, {headers: {cookie: owner.getCookie(), origin: owner.base}})
+				ws.once('open', () => {
+					ws.close()
+					resolve({ok: true})
+				})
+				ws.once('unexpected-response', (_q, res) => resolve({ok: false, status: res.statusCode}))
+				ws.once('error', () => resolve({ok: false}))
+			})
+			assert.equal(desktopWs.ok, true, 'the owner can still open this server’s desktop')
+		} finally {
+			await owner.close()
+		}
+	})
+
 	test('files: list, upload, download and preview through the server', async () => {
 		const list = await touch.req('GET', `/api/rpc/files.list?input=${encodeURIComponent(JSON.stringify({path: '/Home/Documents'}))}`)
 		assert.equal(list.status, 200)
