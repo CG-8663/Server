@@ -67,6 +67,8 @@ export type Agent = {
 	guestOf?: string
 	/** Set when this connector was installed inside a system container (LXC name). */
 	containerOf?: string
+	/** Computer that hosts that container. Empty when the pairing predates host identity. */
+	containerHost?: string
 	updateAvailable?: boolean
 	helperUpdateAvailable?: boolean
 	/** Installed checksum versus the copy this server would install, for each file this computer may run. */

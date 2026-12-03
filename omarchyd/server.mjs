@@ -859,7 +859,11 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			const linked = agent?.containerOf
 			if (!linked) return null
 			const rows = await containers.procedures['containers.list'].run()
-			const row = (Array.isArray(rows) ? rows : []).find((item) => item.name === linked)
+			const list = Array.isArray(rows) ? rows : []
+			const host = typeof agent.containerHost === 'string' ? agent.containerHost : ''
+			const matches = list.filter((item) => item.name === linked && (!host || (item.hostId || 'server') === host))
+			// No recorded computer: a shared name is ambiguous, so don't report another container's disk.
+			const row = host ? matches[0] : matches.length === 1 ? matches[0] : null
 			const match = /^([0-9.]+)\s*(GiB|MiB|GB|MB)/i.exec(String(row?.disk ?? ''))
 			if (!match) return null
 			const n = Number(match[1])

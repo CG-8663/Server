@@ -432,7 +432,7 @@ function orchRows(input: {
 	}
 	for (const container of input.containers) {
 		if (container.pending) continue
-		const agent = containerAgent(input.agents, container.name) ?? null
+		const agent = containerAgent(input.agents, container.name, container.hostId) ?? null
 		const running = container.status === 'running'
 		const grant = !!agent && agentMay(agent, 'terminal')
 		const facts: OrchFacts = {

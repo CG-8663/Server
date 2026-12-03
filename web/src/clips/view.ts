@@ -1,4 +1,5 @@
 // Rules for the clip book screen. The screen renders these. It does not decide them.
+import {containerAgent} from '../swarm/guestLink.ts'
 export type ClipTypeFilter = 'text' | 'picture' | 'file' | 'folder'
 export type ClipStatusFilter = 'missing' | 'offline' | 'available'
 export type ClipAvailability = 'available' | 'missing' | 'offline'
@@ -169,9 +170,9 @@ export function guestHere(
 	return {...computerHere(agent), name: machine.name}
 }
 
-type ComputerTarget = {id: string; name: string; online: boolean; guestOf?: string; containerOf?: string; allowed?: {files?: boolean}; on?: {files?: boolean}}
+type ComputerTarget = {id: string; name: string; online: boolean; enrolledAt?: number; guestOf?: string; containerOf?: string; containerHost?: string; allowed?: {files?: boolean}; on?: {files?: boolean}}
 
-export function sendTargets(input: {serverName: string; computers: ComputerTarget[]; machines: {id: string; name: string}[]; containers?: {name: string; status?: string}[]}): ClipHere[] {
+export function sendTargets(input: {serverName: string; computers: ComputerTarget[]; machines: {id: string; name: string}[]; containers?: {name: string; status?: string; hostId?: string}[]}): ClipHere[] {
 	const targets: ClipHere[] = [serverHere(input.serverName)]
 	for (const agent of input.computers) {
 		if (agent.guestOf || agent.containerOf) continue
@@ -186,8 +187,8 @@ export function sendTargets(input: {serverName: string; computers: ComputerTarge
 	}
 	for (const container of input.containers ?? []) {
 		if (container.status && container.status !== 'running') continue
-		const agent = input.computers.find((item) => item.containerOf === container.name && item.online)
-		if (!agent) continue
+		const agent = containerAgent(input.computers, container.name, container.hostId)
+		if (!agent?.online) continue
 		const here = guestHere({id: agent.id, name: container.name}, agent)
 		if (here.files) targets.push(here)
 	}

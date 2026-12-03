@@ -701,7 +701,7 @@ export function MachineManager({
 			const c = containerById.get(member.id)
 			if (!c) continue
 			const state = containerState(c)
-			const agent = containerAgent(agents, c.name)
+			const agent = containerAgent(agents, c.name, c.hostId)
 			const connectorOnline = !!agent?.online
 			const alert = worstAlert(alerts.filter((a) => agent && a.agentId === agent.id).map((a) => a.severity))
 			listed.push({
@@ -903,7 +903,7 @@ export function MachineManager({
 					if (member.kind === 'container') {
 						const c = containerById.get(member.id)
 						if (!c) return null
-						const agent = containerAgent(agents, c.name)
+						const agent = containerAgent(agents, c.name, c.hostId)
 						return (
 							<MotionSlot key={slot.id} phase={slot.phase}>
 								<ContainerFleetRow

@@ -343,8 +343,8 @@ export function execIncus(bin, args, {timeout = 60_000, input, binary = false, o
 export function createContainers({run = defaultRun, reservedPorts = [], user = os.userInfo().username, backupsDir = null, files = null, dataDir = null, now = Date.now, connector = null, connectorEnrollTimeoutMs = 10 * 60_000, fetchImpl = fetch, fileRequest = null, allowBackups = null, forgetContainers = null, liveMachineNames = null} = {}) {
 	// Containers that don't exist yet (being created, cloned or restored), and work on existing ones
 	// (backing up, saving as a template, first-time setup). A failure stays visible for 10 minutes.
-	const pending = new Map() // name -> {what, from?, error?, at}
-	const jobs = new Map() // name -> {what, error?, at}
+	const pending = new Map() // `${hostId}\0${name}` -> {what, from?, error?, at}
+	const jobs = new Map() // `${hostId}\0${name}` -> {what, error?, at}
 	let library = null // {at, value}
 	const samples = new Map() // name -> [{t, cpu, rx, tx}]
 	let lastSample = -Infinity
@@ -393,10 +393,23 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			(error) => map.set(key, {what, at: now(), ...extra, error: error?.message ?? String(error)}),
 		)
 	}
-	const notBusy = (n) => {
-		const j = jobs.get(n)
+	// A container is one name on one computer. The same name on two computers must not share a job.
+	const taskKey = (hostId, n) => `${hostId && hostId !== 'server' ? hostId : 'server'}\0${n}`
+	const taskParts = (key) => {
+		const text = String(key)
+		const cut = text.indexOf('\0')
+		if (cut < 0) return {hostId: 'server', name: text}
+		return {hostId: text.slice(0, cut) || 'server', name: text.slice(cut + 1)}
+	}
+	const pendingNamed = (n) => {
+		for (const [key, value] of pending) if (taskParts(key).name === n && value && !value.error) return true
+		return false
+	}
+	const notBusy = (n, hostId = 'server') => {
+		const key = taskKey(hostId, n)
+		const j = jobs.get(key)
 		if (j && !j.error) throw new RpcError('CONFLICT', `${n} is busy ${j.what}`)
-		jobs.delete(n)
+		jobs.delete(key)
 	}
 
 	async function listedAgents() {
@@ -453,15 +466,17 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		expire(jobs)
 		const rows = (await raw()).map((c) => {
 			const row = containerFrom(c)
-			const j = jobs.get(row.name)
+			const key = taskKey('server', row.name)
+			const j = jobs.get(key)
 			// Incus lists a new container (stopped) before `launch` has started it. Until launch
 			// finishes it's still being created: no Start button to race it.
-			const p = pending.get(row.name)
-			if (p && !p.error && (!p.hostId || p.hostId === 'server')) return {...row, hostId: 'server', job: p.what, error: null, progress: p.progress ?? null, startedAt: p.startedAt ?? null}
-			return {...row, hostId: 'server', job: j && !j.error && (!j.hostId || j.hostId === 'server') ? j.what : null, error: j && (!j.hostId || j.hostId === 'server') ? (j?.error ?? null) : null}
+			const p = pending.get(key)
+			if (p && !p.error) return {...row, hostId: 'server', job: p.what, error: null, progress: p.progress ?? null, startedAt: p.startedAt ?? null}
+			return {...row, hostId: 'server', job: j && !j.error ? j.what : null, error: j?.error ?? null}
 		})
-		for (const [n, p] of pending) {
-			if (p.hostId && p.hostId !== 'server') continue
+		for (const [key, p] of pending) {
+			const {hostId, name: n} = taskParts(key)
+			if (hostId !== 'server') continue
 			if (rows.some((r) => r.name === n)) continue
 			rows.push(pendingRow(n, p, 'server'))
 		}
@@ -482,14 +497,18 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	})
 
 	// complete is true only when this server's Incus answered and every joined computer did too.
-	// A container name is not unique across computers, and the connector remembers the name only.
+	// Identity is (hostId, name). An incomplete list hides an offline computer's containers, so
+	// create will not claim a name until every computer has answered.
 	async function gatherContainers() {
 		let localOk = true
+		let localAbsent = false
 		let rows
 		try {
 			rows = await localList()
 		} catch (error) {
 			localOk = false
+			const text = `${error?.code ?? ''} ${error?.message ?? ''}`
+			localAbsent = error?.code === 'ENOENT' || /CONTAINERS_NOT_SET_UP|isn’t installed/i.test(text)
 			if (!connector?.call) throw error
 			rows = []
 		}
@@ -500,23 +519,42 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					remotesOk = false
 					continue
 				}
+				// Switched off is a grant refusal, not a computer that failed to answer.
+				// A missing flag still lists: older callers do not send allowed or on.
+				if (agent.allowed?.containers === false || agent.on?.containers === false) continue
 				try {
 					const remoteRaw = await remoteContainerCall(connector, agent.id, 'lxc-list', {}, 30_000)
 					for (const c of parseRemoteContainerList(remoteRaw)) {
-						const j = jobs.get(String(c?.name ?? ''))
+						const j = jobs.get(taskKey(agent.id, String(c?.name ?? '')))
 						rows.push({...containerFrom(c), hostId: agent.id, job: j && !j.error ? j.what : null, error: j?.error ?? null})
 					}
 				} catch {
 					remotesOk = false
 				}
 			}
-			for (const [n, p] of pending) {
-				if (!p.hostId || p.hostId === 'server') continue
-				if (rows.some((r) => r.name === n && r.hostId === p.hostId)) continue
-				rows.push(pendingRow(n, p, p.hostId))
+			for (const [key, p] of pending) {
+				const {hostId, name: n} = taskParts(key)
+				if (hostId === 'server') continue
+				if (rows.some((r) => r.name === n && r.hostId === hostId)) continue
+				rows.push(pendingRow(n, p, hostId))
 			}
 		}
-		return {complete: localOk && remotesOk, rows}
+		return {complete: localOk && remotesOk, localAbsent, remotesOk, rows}
+	}
+	const FLEET_UNANSWERED = 'A computer didn’t answer, so a container name can’t be checked yet. Try again when every computer is online.'
+	// No swarm means this server is the only container host. A missing local Incus is not a hidden fleet.
+	async function requireFleet() {
+		const found = await gatherContainers()
+		if (typeof connector?.call !== 'function') return found
+		const localsKnown = found.complete || found.localAbsent
+		if (!localsKnown || !found.remotesOk) throw new RpcError('PRECONDITION_FAILED', FLEET_UNANSWERED)
+		return found
+	}
+	async function assertNameFree(n, message) {
+		const found = await requireFleet()
+		const taken = message ?? `There’s already a container named ${n}`
+		if (pendingNamed(n)) throw new RpcError('CONFLICT', message ?? `${n} is already being created`)
+		if (found.rows.some((row) => row.name === n)) throw new RpcError('CONFLICT', taken)
 	}
 	async function releaseAbsentContainerConnectors(rows) {
 		if (typeof connector?.releaseAbsentContainers !== 'function') return
@@ -790,10 +828,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			/* The install can still aim at this server. */
 		}
 		const execRun = await execRunFor(hostId, n)
-		jobs.set(n, {what: 'installing connector', at: now()})
+		const jobKey = taskKey(hostId, n)
+		jobs.set(jobKey, {what: 'installing connector', at: now(), hostId})
 		try {
 			await installLxcConnector({
 				name: n,
+				hostId,
 				username,
 				osId,
 				run: execRun,
@@ -803,9 +843,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				excludeAddresses,
 				enrollTimeoutMs: connectorEnrollTimeoutMs,
 			})
-			jobs.delete(n)
+			jobs.delete(jobKey)
 		} catch (error) {
-			jobs.set(n, {what: 'installing connector', at: now(), error: error?.message ?? String(error)})
+			jobs.set(jobKey, {what: 'installing connector', at: now(), hostId, error: error?.message ?? String(error)})
 			throw error
 		}
 	}
@@ -843,11 +883,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		// Stock images:nixos has no apply-on-boot module; always launch the MODC image.
 		if (nixos) source = MODC_NIXOS_ALIAS
 		const cred = secrets(input)
-		if (pending.has(n) && !pending.get(n).error) throw new RpcError('CONFLICT', `${n} is already being created`)
+		await assertNameFree(n)
 		if (hostId !== 'server') {
 			const agents = await listedAgents()
 			await remoteAgent(hostId)
-			if ((await list()).some((c) => c.name === n)) throw new RpcError('CONFLICT', `There’s already a container named ${n}`)
 			const remote = await remoteHostStatus({connector, agents, hostId})
 			if (!remote.available) {
 				const who = remote.hostName || 'That computer'
@@ -904,24 +943,24 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				await writeCacheFragment(root, n, cache)
 			}
 		}
-		if ((await list()).some((c) => c.name === n)) throw new RpcError('CONFLICT', `There’s already a container named ${n}`)
 		const shareRoot = nixos ? nixosShare() : null
+		const creating = taskKey('server', n)
 		// Downloading a system the first time takes a while: the list shows it as being created.
 		background(
 			pending,
-			n,
+			creating,
 			'creating',
 			async () => {
 				try {
 					if (nixos) {
-						const p = pending.get(n)
+						const p = pending.get(creating)
 						if (p && !p.error) p.progress = 'Preparing MODC NixOS image'
 						await ensureModcNixosImage({run: incus, fetchImpl})
 					}
 					// Incus prints its progress ("Retrieving image: rootfs: 45% (12.3MB/s)"); the list shows the latest.
 					const onOutput = (text) => {
 						const line = text.split(/[\r\n]+/).map((l) => l.trim()).filter(Boolean).pop()
-						const p = pending.get(n)
+						const p = pending.get(creating)
 						if (line && p && !p.error) p.progress = line.replace(/^Retrieving image:\s*/i, 'Downloading ').slice(0, 120)
 					}
 					await incus(['launch', source, n, ...config.flatMap((c) => ['--config', c]), '--device', `root,size=${diskGiB}GiB`], {timeout: 20 * 60_000, onOutput})
@@ -936,15 +975,15 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					}
 					if (cred.password || cred.key) {
 						if (wantConnector) await firstSetup(n, cred)
-						else background(jobs, n, 'setting up', () => firstSetup(n, cred))
+						else background(jobs, creating, 'setting up', () => firstSetup(n, cred), {hostId: 'server'})
 					}
 					if (wantConnector) await installConnector({name: n, username: connectorUsername}, ctx)
 				} catch (error) {
-					jobs.set(n, {what: 'creating', at: now(), error: error?.message ?? String(error)})
+					jobs.set(creating, {what: 'creating', at: now(), hostId: 'server', error: error?.message ?? String(error)})
 					throw error
 				}
 			},
-			{...meta, ...(nixos ? {nixos: true} : {})},
+			{...meta, ...(nixos ? {nixos: true} : {}), hostId: 'server'},
 		)
 		return {name: n}
 	}
@@ -953,6 +992,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	const power = (verb) => async (input = {}) => {
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
+		const busyKey = taskKey(hostId, n)
+		if (jobs.get(busyKey)?.error) jobs.delete(busyKey)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
 			const call = remotePower[verb]
@@ -965,7 +1006,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			}
 			return {ok: true}
 		}
-		jobs.get(n)?.error && jobs.delete(n)
 		if (verb === 'start') await incus(['start', n])
 		else if (verb === 'pause') await incus(['pause', n], {timeout: 60_000})
 		else if (verb === 'restart') await incus(['restart', n, '--timeout', '60'], {timeout: 90_000})
@@ -998,19 +1038,20 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function remove(input = {}) {
 		const n = name(input.name)
 		const hostId = await containerHost(n, input.hostId)
-		if (pending.get(n)?.error) {
+		const key = taskKey(hostId, n)
+		if (pending.get(key)?.error) {
 			// A failed launch that never created an instance only has the pending row.
 			// One that exited during creation is a real container and has to be deleted too.
 			const real = (await list()).some((c) => c.name === n && (c.hostId || 'server') === hostId && !c.pending)
-			pending.delete(n)
-			jobs.delete(n)
+			pending.delete(key)
+			jobs.delete(key)
 			await releaseContainerConnector(n)
 			if (!real) {
 				if (hostId === 'server') await dropContainerShare(n)
 				return {ok: true}
 			}
 		}
-		notBusy(n)
+		notBusy(n, hostId)
 		// Protection is enforced by Incus too; this gives the reason in plain words.
 		if ((await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)?.protected) throw new RpcError('PRECONDITION_FAILED', `${n} is protected. Turn off Protection first.`)
 		if (hostId !== 'server') {
@@ -1179,14 +1220,14 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const from = name(input.name)
 		const to = name(input.as)
 		const hostId = await containerHost(from, input.hostId)
-		if ((await list()).some((c) => c.name === to) || (pending.has(to) && !pending.get(to).error)) throw new RpcError('CONFLICT', `There’s already a container named ${to}`)
+		await assertNameFree(to)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
-			background(pending, to, 'cloning', () => remoteDo(hostId, 'lxc-copy', {name: from, as: to}, 30 * 60_000), {from, hostId})
+			background(pending, taskKey(hostId, to), 'cloning', () => remoteDo(hostId, 'lxc-copy', {name: from, as: to}, 30 * 60_000), {from, hostId})
 			return {name: to}
 		}
 		// A copy gets its own MAC and address; its snapshots stay with the original.
-		background(pending, to, 'cloning', () => incus(['copy', from, to, '--instance-only'], {timeout: 30 * 60_000}), {from})
+		background(pending, taskKey('server', to), 'cloning', () => incus(['copy', from, to, '--instance-only'], {timeout: 30 * 60_000}), {from, hostId: 'server'})
 		return {name: to}
 	}
 
@@ -1195,15 +1236,15 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const t = name(input.template)
 		const hostId = await containerHost(n, input.hostId)
 		if ((await templates(hostId === 'server' ? {} : {hostId})).some((x) => x.name === t)) throw new RpcError('CONFLICT', `There’s already a template named ${t}`)
-		notBusy(n)
+		notBusy(n, hostId)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
-			background(jobs, n, 'saving as a template', () => remoteDo(hostId, 'lxc-publish', {name: n, template: t}, 30 * 60_000))
+			background(jobs, taskKey(hostId, n), 'saving as a template', () => remoteDo(hostId, 'lxc-publish', {name: n, template: t}, 30 * 60_000), {hostId})
 			return {ok: true}
 		}
 		// Published from a snapshot, so a running container keeps running.
 		const snap = `modc-template-${now()}`
-		background(jobs, n, 'saving as a template', async () => {
+		background(jobs, taskKey('server', n), 'saving as a template', async () => {
 			await incus(['snapshot', 'create', n, snap], {timeout: 300_000})
 			try {
 				await incus(['publish', `${n}/${snap}`, '--alias', `modc/${t}`, `user.modc.from=${n}`], {timeout: 30 * 60_000})
@@ -1279,15 +1320,15 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
-			notBusy(n)
-			background(jobs, n, 'backing up', () => noted(() => remoteDo(hostId, 'lxc-backup', {name: n, file}, 30 * 60_000)))
+			notBusy(n, hostId)
+			background(jobs, taskKey(hostId, n), 'backing up', () => noted(() => remoteDo(hostId, 'lxc-backup', {name: n, file}, 30 * 60_000)), {hostId})
 			return {file}
 		}
 		const dir = needBackups()
-		notBusy(n)
+		notBusy(n, hostId)
 		await mkdir(dir, {recursive: true, mode: 0o700})
 		// Like Proxmox's backups: the container as it is now, without its snapshots.
-		background(jobs, n, 'backing up', () => noted(async () => {
+		background(jobs, taskKey('server', n), 'backing up', () => noted(async () => {
 			try {
 				await incus(['export', n, join(dir, file), '--instance-only'], {timeout: 60 * 60_000})
 			} catch (error) {
@@ -1303,19 +1344,17 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (!m) throw new RpcError('BAD_REQUEST', 'No such backup')
 		const as = name(input.as ?? m[1])
 		const hostId = askedHost(input) ?? 'server'
-		if ((pending.has(as) && !pending.get(as).error)) throw new RpcError('CONFLICT', `There’s already a container named ${as}. Restore under a new name, or delete it first.`)
+		const restoreConflict = `There’s already a container named ${as}. Restore under a new name, or delete it first.`
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
-			if ((await list()).some((c) => c.name === as && (c.hostId || 'server') === hostId))
-				throw new RpcError('CONFLICT', `There’s already a container named ${as}. Restore under a new name, or delete it first.`)
-			background(pending, as, 'restoring', () => remoteDo(hostId, 'lxc-restore-backup', {file, as}, 30 * 60_000), {from: m[1], hostId})
+			await assertNameFree(as, restoreConflict)
+			background(pending, taskKey(hostId, as), 'restoring', () => remoteDo(hostId, 'lxc-restore-backup', {file, as}, 30 * 60_000), {from: m[1], hostId})
 			return {name: as}
 		}
 		const dir = needBackups()
 		await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
-		if ((await raw()).some((c) => c.name === as))
-			throw new RpcError('CONFLICT', `There’s already a container named ${as}. Restore under a new name, or delete it first.`)
-		background(pending, as, 'restoring', async () => {
+		await assertNameFree(as, restoreConflict)
+		background(pending, taskKey('server', as), 'restoring', async () => {
 			const share = await scrubInstanceBackup(join(dir, file))
 			await importInstanceBackup(join(dir, file), as)
 			if (share) await attachLocalNixosShare(as)
@@ -1924,7 +1963,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (os === 'unsupported') return {status: 'unsupported', os: 'other', message: 'This operating system can’t run the connector. It runs on Linux with systemd or Alpine OpenRC.'}
 		const username = String(input?.username ?? '').trim()
 		if (!username) throw new RpcError('PRECONDITION_FAILED', 'Give the container account to install as.')
-		notBusy(n)
+		notBusy(n, hostId)
 		let execRun = run
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
@@ -1955,9 +1994,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				throw error
 			},
 		)
-		background(jobs, n, 'installing connector', () => noted(() =>
+		background(jobs, taskKey(hostId, n), 'installing connector', () => noted(() =>
 			installLxcConnector({
 				name: n,
+				hostId,
 				username,
 				osId: c.os,
 				run: execRun,
