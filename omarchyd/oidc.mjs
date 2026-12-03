@@ -5,6 +5,7 @@ import {readFile} from 'node:fs/promises'
 import {join} from 'node:path'
 
 import {RpcError} from './rpc.mjs'
+import {serverNames} from './tls.mjs'
 import {writeAtomic} from './atomic.mjs'
 
 const CSRF_COOKIE = 'OMARCHY_OIDC_CSRF'
@@ -16,6 +17,51 @@ const MAX_TOKENS = 4000
 const ALLOWED_SCOPES = ['openid', 'profile', 'email', 'groups']
 const FORBIDDEN_SCHEMES = new Set(['javascript:', 'data:', 'vbscript:', 'file:', 'blob:'])
 const SAFE_HOST = /^[a-z0-9.\-:[\]]{1,260}$/i
+const LOOPBACK_HOST = /^(localhost|::1|127\.\d{1,3}\.\d{1,3}\.\d{1,3})$/
+
+// A host header this server will compare. Brackets and a port come off; nothing else is trusted.
+function hostnameFromHostHeader(raw) {
+	const host = String(raw ?? '').split(',')[0].trim()
+	if (!host || !SAFE_HOST.test(host)) return ''
+	try {
+		return new URL(`http://${host}`).hostname.toLowerCase()
+	} catch {
+		return ''
+	}
+}
+
+function addHostName(names, value) {
+	const raw = String(value ?? '').trim()
+	if (!raw) return
+	if (raw.includes('://')) {
+		try {
+			const hostname = new URL(raw).hostname.toLowerCase()
+			if (hostname) names.add(hostname)
+		} catch {
+			/* not a URL */
+		}
+		return
+	}
+	const hostname = hostnameFromHostHeader(raw)
+	if (hostname) names.add(hostname)
+}
+
+function addDeviceName(names, value) {
+	const cleaned = String(value ?? '')
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9.-]/g, '')
+	if (!cleaned || cleaned.length > 253) return
+	names.add(cleaned)
+	if (!cleaned.includes('.') && cleaned !== 'localhost') names.add(`${cleaned}.local`)
+}
+
+function rememberedHosts(value) {
+	if (!Array.isArray(value)) return []
+	const names = new Set()
+	for (const item of value) if (typeof item === 'string') addHostName(names, item)
+	return [...names]
+}
 
 export const OIDC_PRESETS = [
 	{
@@ -335,7 +381,7 @@ function renderErrorPage(title, message) {
 </html>`
 }
 
-export function createOidc({dataDir, accounts, audit = null, now = () => Date.now()} = {}) {
+export function createOidc({dataDir, accounts, audit = null, now = () => Date.now(), allowedHosts = null, deviceHostname = null} = {}) {
 	const file = join(dataDir, 'oidc.json')
 	let state = null
 	let privateKeyObj = null
@@ -389,10 +435,14 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 				if (!loaded || typeof loaded !== 'object' || !loaded.key?.privateJwk || !loaded.key?.publicJwk || !loaded.key?.kid) {
 					throw new RpcError('INTERNAL_SERVER_ERROR', 'OIDC config file (oidc.json) is missing required signing key data')
 				}
+				const allowed = rememberedHosts(loaded.allowedHosts)
+				const issuerHosts = rememberedHosts(loaded.issuerHosts)
 				state = {
 					issuerUrl: typeof loaded.issuerUrl === 'string' ? loaded.issuerUrl : '',
 					key: loaded.key,
 					clients: Array.isArray(loaded.clients) ? loaded.clients : [],
+					...(allowed.length ? {allowedHosts: allowed} : {}),
+					...(issuerHosts.length ? {issuerHosts} : {}),
 				}
 				privateKeyObj = createPrivateKey({key: state.key.privateJwk, format: 'jwk'})
 				return state
@@ -416,18 +466,59 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 		}
 	}
 
-	function issuerFor(req) {
-		if (state?.issuerUrl) return state.issuerUrl
+	// Names this server already has. A request Host is not one of them just because the client said so.
+	function allowedHostNames() {
+		const names = new Set()
+		const recorded = serverNames()
+		for (const name of [...recorded.dns, ...recorded.ips]) names.add(String(name).toLowerCase())
+		addDeviceName(names, typeof deviceHostname === 'function' ? deviceHostname() : deviceHostname)
+		const extra = typeof allowedHosts === 'function' ? allowedHosts() : allowedHosts
+		if (Array.isArray(extra)) for (const item of extra) addHostName(names, item)
+		if (Array.isArray(state?.allowedHosts)) for (const item of state.allowedHosts) addHostName(names, item)
+		if (Array.isArray(state?.issuerHosts)) for (const item of state.issuerHosts) addHostName(names, item)
+		if (state?.issuerUrl) addHostName(names, state.issuerUrl)
+		return names
+	}
+
+	function presentedOrigin(req) {
 		const rawHost = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '')
 			.split(',')[0]
 			.trim()
-		const host = SAFE_HOST.test(rawHost) ? rawHost : 'localhost'
+		const hostname = hostnameFromHostHeader(rawHost)
+		if (!hostname) return null
 		const rawProto = String(req.headers['x-forwarded-proto'] ?? '')
 			.split(',')[0]
 			.trim()
 			.toLowerCase()
 		const proto = rawProto === 'https' || rawProto === 'http' ? rawProto : req.socket?.encrypted ? 'https' : 'http'
-		return `${proto}://${host}`
+		let origin
+		try {
+			origin = normalizeIssuerUrl(`${proto}://${rawHost}`)
+		} catch {
+			return null
+		}
+		if (!origin) return null
+		let originHost = ''
+		try {
+			originHost = new URL(origin).hostname.toLowerCase()
+		} catch {
+			return null
+		}
+		if (originHost !== hostname) return null
+		return {hostname, origin}
+	}
+
+	// iss is the configured issuer, or the first allowed name recorded for this server.
+	// Loopback is accepted but not saved, so a later stable name can still be kept.
+	// A host that is not one of those is rejected, and a later request cannot switch iss.
+	async function issuerFor(req) {
+		await ensureReady()
+		const presented = presentedOrigin(req)
+		if (!presented || !allowedHostNames().has(presented.hostname)) return null
+		if (state.issuerUrl) return state.issuerUrl
+		if (LOOPBACK_HOST.test(presented.hostname)) return presented.origin
+		await updateState((cur) => (cur.issuerUrl ? cur : {...cur, issuerUrl: presented.origin}))
+		return state.issuerUrl || null
 	}
 
 	function signJwt(payload) {
@@ -521,7 +612,11 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 
 		if (path === '/.well-known/openid-configuration' && req.method === 'GET') {
 			await ensureReady()
-			const iss = issuerFor(req)
+			const iss = await issuerFor(req)
+			if (!iss) {
+				sendJson(res, 400, {error: 'invalid_request', error_description: 'This host isn’t an issuer for this server'}, {'access-control-allow-origin': '*'})
+				return true
+			}
 			sendJson(
 				res,
 				200,
@@ -568,6 +663,11 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 
 		if (path === '/oidc/authorize' && req.method === 'GET') {
 			await ensureReady()
+			if (!(await issuerFor(req))) {
+				res.writeHead(400, authorizeHeaders(''))
+				res.end(renderErrorPage('Wrong host', 'Open this server by its own name.'))
+				return true
+			}
 			const params = Object.fromEntries(url.searchParams.entries())
 			const client = state.clients.find((c) => c.id === params.client_id)
 			if (!client) {
@@ -604,6 +704,12 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 
 		if (path === '/oidc/authorize' && req.method === 'POST') {
 			await ensureReady()
+			const iss = await issuerFor(req)
+			if (!iss) {
+				res.writeHead(400, authorizeHeaders(''))
+				res.end(renderErrorPage('Wrong host', 'Open this server by its own name.'))
+				return true
+			}
 			let raw
 			try {
 				raw = await readBody(req, 16 * 1024)
@@ -679,7 +785,7 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 				nonce: check.nonce,
 				codeChallenge: check.codeChallenge,
 				authTime: Math.floor(now() / 1000),
-				issuer: issuerFor(req),
+				issuer: iss,
 				expiresAt: now() + CODE_TTL_MS,
 			})
 			await audit?.record({action: 'oidc.authorize', target: client.id, actor: user.userId, ok: true, detail: {clientName: client.name}})
@@ -697,6 +803,10 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 
 		if (path === '/oidc/token' && req.method === 'POST') {
 			await ensureReady()
+			if (!(await issuerFor(req))) {
+				sendJson(res, 400, {error: 'invalid_request', error_description: 'This host isn’t an issuer for this server'}, CORS_HEADERS)
+				return true
+			}
 			let raw
 			try {
 				raw = await readBody(req, 32 * 1024)

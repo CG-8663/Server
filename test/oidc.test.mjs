@@ -106,7 +106,8 @@ test('OIDC full Authorization Code + PKCE S256 + 2FA + RS256 verification + secu
 		assert.equal(list.length, 1)
 		assert.equal('secretHash' in list[0], false)
 
-		// Discovery & JWKS
+		// Discovery & JWKS. iss is the configured issuer, not whatever host the request names.
+		await oidc.procedures['oidc.setConfig'].run({issuerUrl: 'https://omarchy.example.com'})
 		const disc = await httpReq(base, '/.well-known/openid-configuration', {headers: {'x-forwarded-proto': 'https', 'x-forwarded-host': 'omarchy.example.com'}})
 		assert.equal(disc.status, 200)
 		const meta = JSON.parse(disc.body)
@@ -393,13 +394,14 @@ test('Express app proxies OIDC discovery, JWKS, and authorize CSP cleanly', asyn
 		assert.equal(jwks.status, 200)
 		assert.equal(JSON.parse(jwks.body).keys[0].alg, 'RS256')
 
-		// Authorize through Express proxy must override Express's default form-action 'self' CSP
-		// and trust x-forwarded-host from loopback while stripping unrelated cookies.
+		// Authorize through Express proxy must override Express's default form-action 'self' CSP.
+		// An unrelated x-forwarded-host must not become the issuer (Touch copies the client Host there).
 		const discFwd = await httpReq(webBase, '/.well-known/openid-configuration', {
 			headers: {'x-forwarded-host': 'sso.example.com', 'x-forwarded-proto': 'https'},
 		})
-		assert.equal(discFwd.status, 200)
-		assert.equal(JSON.parse(discFwd.body).issuer, 'https://sso.example.com')
+		assert.equal(discFwd.status, 400)
+		const discAgain = await httpReq(webBase, '/.well-known/openid-configuration')
+		assert.equal(JSON.parse(discAgain.body).issuer, webBase)
 
 		const {challenge} = pkcePair()
 		const q = new URLSearchParams({

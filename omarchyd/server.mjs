@@ -53,6 +53,18 @@ export const OMARCHYD_VERSION = '0.9.126'
 // Written by install.sh when the owner turns on unattended boot: the disk then unlocks itself at boot.
 export const UNATTENDED_BOOT_CONF = '/etc/mkinitcpio.conf.d/zz-modc-unattended.conf'
 
+// Hosts already written down for this server. Not the Host header of whoever just connected.
+function explicitIssuerHosts(settings, security, extra) {
+	const names = []
+	for (const src of [settings, security]) {
+		if (!src || typeof src !== 'object') continue
+		for (const key of ['allowedHosts', 'issuerHosts']) if (Array.isArray(src[key])) names.push(...src[key])
+	}
+	const more = typeof extra === 'function' ? extra() : extra
+	if (Array.isArray(more)) names.push(...more)
+	return names
+}
+
 export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
 	const sourceDir = localGitDir('OMARCHY_SERVER_SOURCE', process.env.OMARCHY_SERVER_SOURCE)
 	const storeDir = localGitDir('OMARCHY_SERVER_APP_STORE', process.env.OMARCHY_SERVER_APP_STORE)
@@ -151,7 +163,14 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const secure = appOptions.secure ?? tlsContext({dir: tlsDir, lazy: true})
 	// Apps that are part of the server itself (Tailscale), installed through the root helper.
 	const systemApps = appOptions.systemApps !== undefined ? appOptions.systemApps || null : createSystemApps({helper: storage.helper})
-	const oidc = createOidc({dataDir, accounts, ...oidcOptions})
+	const settings = {hostname: os.hostname()}
+	const oidc = createOidc({
+		dataDir,
+		accounts,
+		...oidcOptions,
+		deviceHostname: () => settings.hostname,
+		allowedHosts: () => explicitIssuerHosts(settings, security, oidcOptions.allowedHosts),
+	})
 	const tailscale = createTailscale({...tailscaleOptions})
 	// The connector is created later. These bindings are filled in once it exists, so an install
 	// aimed at another machine is forwarded there instead of running on this server.
@@ -250,7 +269,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	}
 	const release = await system.osRelease()
 	const osInfo = createOsInfo({release})
-	const settings = {hostname: os.hostname()}
 
 	// Live gauges: hardware is sampled on its own interval while a screen is reading.
 	// The timer starts on the first read and stops about 15s after the last one,
