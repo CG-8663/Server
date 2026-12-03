@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {backgroundFitClass, backgroundFitOf, tileBackgroundSize} from '../web/src/backgroundFit.ts'
+import {backgroundFitClass, backgroundFitOf, nextWallLayers, tileBackgroundSize, wallLayerBackgroundSize} from '../web/src/backgroundFit.ts'
 
 test('an unknown picture fit is Fit, and the others name their own class', () => {
 	assert.equal(backgroundFitOf(undefined), 'fit')
@@ -19,7 +19,32 @@ test('an unknown picture fit is Fit, and the others name their own class', () =>
 	// A wallpaper larger than the screen would otherwise show only its corner.
 	assert.equal(tileBackgroundSize({width: 4335, height: 2990}, {width: 1920, height: 1080}), '783px 540px')
 	assert.match(readFileSync(new URL('../web/src/ui.tsx', import.meta.url), 'utf8'), /tileBackgroundSize\(/)
-	assert.match(readFileSync(new URL('../web/src/desktop/Desktop.tsx', import.meta.url), 'utf8'), /tileBackgroundSize\(/)
+	assert.match(readFileSync(new URL('../web/src/desktop/Desktop.tsx', import.meta.url), 'utf8'), /wallLayerBackgroundSize\(/)
+})
+
+test('each desktop wall layer keeps its own tile size through a crossfade', () => {
+	const screen = {width: 1920, height: 1080}
+	const first = nextWallLayers([], '/a.jpg', {width: 4335, height: 2990})
+	assert.deepEqual(first, [{url: '/a.jpg', size: {width: 4335, height: 2990}}])
+	assert.equal(wallLayerBackgroundSize('bg-tile', first[0].size, screen), '783px 540px')
+
+	// A new picture with no reported size must not keep the previous tile size.
+	const second = nextWallLayers(first, '/b.jpg', undefined)
+	assert.equal(second.length, 2)
+	assert.deepEqual(second[0], {url: '/a.jpg', size: {width: 4335, height: 2990}})
+	assert.deepEqual(second[1], {url: '/b.jpg', size: undefined})
+	assert.equal(wallLayerBackgroundSize('bg-tile', second[0].size, screen), '783px 540px')
+	assert.equal(wallLayerBackgroundSize('bg-tile', second[1].size, screen), undefined)
+
+	// When the new picture does report a size, the outgoing layer still keeps its own.
+	const third = nextWallLayers(first, '/c.jpg', {width: 200, height: 140})
+	assert.equal(wallLayerBackgroundSize('bg-tile', third[0].size, screen), '783px 540px')
+	assert.equal(wallLayerBackgroundSize('bg-tile', third[1].size, screen), 'auto')
+
+	const desk = readFileSync(new URL('../web/src/desktop/Desktop.tsx', import.meta.url), 'utf8')
+	assert.match(desk, /nextWallLayers\(/)
+	assert.match(desk, /wallLayerBackgroundSize\(/)
+	assert.doesNotMatch(desk, /const \[picture, setPicture\]/)
 })
 
 test('Appearance offers the picture fit, and both walls use it', () => {
