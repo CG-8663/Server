@@ -267,6 +267,8 @@ export const PERMISSIONS = {
 	system: {label: 'Reach into the server’s system', detail: 'It can see or talk to parts of the server outside its container (other programs, system services or kernel features). Monitoring tools and smart-home hubs sometimes need this.'},
 	...SYSTEM_PERMISSIONS,
 }
+// These reach the host. A member may install an ordinary app, but only the owner may grant them.
+const OWNER_ONLY_GRANTS = new Set(['privileged', 'devices', 'containers', 'host-network', 'host-files', 'system'])
 // Bind mounts no app may have, whatever it asks: your whole home folder, its hidden folders (SSH keys,
 // settings, My Own Data Center's own data and keys), and the system's own folders.
 // An app's own data is under ~/.local too. createBindSources still claims that one folder.
@@ -950,7 +952,7 @@ export async function podmanHealth(run, env, home) {
 	}
 }
 
-export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = execP, gatewayHost = '0.0.0.0', allowFileStores = false, firewall = null, defaultStores = DEFAULT_STORES, tlsDir = join(dataDir, 'tls'), secure = tlsContext({dir: tlsDir, lazy: true}), startGraceMs = 120_000, systemApps = null, deviceExists = exists, forwardInstall = null, remoteApps = async () => [], oidc = null, getTailscaleStatus = null, usbReleased = null, healEveryMs = 60_000}) {
+export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = execP, gatewayHost = '0.0.0.0', allowFileStores = false, firewall = null, defaultStores = DEFAULT_STORES, tlsDir = join(dataDir, 'tls'), secure = tlsContext({dir: tlsDir, lazy: true}), startGraceMs = 120_000, systemApps = null, deviceExists = exists, forwardInstall = null, remoteApps = async () => [], oidc = null, getTailscaleStatus = null, usbReleased = null, healEveryMs = 60_000, isOwner = () => true}) {
 	const base = join(dataDir, 'apps')
 	const storesDir = join(base, 'stores')
 	const installedDir = join(base, 'installed')
@@ -2525,7 +2527,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return plan
 	}
 
-	async function install(input) {
+	async function install(input, ctx) {
 		const target = installTargetId(input?.target)
 		if (target === false) throw new RpcError('BAD_REQUEST', 'That computer can’t take this install.')
 		const id = String(input?.appId ?? '')
@@ -2613,6 +2615,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (refused) throw new RpcError('FORBIDDEN', `${src.name} asks for folders this server never gives an app: ${refused.what.join(', ')}.`)
 				needs.set(src.id, perms.map((p) => p.id))
 			}
+			// After refused mounts. Ordinary grants (and an install with none) stay open to a member.
+			if ([...granted].some((id) => OWNER_ONLY_GRANTS.has(id)) && !isOwner(ctx)) throw new RpcError('FORBIDDEN', 'Only the server’s owner can grant that access to an app')
 			const missing = [...new Set([...needs.values()].flat())].filter((p) => !granted.has(p))
 			if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
 			// Checks passed: clear the failed app and failed dependencies the same way, then start over.
