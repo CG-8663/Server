@@ -791,11 +791,13 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	})
 	Object.assign(procedures, assistant.procedures)
 	// Hermes Agent, for people who already run it: chat through it, and let it look after this server.
+	// Its write tools become Approve cards on the assistant's conversation store; they do not run here.
 	const hermes = createHermes({
 		dataDir,
 		home,
 		omarchydPort: port,
 		keys: assistant.keys,
+		conversations: assistant.conversations,
 		accounts,
 		fetchImpl: assistantOptions.fetchImpl,
 		sh: (cmd, args, timeout) => sh(cmd, args, timeout),

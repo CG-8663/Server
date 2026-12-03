@@ -641,7 +641,7 @@ function AssistantEngine({owner}: {owner: boolean}) {
 						h.connected
 							? h.mode === 'read'
 								? 'Hermes can look at this server (apps, files, machines, storage, backups) but can’t change anything.'
-								: 'Hermes can look after this server from anywhere it runs: here, Telegram, Discord or its CLI. Changes run as you.'
+								: 'Hermes can look after this server from anywhere it runs: here, Telegram, Discord or its CLI. A change waits until you approve it in the Assistant.'
 							: h.found
 								? `Found on this server at ${h.home}. Connecting turns on Hermes’ API server on this machine only and adds this server to its tools. A copy of each Hermes file is kept first.`
 								: 'No Hermes on this server. If it runs on another computer or in the cloud, connect it by its address.'

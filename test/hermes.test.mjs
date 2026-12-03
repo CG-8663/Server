@@ -9,26 +9,37 @@ import {test} from 'node:test'
 
 import {parseDocument} from 'yaml'
 
+import {createAssistant} from '../omarchyd/assistant.mjs'
+import {createConversations} from '../omarchyd/assistant/conversations.mjs'
 import {createKeyStore} from '../omarchyd/assistant/keys.mjs'
 import {createHermes, parseEnv, setEnv} from '../omarchyd/hermes.mjs'
 
-async function setup({env = '', config = '', role = 'owner'} = {}) {
+async function setup({env = '', config = '', role = 'owner', seed = null} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'hermes-'))
 	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
 	await mkdir(join(home, '.hermes'), {recursive: true})
 	if (env !== null) await writeFile(join(home, '.hermes', '.env'), env)
 	if (config !== null) await writeFile(join(home, '.hermes', 'config.yaml'), config)
-	const keys = createKeyStore({dataDir: join(root, 'data')})
+	if (seed) {
+		await mkdir(dataDir, {recursive: true})
+		await writeFile(join(dataDir, 'hermes.json'), JSON.stringify(seed), {mode: 0o600})
+	}
+	const keys = createKeyStore({dataDir})
+	const conversations = createConversations({dataDir})
 	const calls = []
+	const runProcedure = async (name, input) => (calls.push({name, input}), {ok: true, name})
+	const accounts = {getUser: (id) => (id === 'owner1' ? {userId: id, role} : null)}
 	const h = createHermes({
-		dataDir: join(root, 'data'),
+		dataDir,
 		home,
 		env: {},
 		keys,
-		accounts: {getUser: (id) => (id === 'owner1' ? {role} : null)},
+		accounts,
+		conversations,
 		fetchImpl: async (url, init) => (String(url).endsWith('/v1/models') && init?.headers?.authorization ? new Response(JSON.stringify({data: [{id: 'hermes-agent'}]})) : new Response('', {status: 401})),
 		sh: async (cmd, args) => (cmd === 'sh' ? {ok: true, out: '/usr/bin/hermes\n'} : {ok: true, out: ''}),
-		runProcedure: async (name, input) => (calls.push({name, input}), {ok: true, name}),
+		runProcedure,
 	})
 	const server = http.createServer((req, res) => h.handleMcp(req, res))
 	await new Promise((r) => server.listen(0, '127.0.0.1', r))
@@ -38,7 +49,7 @@ async function setup({env = '', config = '', role = 'owner'} = {}) {
 	}
 	const auth = {userId: 'owner1', role: 'owner'}
 	const run = (name, input) => h.procedures[name].run(input, {auth})
-	return {root, home, keys, calls, h, mcp, run, auth, close: async () => (server.close(), rm(root, {recursive: true, force: true}))}
+	return {root, home, dataDir, keys, calls, conversations, runProcedure, accounts, h, mcp, run, auth, close: async () => (server.close(), rm(root, {recursive: true, force: true}))}
 }
 
 test('.env edits keep comments and order, and add only what is missing', () => {
@@ -78,34 +89,41 @@ test('connecting imports an existing Hermes: API server on (this machine only), 
 		assert.equal((await t.run('assistant.setEngine', {engine: 'builtin'})).engine, 'builtin')
 		await assert.rejects(() => t.keys.resolveForUser('owner1'), /Add an API key/)
 
-		// The MCP server: its own token, owner's tools.
+		// The MCP server: its own token, owner's tools. A new connection is read only.
 		const token = env.MODC_MCP_TOKEN
+		assert.equal(r.mode, 'read')
 		assert.equal((await t.mcp({jsonrpc: '2.0', id: 1, method: 'tools/list'})).status, 401)
 		assert.equal((await t.mcp({jsonrpc: '2.0', id: 1, method: 'tools/list'}, 'wrong')).status, 401)
 		const init = await t.mcp({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18'}}, token)
 		assert.equal(init.body.result.protocolVersion, '2025-06-18')
 		assert.equal((await t.mcp({jsonrpc: '2.0', method: 'notifications/initialized'}, token)).status, 202)
 		const tools = (await t.mcp({jsonrpc: '2.0', id: 2, method: 'tools/list'}, token)).body.result.tools.map((x) => x.name)
-		assert.ok(tools.includes('apps_list') && tools.includes('apps_start'))
+		assert.ok(tools.includes('apps_list') && !tools.includes('apps_start'))
 		assert.ok(!tools.includes('machines_create'), 'needs a password typed in My Own Data Center')
-		const start = await t.mcp({jsonrpc: '2.0', id: 3, method: 'tools/call', params: {name: 'apps_start', arguments: {appId: 'jellyfin', grant: ['host-network']}}}, token)
-		assert.equal(start.body.result.isError, undefined)
-		assert.deepEqual(t.calls.at(-1), {name: 'apps.start', input: {appId: 'jellyfin'}})
-
-		// Read only: looks, never changes.
-		await t.run('hermes.setMode', {mode: 'read'})
-		const ro = (await t.mcp({jsonrpc: '2.0', id: 4, method: 'tools/list'}, token)).body.result.tools.map((x) => x.name)
-		assert.ok(ro.includes('apps_list') && !ro.includes('apps_start'))
-		const refused = await t.mcp({jsonrpc: '2.0', id: 5, method: 'tools/call', params: {name: 'apps_start', arguments: {appId: 'x'}}}, token)
+		const looked = await t.mcp({jsonrpc: '2.0', id: 3, method: 'tools/call', params: {name: 'system_diskUsage', arguments: {}}}, token)
+		assert.equal(looked.body.result.isError, undefined)
+		assert.deepEqual(t.calls.at(-1), {name: 'system.diskUsage', input: {}})
+		const refused = await t.mcp({jsonrpc: '2.0', id: 4, method: 'tools/call', params: {name: 'apps_start', arguments: {appId: 'jellyfin', grant: ['host-network']}}}, token)
 		assert.equal(refused.body.result.isError, true)
 		assert.equal(t.calls.length, 1)
+		assert.equal((await t.conversations.list('owner1')).length, 0)
 
-		// Disconnect: its MCP entry removed, the token no longer works, chat back to built-in.
-		await t.run('hermes.disconnect')
+		// Read only stays read only.
+		await t.run('hermes.setMode', {mode: 'read'})
+		const ro = (await t.mcp({jsonrpc: '2.0', id: 5, method: 'tools/list'}, token)).body.result.tools.map((x) => x.name)
+		assert.ok(ro.includes('apps_list') && !ro.includes('apps_start'))
+		const refusedAgain = await t.mcp({jsonrpc: '2.0', id: 6, method: 'tools/call', params: {name: 'apps_start', arguments: {appId: 'x'}}}, token)
+		assert.equal(refusedAgain.body.result.isError, true)
+		assert.equal(t.calls.length, 1)
+
+		// Disconnect: its MCP entry removed, the token no longer works, chat back to built-in. Mode stays read.
+		const gone = await t.run('hermes.disconnect')
+		assert.equal(gone.mode, 'read')
+		assert.equal(JSON.parse(await readFile(join(t.dataDir, 'hermes.json'), 'utf8')).mode, 'read')
 		const after = parseDocument(await readFile(join(t.home, '.hermes', 'config.yaml'), 'utf8')).toJSON()
 		assert.equal(after.mcp_servers.modc, undefined)
 		assert.ok(after.mcp_servers.github)
-		assert.equal((await t.mcp({jsonrpc: '2.0', id: 6, method: 'tools/list'}, token)).status, 401)
+		assert.equal((await t.mcp({jsonrpc: '2.0', id: 7, method: 'tools/list'}, token)).status, 401)
 	} finally {
 		await t.close()
 	}
@@ -143,6 +161,7 @@ test('Hermes on another computer or in the cloud: connect by address and key, th
 		assert.equal(st.where, 'remote')
 		assert.equal(st.connected, true)
 		assert.equal(st.engine, 'hermes')
+		assert.equal(st.mode, 'read')
 		const key = await t.keys.resolveForUser('owner1')
 		assert.equal(key.baseUrl, 'http://10.0.0.5:8642/v1')
 		const s1 = await t.run('hermes.remoteSetup')
@@ -154,9 +173,76 @@ test('Hermes on another computer or in the cloud: connect by address and key, th
 		assert.notEqual(s2.token, s1.token)
 		assert.equal((await t.mcp({jsonrpc: '2.0', id: 1, method: 'tools/list'}, s1.token)).status, 401)
 		assert.equal((await t.mcp({jsonrpc: '2.0', id: 1, method: 'tools/list'}, s2.token)).status, 200)
-		await t.run('hermes.disconnect')
+		const gone = await t.run('hermes.disconnect')
+		assert.equal(gone.mode, 'read')
+		assert.equal(JSON.parse(await readFile(join(t.dataDir, 'hermes.json'), 'utf8')).mode, 'read')
 		assert.equal((await t.mcp({jsonrpc: '2.0', id: 1, method: 'tools/list'}, s2.token)).status, 401)
 		await assert.rejects(() => t.keys.resolveForUser('owner1'), /Add an API key/)
+	} finally {
+		await t.close()
+	}
+})
+
+test('an unset mode is read only, and disconnect does not save full', async () => {
+	const remote = await setup({seed: {token: 'abc', ownerUserId: 'owner1', where: 'remote'}})
+	try {
+		assert.equal((await remote.run('hermes.status')).mode, 'read')
+		const tools = (await remote.mcp({jsonrpc: '2.0', id: 1, method: 'tools/list'}, 'abc')).body.result.tools.map((x) => x.name)
+		assert.ok(tools.includes('apps_list') && !tools.includes('apps_start'))
+		const refused = await remote.mcp({jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'apps_start', arguments: {appId: 'x'}}}, 'abc')
+		assert.equal(refused.body.result.isError, true)
+		assert.equal(remote.calls.length, 0)
+		assert.equal((await remote.mcp({jsonrpc: '2.0', id: 3, method: 'tools/list'})).status, 401)
+		assert.equal((await remote.run('hermes.disconnect')).mode, 'read')
+		assert.equal(JSON.parse(await readFile(join(remote.dataDir, 'hermes.json'), 'utf8')).mode, 'read')
+	} finally {
+		await remote.close()
+	}
+	const local = await setup({seed: {token: 'abc', ownerUserId: 'owner1', where: 'local'}})
+	try {
+		assert.equal((await local.run('hermes.status')).mode, 'read')
+		assert.equal((await local.run('hermes.disconnect')).mode, 'read')
+		assert.equal(JSON.parse(await readFile(join(local.dataDir, 'hermes.json'), 'utf8')).mode, 'read')
+	} finally {
+		await local.close()
+	}
+})
+
+test('full mode does not run a write RPC before approval', async () => {
+	const t = await setup({env: 'OPENROUTER_API_KEY=sk-or-1\n', config: 'model: hermes\n'})
+	try {
+		const connected = await t.run('hermes.connect', {mode: 'full'})
+		assert.equal(connected.mode, 'full')
+		const token = parseEnv(await readFile(join(t.home, '.hermes', '.env'), 'utf8')).MODC_MCP_TOKEN
+		assert.equal((await t.mcp({jsonrpc: '2.0', id: 1, method: 'tools/list'})).status, 401)
+		const tools = (await t.mcp({jsonrpc: '2.0', id: 2, method: 'tools/list'}, token)).body.result.tools.map((x) => x.name)
+		assert.ok(tools.includes('apps_start'))
+		assert.ok(!tools.includes('machines_create'))
+		const looked = await t.mcp({jsonrpc: '2.0', id: 3, method: 'tools/call', params: {name: 'system_diskUsage', arguments: {}}}, token)
+		assert.equal(looked.body.result.isError, undefined)
+		assert.deepEqual(t.calls, [{name: 'system.diskUsage', input: {}}])
+		const start = await t.mcp({jsonrpc: '2.0', id: 4, method: 'tools/call', params: {name: 'apps_start', arguments: {appId: 'jellyfin', grant: ['host-network']}}}, token)
+		assert.equal(start.body.result.isError, true)
+		assert.match(start.body.result.content[0].text, /Waiting for approval/)
+		assert.match(start.body.result.content[0].text, /not been done/)
+		assert.deepEqual(t.calls.map((c) => c.name), ['system.diskUsage'])
+		const created = await t.mcp({jsonrpc: '2.0', id: 5, method: 'tools/call', params: {name: 'machines_create', arguments: {name: 'ubuntu', osId: 'ubuntu-2404'}}}, token)
+		assert.equal(created.body.result.isError, true)
+		assert.match(created.body.result.content[0].text, /password/)
+		const convs = await t.conversations.list('owner1')
+		assert.equal(convs.length, 1)
+		const row = await t.conversations.get('owner1', convs[0].id)
+		assert.equal(row.actions.length, 1)
+		const action = row.actions[0]
+		assert.equal(action.status, 'pending')
+		assert.equal(action.toolName, 'apps_start')
+		assert.equal(action.rpc.path, 'apps.start')
+		assert.deepEqual(action.rpc.input, {appId: 'jellyfin'})
+		const asst = createAssistant({dataDir: t.dataDir, accounts: t.accounts, runProcedure: t.runProcedure, fetchImpl: async () => new Response('{}', {status: 200})})
+		const done = await asst.procedures['assistant.approve'].run({actionId: action.id}, {auth: t.auth})
+		assert.equal(done.status, 'done')
+		assert.deepEqual(t.calls.map((c) => c.name), ['system.diskUsage', 'apps.start'])
+		assert.deepEqual(t.calls.at(-1).input, {appId: 'jellyfin'})
 	} finally {
 		await t.close()
 	}
