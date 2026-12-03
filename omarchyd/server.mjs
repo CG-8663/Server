@@ -708,6 +708,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			Object.entries(apps.procedures).map(([name, p]) =>
 				name === 'appStore.addRepository' || name === 'appStore.removeRepository'
 					? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'change app stores'), p.run(input))}]
+					: name === 'apps.setPorts'
+						? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'change an app’s ports'), p.run(input))}]
 					: name === 'apps.oidcStatus' || name === 'apps.setOidc'
 						? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'manage single sign-on'), p.run(input))}]
 						: name === 'apps.install'

@@ -2538,6 +2538,103 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		else delete app.hostPorts
 		return movePorts(text, moves, expand)
 	}
+	// An installed app's ports as you can change them: its web page's port (the sign-in gateway in front
+	// of it) and the extra ports it publishes on the server, each with the port its file asked for.
+	async function portsOf(app) {
+		const text = await readFile(join(appDir(app.id), 'compose.omarchy.yml'), 'utf8').catch(() => '')
+		const back = Object.fromEntries(Object.entries(app.portMoves ?? {}).map(([from, to]) => [to, Number(from)]))
+		let extra = []
+		try {
+			extra = publishedHostPorts(text, whereFor(app).expand).map((p) => ({service: p.service, port: p.host, original: back[p.host] ?? p.host, proto: p.proto, fixed: portIsFixed(back[p.host] ?? p.host, p.proto)}))
+		} catch {
+			// a file that doesn't read has no ports to change
+		}
+		// An app on the server's own network holds its web port itself: that one can't move.
+		const web = app.port ? {port: app.port, movable: !!app.internalPort} : null
+		return {web, extra: extra.filter((p) => p.port !== app.port)}
+	}
+	// Change an installed app's ports. The web page's port moves its sign-in gateway; an extra port is
+	// rewritten in the app's compose file (and kept on updates). The app restarts if it was running.
+	async function setPorts(input) {
+		await ready
+		const app = findInstalled(String(input?.appId ?? ''))
+		if (app.system) throw new RpcError('PRECONDITION_FAILED', `${app.name} doesn’t run in a container.`)
+		if (busy.has(app.id)) throw new RpcError('CONFLICT', `${app.name} is busy`)
+		const now = await portsOf(app)
+		const wanted = []
+		const check = async (to, label, mine) => {
+			if (!Number.isInteger(to) || to < 1024 || to > 65535) throw new RpcError('BAD_REQUEST', `Use a port from 1024 to 65535 for ${label}`)
+			if (RESERVED(to)) throw new RpcError('BAD_REQUEST', `Port ${to} is kept for My Own Data Center itself`)
+			const who = heldPorts(app.id).get(to)
+			if (who) throw new RpcError('CONFLICT', `${who} already uses port ${to}`)
+			if (wanted.includes(to)) throw new RpcError('BAD_REQUEST', `Port ${to} is given twice`)
+			if (!mine.includes(to) && !(await portFree(to))) throw new RpcError('CONFLICT', `Another program on this server already uses port ${to}`)
+			wanted.push(to)
+		}
+		const mine = [app.port, app.viewPort, ...now.extra.map((p) => p.port)].filter(Number.isInteger)
+		let webTo = null
+		if (input?.port !== undefined && input.port !== null && Number(input.port) !== app.port) {
+			if (!now.web) throw new RpcError('PRECONDITION_FAILED', `${app.name} has no web page`)
+			if (!now.web.movable) throw new RpcError('PRECONDITION_FAILED', `${app.name} runs its page on port ${app.port} itself (it uses the server’s own network), so that port can’t move`)
+			webTo = Number(input.port)
+			await check(webTo, 'its web page', mine)
+		}
+		const rewrites = {}
+		const moves = {...(app.portMoves ?? {})}
+		for (const [from, toRaw] of Object.entries(input?.extra ?? {})) {
+			const entry = now.extra.find((p) => p.original === Number(from) || p.port === Number(from))
+			if (!entry) throw new RpcError('BAD_REQUEST', `${app.name} doesn’t publish port ${from}`)
+			const to = Number(toRaw)
+			if (to === entry.port) continue
+			await check(to, `port ${entry.original}`, mine)
+			rewrites[entry.port] = to
+			if (to === entry.original) delete moves[entry.original]
+			else moves[entry.original] = to
+		}
+		if (webTo === null && !Object.keys(rewrites).length) return {changed: false}
+		busy.set(app.id, {state: 'restarting'})
+		const composePath = join(appDir(app.id), 'compose.omarchy.yml')
+		const before = {port: app.port, portMoves: app.portMoves, hostPorts: app.hostPorts, openPorts: app.openPorts, file: await readFile(composePath, 'utf8').catch(() => null)}
+		try {
+			const running = (await liveState(app)) === 'running'
+			if (Object.keys(rewrites).length && before.file != null) {
+				await writeFile(composePath, movePorts(before.file, rewrites, whereFor(app).expand), {mode: 0o600})
+				if (Object.keys(moves).length) app.portMoves = moves
+				else delete app.portMoves
+				app.hostPorts = [...new Set([...(app.hostPorts ?? now.extra.map((p) => p.port)).map((p) => rewrites[p] ?? p)])]
+				// A port the firewall let through for it moves with it.
+				if (app.openPorts?.length) {
+					for (const [old] of Object.entries(rewrites)) if (app.openPorts.includes(Number(old))) await firewall?.close(Number(old))
+					app.openPorts = app.openPorts.map((p) => rewrites[p] ?? p)
+				}
+			}
+			if (webTo !== null) {
+				closeGateway(app.id)
+				await firewall?.close(app.port)
+				app.port = webTo
+			}
+			await save()
+			// Its variables (APP_PROXY_PORT) and published ports change, so its containers are recreated.
+			if (running) {
+				await compose(app, 'up', '-d', '--remove-orphans')
+				markStarted(app.id)
+			}
+			await openGateways(app)
+		} catch (error) {
+			if (before.file != null) await writeFile(composePath, before.file, {mode: 0o600}).catch(() => {})
+			closeGateway(app.id)
+			for (const k of ['port', 'portMoves', 'hostPorts', 'openPorts']) {
+				if (before[k] === undefined) delete app[k]
+				else app[k] = before[k]
+			}
+			await save().catch(() => {})
+			await openGateways(app).catch(() => {})
+			throw new RpcError('INTERNAL', `${app.name}’s ports couldn’t change: ${error.message}`)
+		} finally {
+			busy.delete(app.id)
+		}
+		return {changed: true, ...(await portsOf(app))}
+	}
 	// Before anything installs: a fixed port that another app or program already holds.
 	async function fixedPortConflict(src, planPorts) {
 		const file = src.folder ? await readFirst(src.folder, COMPOSE_FILES).catch(() => null) : null
@@ -2992,7 +3089,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				markStarted(app.id)
 			}
 			app.permissions = [...new Set([...app.permissions, ...wants])]
-			const nextPorts = [...(src.openPorts ?? [])]
+			// A port you moved stays moved (placeApp applied the same move to the compose file).
+			const nextPorts = (src.openPorts ?? []).map((p) => app.portMoves?.[p] ?? p)
 			for (const p of app.openPorts ?? []) if (!nextPorts.includes(p)) await firewall?.close(p)
 			if (nextPorts.length) app.openPorts = nextPorts
 			else delete app.openPorts
@@ -3764,6 +3862,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			'apps.stop': {kind: 'mutation', run: lifecycle(['stop'], 'stopping')},
 			'apps.restart': {kind: 'mutation', run: lifecycle(['restart'], 'restarting')},
 			'apps.update': {kind: 'mutation', run: update},
+			'apps.ports': {kind: 'query', run: async (input) => (await ready, portsOf(findInstalled(String(input?.appId ?? ''))))},
+			'apps.setPorts': {kind: 'mutation', run: setPorts},
 			'apps.publish': {kind: 'mutation', run: publish},
 			'apps.importCompose': {kind: 'mutation', run: importCompose},
 			'apps.removeComposeImport': {kind: 'mutation', run: removeComposeImport},

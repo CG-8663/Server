@@ -158,11 +158,15 @@ function hold(port, host = '0.0.0.0') {
 		s.listen(port, host, () => resolve(s))
 	})
 }
+// A free port outside the ones the server keeps (40000-49999, where the system often hands out its own).
 async function freePort() {
-	const s = await hold(0)
-	const p = s.address().port
-	await new Promise((r) => s.close(r))
-	return p
+	for (;;) {
+		const p = 20_000 + Math.floor(Math.random() * 19_000)
+		const s = await hold(p).catch(() => null)
+		if (!s) continue
+		await new Promise((r) => s.close(r))
+		return p
+	}
 }
 async function harness(t) {
 	const root = await realpath(await mkdtemp(join(os.tmpdir(), 'compose-ports-')))
@@ -245,4 +249,51 @@ test('a port other devices look for (UDP, or a known one) does not move: the ins
 	const second = await apps.procedures['apps.importCompose'].run({name: 'Relay Two', compose: `services:\n  web:\n    image: example/relay:1\n    ports:\n      - "3000:80"\n      - "${busy}:${busy}/udp"\n`}, OWNER)
 	await assert.rejects(apps.procedures['apps.install'].run({appId: second.appId}), new RegExp(`needs port ${busy} \\(UDP\\), and Relay One already uses it`))
 	assert.equal((await apps.procedures['apps.list'].run()).some((a) => a.id === second.appId), false, 'nothing was installed')
+})
+
+test('an installed app’s ports can be changed: its web page’s port and the extra ports it publishes', async (t) => {
+	const {apps, settle} = await harness(t)
+	const [web, extra, newWeb, newExtra] = [await freePort(), await freePort(), await freePort(), await freePort()]
+	const out = await apps.procedures['apps.importCompose'].run({name: 'Mapper Two', compose: `services:\n  web:\n    image: example/mapper:1\n    ports:\n      - "${web}:80"\n      - "${extra}:8001"\n`}, OWNER)
+	await apps.procedures['apps.install'].run({appId: out.appId})
+	assert.equal((await settle(out.appId)).state, 'running')
+	const before = await apps.procedures['apps.ports'].run({appId: out.appId})
+	assert.deepEqual(before.extra.map((p) => [p.port, p.original, p.fixed]), [[extra, extra, false]])
+	assert.equal(before.web.movable, true)
+
+	// Refused: a port the server keeps, a low port, one another app has, one it doesn't publish.
+	await assert.rejects(apps.procedures['apps.setPorts'].run({appId: out.appId, port: 7780}), /kept for My Own Data Center/)
+	await assert.rejects(apps.procedures['apps.setPorts'].run({appId: out.appId, port: 80}), /1024 to 65535/)
+	await assert.rejects(apps.procedures['apps.setPorts'].run({appId: out.appId, extra: {9999: newExtra}}), /doesn’t publish port 9999/)
+	await assert.rejects(apps.procedures['apps.setPorts'].run({appId: out.appId, port: newWeb, extra: {[extra]: newWeb}}), /given twice/)
+
+	const res = await apps.procedures['apps.setPorts'].run({appId: out.appId, port: newWeb, extra: {[extra]: newExtra}})
+	assert.equal(res.changed, true)
+	const row = await settle(out.appId)
+	assert.equal(row.state, 'running')
+	assert.equal(row.port, newWeb)
+	assert.deepEqual(row.movedPorts, [{from: extra, to: newExtra}])
+	const ran = YAML.parse(await readFile(join(apps.appDirFor(out.appId), 'compose.omarchy.yml'), 'utf8'))
+	assert.ok(ran.services.web.ports.includes(`${newExtra}:8001`), JSON.stringify(ran.services.web.ports))
+	// The sign-in gateway moved with it.
+	const reach = (port) => new Promise((resolve) => net.connect(port, '127.0.0.1').once('connect', function () { this.destroy(); resolve(true) }).once('error', () => resolve(false)))
+	assert.equal(await reach(newWeb), true)
+	assert.equal(await reach(web), false)
+
+	// An update keeps what you chose.
+	await apps.procedures['apps.update'].run({appId: out.appId})
+	await settle(out.appId)
+	const after = YAML.parse(await readFile(join(apps.appDirFor(out.appId), 'compose.omarchy.yml'), 'utf8'))
+	assert.ok(after.services.web.ports.includes(`${newExtra}:8001`))
+	assert.equal((await apps.procedures['apps.list'].run()).find((a) => a.id === out.appId).port, newWeb)
+
+	// Another app can't take a port this one has.
+	const other = await apps.procedures['apps.importCompose'].run({name: 'Other Thing', compose: `services:\n  web:\n    image: example/other:1\n    ports:\n      - "${await freePort()}:80"\n`}, OWNER)
+	await apps.procedures['apps.install'].run({appId: other.appId})
+	await settle(other.appId)
+	await assert.rejects(apps.procedures['apps.setPorts'].run({appId: other.appId, port: newWeb}), /Mapper Two already uses port/)
+
+	// Back to the port its file asked for: no longer a move.
+	await apps.procedures['apps.setPorts'].run({appId: out.appId, extra: {[extra]: extra}})
+	assert.equal((await settle(out.appId)).movedPorts, undefined)
 })
