@@ -264,3 +264,24 @@ test('a running omarchyd keeps the old password when the account file cannot be 
 		await rm(root, {recursive: true, force: true})
 	}
 })
+
+test('a URL token rejects a wrong browser cookie of a different length and of the same length', async () => {
+	const root = await tempDir()
+	try {
+		const a = await openAccounts(root)
+		await a.createOwner({name: 'Ada', password: 'longenough'})
+		const session = await a.loginBrowser({userId: 'owner', password: 'longenough'})
+		const auth = a.authenticate({headers: {authorization: `Bearer ${session.bearer}`, cookie: `OMARCHY_BROWSER_SESSION=${session.cookie}`}})
+		const t = a.issueUrlToken(auth)
+		const req = (cookie) => ({headers: {cookie: `OMARCHY_BROWSER_SESSION=${cookie}`}})
+		assert.equal(a.checkUrlToken(t, req(session.cookie)).userId, 'owner')
+		assert.equal(a.checkUrlToken(t, req('short')), null)
+		const last = session.cookie.at(-1)
+		const same = session.cookie.slice(0, -1) + (last === 'A' ? 'B' : 'A')
+		assert.equal(same.length, session.cookie.length)
+		assert.notEqual(same, session.cookie)
+		assert.equal(a.checkUrlToken(t, req(same)), null)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
