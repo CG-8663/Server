@@ -38,6 +38,7 @@ import {createTailscale} from './tailscale.mjs'
 import {createConnect} from './connect.mjs'
 import {createOidc} from './oidc.mjs'
 import {createHyprland, isVncInput} from './hyprland.mjs'
+import {browserSessionCookie, deploymentHttps} from './cookies.mjs'
 import {authorityInfo, readPolicy, rotateAuthority, tlsContext, writePolicy} from './tls.mjs'
 import {RpcError, handleRpc, sendError, sendJson} from './rpc.mjs'
 import {createHermes} from './hermes.mjs'
@@ -149,6 +150,10 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const tlsDir = appOptions.tlsDir ?? sharedTlsDir ?? join(dataDir, 'tls')
 	if (tlsDir !== join(dataDir, 'tls')) await carryOverTls(join(dataDir, 'tls'), tlsDir)
 	const secure = appOptions.secure ?? tlsContext({dir: tlsDir, lazy: true})
+	// "Always use the secure address", read now so a sign-in before any app gateway starts still
+	// sees it. Updated when the owner changes it. TLS material itself stays lazy.
+	let httpsPolicy = (await readPolicy(tlsDir)).alwaysHttps
+	const tlsOn = () => httpsPolicy || secure.policy?.()?.alwaysHttps === true
 	// Apps that are part of the server itself (Tailscale), installed through the root helper.
 	const systemApps = appOptions.systemApps !== undefined ? appOptions.systemApps || null : createSystemApps({helper: storage.helper})
 	const oidc = createOidc({dataDir, accounts, ...oidcOptions})
@@ -169,6 +174,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		systemApps,
 		tlsDir,
 		secure,
+		tlsOn,
 		usbReleased: (devices) => usbReleased(devices),
 		forwardInstall: (...args) => forwardInstall(...args),
 		remoteApps: () => remoteApps(),
@@ -292,6 +298,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			throw new RpcError(e.code === 'NOT_FOUND' ? 'NOT_FOUND' : 'PRECONDITION_FAILED', e.message)
 		}
 	}
+	const signInCookies = (req, value, userId) => [browserSessionCookie(value, {secure: deploymentHttps(req, {tlsOn: tlsOn()})}), apps.sessionCookie(apps.issueSession(userId), req)]
 	const procedures = {
 		// ---- who's here -----------------------------------------------------------------------
 		'system.version': {kind: 'query', public: true, run: () => ({version: OMARCHYD_VERSION, name: `MODC ${OMARCHYD_VERSION}`, startedAt, ...(revision ? {revision} : {})})},
@@ -306,20 +313,20 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'user.login': {
 			kind: 'mutation',
 			public: true,
-			run: async (input, {res}) => {
+			run: async (input, {req, res}) => {
 				const {bearer, cookie, userId} = await accounts.loginBrowser(input)
 				await apps.ready
-				res.setHeader('set-cookie', [`OMARCHY_BROWSER_SESSION=${cookie}; Path=/; HttpOnly; SameSite=Strict`, apps.sessionCookie(apps.issueSession(userId))])
+				res.setHeader('set-cookie', signInCookies(req, cookie, userId))
 				return bearer
 			},
 		},
 		// The same for someone already signed in (no second password or 2FA check).
 		'user.browserSession': {
 			kind: 'mutation',
-			run: async (_input, {res, auth}) => {
+			run: async (_input, {req, res, auth}) => {
 				const {bearer, cookie, userId} = await accounts.browserFor(auth)
 				await apps.ready
-				res.setHeader('set-cookie', [`OMARCHY_BROWSER_SESSION=${cookie}; Path=/; HttpOnly; SameSite=Strict`, apps.sessionCookie(apps.issueSession(userId))])
+				res.setHeader('set-cookie', signInCookies(req, cookie, userId))
 				return bearer
 			},
 		},
@@ -452,9 +459,9 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'user.enable2fa': {kind: 'mutation', run: async (input, {auth}) => (await accounts.enable2fa(auth.userId, input ?? {}), true)},
 		'user.disable2fa': {kind: 'mutation', run: async (input, {auth}) => (await accounts.disable2fa(auth.userId, input ?? {}), true)},
 		// A fresh app pass for this person, for a device whose pass is getting old (passes last 30 days).
-		'user.appPass': {kind: 'mutation', run: async (_i, {auth}) => apps.sessionCookie(apps.issueSession(auth.userId))},
+		'user.appPass': {kind: 'mutation', run: async (_i, {auth, req}) => apps.sessionCookie(apps.issueSession(auth.userId), req)},
 		// A fresh app pass for this person, ending the ones their other devices hold.
-		'user.revokeAppPasses': {kind: 'mutation', run: async (_i, {auth}) => apps.sessionCookie(await apps.revokePasses(auth.userId))},
+		'user.revokeAppPasses': {kind: 'mutation', run: async (_i, {auth, req}) => apps.sessionCookie(await apps.revokePasses(auth.userId), req)},
 		'system.factoryReset': {
 			kind: 'mutation',
 			run: async (input, {auth}) => {
@@ -621,6 +628,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				ownerOnly(auth, 'change security settings')
 				if (typeof input?.alwaysHttps === 'boolean') {
 					await writePolicy(tlsDir, {alwaysHttps: input.alwaysHttps})
+					httpsPolicy = input.alwaysHttps
 					await secure.refresh?.()
 				}
 				if (typeof input?.lockAfterRemote === 'boolean') {

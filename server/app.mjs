@@ -1595,7 +1595,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			await store.deleteSession(req.sid)
 		}
 		setCookie(res, '', 0)
-		res.append('Set-Cookie', 'OMARCHY_APP_SESSION=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0')
+		res.append('Set-Cookie', `OMARCHY_APP_SESSION=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureCookies || req.secure ? '; Secure' : ''}`)
 		res.json({ok: true})
 	}, 'Couldn’t sign you out. Try again.'))
 
@@ -3193,7 +3193,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			closeAllSessionStreams()
 			await store.clearSessions()
 			setCookie(res, '', 0)
-			res.append('Set-Cookie', 'OMARCHY_APP_SESSION=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0')
+			res.append('Set-Cookie', `OMARCHY_APP_SESSION=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureCookies || req.secure ? '; Secure' : ''}`)
 			return true
 		},
 	}
