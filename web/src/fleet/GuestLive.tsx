@@ -1,7 +1,7 @@
 import {useDesktop} from '../desktop/Desktop'
 import {lazy, Suspense, useEffect, useState, type ReactNode} from 'react'
 
-import {ApiError, mutate, type Machine} from '../api'
+import {ApiError, mutate, type Machine, type UserApp} from '../api'
 import {Icon} from '../icons'
 import {useMachineDetails, useStats} from '../machines/api'
 import {connectorKind, guestAgent, guestPoweredOffAt, guestUptimeSeconds, hostGuestMetrics, linuxConnectorOs} from '../swarm/guestLink'
@@ -11,6 +11,7 @@ import {Field, Row, Sheet, SheetHeader, haptic, useToast} from '../ui'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
 import {StoragePage} from '../screens/Storage'
 import {MachineActions} from './machineActions'
+import {MachineApps} from './MachineApps'
 import {openStore} from './openStore'
 
 const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
@@ -31,7 +32,7 @@ function startFirstError(e: unknown) {
  */
 export type GuestSections = {lead?: ReactNode; live?: ReactNode; facts?: ReactNode; files?: ReactNode; apps?: ReactNode; storage?: ReactNode; folderBackups?: ReactNode; manage?: ReactNode}
 
-export function GuestLive({machine, onOpenStore, onOpenDesktop, onOpenTerminal, pin, tabs, inlineLead = false, address}: {machine: Machine; onOpenStore?: () => void; onOpenDesktop?: () => void; onOpenTerminal?: (agent: {id: string; name: string}, input?: string) => void; pin?: ReactNode; tabs: (sections: GuestSections) => ReactNode; inlineLead?: boolean; address?: ReactNode}) {
+export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpenTerminal, pin, tabs, inlineLead = false, address}: {machine: Machine; onOpenStore?: () => void; onOpenApp?: (app: UserApp) => void; onOpenDesktop?: () => void; onOpenTerminal?: (agent: {id: string; name: string}, input?: string) => void; pin?: ReactNode; tabs: (sections: GuestSections) => ReactNode; inlineLead?: boolean; address?: ReactNode}) {
 	const swarm = useSwarm()
 	const agent = guestAgent(swarm.data ?? [], machine.id)
 	const toast = useToast()
@@ -152,7 +153,12 @@ export function GuestLive({machine, onOpenStore, onOpenDesktop, onOpenTerminal, 
 					<MachineFiles scope={{kind: 'computer', id: agent.id, name: machine.name}} windowId={`guest:${machine.id}`} />
 				</Suspense>
 			) : undefined,
-		apps: <Row icon="store" color="var(--accent)" label="App Store" sub={`Installs on ${machine.name}`} onClick={() => (haptic(6), onOpenStore ? onOpenStore() : openStore({id: machine.id, kind: 'guest', name: machine.name}))} />,
+		apps: (
+			<>
+				{agent && <MachineApps computerId={agent.id} name={machine.name} onOpenApp={onOpenApp} />}
+				<Row icon="store" color="var(--accent)" label="App Store" sub={`Installs on ${machine.name}`} onClick={() => (haptic(6), onOpenStore ? onOpenStore() : openStore({id: machine.id, kind: 'guest', name: machine.name}))} />
+			</>
+		),
 		storage:
 			canStorage && agent ? (
 				<>

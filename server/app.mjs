@@ -257,6 +257,8 @@ export const ALLOWED = {
 	'hyprland.profileSave': 'mutation',
 	'hyprland.profileDelete': 'mutation',
 	'apps.uninstall': 'mutation',
+	'apps.movePreview': 'query',
+	'apps.move': 'mutation',
 	'apps.trackOpen': 'mutation',
 	'machines.start': 'mutation',
 	'machines.stop': 'mutation',
@@ -493,7 +495,7 @@ export const ALLOWED = {
 }
 
 // Long-running mutations: omarchyd answers when the operation finishes.
-export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.rename', 'containers.trash', 'containers.mkdir', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.update', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'apps.importCompose', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'containers.move'])
+export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.rename', 'containers.trash', 'containers.mkdir', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.move', 'apps.update', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'apps.importCompose', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'containers.move'])
 export const timeoutFor = (path) => (SLOW.has(path) ? 30 * 60 * 1000 : 20_000)
 
 // An IPv6 address in a URL needs brackets; req.hostname and URL.hostname may already have them.
@@ -2273,9 +2275,10 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	//   signin: My Own Data Center wants this browser to sign in first · unknown: couldn't tell
 	const appFrameCache = new Map() // `${appId}:${signedIn}` -> {verdict, at}
 	async function frameVerdict(app, serverHost, cookieHeader) {
-		if (!app?.port) return 'unknown'
+		const page = pageApp(app)
+		if (!page?.port) return 'unknown'
 		if (app.requiresHttps) return 'tab'
-		const origin = `http://${bracketHost(serverHost)}:${app.port}`
+		const origin = `http://${bracketHost(serverHost)}:${page.port}`
 		let url = new URL(app.path || '/', origin)
 		for (let hop = 0; hop < 5; hop++) {
 			let r
@@ -2411,6 +2414,16 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		return appHostPattern.match.exec(host)?.[1] ?? null
 	}
 
+	// A remote app's own port is on the other computer. The page on this server is its view gateway.
+	function shownPort(app) {
+		const port = app?.remote ? Number(app.viewPort) : Number(app?.port)
+		return Number.isInteger(port) && port > 0 && port < 65536 ? port : 0
+	}
+	function pageApp(app) {
+		if (!app?.remote) return app
+		const port = shownPort(app)
+		return {...app, port: port || 0}
+	}
 	function startRelay(app, serverHost) {
 		const relay = {appId: app.id, port: 0, targetPort: app.port, ancestors: new Set(), server: null}
 		const upstream = (req, sid) => ({host: serverHost, port: relay.targetPort, method: req.method, path: req.url, headers: relayHeaders(req, sid)})
@@ -2514,7 +2527,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const relaysByApp = new Map() // appId -> relay (subdomain mode; no listener of its own)
 	async function hostRelay(appId, sid) {
 		const apps = await getClient().query('apps.list', undefined, {token: await accessTokenFor(sid, store.getSession(sid))}).catch(() => null)
-		const app = apps?.find((a) => a.id === appId)
+		const app = pageApp(apps?.find((a) => a.id === appId))
 		if (!app?.port) return null
 		let relay = relaysByApp.get(appId)
 		if (!relay || relay.targetPort !== app.port) {
@@ -2699,8 +2712,10 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			if (!/^[a-zA-Z0-9-]{1,100}$/.test(id)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad app'}})
 			const apps = await authedCall(req, 'apps.list', 'query')
 			await releaseUnusedRelays(apps)
-			const app = apps.find((a) => a.id === id)
-			if (!app?.port) return res.status(404).json({error: {code: 'NOT_FOUND', message: 'That app has no web interface'}})
+			const raw = apps.find((a) => a.id === id)
+			const app = pageApp(raw)
+			if (!raw?.port) return res.status(404).json({error: {code: 'NOT_FOUND', message: 'That app has no web interface'}})
+			if (!app?.port) return res.status(503).json({error: {code: 'UNAVAILABLE', message: 'That page isn’t open yet'}})
 			const mode = relayMode(req)
 			const path = typeof app.path === 'string' && app.path.startsWith('/') ? app.path : '/'
 			const ancestor = publicOrigin(req)
@@ -2913,7 +2928,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 					const session = url.searchParams.get('session') ?? ''
 					if (session && !/^[A-Za-z0-9._-]{1,40}$/.test(session)) return refuse('400 Bad Request')
 					const taskName = url.searchParams.get('task') ?? ''
-					if (taskName && (!agentId || !/^(update|screen-share|permissions|connector)$/.test(taskName))) return refuse('400 Bad Request')
+					if (taskName && !/^(update|screen-share|permissions|connector|app-runtime)$/.test(taskName)) return refuse('400 Bad Request')
+					// A named task needs a computer, except Podman on this server, which has no connector.
+					if (taskName && taskName !== 'app-runtime' && !agentId) return refuse('400 Bad Request')
 					params = {...(appId ? {appId} : {}), ...(agentId ? {agentId} : {}), ...(containerId ? {containerId, containerMode} : {}), ...(session ? {session} : {}), cols: String(cols), rows: String(rows), ...(url.searchParams.get('fresh') === '1' ? {fresh: '1'} : {}), ...(url.searchParams.get('setup') === '1' && agentId ? {setup: '1'} : {}), ...(taskName ? {task: taskName} : {})}
 				}
 				const needsOwner = route === 'terminal' || route === 'hyprland' || params.machineId === 'desktop' || /^agent-[0-9a-f]{12}$/.test(params.machineId ?? '')

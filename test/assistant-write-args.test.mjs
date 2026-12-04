@@ -54,6 +54,7 @@ test('every write tool that needs a target says so in its schema', () => {
 	assert.deepEqual(need.get('machines_start'), ['id'])
 	assert.deepEqual(need.get('machines_create'), ['name', 'osId'])
 	assert.deepEqual(need.get('machines_move'), ['id', 'hostId', 'mode'])
+	assert.deepEqual(need.get('apps_move'), ['appId', 'fromHostId', 'toHostId'])
 	assert.deepEqual(need.get('containers_create'), ['name', 'image'])
 	assert.deepEqual(need.get('containers_move'), ['name', 'toHostId', 'mode'])
 	assert.deepEqual(need.get('transfers_resume'), ['id'])

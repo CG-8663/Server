@@ -19,6 +19,7 @@ test('approve cards name the action and skip ids', () => {
 		{name: 'apps_restart', args: {appId: 'homeassistant'}, title: 'Restart Home Assistant', detail: ''},
 		{name: 'apps_uninstall', args: {appId: 'homeassistant'}, title: 'Uninstall Home Assistant', detail: ''},
 		{name: 'apps_update', args: {appId: 'homeassistant'}, title: 'Update Home Assistant', detail: ''},
+		{name: 'apps_move', args: {appId: 'homeassistant', fromHostId: 'server', toHostId: 'abc'}, title: 'Move Home Assistant to kitchen-pi', detail: 'It stops while it moves'},
 		{name: 'apps_start', args: {}, title: 'Start this app', detail: ''},
 		{name: 'machines_start', args: {id: 'abcd1234'}, title: 'Start virtual machine “Family NAS”', detail: ''},
 		{name: 'machines_stop', args: {id: 'abcd1234'}, title: 'Stop virtual machine “Family NAS”', detail: ''},

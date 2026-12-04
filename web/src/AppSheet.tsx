@@ -12,6 +12,7 @@ import {rovingKeyDown, TAB_SELECTOR} from './roving'
 import {AppIcon, Group, KV, Row, Sheet, SheetHeader, StatusPill, Switch, appStatus, haptic, isAppBusy, useConfirm, useToast} from './ui'
 import {nearBottom} from './logFollow'
 import {DevicesPanel} from './usb'
+import {MoveAppSheet} from './fleet/MoveAppSheet'
 
 type AppOidcStatus = {
 	supported: boolean
@@ -25,7 +26,7 @@ type AppOidcStatus = {
 	redirectUris?: string[]
 }
 
-type Props = {app: UserApp | null; update?: {version: string}; onClose: () => void; onOpenApp?: (app: UserApp) => void; onTerminal?: (app: {id: string; name?: string; icon?: string}) => void}
+type Props = {app: UserApp | null; update?: {version: string}; onClose: () => void; onOpenApp?: (app: UserApp) => void; onTerminal?: (app: {id: string; name?: string; icon?: string; agent?: {id: string; name: string}}) => void}
 type A = {id: string; label: string; icon: IconName; onClick: () => void; disabled?: boolean}
 
 export function AppSheet({app, update, onClose, onTerminal}: Props) {
@@ -43,6 +44,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 	const [waiting, setWaiting] = useState<number | null>(null)
 	const [problem, setProblem] = useState<string | null>(null)
 	const [showOidcCreds, setShowOidcCreds] = useState(false)
+	const [moveOpen, setMoveOpen] = useState(false)
 	const [revealedSecret, setRevealedSecret] = useState<string | null>(null)
 	useEffect(() => {
 		setRevealedSecret(null)
@@ -61,7 +63,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 	const oidcStatus = useQuery({
 		queryKey: ['apps.oidcStatus', app?.id],
 		queryFn: () => query<AppOidcStatus>('apps.oidcStatus', {appId: app!.id}),
-		enabled: !!app && owner && !app.system && app.state !== 'installing',
+		enabled: !!app && owner && !app.system && !app.remote && app.state !== 'installing',
 		retry: false,
 	})
 	const setOidc = useMutation({
@@ -85,6 +87,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 	useEffect(() => setLogsOpen(false), [app?.id])
 	useEffect(() => setTab('overview'), [app?.id])
 	useEffect(() => setShowOidcCreds(false), [app?.id])
+	useEffect(() => setMoveOpen(false), [app?.id])
 	const copyOidc = async (text: string, label: string) => {
 		try {
 			await navigator.clipboard.writeText(text)
@@ -150,7 +153,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 		update: {id: 'update', label: `Update to ${update?.version}`, icon: 'update', onClick: () => run('apps.update', 'updating', `${name} updated to ${update?.version}`)},
 		logs: {id: 'logs', label: 'Logs', icon: 'logs', onClick: () => setLogsOpen(true)},
 		copy: {id: 'copy', label: 'Copy link', icon: 'link', onClick: copy, disabled: !url},
-		shell: {id: 'shell', label: 'Terminal', icon: 'terminal', onClick: () => onTerminal?.({id: app.id, name, icon: app.icon}), disabled: stopped},
+		shell: {id: 'shell', label: 'Terminal', icon: 'terminal', onClick: () => onTerminal?.({id: app.id, name, icon: app.icon, ...(app.remote && app.computerId ? {agent: {id: app.computerId, name: app.computerName || 'Computer'}} : {})}), disabled: stopped},
 	}
 	const primary = stopped ? all.start : update ? all.update : all.open
 	const tiles = stopped
@@ -162,7 +165,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 	const uninstall = async () => {
 		const ok = await confirm({
 			title: `Uninstall ${name}?`,
-			body: `${name} and all of its data will be permanently removed from your server. This can’t be undone.`,
+			body: `${name} and all of its data will be permanently removed from ${app.remote ? (app.computerName || 'that computer') : 'your server'}. This can’t be undone.`,
 			confirm: `Uninstall ${name}`,
 			danger: true,
 			icon: 'trash',
@@ -173,6 +176,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 		}
 	}
 
+	const devicesHere = !app.system && (!app.remote || app.computerKind === 'physical')
 	const creds = app.credentials
 	const rows: [string, React.ReactNode][] = []
 	if (creds?.defaultUsername) rows.push(['Username', creds.defaultUsername])
@@ -222,10 +226,13 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 						<>
 							<StatusPill {...status} />
 							{isAppBusy(app.state) && app.progress ? <span className="num">{app.progress}%</span> : null}
+							{app.remote ? <span>On {app.computerName || 'another computer'}</span> : null}
 						</>
 					}
 					onClose={onClose}
 				/>
+				<>
+				{devicesHere && (
 				<div className="mx-tabs" role="tablist" aria-label={`${name} sections`} onKeyDown={(e) => rovingKeyDown(e, TAB_SELECTOR, 'horizontal')}>
 					<button type="button" role="tab" aria-selected={tab === 'overview'} tabIndex={tab === 'overview' ? 0 : -1} className={`chip${tab === 'overview' ? ' on' : ''}`} onClick={() => (haptic(5), setTab('overview'))}>
 						Overview
@@ -235,8 +242,9 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 						Devices
 					</button>
 				</div>
-				{tab === 'usb' ? (
-					<DevicesPanel guest={{kind: 'app', id: app.id, name}} />
+				)}
+				{devicesHere && tab === 'usb' ? (
+					<DevicesPanel guest={{kind: 'app', id: app.id, name, ...(app.remote && app.computerId ? {hostId: app.computerId} : {})}} />
 				) : (
 				<>
 				{app.error && (
@@ -377,14 +385,22 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 						)}
 					</Group>
 				)}
+				{owner && !app.system && app.state !== 'installing' && (
+					<button className="btn block" onClick={() => setMoveOpen(true)} disabled={busy}>
+						<Icon name="share" size={19} />
+						Move
+					</button>
+				)}
 				<button className="btn danger block" onClick={uninstall} disabled={busy}>
 					<Icon name="trash" size={19} />
 					Uninstall
 				</button>
 				</>
 				)}
+				</>
 			</Sheet>
 			{logsOpen && <LogsSheet appId={app.id} name={name} icon={app.icon} onClose={() => setLogsOpen(false)} />}
+			{moveOpen && <MoveAppSheet app={app} onClose={() => setMoveOpen(false)} />}
 		</>
 	)
 }

@@ -46,6 +46,11 @@ export const READ_TOOLS = [
 		hostId: {type: 'string', description: 'Computer it is on now. Omit when only one computer has that name'},
 		toHostId: {type: 'string', description: 'Destination computer id from swarm_list, or server'},
 	}, true),
+	tool('apps_movePreview', 'apps.movePreview', 'Whether an App Store app can move to another computer. The app stops while it moves. Call this before apps_move.', {
+		appId: {type: 'string', description: 'App id from apps_list'},
+		fromHostId: {type: 'string', description: 'Computer it is on now: server, or a computer id from swarm_list'},
+		toHostId: {type: 'string', description: 'Destination computer id from swarm_list, or server'},
+	}, true),
 	tool('transfers_list', 'transfers.list', 'File, clip, and guest transfers, with state and how far along each one is'),
 	tool('clips_list', 'clips.list', 'Clips in the clip book'),
 	tool('containers_status', 'containers.status', 'Whether system containers (LXC/Incus) are set up on this server'),
@@ -98,6 +103,11 @@ export const WRITE_TOOLS = [
 	mutation('apps_restart', 'apps.restart', 'Restart an app', {appId: {type: 'string'}}, false, ['appId']),
 	mutation('apps_uninstall', 'apps.uninstall', 'Uninstall an app', {appId: {type: 'string'}}, false, ['appId']),
 	mutation('apps_update', 'apps.update', 'Update an app', {appId: {type: 'string'}}, false, ['appId']),
+	mutation('apps_move', 'apps.move', 'Move an App Store app onto this server or another Local swarm computer. Call apps_movePreview first. The app stops, its data is copied, and it starts on the new computer.', {
+		appId: {type: 'string', description: 'App id'},
+		fromHostId: {type: 'string', description: 'Computer it is on now. server is this server'},
+		toHostId: {type: 'string', description: 'Destination computer id, or server'},
+	}, true, ['appId', 'fromHostId', 'toHostId']),
 	mutation('machines_create', 'machines.create', 'Create a virtual machine', {
 		name: {type: 'string'},
 		osId: {type: 'string'},

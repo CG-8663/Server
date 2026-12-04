@@ -15,6 +15,7 @@
 import {X509Certificate, createHash, randomBytes, timingSafeEqual} from 'node:crypto'
 import dgram from 'node:dgram'
 import {readFile, stat} from 'node:fs/promises'
+import net from 'node:net'
 import os from 'node:os'
 import {basename, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
@@ -83,7 +84,7 @@ function switchedOff(name, ability) {
 	return `${what} isn’t switched on for ${name}`
 }
 // A named task follows the ability that owns it. Change permissions is the connection itself.
-const TASK_ABILITY = {update: 'manage', 'screen-share': 'desktop', permissions: null, connector: 'manage'}
+const TASK_ABILITY = {update: 'manage', 'screen-share': 'desktop', permissions: null, connector: 'manage', 'app-runtime': 'manage'}
 function channelAbility(channel) {
 	if (!channel) return null
 	if (channel.kind === 'pty') return 'terminal'
@@ -94,10 +95,13 @@ function channelAbility(channel) {
 	if (channel.kind === 'file') return 'files'
 	return null
 }
+function isServerChannel(channel) {
+	return channel?.kind === 'file' || channel?.kind === 'app'
+}
 function closeLiveChannel(l, ch, reason) {
 	const channel = l.channels.get(ch)
 	if (!channel) return
-	if (channel.kind === 'file') return channel.end(new RpcError('FORBIDDEN', reason))
+	if (isServerChannel(channel)) return channel.end(new RpcError('FORBIDDEN', reason))
 	l.channels.delete(ch)
 	closeSocket(channel.ws, 1011, reason)
 	if (l.ws.readyState === l.ws.OPEN) l.ws.send(JSON.stringify({op: 'close', ch}))
@@ -182,7 +186,7 @@ export function connectorScriptName(pathname) {
 	return m && CONNECTOR_SCRIPT_NAMES.has(m[1]) ? m[1] : ''
 }
 
-const CONNECTOR_TASKS = new Set(['update', 'screen-share', 'permissions', 'connector'])
+const CONNECTOR_TASKS = new Set(['update', 'screen-share', 'permissions', 'connector', 'app-runtime'])
 const LXC_NAME = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
 
 /** A joined computer's container setup, a named task, or that computer's container console. */
@@ -192,8 +196,18 @@ export function terminalUpgradePlan(params) {
 	if (params?.get?.('setup') === '1') return idOk ? {kind: 'setup', agentId} : {kind: 'pty', agentId: ''}
 	const task = String(params?.get?.('task') ?? '')
 	if (task) {
-		if (!idOk || !CONNECTOR_TASKS.has(task)) return {kind: 'refuse', agentId}
+		if (!CONNECTOR_TASKS.has(task)) return {kind: 'refuse', agentId}
+		// This server is not a connector. Podman installs here through the same password prompt.
+		if (!idOk) {
+			if (agentId) return {kind: 'refuse', agentId}
+			return task === 'app-runtime' ? {kind: 'local-task', task: 'app-runtime'} : {kind: 'refuse', agentId}
+		}
 		return {kind: 'task', task, agentId}
+	}
+	const appId = String(params?.get?.('appId') ?? '')
+	if (appId) {
+		if (!idOk || !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$/.test(appId) || appId.includes('..')) return {kind: 'refuse', agentId}
+		return {kind: 'app-shell', agentId, appId}
 	}
 	const containerId = String(params?.get?.('containerId') ?? '')
 	if (containerId) {
@@ -907,7 +921,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				old.progress = null
 				for (const ch of [...old.channels.values()]) {
 					// A file transfer has no browser socket, only a way to end it.
-					if (ch.kind === 'file') ch.end(new RpcError('BAD_GATEWAY', 'Permissions updated'))
+					if (isServerChannel(ch)) ch.end(new RpcError('BAD_GATEWAY', 'Permissions updated'))
 					else closeSocket(ch.ws, 1000, 'Permissions updated')
 				}
 				for (const c of old.calls.values()) (clearTimeout(c.timer), c.reject(new RpcError('BAD_GATEWAY', 'Permissions updated')))
@@ -958,7 +972,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			if (old) {
 				old.progress = null
 				for (const ch of [...old.channels.values()]) {
-					if (ch.kind === 'file') ch.end(new RpcError('BAD_GATEWAY', 'The computer reconnected'))
+					if (isServerChannel(ch)) ch.end(new RpcError('BAD_GATEWAY', 'The computer reconnected'))
 					else closeSocket(ch.ws, 1000, 'The computer reconnected')
 				}
 				for (const c of old.calls.values()) (clearTimeout(c.timer), c.reject(new RpcError('BAD_GATEWAY', 'The computer reconnected')))
@@ -991,7 +1005,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 						const id = buf.readUInt32BE(0)
 						const ch = l.channels.get(id)
 						// A file channel has no browser socket. Touching ch.ws here would throw.
-						if (ch?.kind === 'file') {
+						if (isServerChannel(ch)) {
 							ch.onBinary(buf.subarray(4))
 							return
 						}
@@ -1029,9 +1043,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 						a.metrics = l.metrics
 						if (l.reportedNics) tickNics(a, l.reportedNics)
 						recordHistory(a.id, l.metrics)
-					} else if (msg.op === 'file' || msg.op === 'ack') {
+					} else if (msg.op === 'file' || msg.op === 'ack' || msg.op === 'ready') {
 						const ch = l.channels.get(Number(msg.ch))
-						if (ch?.kind === 'file') ch.onControl(msg)
+						if (isServerChannel(ch)) ch.onControl(msg)
 					} else if (msg.op === 'attached') {
 						const ch = l.channels.get(Number(msg.ch))
 						if (ch && ch.kind === 'pty' && ch.ws.readyState === ch.ws.OPEN) {
@@ -1040,7 +1054,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					} else if (msg.op === 'closed') {
 						const ch = l.channels.get(Number(msg.ch))
 						if (!ch) return
-						if (ch.kind === 'file') {
+						if (isServerChannel(ch)) {
 							ch.onControl(msg)
 							return
 						}
@@ -1074,7 +1088,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				l.progress = null
 				live.delete(a.id)
 				for (const ch of [...l.channels.values()]) {
-					if (ch.kind === 'file') ch.end(new RpcError('BAD_GATEWAY', 'The computer went offline'))
+					if (isServerChannel(ch)) ch.end(new RpcError('BAD_GATEWAY', 'The computer went offline'))
 					else closeSocket(ch.ws, 1000, 'The computer went offline')
 				}
 				for (const c of l.calls.values()) (clearTimeout(c.timer), c.reject(new RpcError('BAD_GATEWAY', 'The computer went offline')))
@@ -1176,6 +1190,36 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				return
 			}
 			return attach(l, {})
+		}
+		// A shell in an app container on this computer. The server names the app. The browser does not choose the command.
+		if (kind === 'app-shell') {
+			const appId = String(opts.appId ?? '')
+			if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$/.test(appId) || appId.includes('..')) return closeSocket(browserWs, 1011, 'That app isn’t valid')
+			const why = !a ? 'Unknown computer' : !l ? 'That computer is offline' : !may(a, 'terminal') ? switchedOff(a.name, 'terminal') : ''
+			if (why) return closeSocket(browserWs, 1011, why)
+			const ch = ++l.nextCh
+			l.channels.set(ch, {ws: browserWs, kind: 'app-shell'})
+			l.ws.send(JSON.stringify({op: 'open', ch, kind: 'app-shell', appId, cols: opts.cols, rows: opts.rows}))
+			const head = Buffer.alloc(4)
+			head.writeUInt32BE(ch)
+			browserWs.on('message', (d, isBinary) => {
+				if (l.ws.readyState !== l.ws.OPEN) return
+				if (isBinary) {
+					const size = parseResize(d, true)
+					if (size) l.ws.send(JSON.stringify({op: 'resize', ch, cols: size.cols, rows: size.rows}))
+					return
+				}
+				const text = Buffer.from(d)
+				if (!text.length) return
+				l.ws.send(Buffer.concat([head, text]), {binary: true})
+			})
+			const end = () => {
+				if (!l.channels.delete(ch)) return
+				if (l.ws.readyState === l.ws.OPEN) l.ws.send(JSON.stringify({op: 'close', ch}))
+			}
+			browserWs.on('close', end)
+			browserWs.on('error', end)
+			return
 		}
 		// A container console on this computer: incus console or a root shell, under System containers.
 		// The browser names the container. It does not send the command.
@@ -1568,6 +1612,10 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	}
 	const remoteFile = join(dataDir, 'remote-apps.json')
 	const APP_INSTALL_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$/
+	const remotePort = (value) => {
+		const port = Number(value)
+		return Number.isInteger(port) && port > 0 && port < 65536 ? port : 0
+	}
 	const validRemote = (value) => value !== null && typeof value === 'object' && Array.isArray(value.apps)
 	let remoteDamagedLogged = false
 	// A damaged file is not an empty list: it is reported once and never overwritten.
@@ -1586,23 +1634,61 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			const {apps, damaged} = await readRemote()
 			if (!damaged) await writeRemote(change(apps))
 		})
+	function remoteUsbDevices(list) {
+		if (!Array.isArray(list)) return []
+		const out = []
+		for (const d of list.slice(0, 16)) {
+			const id = String(d?.id ?? '')
+			if (!/^[A-Za-z0-9._:-]{1,160}$/.test(id) || id.includes('..')) continue
+			const path = typeof d?.path === 'string' ? d.path : ''
+			if (path && !/^\/dev\/(serial\/by-id\/usb-[A-Za-z0-9._+:@=#-]+|ttyUSB[0-9]+|ttyACM[0-9]+)$/.test(path)) continue
+			const vendorId = /^[0-9a-f]{4}$/.test(String(d?.vendorId ?? '')) ? String(d.vendorId) : ''
+			const productId = /^[0-9a-f]{4}$/.test(String(d?.productId ?? '')) ? String(d.productId) : ''
+			const serial = typeof d?.serial === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(d.serial) ? d.serial : null
+			out.push({id, name: clip(d?.name || id, 80), vendorId, productId, serial, ...(path ? {path} : {})})
+		}
+		return out
+	}
+	function remoteUsbApplied(list) {
+		if (!Array.isArray(list)) return []
+		return list.filter((id) => typeof id === 'string' && /^[A-Za-z0-9._:-]{1,160}$/.test(id) && !id.includes('..')).slice(0, 16)
+	}
 	async function forgetRemote(computerId) {
 		await updateRemote((apps) => apps.filter((a) => a.computerId !== computerId))
+	}
+	async function forgetRemoteApp(computerId, appId) {
+		await updateRemote((apps) => apps.filter((a) => !(a.computerId === computerId && a.id === appId)))
 	}
 	async function rememberRemote(agent, apps) {
 		const ids = new Set(apps.map((a) => a.appId))
 		await updateRemote((current) => [
 			...current.filter((a) => !(a.computerId === agent.id && ids.has(a.id))),
-			...apps.map((a) => ({
-				id: a.appId,
-				name: clip(a.name || a.appId, 80),
-				version: clip(a.version || '', 40),
-				icon: typeof a.icon === 'string' ? a.icon.slice(0, 500) : '',
-				computerId: agent.id,
-				computerName: agent.name,
-				state: 'running',
-				installedAt: Date.now(),
-			})),
+			...apps.map((a) => {
+				const old = current.find((row) => row.computerId === agent.id && row.id === a.appId)
+				const port = remotePort(a.port) || remotePort(old?.port)
+				const internalPort = remotePort(a.internalPort) || remotePort(old?.internalPort)
+				const viewPort = remotePort(a.viewPort) || remotePort(old?.viewPort)
+				const path = typeof a.path === 'string' ? a.path : typeof old?.path === 'string' ? old.path : ''
+				const state = a.state === 'stopped' ? 'stopped' : 'running'
+				const usbDevices = Array.isArray(a.usbDevices) ? remoteUsbDevices(a.usbDevices) : (Array.isArray(old?.usbDevices) ? old.usbDevices : [])
+				const usbApplied = Array.isArray(a.usbApplied) ? remoteUsbApplied(a.usbApplied) : (Array.isArray(old?.usbApplied) ? old.usbApplied : [])
+				return {
+					id: a.appId,
+					name: clip(a.name || a.appId, 80),
+					version: clip(a.version || '', 40),
+					icon: typeof a.icon === 'string' ? a.icon.slice(0, 500) : '',
+					computerId: agent.id,
+					computerName: agent.name,
+					state,
+					installedAt: old?.installedAt || Date.now(),
+					...(port ? {port} : {}),
+					...(internalPort ? {internalPort} : {}),
+					...(viewPort ? {viewPort} : {}),
+					...(path.startsWith('/') && path.length <= 200 && !path.includes('\0') ? {path} : {}),
+					...(usbDevices.length ? {usbDevices} : {}),
+					...(usbApplied.length ? {usbApplied} : {}),
+				}
+			}),
 		])
 	}
 	async function remoteApps() {
@@ -1615,9 +1701,15 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				name: a.name || a.id,
 				version: a.version || '',
 				icon: a.icon || '',
-				state: 'running',
+				state: a.state === 'stopped' ? 'stopped' : 'running',
 				computerId: a.computerId,
 				computerName: names.get(a.computerId) || a.computerName || 'Computer',
+				...(remotePort(a.port) ? {port: remotePort(a.port)} : {}),
+				...(remotePort(a.internalPort) ? {internalPort: remotePort(a.internalPort)} : {}),
+				...(remotePort(a.viewPort) ? {viewPort: remotePort(a.viewPort)} : {}),
+				...(typeof a.path === 'string' && a.path.startsWith('/') && a.path.length <= 200 ? {path: a.path} : {}),
+				...(Array.isArray(a.usbDevices) && a.usbDevices.length ? {usbDevices: a.usbDevices} : {}),
+				...(Array.isArray(a.usbApplied) && a.usbApplied.length ? {usbApplied: a.usbApplied} : {}),
 				remote: true,
 			}))
 	}
@@ -1642,6 +1734,108 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		})
 		await rememberRemote(agent, apps)
 		return true
+	}
+	async function appHost(target) {
+		await loaded
+		const id = String(target ?? '')
+		if (!id || id === 'server') return {id: 'server', name: 'This server', online: true, server: true, container: false, guestOf: '', connectorCurrent: true}
+		const agent = agentForInstall(id)
+		if (!agent) return null
+		// App move only needs agent.py. An empty bundle, or a connector that has not reported a hash yet, is left current so a move is not blocked on a guess.
+		await refreshBundledShas()
+		const bundled = bundledShas.agentSha
+		const connectorCurrent = !bundled || !agent.info ? true : (agent.info.agentSha || '') === bundled
+		if (containerOf(agent)) return {id: agent.id, name: agent.name, online: live.has(agent.id), server: false, container: true, guestOf: '', connectorCurrent}
+		return {id: agent.id, name: agent.name, online: live.has(agent.id), server: false, container: false, guestOf: guestOf(agent) || '', connectorCurrent}
+	}
+	async function rememberRemoteApp(target, app) {
+		await loaded
+		const agent = agentForInstall(String(target ?? ''))
+		if (!agent) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		await rememberRemote(agent, [{appId: app?.id, name: app?.name, version: app?.version, icon: app?.icon, port: app?.port, internalPort: app?.internalPort, viewPort: app?.viewPort, path: app?.path, state: app?.state, ...(Array.isArray(app?.usbDevices) ? {usbDevices: app.usbDevices} : {}), ...(Array.isArray(app?.usbApplied) ? {usbApplied: app.usbApplied} : {})}])
+	}
+	// One local port per app page. Each browser connection is its own channel to 127.0.0.1 on that computer.
+	const appRelays = new Map()
+	function openAppRelay(agentId, appId, port) {
+		const id = String(agentId ?? '')
+		const app = String(appId ?? '')
+		const listen = remotePort(port)
+		if (!/^[0-9a-f]{12}$/.test(id)) throw new RpcError('BAD_REQUEST', 'Unknown computer')
+		if (!APP_INSTALL_ID.test(app) || app.includes('..')) throw new RpcError('BAD_REQUEST', 'Unknown app')
+		if (!listen) throw new RpcError('BAD_REQUEST', 'That app has no page')
+		const key = `${id}:${app}:${listen}`
+		const existing = appRelays.get(key)
+		if (existing) return existing
+		const created = new Promise((resolve, reject) => {
+			const server = net.createServer((socket) => {
+				const l = live.get(id)
+				if (!l || l.ws.readyState !== l.ws.OPEN) return socket.destroy()
+				const ch = ++l.nextCh
+				const head = Buffer.alloc(4)
+				head.writeUInt32BE(ch)
+				let ready = false
+				const pending = []
+				let pendingBytes = 0
+				const drop = () => {
+					if (!l.channels.delete(ch)) return
+					if (l.ws.readyState === l.ws.OPEN) l.ws.send(JSON.stringify({op: 'close', ch}))
+				}
+				const channel = {
+					kind: 'app',
+					onBinary(buf) {
+						if (!socket.destroyed) socket.write(buf)
+					},
+					onControl(msg) {
+						if (msg.op === 'ready') {
+							ready = true
+							for (const chunk of pending.splice(0)) {
+								if (l.ws.readyState === l.ws.OPEN) l.ws.send(Buffer.concat([head, chunk]), {binary: true})
+							}
+							pendingBytes = 0
+							return
+						}
+						if (msg.op === 'closed') socket.destroy()
+					},
+					end() {
+						socket.destroy()
+					},
+				}
+				l.channels.set(ch, channel)
+				socket.on('data', (chunk) => {
+					if (l.ws.readyState !== l.ws.OPEN) return socket.destroy()
+					if (!ready) {
+						pendingBytes += chunk.length
+						if (pendingBytes > 1_000_000) return socket.destroy()
+						pending.push(Buffer.from(chunk))
+						return
+					}
+					l.ws.send(Buffer.concat([head, chunk]), {binary: true})
+				})
+				socket.on('close', drop)
+				socket.on('error', () => socket.destroy())
+				if (l.ws.readyState !== l.ws.OPEN) return socket.destroy()
+				l.ws.send(JSON.stringify({op: 'open', ch, kind: 'app', app, port: listen}))
+			})
+			server.once('error', reject)
+			server.listen(0, '127.0.0.1', () => {
+				const bound = server.address()
+				resolve({
+					port: bound && typeof bound === 'object' ? bound.port : 0,
+					close() {
+						server.close()
+						appRelays.delete(key)
+					},
+				})
+			})
+		})
+		appRelays.set(key, created)
+		created.catch(() => appRelays.delete(key))
+		return created
+	}
+	async function noteRemoteView(computerId, appId, viewPort) {
+		const port = remotePort(viewPort)
+		if (!port) return
+		await updateRemote((apps) => apps.map((app) => (app.computerId === computerId && app.id === appId ? {...app, viewPort: port} : app)))
 	}
 
 	// Releases share one chain so two lists cannot each save an older copy of the swarm.
@@ -2067,6 +2261,11 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		enroll,
 		forwardAppInstall,
 		remoteApps,
+		appHost,
+		rememberRemoteApp,
+		forgetRemoteApp,
+		openAppRelay,
+		noteRemoteView,
 		authenticateAgent: async (req) => {
 			await loaded
 			return authAgent(req)

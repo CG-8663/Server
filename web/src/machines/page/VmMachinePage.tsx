@@ -1,6 +1,6 @@
 import {lazy, Suspense, useState, type ReactNode} from 'react'
 
-import {mutate, query, type Machine, type PortForward} from '../../api'
+import {mutate, query, type Machine, type PortForward, type UserApp} from '../../api'
 import {useMachines} from '../../data'
 import {GuestClips} from '../../clips/GuestClips'
 import {GuestLive} from '../../fleet/GuestLive'
@@ -44,7 +44,7 @@ function vmPowerState(state: string): MachinePowerState {
 	return 'busy'
 }
 
-export function VmMachinePage({machine: m, onClose, onConsole, onBack}: {machine: Machine; onClose: () => void; onConsole: () => void; onBack?: () => void; bare?: boolean}) {
+export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp}: {machine: Machine; onClose: () => void; onConsole: () => void; onBack?: () => void; onOpenApp?: (app: UserApp) => void; bare?: boolean}) {
 	const status = machineStatus(m.state)
 	const details = useMachineDetails(m.id)
 	const d = details.data
@@ -154,6 +154,7 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack}: {machine
 			machine={m}
 			address={d && d.guestIps.length > 0 ? <AddressList addresses={d.guestIps} /> : <AddressList note={`${typeof location !== 'undefined' ? location.hostname : 'This server'} (shared with the server; forward ports to reach it)`} />}
 			onOpenDesktop={onConsole}
+			onOpenApp={onOpenApp}
 			onOpenTerminal={(next, input) => setGuestTerm({id: next.id, name: next.name, input})}
 			onOpenStore={() => (onClose(), openStore({id: m.id, kind: 'guest', name: m.name}))}
 			tabs={(sections) => (

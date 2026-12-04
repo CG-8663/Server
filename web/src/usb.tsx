@@ -13,10 +13,12 @@ export function DevicesPanel({guest}: {guest: {kind: 'machine' | 'app'; id: stri
 	const action = useAction()
 	const toast = useToast()
 	const owner = isOwner(useUser().data)
-	const remote = guest.kind === 'machine' && typeof guest.hostId === 'string' && /^[0-9a-f]{12}$/.test(guest.hostId)
+	const remoteVm = guest.kind === 'machine' && typeof guest.hostId === 'string' && /^[0-9a-f]{12}$/.test(guest.hostId)
+	const onComputer = guest.kind === 'app' && typeof guest.hostId === 'string' && /^[0-9a-f]{12}$/.test(guest.hostId)
+	const elsewhere = remoteVm || onComputer
 	const list = useQuery({
-		queryKey: remote ? ['machines.hostUsb', guest.id] : ['usb.list'],
-		queryFn: () => (remote ? query<UsbList>('machines.hostUsb', {id: guest.id}) : query<UsbList>('usb.list')),
+		queryKey: remoteVm ? ['machines.hostUsb', guest.id] : onComputer ? ['usb.list', guest.hostId] : ['usb.list'],
+		queryFn: () => (remoteVm ? query<UsbList>('machines.hostUsb', {id: guest.id}) : query<UsbList>('usb.list', onComputer ? {computerId: guest.hostId} : undefined)),
 		refetchInterval: 5000,
 	})
 	const installer = useQuery({queryKey: ['system.installerStatus'], queryFn: () => query<{needed: boolean}>('system.installerStatus'), staleTime: 60_000, retry: false})
@@ -28,27 +30,27 @@ export function DevicesPanel({guest}: {guest: {kind: 'machine' | 'app'; id: stri
 	}
 	const attach = (deviceId: string) => {
 		haptic(8)
-		if (remote) action.mutate({path: 'machines.attachUsb', input: {id: guest.id, deviceId}}, {onSuccess: (r) => done(r, `${guest.name} can use this stick`)})
-		else action.mutate({path: 'usb.attach', input: {deviceId, guest: {kind: guest.kind, id: guest.id}}}, {onSuccess: (r) => done(r, `${guest.name} can use this stick`)})
+		if (remoteVm) action.mutate({path: 'machines.attachUsb', input: {id: guest.id, deviceId}}, {onSuccess: (r) => done(r, `${guest.name} can use this stick`)})
+		else action.mutate({path: 'usb.attach', input: {deviceId, guest: {kind: guest.kind, id: guest.id}, ...(onComputer ? {computerId: guest.hostId} : {})}}, {onSuccess: (r) => done(r, `${guest.name} can use this stick`)})
 	}
 	const detach = (deviceId: string) => {
 		haptic(8)
-		if (remote) action.mutate({path: 'machines.detachUsb', input: {id: guest.id, deviceId}}, {onSuccess: (r) => done(r, 'Removed')})
-		else action.mutate({path: 'usb.detach', input: {deviceId}}, {onSuccess: (r) => done(r, 'Removed')})
+		if (remoteVm) action.mutate({path: 'machines.detachUsb', input: {id: guest.id, deviceId}}, {onSuccess: (r) => done(r, 'Removed')})
+		else action.mutate({path: 'usb.detach', input: {deviceId, ...(onComputer ? {computerId: guest.hostId} : {})}}, {onSuccess: (r) => done(r, 'Removed')})
 	}
 	return (
 		<section className="pf">
 			<h4 className="list-head">
 				<Icon name="usb" size={16} /> Devices
 			</h4>
-			{installer.data?.needed && <p className="muted pf-note">The server helper needs an update to hand this stick to apps.</p>}
+			{!elsewhere && installer.data?.needed && <p className="muted pf-note">The server helper needs an update to hand this stick to apps.</p>}
 			{list.error && !devices.length && (
 				<div className="error" role="alert">
 					<Icon name="alert" size={18} />
 					{errorText(list.error)}
 				</div>
 			)}
-			{list.isSuccess && !devices.length && <p className="muted pf-note">{remote ? 'Plug a serial adapter or Zigbee stick into that computer.' : 'Plug a serial adapter or Zigbee stick into this server.'}</p>}
+			{list.isSuccess && !devices.length && <p className="muted pf-note">{elsewhere ? 'Plug a serial adapter or Zigbee stick into that computer.' : 'Plug a serial adapter or Zigbee stick into this server.'}</p>}
 			{devices.length > 0 && (
 				<div className="glass group">
 					{devices.map((d) => {
