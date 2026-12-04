@@ -454,7 +454,7 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 			if (!u || u.expiresAt < now()) return null
 			const b = state.browsers[u.bearer]
 			const cookie = /(?:^|;\s*)OMARCHY_BROWSER_SESSION=([^;]+)/.exec(req.headers.cookie ?? '')?.[1]
-			if (!b || !cookie || cookie !== b.cookie) return null
+			if (!b || !cookie || cookie.length !== b.cookie.length || !timingSafeEqual(Buffer.from(cookie), Buffer.from(b.cookie))) return null
 			return {userId: b.userId}
 		},
 		async logout(auth) {
