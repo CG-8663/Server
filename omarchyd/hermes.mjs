@@ -323,6 +323,7 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		if (bad) throw new RpcError('BAD_REQUEST', bad)
 		const input = declaredArgs(spec, a)
 		delete input.password
+		delete input.rootPassword
 		// Never more than a person approving it would give: no extra app permissions or folders.
 		delete input.grant
 		delete input.folders

@@ -68,7 +68,7 @@ function stripSecrets(value) {
 	if (!value || typeof value !== 'object') return value
 	const out = {}
 	for (const [k, v] of Object.entries(value)) {
-		if (k === 'password' || k === 'apiKey' || k === 'credentials' || k === 'defaultPassword' || k === 'accessToken' || k === 'refreshToken' || k === 'idToken') continue
+		if (k === 'password' || k === 'rootPassword' || k === 'sshKey' || k === 'apiKey' || k === 'credentials' || k === 'defaultPassword' || k === 'accessToken' || k === 'refreshToken' || k === 'idToken') continue
 		out[k] = stripSecrets(v)
 	}
 	return out
@@ -135,6 +135,8 @@ export function publicAction(action) {
 	if (!action || typeof action !== 'object') return action
 	const copy = {...action}
 	delete copy.password
+	delete copy.rootPassword
+	delete copy.sshKey
 	if (action.rpc && typeof action.rpc === 'object') copy.rpc = {path: action.rpc.path, input: plainInput(action.rpc.input)}
 	if (action.mcp && typeof action.mcp === 'object') copy.mcp = {...action.mcp, arguments: stripSecrets(action.mcp.arguments)}
 	if (action.toolName === 'omarchy_setBackground') {
@@ -148,12 +150,27 @@ export function publicAction(action) {
 
 function storedArguments(name, raw) {
 	const text = raw || '{}'
-	if (name !== 'machines_create') return text
+	// A machine password and a container root password or SSH key must not go back to the model.
+	if (name !== 'machines_create' && name !== 'containers_create') return text
 	try {
 		return JSON.stringify(plainInput(parseArgs(text)))
 	} catch {
 		return text
 	}
+}
+
+// Same shape containers.mjs accepts. A private key never matches, so it is not stored or shown.
+const SSH_PUBLIC_KEY = /^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) [A-Za-z0-9+/]+={0,3}( [^\r\n]*)?$/
+
+export function publicSshKey(value) {
+	const text = typeof value === 'string' ? value.trim() : ''
+	return text && SSH_PUBLIC_KEY.test(text) ? text : ''
+}
+
+function sshKeyFingerprint(value) {
+	const text = publicSshKey(value)
+	if (!text) return ''
+	return createHash('sha256').update(text).digest('hex').slice(0, 8)
 }
 
 function storedMcpArguments(raw) {
@@ -300,6 +317,10 @@ export function cardFor(name, args, names = {}) {
 		if (a.cpus != null && a.cpus !== '') bits.push(`${a.cpus} CPUs`)
 		if (a.memoryMiB != null && a.memoryMiB !== '') bits.push(`${a.memoryMiB} MB memory`)
 		if (a.diskGiB != null && a.diskGiB !== '') bits.push(`${a.diskGiB} GB disk`)
+		// The model’s root password is dropped. The person types it on Approve. The key itself stays off the card.
+		bits.push('Root password set. You type it when you approve')
+		const fp = sshKeyFingerprint(a.sshKey)
+		if (fp) bits.push(`SSH public key set ${fp}`)
 		return {title: ctName ? `Create container “${ctName}”` : 'Create a container', detail: bits.join(' · ')}
 	}
 	const ctVerb = {containers_start: 'Start', containers_stop: 'Shut down', containers_restart: 'Restart', containers_delete: 'Delete'}[name]
@@ -675,6 +696,8 @@ export function createLoop({keys, conversations, runProcedure, fetchImpl, mcpTar
 			}
 		}
 		const card = cardFor(spec.name, args, await actionNames(auth, spec.name, args))
+		// A valid public key stays on the pending step so Approve can install it. It is not part of rpc.input or the transcript.
+		const sshKey = spec.name === 'containers_create' ? publicSshKey(args.sshKey) : ''
 		const action = await conversations.putAction(auth.userId, conversationId, {
 			kind: 'rpc',
 			toolName: spec.name,
@@ -684,6 +707,7 @@ export function createLoop({keys, conversations, runProcedure, fetchImpl, mcpTar
 			rpc: {path: spec.rpc, input: plainInput(declaredArgs(spec, args))},
 			mcp: null,
 			ownerOnly: !!spec.ownerOnly,
+			...(sshKey ? {sshKey} : {}),
 		})
 		return {action}
 	}
