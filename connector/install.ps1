@@ -118,40 +118,36 @@ if ($ActualCa -ne $ExpectedCa) {
 # or, when this server was installed from a folder, from the server itself: then only over a
 # connection whose certificate comes from the server certificate pinned above.
 if ($Source -match "/api/connector$") {
+    # Through Python, with the same check the connector itself uses: only a server whose certificate
+    # comes from the authority pinned above. (Not .NET: its certificate checks differ between Windows
+    # PowerShell 5.1 and PowerShell 7, and PowerShell 7.5 no longer compiles the old code.)
     $AgentUrl = "$Source/agent.py"
-    if (-not ("OmarchyPinnedFetch" -as [type])) {
-        # Windows PowerShell 5.1 needs System.Net.Http named; PowerShell 7 has it (and naming any
-        # assembly there drops the rest of its defaults).
-        $Refs = if ($PSVersionTable.PSVersion.Major -ge 6) { @{} } else { @{ ReferencedAssemblies = @("System.Net.Http") } }
-        Add-Type @Refs -TypeDefinition @"
-using System;
-using System.Net.Http;
-using System.Security.Cryptography.X509Certificates;
-public static class OmarchyPinnedFetch {
-    public static byte[] Get(string url, byte[] caDer) {
-        var ca = new X509Certificate2(caDer);
-        var handler = new HttpClientHandler();
-        handler.ServerCertificateCustomValidationCallback = (msg, cert, chain, errors) => {
-            if (cert == null) return false;
-            using (var c = new X509Chain()) {
-                c.ChainPolicy.ExtraStore.Add(ca);
-                c.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
-                c.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
-                if (!c.Build(new X509Certificate2(cert))) return false;
-                var root = c.ChainElements[c.ChainElements.Count - 1].Certificate;
-                return root.Thumbprint == ca.Thumbprint;
-            }
-        };
-        using (var client = new HttpClient(handler)) {
-            client.Timeout = TimeSpan.FromSeconds(60);
-            return client.GetByteArrayAsync(url).GetAwaiter().GetResult();
-        }
-    }
-}
-"@
-    }
+    $FetchPath = Join-Path $InstallDir "fetch.py"
+    $Fetch = @'
+import ssl, sys, urllib.request
+ctx = ssl.create_default_context(cafile=sys.argv[2])
+ctx.check_hostname = False
+strict = getattr(ssl, 'VERIFY_X509_STRICT', 0)
+if strict:
+    ctx.verify_flags &= ~strict
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx))
+try:
+    with opener.open(sys.argv[1], timeout=60) as r:
+        data = r.read()
+except Exception as e:
+    sys.exit("Couldn't download the connector from %s: %s" % (sys.argv[1], getattr(e, 'reason', e)))
+with open(sys.argv[3], 'wb') as f:
+    f.write(data)
+'@
+    Set-Content -Path $FetchPath -Value $Fetch -Encoding ASCII
     Write-Host "Downloading connector from $AgentUrl ..."
-    [System.IO.File]::WriteAllBytes($AgentPath, [OmarchyPinnedFetch]::Get($AgentUrl, $DerBytes))
+    & $Python $FetchPath $AgentUrl $CaPath $AgentPath
+    $FetchExit = $LASTEXITCODE
+    Remove-Item -Force $FetchPath -ErrorAction SilentlyContinue
+    if ($FetchExit -ne 0) {
+        Write-Error "Downloading the connector failed (exit $FetchExit)"
+        exit 1
+    }
 } else {
     $AgentUrl = "$Source/main/connector/agent.py"
     Write-Host "Downloading connector from $AgentUrl ..."
@@ -223,14 +219,34 @@ Start-Service -Name tvnserver
     }
 }
 
+# A connector already on this PC (an older one, or one joined to another server) is stopped first,
+# so only the new one runs. Its settings are replaced by joining below.
+try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
+try { Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine -like "*omarchy-connector*agent.py*" -and $_.CommandLine -notlike "*enroll*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } catch {}
+
 # Enroll with the My Own Data Center using positional arguments: enroll SERVER TOKEN [ABILITIES]
 Write-Host "Joining $Server ..."
 $EnrollArgs = @($AgentPath, "enroll", $Server, $Token)
 if ($Allow) { $EnrollArgs += $Allow }
 & $Python @EnrollArgs
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "Enrollment failed (exit $LASTEXITCODE)"
-    exit $LASTEXITCODE
+$EnrollExit = $LASTEXITCODE
+if ($EnrollExit -ne 0) {
+    # Say whether the server's port answers from this PC at all: that tells a network problem
+    # (firewall, wrong address, another network) from one with the server.
+    $u = [Uri]$Server
+    $open = $false
+    try {
+        $tcp = New-Object System.Net.Sockets.TcpClient
+        $open = $tcp.ConnectAsync($u.Host, $u.Port).Wait(5000) -and $tcp.Connected
+        $tcp.Close()
+    } catch {}
+    if ($open) {
+        Write-Host "This PC reaches $($u.Host) on port $($u.Port), so the network is fine; the message above says what the server answered." -ForegroundColor Yellow
+    } else {
+        Write-Host "This PC can't open $($u.Host) port $($u.Port). Check this PC is on the same network as the server (or on your tailnet), and pick another address in Add a computer if it has more than one." -ForegroundColor Yellow
+    }
+    Write-Error "Joining failed (exit $EnrollExit)"
+    exit $EnrollExit
 }
 
 # The scheduled task: at sign-in, and every 5 minutes after (a run while it's already running does

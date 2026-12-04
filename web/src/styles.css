@@ -5509,7 +5509,9 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	background-position: center;
 }
 .wall-layer.in {
-	animation: wall-in 0.7s var(--ease) both;
+	/* backwards: the start of the fade applies before it runs, and nothing stays on the layer after, so
+	   the browser can stop keeping the finished picture as its own animated layer. */
+	animation: wall-in 0.7s var(--ease) backwards;
 }
 /* Picture fit. Fit stays on the cover rules above. The others drop the cover bleed and the zoom. */
 .backdrop .wall.bg-stretch,

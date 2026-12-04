@@ -61,3 +61,10 @@ test('Appearance offers the picture fit, and both walls use it', () => {
 	assert.match(css, /\.backdrop \.wall\.bg-tile[\s\S]*background-repeat:\s*repeat/)
 	assert.match(css, /\.wall-layer\.bg-center[\s\S]*background-size:\s*auto/)
 })
+
+test('after the fade only the picture on top stays', async () => {
+	const {settledWallLayers} = await import('../web/src/backgroundFit.ts')
+	const one = [{url: 'b'}]
+	assert.equal(settledWallLayers(one), one, 'nothing to drop: the same layers')
+	assert.deepEqual(settledWallLayers([{url: 'a'}, {url: 'b', size: {width: 10, height: 10}}]), [{url: 'b', size: {width: 10, height: 10}}])
+})

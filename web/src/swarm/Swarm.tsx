@@ -18,6 +18,7 @@ import {type SwarmBattery} from './gauges'
 import {isContainerAgent, isGuestAgent, linuxConnectorOs} from './guestLink'
 import {connectorInstallCommand, connectorInstallCommandWindows} from './installCommand'
 import {defaultPairHost} from './pairHost'
+import {copyText} from '../clipboard'
 import {ConnectorTask} from './ConnectorTask'
 import {connectorTaskUrl} from '../containers/setupTask'
 import {newlyJoined} from './join'
@@ -946,12 +947,11 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 	const command = install?.command ?? ''
 	const uninstall = install?.uninstall ?? ''
 	const copy = async (text: string, what: string) => {
-		try {
-			await navigator.clipboard.writeText(text)
+		if (await copyText(text)) {
 			setCopied(what)
 			haptic(8)
 			setTimeout(() => setCopied(''), 2000)
-		} catch {
+		} else {
 			toast('Couldn’t copy. Select the text and copy it yourself.', true)
 		}
 	}
@@ -1324,12 +1324,11 @@ function ReauthorizeComputer({a, onClose, onTerminal}: {a: Agent; onClose: () =>
 	const hosts = pairing ? [...new Set([location.hostname, ...pairing.addresses.map((x) => x.address)].filter((h) => h && h !== 'localhost' && h !== '127.0.0.1'))] : []
 	const updated = Boolean(pairing && JSON.stringify(liveAgent.allowed) !== before)
 	const copy = async (text: string) => {
-		try {
-			await navigator.clipboard.writeText(text)
+		if (await copyText(text)) {
 			setCopied(true)
 			haptic(8)
 			setTimeout(() => setCopied(false), 2000)
-		} catch {
+		} else {
 			toast('Couldn’t copy. Select the text and copy it yourself.', true)
 		}
 	}

@@ -131,6 +131,29 @@ test('Windows: a PowerShell command from GitHub, or from this server with the ce
 	// only through that certificate.
 	const ps1 = await readFile(new URL('../connector/install.ps1', import.meta.url), 'utf8')
 	assert.match(ps1, /fingerprint mismatch/)
-	assert.match(ps1, /OmarchyPinnedFetch\]::Get\(\$AgentUrl, \$DerBytes\)/)
-	assert.match(ps1, /root\.Thumbprint == ca\.Thumbprint/)
+	// Through Python with the pinned authority (the connector's own check), not .NET: PowerShell 7.5
+	// refuses to compile the old X509Certificate2(byte[]) code, and 5.1 checks certificates differently.
+	assert.match(ps1, /create_default_context\(cafile=sys\.argv\[2\]\)/)
+	assert.match(ps1, /& \$Python \$FetchPath \$AgentUrl \$CaPath \$AgentPath/)
+	assert.doesNotMatch(ps1, /OmarchyPinnedFetch|X509Certificate2\(/)
+	assert.ok(ps1.indexOf('WriteAllBytes($CaPath') < ps1.indexOf('& $Python $FetchPath'), 'the authority is saved before the download uses it')
+	// A connector already running (an older one, or joined elsewhere) is stopped before joining, and a
+	// failed join says whether the server's port answers from this PC.
+	assert.ok(ps1.indexOf('-notlike "*enroll*"') < ps1.indexOf('Write-Host "Joining $Server'))
+	assert.match(ps1, /This PC can't open \$\(\$u\.Host\) port/)
+})
+
+test('Windows: the connector download script works with the pinned authority only', async () => {
+	const {execFile} = await import('node:child_process')
+	const {mkdtemp, writeFile} = await import('node:fs/promises')
+	const {tmpdir} = await import('node:os')
+	const {join} = await import('node:path')
+	const ps1 = await readFile(new URL('../connector/install.ps1', import.meta.url), 'utf8')
+	const py = ps1.match(/\$Fetch = @'\r?\n([\s\S]*?)\r?\n'@/)[1]
+	const dir = await mkdtemp(join(tmpdir(), 'fetch-'))
+	await writeFile(join(dir, 'fetch.py'), py)
+	await writeFile(join(dir, 'ca.crt'), '')
+	// Nothing listens on port 9 here: the script exits non-zero with a readable message.
+	const r = await new Promise((resolve) => execFile('python3', [join(dir, 'fetch.py'), 'https://127.0.0.1:9/agent.py', join(dir, 'ca.crt'), join(dir, 'out')], (error, stdout, stderr) => resolve({code: error?.code ?? 0, stderr})))
+	assert.notEqual(r.code, 0)
 })

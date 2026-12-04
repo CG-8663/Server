@@ -1107,14 +1107,15 @@ export const wallpaperUrl = (w?: Wallpaper | null) => (w?.id ? `/api/wallpaper/$
 
 export const customBackgroundUrl = (version?: number | null) => (version ? `/api/background?v=${version}` : null)
 
-export function Backdrop({wallpaper, prefs, signedIn = false}: {wallpaper?: Wallpaper | null; prefs: Prefs; signedIn?: boolean}) {
+export function Backdrop({wallpaper, prefs, signedIn = false, covered = false}: {wallpaper?: Wallpaper | null; prefs: Prefs; signedIn?: boolean; covered?: boolean}) {
 	const [desk] = useDeskConfig()
 	const solid = prefs.solidColor || solidOf(desk.wallpaper)
 	const wantsOmarchy = desk.wallpaper === 'omarchy' || prefs.theme === 'omarchy' || prefs.theme === 'horizon'
 	const omarchy = useOmarchyThemes(wantsOmarchy).data
 	const desktopBg = omarchy?.current
-	const url =
-		desk.wallpaper === 'photo'
+	const url = covered
+		? null
+		: desk.wallpaper === 'photo'
 			? (customBackgroundUrl(prefs.backgroundVersion) ?? wallpaperUrl(wallpaper))
 			: desk.wallpaper === 'server'
 				? wallpaperUrl(wallpaper)
@@ -1155,6 +1156,7 @@ export function Backdrop({wallpaper, prefs, signedIn = false}: {wallpaper?: Wall
 	const fitClass = backgroundFitClass(prefs.backgroundFit)
 	const tile = fitClass === 'bg-tile' && picture ? tileBackgroundSize(picture, screen) : undefined
 	if (solid) return <div className="backdrop" aria-hidden="true" style={{background: solid}} />
+	if (covered) return <div className="backdrop" aria-hidden="true" />
 	return (
 		<div className="backdrop" aria-hidden="true">
 			{url && !blocked ? (
