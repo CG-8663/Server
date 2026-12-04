@@ -2,6 +2,7 @@
 // desktop. Shape is round or square corners, and on the desktop how the windows are arranged.
 import {useEffect, useRef, useState, type CSSProperties, type ReactNode} from 'react'
 
+import {BACKGROUND_FIT_LABEL, BACKGROUND_FITS, backgroundFitOf} from '../backgroundFit'
 import {useUser} from '../data'
 import {Icon} from '../icons'
 import {OmarchyBackgrounds} from '../OmarchyBackgrounds'
@@ -261,6 +262,15 @@ function Background({cfg, setCfg, prefs, setPrefs}: P & {prefs: Prefs; setPrefs:
 				</button>
 				<input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => upload(e.target.files?.[0])} />
 			</div>
+			<div className="bg-fit">
+				<Segmented
+					label="Picture fit"
+					value={backgroundFitOf(prefs.backgroundFit)}
+					options={BACKGROUND_FITS.map((id) => ({id, label: BACKGROUND_FIT_LABEL[id]}))}
+					onChange={(id) => setPrefs({...prefs, backgroundFit: id})}
+				/>
+			</div>
+			<p className="footer-note pz-note">Fit fills the screen and keeps the picture’s shape. Stretch fills it and may change the shape. Letterbox shows the whole picture. Tiled repeats it. Center keeps the picture’s own size.</p>
 			<SolidColors
 				value={solid}
 				onChange={(c) => {
