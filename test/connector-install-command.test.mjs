@@ -115,7 +115,7 @@ test('Windows: a PowerShell command from GitHub, or from this server with the ce
 	const gh = connectorInstallCommandWindows({source: 'https://raw.githubusercontent.com/MyOwnDataCenter/server/', server, ca, token, allow: 'terminal,files'})
 	assert.equal(
 		gh.command,
-		`Write-Host 'Getting the connector installer from raw.githubusercontent.com ...'; try { $s = irm -TimeoutSec 30 'https://raw.githubusercontent.com/MyOwnDataCenter/server/main/connector/install.ps1' } catch { Write-Host "This PC can't reach raw.githubusercontent.com: $($_.Exception.Message)" -ForegroundColor Red; Write-Host 'Open My Own Data Center on this PC with an address that works here (like https://192.168.1.10:7780), and copy the command from there.'; return }; & ([scriptblock]::Create($s)) -Server '${server}' -Ca '${ca}' -Token '${token}' -Allow 'terminal,files' -Source 'https://raw.githubusercontent.com/MyOwnDataCenter/server'`,
+		`Write-Host 'Getting the connector installer from raw.githubusercontent.com ...'; [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; try { $s = irm -TimeoutSec 30 'https://raw.githubusercontent.com/MyOwnDataCenter/server/main/connector/install.ps1' } catch { Write-Host "This PC can't reach raw.githubusercontent.com: $($_.Exception.Message)" -ForegroundColor Red; Write-Host 'Open My Own Data Center on this PC with an address that works here (like https://192.168.1.10:7780), and copy the command from there.'; return }; & ([scriptblock]::Create($s)) -Server '${server}' -Ca '${ca}' -Token '${token}' -Allow 'terminal,files' -Source 'https://raw.githubusercontent.com/MyOwnDataCenter/server'`,
 	)
 	assert.equal(gh.command.includes('SkipCertificateCheck'), false)
 	assert.match(gh.uninstall, / -Uninstall$/)
@@ -124,6 +124,8 @@ test('Windows: a PowerShell command from GitHub, or from this server with the ce
 	// It says what it's doing at once, and when this PC can't reach the server it says so after 30 s.
 	assert.match(local.command, /^Write-Host 'Getting the connector installer from 10\.1\.2\.3:7780 \.\.\.'/)
 	assert.match(local.command, /This PC can't reach 10\.1\.2\.3:7780/)
+	// Windows PowerShell 5.1 needs TLS 1.2 turned on, in the command and in the installer.
+	assert.match(local.command, /SecurityProtocol -bor \[Net\.SecurityProtocolType\]::Tls12; try \{/)
 	assert.match(local.command, /-Source 'https:\/\/10\.1\.2\.3:7780\/api\/connector'$/)
 	// The installer checks the certificate's fingerprint, and fetches the connector from this server
 	// only through that certificate.

@@ -17,6 +17,7 @@ import {osLook} from '../osLook'
 import {type SwarmBattery} from './gauges'
 import {isContainerAgent, isGuestAgent, linuxConnectorOs} from './guestLink'
 import {connectorInstallCommand, connectorInstallCommandWindows} from './installCommand'
+import {defaultPairHost} from './pairHost'
 import {ConnectorTask} from './ConnectorTask'
 import {connectorTaskUrl} from '../containers/setupTask'
 import {newlyJoined} from './join'
@@ -280,7 +281,7 @@ export function LocalSwarm({
 						<Icon name="devices" size={30} />
 					</span>
 					<b>No computers yet</b>
-					<span>Join your other Linux computers (Omarchy, Ubuntu, Debian, Fedora, Arch, openSUSE…) to watch them, open a terminal or their desktop, and manage them from here.</span>
+					<span>Join your other computers (Linux, a Mac, or Windows) to watch them, open a terminal or their desktop, and manage them from here.</span>
 					<button className="btn primary small" onClick={() => setAdding(true)}>
 						Add a computer
 					</button>
@@ -924,9 +925,7 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 		mutationFn: () => mutate<Pairing>('swarm.pair', guest ? {...allow, vms: false, containers: false, machineId: guest.id} : asked),
 		onSuccess: (p) => {
 			setPairing(p)
-			const here = location.hostname
-			const local = here === 'localhost' || here === '127.0.0.1' || here === '::1'
-			setHost(local ? (p.addresses[0]?.address ?? here) : here)
+			setHost(defaultPairHost(location.hostname, p.addresses))
 		},
 		onError: (e) => toast((e as Error).message, true),
 	})
@@ -1015,6 +1014,7 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 						{hosts.length > 1 && (
 							<li>
 								<b>Pick the address it reaches this server on</b>
+								<span>Its home-network address, or the Tailscale one from another network. A computer can’t join through your Cloud Connect address.</span>
 								<span className="chips" style={{marginTop: 8}}>
 									{hosts.map((h) => (
 										<button key={h} className={`chip${h === host ? ' on' : ''}`} aria-pressed={h === host} onClick={() => setHost(h)}>
@@ -1293,9 +1293,7 @@ function ReauthorizeComputer({a, onClose, onTerminal}: {a: Agent; onClose: () =>
 		mutationFn: () => mutate<Pairing>('swarm.reauthorize', {id: a.id, ...allow}),
 		onSuccess: (p) => {
 			setPairing(p)
-			const here = location.hostname
-			const local = here === 'localhost' || here === '127.0.0.1' || here === '::1'
-			const h = local ? (p.addresses[0]?.address ?? here) : here
+			const h = defaultPairHost(location.hostname, p.addresses)
 			setHost(h)
 			if (direct) {
 				setRan(true)
@@ -1400,6 +1398,7 @@ function ReauthorizeComputer({a, onClose, onTerminal}: {a: Agent; onClose: () =>
 					{hosts.length > 1 && (
 						<li>
 							<b>Pick the address it reaches this server on</b>
+							<span>Its home-network address, or the Tailscale one from another network. A computer can’t join through your Cloud Connect address.</span>
 							<span className="chips" style={{marginTop: 8}}>
 								{hosts.map((h) => (
 									<button key={h} className={`chip${h === host ? ' on' : ''}`} aria-pressed={h === host} onClick={() => setHost(h)}>

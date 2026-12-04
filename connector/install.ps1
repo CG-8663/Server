@@ -15,6 +15,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# Windows PowerShell 5.1 offers only TLS 1.0/1.1 unless told otherwise; the server and GitHub need 1.2+.
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $TaskName = "OmarchyConnector"
 $InstallDir = Join-Path $env:LOCALAPPDATA "omarchy-connector"
 $AgentPath = Join-Path $InstallDir "agent.py"
