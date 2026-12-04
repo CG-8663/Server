@@ -1,7 +1,7 @@
 import {lazy, Suspense, useState, type ReactNode} from 'react'
 
 import {mutate, query, type Machine, type PortForward, type UserApp} from '../../api'
-import {useMachines} from '../../data'
+import {useBootstrap, useMachines} from '../../data'
 import {GuestClips} from '../../clips/GuestClips'
 import {GuestLive} from '../../fleet/GuestLive'
 import {SERVER_FLEET_ID} from '../../fleet/list'
@@ -29,6 +29,7 @@ import {agentMay, useSwarm} from '../../swarm/Swarm'
 import {bytes, haptic, machineStatus, useConfirm} from '../../ui'
 import {AddressList} from './HourlyCharts'
 import {featuresFor, type FeatureId, type MachineCaps, type MachinePowerState, type PowerActionId} from './features'
+import {vmHostName} from './kindLabel'
 import {MachinePage} from './MachinePage'
 import {usePhoneStack} from './PhoneStack'
 import {useSectionPlace} from './sectionPlace'
@@ -51,7 +52,13 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 	const power = usePowerActions({id: m.id, name: m.name, state: m.state, protected: m.protected})!
 	const machineAction = useMachineAction()
 	const swarm = useSwarm()
+	const boot = useBootstrap()
 	const agent = guestAgent(swarm.data ?? [], m.id)
+	const hostName = vmHostName(
+		m.hostId,
+		boot.server?.device,
+		(swarm.data ?? []).filter((row) => !row.guestOf && !row.containerOf).map((row) => ({id: row.id, name: row.name})),
+	)
 	const live = m.state === 'running' && !!agent?.online
 	const virtualization = useGuestVirtualization(agent)
 	const hosted = useHostedMachineLabel(m.id)
@@ -161,6 +168,7 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 				<MachinePage
 					kind="vm"
 					name={m.name}
+					hostName={hostName}
 					status={status}
 					caps={caps}
 					powerState={busy ? 'busy' : vmPowerState(m.state)}

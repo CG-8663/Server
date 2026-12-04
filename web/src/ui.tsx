@@ -12,6 +12,7 @@ import {Icon, TerminalsGlyph, type IconName} from './icons'
 import {versionTagProps, type VersionInfo} from './runningSince'
 import {solidOf, useDeskConfig} from './desktop/config'
 import {wallpaperBlocked} from './desktop/wallpaperGate'
+import {backgroundFitClass, backgroundFitOf, tileBackgroundSize, type BackgroundFit} from './backgroundFit'
 import {resolvePrefsUpdate} from './photoPrefs'
 import {createPrefsSync, SYNCED_PREF_KEYS} from './prefsSync'
 import {cleanTutorials, type TutorialId} from './tutorials'
@@ -767,6 +768,8 @@ export type Prefs = {
 	omarchyBackground?: string | null
 	/** A plain colour behind everything instead of a picture (#rrggbb), or null for the picture. */
 	solidColor?: string | null
+	/** How a picture fills the screen. Null means Fit. */
+	backgroundFit?: BackgroundFit | null
 	/** How the assistant looks (character, name, motion); see character/AssistantCharacter. */
 	assistantLook?: AssistantLook | null
 	/** How machine stats are drawn. Null means the one-line default. Saved per account. */
@@ -813,13 +816,14 @@ function clean(p: Partial<Prefs> | null | undefined): Prefs {
 	const slots = cleanThemeSlots(theme, p)
 	const accent = (ACCENTS as readonly string[]).includes(p?.accent as string) ? p!.accent! : DEFAULT_PREFS.accent
 	const omarchyBackground = typeof p?.omarchyBackground === 'string' && /^[0-9a-f]{16}$/.test(p.omarchyBackground) ? p.omarchyBackground : null
+	const backgroundFit = backgroundFitOf(p?.backgroundFit) === (p?.backgroundFit as string) ? (p?.backgroundFit as BackgroundFit) : null
 	const statView = p?.statView === 'line' || p?.statView === 'blocks' || p?.statView === 'gauges' ? p.statView : null
 	const machinesCompact = typeof p?.machinesCompact === 'boolean' ? p.machinesCompact : null
 	const statPicks = cleanStatPicks(p?.statPicks)
 	const tempPicks = cleanTempPicks(p?.tempPicks)
 	const tempUnit = p?.tempUnit === 'f' ? 'f' : null
 	const dismissedTutorials = cleanTutorials(p?.dismissedTutorials)
-	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, tempPicks, tempUnit, dismissedTutorials}
+	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, tempPicks, tempUnit, dismissedTutorials}
 }
 export function readPrefs(): Prefs {
 	try {
@@ -1087,13 +1091,23 @@ export function Backdrop({wallpaper, prefs, signedIn = false}: {wallpaper?: Wall
 						: null
 	const [ready, setReady] = useState<string | null>(null)
 	const [failed, setFailed] = useState<{url: string; session: boolean} | null>(null)
+	const [picture, setPicture] = useState<{width: number; height: number} | null>(null)
+	const [screen, setScreen] = useState(() => ({width: window.innerWidth, height: window.innerHeight}))
+	useEffect(() => {
+		const onResize = () => setScreen({width: window.innerWidth, height: window.innerHeight})
+		window.addEventListener('resize', onResize)
+		return () => window.removeEventListener('resize', onResize)
+	}, [])
 	useEffect(() => {
 		setFailed(null)
+		setPicture(null)
 		if (!url) return
 		let cancel = false
 		const img = new Image()
 		img.onload = () => {
-			if (!cancel) setReady(url)
+			if (cancel) return
+			setReady(url)
+			if (img.naturalWidth > 0 && img.naturalHeight > 0) setPicture({width: img.naturalWidth, height: img.naturalHeight})
 		}
 		img.onerror = () => {
 			if (!cancel) setFailed({url, session: signedIn})
@@ -1104,12 +1118,14 @@ export function Backdrop({wallpaper, prefs, signedIn = false}: {wallpaper?: Wall
 		}
 	}, [url, signedIn])
 	const blocked = wallpaperBlocked(failed?.url ?? null, failed?.session ?? false, url, signedIn)
+	const fitClass = backgroundFitClass(prefs.backgroundFit)
+	const tile = fitClass === 'bg-tile' && picture ? tileBackgroundSize(picture, screen) : undefined
 	if (solid) return <div className="backdrop" aria-hidden="true" style={{background: solid}} />
 	return (
 		<div className="backdrop" aria-hidden="true">
 			{url && !blocked ? (
 				<>
-					<div className={`wall${ready === url ? ' ready' : ''}`} style={{backgroundImage: `url(${url})`}} />
+					<div className={`wall${ready === url ? ' ready' : ''}${fitClass ? ` ${fitClass}` : ''}`} style={{backgroundImage: `url(${url})`, ...(tile ? {backgroundSize: tile} : {})}} />
 					<div className="shade" />
 				</>
 			) : (

@@ -5511,6 +5511,83 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 .wall-layer.in {
 	animation: wall-in 0.7s var(--ease) both;
 }
+/* Picture fit. Fit stays on the cover rules above. The others drop the cover bleed and the zoom. */
+.backdrop .wall.bg-stretch,
+.backdrop .wall.bg-stretch.ready,
+.wall-layer.bg-stretch {
+	inset: 0;
+	transform: none;
+	background-size: 100% 100%;
+	background-repeat: no-repeat;
+	background-position: center;
+}
+.backdrop .wall.bg-letterbox,
+.backdrop .wall.bg-letterbox.ready,
+.wall-layer.bg-letterbox {
+	inset: 0;
+	transform: none;
+	background-size: contain;
+	background-repeat: no-repeat;
+	background-position: center;
+}
+.backdrop .wall.bg-tile,
+.backdrop .wall.bg-tile.ready,
+.wall-layer.bg-tile {
+	inset: 0;
+	transform: none;
+	background-size: auto;
+	background-repeat: repeat;
+	background-position: left top;
+}
+.backdrop .wall.bg-center,
+.backdrop .wall.bg-center.ready,
+.wall-layer.bg-center {
+	inset: 0;
+	transform: none;
+	background-size: auto;
+	background-repeat: no-repeat;
+	background-position: center;
+}
+.wall-layer.bg-stretch.in,
+.wall-layer.bg-letterbox.in,
+.wall-layer.bg-tile.in,
+.wall-layer.bg-center.in {
+	animation-name: wall-fade;
+}
+@keyframes wall-fade {
+	from {
+		opacity: 0;
+	}
+}
+.bg-fit .segmented {
+	display: flex;
+	width: max-content;
+	max-width: 100%;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+.bg-fit .segmented::-webkit-scrollbar {
+	display: none;
+}
+.bg-fit .segmented .thumb {
+	display: none;
+}
+.bg-fit .segmented button {
+	flex: none;
+	padding-inline: 12px;
+	white-space: nowrap;
+}
+.bg-fit .segmented button[aria-selected='true'] {
+	border-radius: 11px;
+	background: var(--glass-2);
+	box-shadow:
+		0 2px 8px rgba(0, 0, 0, 0.18),
+		inset 0 0 0 1px var(--line);
+	color: var(--fg);
+}
+:is([data-theme='latte'], [data-theme='linen'], [data-theme='sky']) .bg-fit .segmented button[aria-selected='true'] {
+	background: #fff;
+}
 @keyframes wall-in {
 	from {
 		opacity: 0;
@@ -8662,6 +8739,33 @@ html.page-locked .auth {
 }
 .machine-page {
 	min-width: 0;
+}
+/* The kind sits immediately after the name. The status pill stays at the end of the header. */
+.machine-page-name {
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	align-items: baseline;
+	gap: 10px;
+}
+.machine-page-name .title {
+	flex: 0 2 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.machine-page-kind {
+	flex: 0 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--fg-2);
+	font-size: 15px;
+	font-weight: 550;
+	line-height: 1.2;
+	text-shadow: var(--text-shadow);
 }
 /* One size for every power button. Empty tracks stay, so a wrapped button matches the others. */
 .machine-page-power {

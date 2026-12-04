@@ -2,7 +2,7 @@ import {lazy, Suspense, useEffect, useState, type ReactNode} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
-import {useUser} from '../data'
+import {useBootstrap, useUser} from '../data'
 import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'
 import {MachineActions} from '../fleet/machineActions'
 import {MachineTabs} from '../fleet/MachineTabs'
@@ -14,6 +14,7 @@ import {BackupsSection} from '../machines/page/BackupsSection'
 import {FilesSection} from '../machines/page/FilesSection'
 import {AddressList, AgentHourly, HourlyCharts, type HourPoint} from '../machines/page/HourlyCharts'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
+import {vmHostName} from '../machines/page/kindLabel'
 import {MachinePage} from '../machines/page/MachinePage'
 import {NetworkSection} from '../machines/page/NetworkSection'
 import {OptionsSection} from '../machines/page/OptionsSection'
@@ -218,7 +219,13 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	const toast = useToast()
 	const owner = isOwner(useUser().data)
 	const swarm = useSwarm()
+	const boot = useBootstrap()
 	const agent = containerAgent(swarm.data ?? [], c.name)
+	const hostName = vmHostName(
+		c.hostId,
+		boot.server?.device,
+		(swarm.data ?? []).filter((row) => !row.guestOf && !row.containerOf).map((row) => ({id: row.id, name: row.name})),
+	)
 	const linux = linuxConnectorOs(c.os)
 	const [term, setTerm] = useState<null | 'console'>(null)
 	const [tab, setTab] = useState('summary')
@@ -639,6 +646,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 			<MachinePage
 				kind="container"
 				name={c.name}
+				hostName={hostName}
 				status={pill}
 				caps={containerCaps}
 				powerState={powerState}

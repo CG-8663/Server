@@ -553,6 +553,8 @@ Wants=network-online.target
 ExecStart=/usr/bin/env python3 $DIR/agent.py
 Restart=always
 RestartSec=5
+# qemu, passt, and containers stay in this cgroup. Kill only this process so they survive a restart.
+KillMode=process
 $nnp
 
 [Install]

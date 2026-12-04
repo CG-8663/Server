@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
 import {FEATURE_ORDER, FEATURES, POWER, featuresFor, powerFor} from '../web/src/machines/page/features.ts'
+import {machineKindLabel, vmHostName} from '../web/src/machines/page/kindLabel.ts'
 
 const CAP_KEYS = ['files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'vms', 'containers', 'config', 'manage', 'hardware', 'cloudinit', 'monitor', 'history']
 
@@ -126,6 +127,38 @@ test('powerFor follows the power table and never offers hibernate off a virtual 
 			assert.equal(powerFor(kind, state, allCaps).includes('hibernate'), false)
 		}
 	}
+})
+
+test('the kind sits beside the machine name, and a virtual machine names its host', () => {
+	assert.equal(machineKindLabel('server'), 'Server')
+	assert.equal(machineKindLabel('computer'), 'Physical')
+	assert.equal(machineKindLabel('container'), 'Container')
+	assert.equal(machineKindLabel('container', '  '), 'Container')
+	assert.equal(machineKindLabel('container', 'Nuc'), 'Container on Nuc')
+	assert.equal(machineKindLabel('vm'), 'Virtual Machine')
+	assert.equal(machineKindLabel('vm', '  '), 'Virtual Machine')
+	assert.equal(machineKindLabel('vm', 'Quito'), 'Virtual Machine on Quito')
+	assert.equal(vmHostName(undefined, 'Quito', []), 'Quito')
+	assert.equal(vmHostName('server', 'Quito', []), 'Quito')
+	assert.equal(vmHostName('', '  ', []), 'This server')
+	assert.equal(vmHostName('abc', 'Quito', [{id: 'abc', name: 'Nuc'}]), 'Nuc')
+	assert.equal(vmHostName('abc', 'Quito', []), undefined)
+	const src = readFileSync(new URL('../web/src/machines/page/MachinePage.tsx', import.meta.url), 'utf8')
+	const vm = readFileSync(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
+	const css = readFileSync(new URL('../web/src/styles.css', import.meta.url), 'utf8')
+	const nameAt = src.indexOf('<h1 className="title">{name}</h1>')
+	const kindAt = src.indexOf('machine-page-kind')
+	const pillAt = src.indexOf('className={`pill')
+	assert.ok(nameAt !== -1 && kindAt > nameAt && pillAt > kindAt, 'the kind is after the name and before the status')
+	assert.match(src, /machineKindLabel\(kind, hostName\)/)
+	const container = readFileSync(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
+	assert.match(vm, /hostName=\{hostName\}/)
+	assert.match(vm, /vmHostName\(/)
+	assert.match(container, /kind="container"/)
+	assert.match(container, /hostName=\{hostName\}/)
+	assert.match(container, /vmHostName\(/)
+	assert.match(css, /\.machine-page-name \{[^}]*display:\s*flex/)
+	assert.match(css, /\.machine-page-kind \{[^}]*font-size:\s*15px/)
 })
 
 test('the machine page puts feature tabs above the section and takes power labels from the map', () => {

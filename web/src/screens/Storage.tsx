@@ -9,10 +9,12 @@ import {useState, type CSSProperties, type ReactNode} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
+import {FilterBar} from '../FilterBar'
 import {poweredOnText} from '../plural'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {Icon} from '../icons'
 import {poolCheckText, storageDrivesView, storageStatusMessage} from '../storageList'
+import {nextStorageFilter, poolUnhealthy, storageSlots, visibleStorage, type StorageFact, type StorageFilter} from '../storageFilter'
 import {ZFS_INSTALL_COMMAND, poolCreatedToast, poolImportedToast} from './storageCopy'
 import {canFormat, canMount, canUnmount, formatConfirmToken, formatPhraseMatches, type FormatKind} from '../storageTools'
 import {MachineShell} from '../fleet/MachineTabs'
@@ -143,6 +145,9 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 	const toast = useToast()
 	const confirm = useConfirm()
 	const [drive, setDrive] = useState<Drive | null>(null)
+	const [queryText, setQueryText] = useState('')
+	const [filter, setFilter] = useState<StorageFilter>('all')
+	const [refreshing, setRefreshing] = useState(false)
 	const [creating, setCreating] = useState(false)
 	const [adding, setAdding] = useState<Pool | null>(null)
 	const [importing, setImporting] = useState<Importable | null>(null)
@@ -157,7 +162,34 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 	const importQ = useQuery({queryKey: [rpc('importable'), args()], queryFn: () => query<Importable[]>(rpc('importable'), args())})
 	const drives = disksQ.data ?? []
 	const pools = poolsQ.data ?? []
+	const imports = importQ.data ?? []
 	const blank = drives.filter((d) => d.role === 'blank')
+	const driveFacts: (StorageFact & {drive: Drive})[] = drives.map((d) => ({
+		kind: 'drive',
+		name: [d.model, d.name, d.serial, d.pool].filter(Boolean).join(' '),
+		mounted: d.mounted,
+		unhealthy: driveIssues(d).length > 0,
+		drive: d,
+	}))
+	const poolFacts: (StorageFact & {pool: Pool})[] = pools.map((p) => ({
+		kind: 'pool',
+		name: p.name,
+		mounted: p.mounted,
+		unhealthy: poolUnhealthy(p),
+		pool: p,
+	}))
+	const importFacts: (StorageFact & {item: Importable})[] = imports.map((item) => ({
+		kind: 'import',
+		name: item.label ?? 'Unnamed filesystem',
+		mounted: false,
+		unhealthy: !!item.otherSystem,
+		item,
+	}))
+	const shownDrives = visibleStorage(driveFacts, filter, queryText)
+	const shownPools = visibleStorage(poolFacts, filter, queryText)
+	const shownImports = visibleStorage(importFacts, filter, queryText)
+	const listed = drives.length + pools.length + imports.length
+	const shown = shownDrives.length + shownPools.length + shownImports.length
 	const ready = status.data?.helperAvailable
 	const browserOnline = useBrowserOnline()
 	const poolsProblem = queryProblem(poolsQ, browserOnline)
@@ -165,7 +197,8 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 	const statusMessage = storageStatusMessage(status)
 
 	const refresh = () => {
-		for (const k of [rpc('disks'), rpc('pools'), rpc('importable'), 'system.diskUsage']) qc.invalidateQueries({queryKey: [k]})
+		setRefreshing(true)
+		void Promise.all([rpc('disks'), rpc('pools'), rpc('importable'), 'system.diskUsage'].map((k) => qc.invalidateQueries({queryKey: [k]}))).finally(() => setRefreshing(false))
 	}
 	const act = async (name: string, extra: object, done: string) => {
 		setBusy(true)
@@ -209,11 +242,20 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 				<h1 className="title" style={{flex: 1}}>
 					{swarm ? `Storage · ${target.name}` : 'Storage'}
 				</h1>
-				<button className="btn scan-btn" onClick={() => (haptic(6), refresh())}>
-					<Icon name="restart" size={17} />
-					Refresh
+				<button type="button" className="btn small stores-btn" aria-label="Refresh" title="Refresh" disabled={refreshing} onClick={() => (haptic(5), refresh())}>
+					{refreshing ? <span className="spinner" /> : <Icon name="restart" size={17} />}
 				</button>
 			</div>
+			<FilterBar
+				query={queryText}
+				onQuery={setQueryText}
+				queryLabel="Find a drive or pool"
+				placeholder="Name"
+				slotsLabel="Which drives and pools"
+				slots={storageSlots(filter)}
+				onSlot={(slot) => setFilter((current) => nextStorageFilter(current, slot))}
+			/>
+			{listed > 0 && shown !== listed && shown > 0 && <p className="subtitle">{shown} of {listed} shown</p>}
 
 			{statusMessage && (
 				<div className="error" role="alert" style={{marginBottom: 14}}>
@@ -233,95 +275,100 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 				</Card>
 			)}
 
-			<Section
-				title="Pools"
-				right={
-					<button className="link-btn" onClick={() => setCreating(true)} disabled={!ready || !blank.length}>
-						New pool
-					</button>
-				}
-				footer={
-					pools.length
-						? swarm
-							? 'Pools are mounted at ~/Pools on this computer.'
-							: 'Pools are in Files under Home → Pools. Share any folder in them from Files.'
-						: drivesView.error
-							? undefined
-							: blank.length
+			{/* Kind chips hide the other group (Imports already hide when empty); a name search may still show “Nothing matches”. */}
+			{filter !== 'drives' && (
+				<Section
+					title="Pools"
+					right={
+						<button className="link-btn" onClick={() => setCreating(true)} disabled={!ready || !blank.length}>
+							New pool
+						</button>
+					}
+					footer={
+						pools.length
 							? swarm
-								? 'A pool turns one or more blank drives into space for your files, mirrored if you like. It is mounted at ~/Pools on this computer.'
-								: 'A pool turns one or more blank drives into space for your files, mirrored if you like. It shows up in Files under Home → Pools.'
-							: 'Connect a blank drive to make a pool. Drives that already hold data are listed below with how to free them.'
-				}
-			>
-				{poolsQ.isLoading ? (
-					<div className="row static muted">Loading…</div>
-				) : poolsProblem && !poolsQ.data ? (
-					<div className="error" role="alert">
-						<Icon name="alert" size={18} />
-						{poolsProblem}
-					</div>
-				) : pools.length === 0 ? (
-					<div className="row static muted">No pools yet</div>
-				) : (
-					pools.map((p) => {
-						const used = p.size && p.free != null ? (p.size - p.free) / p.size : 0
-						const warn = !p.mounted || p.errors > 0 || (p.scrub?.errors ?? '') !== '' || (p.health !== undefined && p.health !== 'ONLINE')
-						return (
-							<div key={p.uuid} className="row static pool-row" style={{display: 'block', paddingBlock: 14}}>
-								<div style={{display: 'flex', alignItems: 'center', gap: 12}}>
-									<span className="row-ico" style={{'--c': warn ? 'var(--peach)' : 'var(--teal)', width: 40, height: 40, borderRadius: 11} as CSSProperties}>
-										<Icon name="shield" size={21} />
-									</span>
-									<span className="main" style={{flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column'}}>
-										<b style={{fontWeight: 600}}>{p.name}</b>
-										<span className="muted" style={{fontSize: 13}}>
-											{p.mounted
-												? `${p.kind === 'zfs' ? 'ZFS' : 'Btrfs'} · ${PROFILE[p.profile ?? ''] ?? p.profile ?? ''} · ${p.devices.length} drive${p.devices.length === 1 ? '' : 's'}${p.health && p.health !== 'ONLINE' ? ` · ${p.health.toLowerCase()}` : ''}`
-												: 'Not mounted. Check its drives are connected, then restart.'}
+								? 'Pools are mounted at ~/Pools on this computer.'
+								: 'Pools are in Files under Home → Pools. Share any folder in them from Files.'
+							: drivesView.error
+								? undefined
+								: blank.length
+								? swarm
+									? 'A pool turns one or more blank drives into space for your files, mirrored if you like. It is mounted at ~/Pools on this computer.'
+									: 'A pool turns one or more blank drives into space for your files, mirrored if you like. It shows up in Files under Home → Pools.'
+								: 'Connect a blank drive to make a pool. Drives that already hold data are listed below with how to free them.'
+					}
+				>
+					{poolsQ.isLoading ? (
+						<div className="row static muted">Loading…</div>
+					) : poolsProblem && !poolsQ.data ? (
+						<div className="error" role="alert">
+							<Icon name="alert" size={18} />
+							{poolsProblem}
+						</div>
+					) : pools.length === 0 ? (
+						<div className="row static muted">No pools yet</div>
+					) : shownPools.length === 0 ? (
+						<div className="row static muted">Nothing matches</div>
+					) : (
+						shownPools.map(({pool: p}) => {
+							const used = p.size && p.free != null ? (p.size - p.free) / p.size : 0
+							const warn = !p.mounted || p.errors > 0 || (p.scrub?.errors ?? '') !== '' || (p.health !== undefined && p.health !== 'ONLINE')
+							return (
+								<div key={p.uuid} className="row static pool-row" style={{display: 'block', paddingBlock: 14}}>
+									<div style={{display: 'flex', alignItems: 'center', gap: 12}}>
+										<span className="row-ico" style={{'--c': warn ? 'var(--peach)' : 'var(--teal)', width: 40, height: 40, borderRadius: 11} as CSSProperties}>
+											<Icon name="shield" size={21} />
 										</span>
-									</span>
-								</div>
-								{p.mounted && (
-									<>
-										<span className="progress" style={{height: 7, marginTop: 12, display: 'block'}}>
-											<i style={{width: `${Math.min(100, used * 100)}%`, background: used > 0.9 ? 'var(--red)' : used > 0.75 ? 'var(--yellow)' : 'var(--accent-text)'}} />
+										<span className="main" style={{flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column'}}>
+											<b style={{fontWeight: 600}}>{p.name}</b>
+											<span className="muted" style={{fontSize: 13}}>
+												{p.mounted
+													? `${p.kind === 'zfs' ? 'ZFS' : 'Btrfs'} · ${PROFILE[p.profile ?? ''] ?? p.profile ?? ''} · ${p.devices.length} drive${p.devices.length === 1 ? '' : 's'}${p.health && p.health !== 'ONLINE' ? ` · ${p.health.toLowerCase()}` : ''}`
+													: 'Not mounted. Check its drives are connected, then restart.'}
+											</span>
 										</span>
-										<div className="hero-nums" style={{marginTop: 6}}>
-											<span>
-												<b>{tb(p.size && p.free != null ? p.size - p.free : null)}</b> used
-											</span>
-											<span>
-												<b>{tb(p.free)}</b> free
-											</span>
-										</div>
-										<p className="muted" style={{fontSize: 12.5, margin: '8px 0 0'}}>{poolCheckText(p)}</p>
-									</>
-								)}
-								<div style={{display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap'}}>
+									</div>
 									{p.mounted && (
-										<button className="btn small" disabled={busy || p.scrub?.state === 'running'} onClick={() => scrub(p)}>
-											<Icon name="shield" size={16} /> Check for errors
-										</button>
+										<>
+											<span className="progress" style={{height: 7, marginTop: 12, display: 'block'}}>
+												<i style={{width: `${Math.min(100, used * 100)}%`, background: used > 0.9 ? 'var(--red)' : used > 0.75 ? 'var(--yellow)' : 'var(--accent-text)'}} />
+											</span>
+											<div className="hero-nums" style={{marginTop: 6}}>
+												<span>
+													<b>{tb(p.size && p.free != null ? p.size - p.free : null)}</b> used
+												</span>
+												<span>
+													<b>{tb(p.free)}</b> free
+												</span>
+											</div>
+											<p className="muted" style={{fontSize: 12.5, margin: '8px 0 0'}}>{poolCheckText(p)}</p>
+										</>
 									)}
-									{p.mounted && p.kind === 'btrfs' && (
-										<button className="btn small" disabled={busy || !blank.length} onClick={() => setAdding(p)}>
-											<Icon name="plus" size={16} /> Add a drive
+									<div style={{display: 'flex', gap: 8, marginTop: 12, flexWrap: 'wrap'}}>
+										{p.mounted && (
+											<button className="btn small" disabled={busy || p.scrub?.state === 'running'} onClick={() => scrub(p)}>
+												<Icon name="shield" size={16} /> Check for errors
+											</button>
+										)}
+										{p.mounted && p.kind === 'btrfs' && (
+											<button className="btn small" disabled={busy || !blank.length} onClick={() => setAdding(p)}>
+												<Icon name="plus" size={16} /> Add a drive
+											</button>
+										)}
+										<button className="btn small" disabled={busy} onClick={() => forget(p)}>
+											Remove
 										</button>
-									)}
-									<button className="btn small" disabled={busy} onClick={() => forget(p)}>
-										Remove
-									</button>
+									</div>
 								</div>
-							</div>
-						)
-					})
-				)}
-			</Section>
+							)
+						})
+					)}
+				</Section>
+			)}
 
-			{(importQ.data ?? []).length > 0 && (
+			{shownImports.length > 0 && (
 				<Section title="Existing pools found" footer="These drives already hold a pool. Importing it changes nothing on the drives.">
-					{importQ.data!.map((i) => (
+					{shownImports.map(({item: i}) => (
 						<div key={i.uuid} className="row static">
 							<span className="row-ico" style={{'--c': 'var(--blue)', width: 40, height: 40, borderRadius: 11} as CSSProperties}>
 								<Icon name="download" size={20} />
@@ -338,18 +385,22 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 				</Section>
 			)}
 
-			<Section title="Drives" footer={drivesView.error ? undefined : drives.some((d) => d.role === 'data' && !d.btrfs) ? 'A drive that has data can’t be used for a pool until you format it (choose blank).' : undefined}>
-				{drivesView.loading ? (
-					<div className="row static muted">Loading…</div>
-				) : drivesView.error ? (
-					<div className="error" role="alert">
-						<Icon name="alert" size={18} />
-						{drivesView.error}
-					</div>
-				) : (
-					drives.map((d) => <DriveRow key={d.path} d={d} onClick={() => setDrive(d)} />)
-				)}
-			</Section>
+			{filter !== 'pools' && (
+				<Section title="Drives" footer={drivesView.error ? undefined : drives.some((d) => d.role === 'data' && !d.btrfs) ? 'A drive that has data can’t be used for a pool until you format it (choose blank).' : undefined}>
+					{drivesView.loading ? (
+						<div className="row static muted">Loading…</div>
+					) : drivesView.error ? (
+						<div className="error" role="alert">
+							<Icon name="alert" size={18} />
+							{drivesView.error}
+						</div>
+					) : shownDrives.length === 0 && drives.length > 0 ? (
+						<div className="row static muted">Nothing matches</div>
+					) : (
+						shownDrives.map(({drive: d}) => <DriveRow key={d.path} d={d} onClick={() => setDrive(d)} />)
+					)}
+				</Section>
+			)}
 
 			<DriveSheet d={drive} onClose={() => setDrive(null)} onChanged={refresh} rpc={rpc} args={args} />
 			{ready && !status.data?.zfsAvailable && !swarm && (
