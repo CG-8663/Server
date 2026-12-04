@@ -132,11 +132,15 @@ test('pasting the callback address signs in: tokens stay on the server, the row 
 		assert.equal(saved.chatgpt.refreshToken, 'rt-1')
 		// Not visible to anyone else on the server.
 		assert.deepEqual(await b.asst.procedures['assistant.keys'].run(undefined, {auth: {userId: 'sam'}}), [])
-		// Signing in again for this row reuses the issued client and hints the account.
-		const re = new URL((await b.start({keyId: row.id})).url).searchParams
+		// Signing in again reuses the issued client and hints the email only. The ID token stays on disk.
+		const reUrl = (await b.start({keyId: row.id})).url
+		const re = new URL(reUrl).searchParams
 		assert.equal(re.get('client_id'), 'oaiapp_1')
 		assert.equal(re.get('login_hint'), 'chris@example.com')
-		assert.ok(re.get('id_token_hint'))
+		assert.equal(re.get('id_token_hint'), null)
+		assert.equal(reUrl.includes(saved.chatgpt.idToken), false)
+		assert.equal(reUrl.includes(saved.chatgpt.accessToken), false)
+		assert.equal(reUrl.includes(saved.chatgpt.refreshToken), false)
 		assert.equal(re.get('agent_name_hint'), null)
 		await assert.rejects(b.start({keyId: row.id}, 'sam'), /isn’t here/)
 		// Personal: not the system default, and not shared with anyone else.
