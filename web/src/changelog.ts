@@ -4,6 +4,15 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.131',
+		date: '2026-12-03',
+		title: 'Joining a Windows PC works from any address you sign in on',
+		fixed: [
+			'Add a computer puts this server’s home-network address in the install command, even when you’re signed in through Cloud Connect. A computer can’t join through the Cloud Connect address, so a command with it timed out.',
+			'The Windows install command and installer turn on TLS 1.2 first. Windows PowerShell 5.1 tried only older versions, and stopped with “The underlying connection was closed”.',
+		],
+	},
+	{
 		version: '0.9.130',
 		date: '2026-12-03',
 		title: 'An app can move, and a machine says what it is',
