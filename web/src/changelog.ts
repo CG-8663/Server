@@ -4,6 +4,20 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.132',
+		date: '2026-12-04',
+		title: 'Your own Omarchy theme, and steadier screens',
+		added: [
+			'Appearance has a switch for the Omarchy theme: Sync with desktop, or Standalone. Standalone, the app keeps a theme of its own for your account. Choosing one changes only the app, and the desktop keeps its own.',
+		],
+		fixed: [
+			'On a phone, opening the keyboard on a remote desktop no longer shrinks the picture between black bars. It stays the same size, and you can drag to see what the keyboard covers.',
+			'The app no longer flickers on and off when Chrome is short of graphics memory. Copy buttons work on a plain http:// address too.',
+			'The Windows connector installs from PowerShell 7 as well as Windows PowerShell. It stops an older connector first, and if joining fails it says whether this PC can reach the server.',
+			'Appearance changes are saved to your account the first time too. Before, a new account’s first save was refused, and changes stayed in that one browser.',
+		],
+	},
+	{
 		version: '0.9.131',
 		date: '2026-12-03',
 		title: 'Joining a Windows PC works from any address you sign in on',
