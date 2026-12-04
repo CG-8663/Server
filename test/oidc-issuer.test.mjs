@@ -33,6 +33,63 @@ function cookiePair(setCookie) {
 	return String(first ?? '').split(';')[0]
 }
 
+function fwd(host, proto = 'https') {
+	return {'x-forwarded-host': host, 'x-forwarded-proto': proto}
+}
+
+function deviceDnsName() {
+	const host = os.hostname().toLowerCase().replace(/[^a-z0-9.-]/g, '') || 'omarchy'
+	return host.includes('.') ? host : `${host}.local`
+}
+
+function lanAddress() {
+	const v4s = []
+	for (const list of Object.values(os.networkInterfaces())) {
+		for (const i of list ?? []) {
+			const v4 = i.family === 'IPv4' || i.family === 4
+			if (!v4 || i.internal || i.address.startsWith('169.254.')) continue
+			v4s.push(i.address)
+		}
+	}
+	return v4s.find((ip) => !ip.startsWith('100.')) || v4s[0] || ''
+}
+
+async function withIssuerServer(opts, fn) {
+	const dir = await mkdtemp(join(tmpdir(), 'omarchy-oidc-issuer-'))
+	const accounts = await openAccounts(dir)
+	await accounts.createOwner({name: 'Nate', password: 'super-secret-password'})
+	const oidc = createOidc({dataDir: dir, accounts, allowedHosts: ['home.example'], ...opts})
+	const srv = http.createServer(async (req, res) => {
+		const u = new URL(req.url ?? '/', 'http://127.0.0.1')
+		if (!(await oidc.handleHttp(req, res, u))) {
+			res.writeHead(404)
+			res.end()
+		}
+	})
+	await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+	const base = `http://127.0.0.1:${srv.address().port}`
+	const status = () => oidc.procedures['oidc.status'].run()
+	try {
+		await fn({base, status})
+	} finally {
+		await new Promise((r) => srv.close(r))
+		await rm(dir, {recursive: true, force: true, maxRetries: 3})
+	}
+}
+
+const MAGIC = 'garage.tailnet.ts.net'
+const OTHER = 'laptop.tailnet.ts.net'
+const SUFFIX = 'tailnet.ts.net'
+
+function tailscaleStatus(dnsName = `Garage.${SUFFIX}`) {
+	return {
+		available: true,
+		magicDnsSuffix: SUFFIX,
+		self: {dnsName, ips: ['100.102.248.24']},
+		peers: [{dnsName: OTHER, ips: ['100.1.2.3']}],
+	}
+}
+
 test('a second unrelated Host does not change the OIDC issuer', async () => {
 	const dir = await mkdtemp(join(tmpdir(), 'omarchy-oidc-issuer-'))
 	const accounts = await openAccounts(dir)
@@ -191,5 +248,72 @@ test('a second unrelated Host does not change the OIDC issuer', async () => {
 	} finally {
 		await new Promise((r) => srv.close(r))
 		await rm(dir, {recursive: true, force: true, maxRetries: 3})
+	}
+})
+
+test('this machine’s Tailscale DNS name can be saved as the OIDC issuer', async () => {
+	const tailscaleDns = async () => tailscaleStatus(`${MAGIC}.`)
+	await withIssuerServer({tailscaleDns}, async ({base, status}) => {
+		const loop = await httpReq(base, '/.well-known/openid-configuration')
+		assert.equal(loop.status, 200)
+		assert.equal((await status()).issuerUrl, '')
+
+		const first = await httpReq(base, '/.well-known/openid-configuration', {headers: fwd(`Garage.${SUFFIX}`)})
+		assert.equal(first.status, 200)
+		const iss = JSON.parse(first.body).issuer
+		assert.equal(iss, `https://${MAGIC}`)
+		assert.equal((await status()).issuerUrl, iss)
+
+		const other = await httpReq(base, '/.well-known/openid-configuration', {headers: fwd(OTHER)})
+		assert.equal(other.status, 400)
+		assert.equal(other.body.includes(OTHER), false)
+		assert.equal((await status()).issuerUrl, iss)
+
+		const suffix = await httpReq(base, '/.well-known/openid-configuration', {headers: fwd(SUFFIX)})
+		assert.equal(suffix.status, 400)
+		assert.equal((await status()).issuerUrl, iss)
+
+		const again = await httpReq(base, '/.well-known/openid-configuration', {headers: fwd(deviceDnsName())})
+		assert.equal(again.status, 200)
+		assert.equal(JSON.parse(again.body).issuer, iss)
+		const lan = await httpReq(base, '/.well-known/openid-configuration', {headers: fwd('home.example')})
+		assert.equal(JSON.parse(lan.body).issuer, iss)
+		assert.equal((await status()).issuerUrl, iss)
+	})
+
+	await withIssuerServer({tailscaleDns}, async ({base, status}) => {
+		const first = await httpReq(base, '/.well-known/openid-configuration', {headers: fwd('home.example')})
+		assert.equal(first.status, 200)
+		const iss = JSON.parse(first.body).issuer
+		assert.equal(iss, 'https://home.example')
+		const viaTailscale = await httpReq(base, '/.well-known/openid-configuration', {headers: fwd(MAGIC)})
+		assert.equal(viaTailscale.status, 200)
+		assert.equal(JSON.parse(viaTailscale.body).issuer, iss)
+		assert.equal((await status()).issuerUrl, iss)
+	})
+})
+
+test('hostname and a LAN address still sign in when Tailscale has no DNS name', async () => {
+	const device = deviceDnsName()
+	const lan = lanAddress()
+	assert.ok(lan, 'expected a non-loopback interface address')
+	for (const tailscaleDns of [async () => null, async () => { throw new Error('ENOENT') }]) {
+		await withIssuerServer({tailscaleDns}, async ({base, status}) => {
+			const magic = await httpReq(base, '/.well-known/openid-configuration', {headers: fwd(MAGIC)})
+			assert.equal(magic.status, 400)
+			assert.equal(magic.body.includes(MAGIC), false)
+			assert.equal((await status()).issuerUrl, '')
+
+			const byName = await httpReq(base, '/.well-known/openid-configuration', {headers: fwd(device)})
+			assert.equal(byName.status, 200)
+			const iss = JSON.parse(byName.body).issuer
+			assert.equal(iss, `https://${device}`)
+			assert.equal((await status()).issuerUrl, iss)
+
+			const byLan = await httpReq(base, '/.well-known/openid-configuration', {headers: fwd(lan)})
+			assert.equal(byLan.status, 200)
+			assert.equal(JSON.parse(byLan.body).issuer, iss)
+			assert.equal((await status()).issuerUrl, iss)
+		})
 	}
 })

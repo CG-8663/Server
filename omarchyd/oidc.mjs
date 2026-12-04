@@ -381,7 +381,7 @@ function renderErrorPage(title, message) {
 </html>`
 }
 
-export function createOidc({dataDir, accounts, audit = null, now = () => Date.now(), allowedHosts = null, deviceHostname = null} = {}) {
+export function createOidc({dataDir, accounts, audit = null, now = () => Date.now(), allowedHosts = null, deviceHostname = null, tailscaleDns = null} = {}) {
 	const file = join(dataDir, 'oidc.json')
 	let state = null
 	let privateKeyObj = null
@@ -480,6 +480,19 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 		return names
 	}
 
+	// This machine's MagicDNS name only (status.self.dnsName). A trailing dot is stripped.
+	// Off, a missing socket, or a thrown status read is ignored. Peer names and the tailnet suffix are not names this server has.
+	async function ownTailscaleDns() {
+		if (typeof tailscaleDns !== 'function') return ''
+		try {
+			const status = await tailscaleDns()
+			const name = status?.self?.dnsName
+			return typeof name === 'string' ? name.trim().replace(/\.$/, '') : ''
+		} catch {
+			return ''
+		}
+	}
+
 	function presentedOrigin(req) {
 		const rawHost = String(req.headers['x-forwarded-host'] ?? req.headers.host ?? '')
 			.split(',')[0]
@@ -514,7 +527,10 @@ export function createOidc({dataDir, accounts, audit = null, now = () => Date.no
 	async function issuerFor(req) {
 		await ensureReady()
 		const presented = presentedOrigin(req)
-		if (!presented || !allowedHostNames().has(presented.hostname)) return null
+		if (!presented) return null
+		const names = allowedHostNames()
+		addHostName(names, await ownTailscaleDns())
+		if (!names.has(presented.hostname)) return null
 		if (state.issuerUrl) return state.issuerUrl
 		if (LOOPBACK_HOST.test(presented.hostname)) return presented.origin
 		await updateState((cur) => (cur.issuerUrl ? cur : {...cur, issuerUrl: presented.origin}))

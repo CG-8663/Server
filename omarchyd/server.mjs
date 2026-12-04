@@ -164,14 +164,17 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	// Apps that are part of the server itself (Tailscale), installed through the root helper.
 	const systemApps = appOptions.systemApps !== undefined ? appOptions.systemApps || null : createSystemApps({helper: storage.helper})
 	const settings = {hostname: os.hostname()}
+	// Assigned just below. The getter is not read until a request, so startup does not wait on Tailscale.
+	let tailscale
 	const oidc = createOidc({
 		dataDir,
 		accounts,
 		...oidcOptions,
 		deviceHostname: () => settings.hostname,
 		allowedHosts: () => explicitIssuerHosts(settings, security, oidcOptions.allowedHosts),
+		tailscaleDns: () => tailscale.procedures['tailscale.status'].run().catch(() => null),
 	})
-	const tailscale = createTailscale({...tailscaleOptions})
+	tailscale = createTailscale({...tailscaleOptions})
 	// The connector is created later. These bindings are filled in once it exists, so an install
 	// aimed at another machine is forwarded there instead of running on this server.
 	let forwardInstall = async () => {
