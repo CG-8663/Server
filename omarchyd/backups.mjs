@@ -608,10 +608,15 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	}
 
 	// ---- one backup run --------------------------------------------------------------------------
+	// connect, tls, and assistant hold the device credential, tunnel token, TLS private keys, and
+	// assistant API keys. Account files outside those directories stay in the snapshot.
 	const settingsExcludes = () => [
 		join(dataDir, 'apps', 'installed'),
 		join(dataDir, 'apps', 'stores'),
 		join(dataDir, 'backups'),
+		join(dataDir, 'connect'),
+		join(dataDir, 'tls'),
+		join(dataDir, 'assistant'),
 		join(dataDir, 'machines', '**', '*.qcow2'),
 		join(dataDir, 'machines', '**', '*.img'),
 		join(dataDir, 'machines', '**', '*.iso'),

@@ -9,6 +9,7 @@ import {agoText} from './plural'
 import {queryProblem, useBrowserOnline} from './connection'
 import {errorText} from './queryNotice'
 import {Icon} from './icons'
+import {QuickTransferSheet} from './screens/QuickTransfer'
 import {Field, Group, Row, Segmented, Sheet, SheetHeader, Switch, bytes, haptic, useConfirm, useToast} from './ui'
 
 type Nas = {host: string; port?: number; share: string; folder: string; username: string; domain?: string; hasPassword?: boolean}
@@ -118,6 +119,7 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 	const [restore, setRestore] = useState<string | null>(null)
 	const [computer, setComputer] = useState<string | null>(null)
 	const [customDraft, setCustomDraft] = useState('')
+	const [unlock, setUnlock] = useState<null | 'download' | 'upload'>(null)
 	const s = status.data
 	const comps = useQuery({
 		queryKey: ['backups.computers'],
@@ -233,10 +235,22 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 						)}
 					</Group>
 
-					<Group title="What’s backed up" footer={s.include.apps && s.pauseApps ? 'Each app pauses for a moment while its files are saved, so databases are saved in a consistent state.' : undefined}>
+					<Group className="wrap-sub" title="What’s backed up" footer={s.include.apps && s.pauseApps ? 'Each app pauses for a moment while its files are saved, so databases are saved in a consistent state.' : undefined}>
 						<Row icon="apps" color="var(--accent)" label="Apps" sub="Every installed app’s data" trailing={<Switch label="Apps" on={s.include.apps} disabled={save.isPending} onChange={(v) => set({include: {...s.include, apps: v}})} />} />
 						{s.include.apps && <Row icon="stop" color="#8e8e93" label="Pause apps while saving" trailing={<Switch label="Pause apps while saving" on={s.pauseApps} disabled={save.isPending} onChange={(v) => set({pauseApps: v})} />} />}
-						<Row icon="settings" color="#8e8e93" label="Server settings" sub="Accounts, settings, certificates, VM settings" trailing={<Switch label="Server settings" on={s.include.settings} disabled={save.isPending} onChange={(v) => set({include: {...s.include, settings: v}})} />} />
+						<Row icon="settings" color="#8e8e93" label="Server settings" sub="The snapshot keeps accounts and settings. The unlock key is the QR code, and restore can scan it back." trailing={<Switch label="Server settings" on={s.include.settings} disabled={save.isPending} onChange={(v) => set({include: {...s.include, settings: v}})} />} />
+						<div className="row static">
+							<span className="main">
+								<div className="primary-row" style={{margin: 0}}>
+									<button type="button" className="btn" onClick={() => (haptic(6), setUnlock('download'))}>
+										<Icon name="download" size={17} /> Save the unlock key
+									</button>
+									<button type="button" className="btn" onClick={() => (haptic(6), setUnlock('upload'))}>
+										<Icon name="upload" size={17} /> Bring the unlock key back
+									</button>
+								</div>
+							</span>
+						</div>
 						<Row icon="machine" color="var(--orange, #f59e0b)" label="VM backups" sub="Home › Backups › Machines" trailing={<Switch label="VM backups" on={s.include.machineBackups} disabled={save.isPending} onChange={(v) => set({include: {...s.include, machineBackups: v}})} />} />
 						{(s.customPaths ?? []).map((vp) => (
 							<div className="row static" key={vp}>
@@ -382,6 +396,22 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 			{connect && <ConnectSheet current={s} onConnectGdrive={() => (setConnect(false), setGdriveSheet('setup'))} onClose={() => setConnect(false)} />}
 			{computer && comps.data?.find((c) => c.id === computer) && <ComputerSheet c={comps.data.find((c) => c.id === computer)!} timeZone={s?.timeZone} onClose={() => setComputer(null)} />}
 			{key && <KeySheet recoveryKey={key} saved={!!s?.keySaved} onClose={() => setKey(null)} />}
+			{unlock && (
+				<QuickTransferSheet
+					target={{
+						kind: unlock,
+						endpoint: '/api/unlock-key',
+						name: unlock === 'download' ? 'unlock-key.tar' : 'Unlock key',
+						title: unlock === 'download' ? 'Save the unlock key' : 'Bring the unlock key back',
+						subtitle: unlock === 'download' ? 'Scan with a phone to take the unlock key with you' : 'Scan with a phone to send the unlock key back',
+						note:
+							unlock === 'download'
+								? 'No sign-in needed: anyone with this code can download the unlock key for 10 minutes. The phone must be able to reach this server, usually on the same Wi-Fi.'
+								: 'No sign-in needed: anyone with this code can send the unlock key for 10 minutes. The phone must be able to reach this server, usually on the same Wi-Fi.',
+					}}
+					onClose={() => setUnlock(null)}
+				/>
+			)}
 			{restore && (
 				<RestoreSheet
 					appId={restore}

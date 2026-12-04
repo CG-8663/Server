@@ -32,6 +32,7 @@ import {AssistantCharacter, lookName, useAssistantLook} from '../character/Assis
 import {patchDeskConfig} from '../desktop/config'
 import {SHOW_SHELL_KEY} from '../desktop/settingsPage'
 import {haptic, omarchyBackgroundUrl, resetZoom, setLayoutPref, useLayout, useOmarchyThemes, usePortalRoot, useScreenLock, type Prefs} from '../ui'
+import {handleDocumentLinkClick, renderedHtmlSanitizeConfig} from './viewer/helpers'
 
 const prettyTool = (name: string) => name.replaceAll('_', ' ')
 
@@ -72,7 +73,7 @@ async function waitForServer() {
 async function renderMarkdown(src: string) {
 	const [{marked}, {default: DOMPurify}] = await Promise.all([import('marked'), import('dompurify')])
 	const html = await marked.parse(src, {gfm: true, breaks: true})
-	return DOMPurify.sanitize(html, {FORBID_TAGS: ['style', 'form', 'input'], USE_PROFILES: {html: true}})
+	return DOMPurify.sanitize(html, renderedHtmlSanitizeConfig)
 }
 
 function LiveMark({streaming, content}: {streaming?: boolean; content?: string}) {
@@ -102,12 +103,7 @@ function BubbleMarkdown({text}: {text: string}) {
 		<div
 			className="md"
 			dangerouslySetInnerHTML={{__html: html}}
-			onClick={(e) => {
-				const a = (e.target as HTMLElement).closest('a')
-				if (!a?.href) return
-				e.preventDefault()
-				window.open(a.href, '_blank', 'noopener,noreferrer')
-			}}
+			onClick={(e) => void handleDocumentLinkClick(e)}
 		/>
 	)
 }
@@ -172,23 +168,25 @@ function ActionCard({
 	const status = statusText(action)
 	const wallpaper = action.toolName === 'omarchy_setBackground'
 	const [chosen, setChosen] = useState(action.picker?.selected ?? '')
-	// A new machine's password is typed here and sent only with Approve: the model and the chat never see it.
+	// A new machine or container password is typed here and sent only with Approve: the model and the chat never see it.
 	const vm = action.toolName === 'machines_create'
+	const container = action.toolName === 'containers_create'
 	const [password, setPassword] = useState('')
+	const containerPasswordOk = password.length >= 8 && password.length <= 128 && !/[\r\n:]/.test(password)
 	return (
 		<div className="assistant-card glass" role="group" aria-label={action.title || 'Approval'}>
 			<b>{action.title || 'Approve this step'}</b>
 			{wallpaper ? null : action.detail ? <p>{action.detail}</p> : null}
 			{wallpaper && pending ? <WallpaperPicker action={action} selected={chosen} disabled={running} onChange={setChosen} /> : null}
-			{vm && action.status === 'pending' ? (
+			{(vm || container) && action.status === 'pending' ? (
 				<label className="field assistant-password">
-					<span>Password for the machine</span>
-					<input type="password" autoComplete="new-password" value={password} maxLength={256} onChange={(e) => setPassword(e.target.value)} />
+					<span>{container ? 'Root password' : 'Password for the machine'}</span>
+					<input type="password" autoComplete="new-password" value={password} maxLength={container ? 128 : 256} onChange={(e) => setPassword(e.target.value)} />
 				</label>
 			) : null}
 			{pending ? (
 				<div className="assistant-actions">
-					<button type="button" className="btn primary" disabled={!canDecide || (wallpaper && !chosen) || (vm && !password)} onClick={() => onDecide(action.id, 'assistant.approve', wallpaper ? {id: chosen} : vm ? {password} : undefined)}>
+					<button type="button" className="btn primary" disabled={!canDecide || (wallpaper && !chosen) || (vm && !password) || (container && !containerPasswordOk)} onClick={() => onDecide(action.id, 'assistant.approve', wallpaper ? {id: chosen} : vm || container ? {password} : undefined)}>
 						Approve
 					</button>
 					<button type="button" className="btn" disabled={!canDecide} onClick={() => onDecide(action.id, 'assistant.reject')}>

@@ -60,6 +60,8 @@ test('the storage page uses the shared filter bar and the small refresh button',
 	assert.match(src, /nextStorageFilter\(current, slot\)/)
 	assert.match(src, /aria-label="Refresh"/)
 	assert.match(src, /className="btn small stores-btn"/)
+	assert.match(src, /filter !== 'drives' && \(/)
+	assert.match(src, /filter !== 'pools' && \(/)
 	assert.doesNotMatch(src, /scan-btn/)
 	assert.doesNotMatch(src, />\s*Refresh\s*</)
 })

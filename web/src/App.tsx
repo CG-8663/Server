@@ -46,7 +46,7 @@ const Terminals = lazy(() => import('./fleet/Terminals').then((m) => ({default: 
 const More = lazy(() => import('./screens/More').then((m) => ({default: m.More})))
 const Settings = lazy(() => import('./screens/Settings').then((m) => ({default: m.Settings})))
 const Store = lazy(() => import('./screens/Store').then((m) => ({default: m.Store})))
-const TerminalScreen = lazy(() => import('./Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('./TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const Assistant = lazy(() => import('./screens/Assistant').then((m) => ({default: m.Assistant})))
 
 function ScreenFallback() {
@@ -165,7 +165,9 @@ export function App() {
 
 	return (
 		<>
-			<Backdrop wallpaper={wallpaper} prefs={prefs} signedIn={!!boot.data?.session} />
+			{/* Under the desktop its own wallpaper covers the whole screen: no second copy of the picture
+			    behind it (each full-screen picture costs graphics memory, and running out flickers). */}
+			<Backdrop wallpaper={wallpaper} prefs={prefs} signedIn={!!boot.data?.session} covered={!!boot.data?.session && layout.desktop} />
 			<WallInk />
 			{content}
 		</>
@@ -396,13 +398,13 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 					</button>
 				))}
 			</nav>
-			<AppSheet app={app} update={update} onClose={() => setAppId(null)} onTerminal={openTerminal} />
+			<AppSheet app={app} update={update} onClose={() => setAppId(null)} onTerminal={openTerminal && ((t) => openTerminal({id: t.id, name: t.name, icon: t.icon}, undefined, t.agent))} />
 			{viewing && <AppViewer app={viewing} onClose={() => setViewing(null)} />}
 
 			{terminal && (
 				<ScreenErrorBoundary>
 				<Suspense fallback={<ScreenFallback />}>
-					<TerminalScreen app={terminal.app} agent={terminal.agent} input={terminal.input} onClose={() => setTerminal(null)} />
+					<TerminalTabs app={terminal.app} agent={terminal.agent} input={terminal.input} onClose={() => setTerminal(null)} />
 				</Suspense>
 				</ScreenErrorBoundary>
 			)}

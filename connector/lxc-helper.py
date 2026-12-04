@@ -144,6 +144,9 @@ MODC_NIXOS_INCUS_URL = (
 MODC_NIXOS_INCUS_SHA256 = "14bfa0cf8e93d4519afd25cef81ba8632fe55fb05e7f46ff3f40509b48d98b4a"
 NAME = re.compile(r"^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
 SNAPSHOT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+# containers.mjs ALIAS: a library image is images:<os>/<release>, nothing else.
+ALIAS = re.compile(r"^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*$")
+# containers.mjs TEMPLATE, including the MODC NixOS image modc/nixos.
 TEMPLATE = re.compile(r"^modc/[a-z]([a-z0-9-]{0,61}[a-z0-9])?$")
 PORT_DEVICE = re.compile(r"^port-(tcp|udp)-(\d{1,5})$")
 BACKUP_FILE = re.compile(r"^([a-z]([a-z0-9-]{0,61}[a-z0-9])?)--(\d{8}T\d{6}Z)\.tar\.gz$")
@@ -164,6 +167,16 @@ CONFIG_KEYS = frozenset((
     "security.protection.delete",
     "user.modc.notes",
     "user.modc.tags",
+))
+# Keys create() actually puts on `incus launch --config`. Not the wider apply_config set.
+LAUNCH_CONFIG_KEYS = frozenset((
+    "limits.cpu",
+    "limits.cpu.allowance",
+    "limits.memory",
+    "limits.memory.swap",
+    "boot.autostart",
+    "security.nesting",
+    "user.modc.nixos",
 ))
 KEY_SCRIPT = "umask 077 && mkdir -p /root/.ssh && cat >> /root/.ssh/authorized_keys"
 SETUP = "machines-add-lxc"
@@ -411,6 +424,28 @@ def ensure_nixos_image(run=None, body=None):
     return json.dumps({"ok": True, "alias": MODC_NIXOS_ALIAS, "imported": True})
 
 
+def valid_launch_source(source):
+    """Same image forms create() passes through: images:<alias> or a modc/ template."""
+    if not isinstance(source, str) or not source or len(source) > 200 or "\0" in source or "\n" in source or "\r" in source:
+        raise HelperError("Pick a system from the library")
+    if source.startswith("images:"):
+        if ALIAS.fullmatch(source[7:]):
+            return source
+        raise HelperError("Pick a system from the library")
+    if TEMPLATE.fullmatch(source):
+        return source
+    raise HelperError("Pick a system from the library")
+
+
+def valid_launch_config(cfg):
+    if not isinstance(cfg, str) or not cfg or len(cfg) > 200 or "\0" in cfg or "\n" in cfg or "\r" in cfg:
+        raise HelperError("Unknown action")
+    key, sep, value = cfg.partition("=")
+    if sep != "=" or key not in LAUNCH_CONFIG_KEYS or not value:
+        raise HelperError("That setting isn’t allowed")
+    return cfg
+
+
 def launch_containers(run=None, body=None):
     run = run or default_run
     incus = incus_path()
@@ -421,8 +456,7 @@ def launch_containers(run=None, body=None):
     configs = body.get("configs") or []
     disk = body.get("diskGiB", 8)
     valid_name(name)
-    if not isinstance(source, str) or not source or len(source) > 200:
-        raise HelperError("Pick a system from the library")
+    source = valid_launch_source(source)
     if not isinstance(configs, list):
         raise HelperError("Unknown action")
     try:
@@ -433,9 +467,7 @@ def launch_containers(run=None, body=None):
         raise HelperError("Use 1 to 4096 GB of disk")
     args = ["launch", source, name]
     for cfg in configs:
-        if not isinstance(cfg, str) or not cfg or len(cfg) > 200:
-            raise HelperError("Unknown action")
-        args.extend(["--config", cfg])
+        args.extend(["--config", valid_launch_config(cfg)])
     args.extend(["--device", "root,size=%dGiB" % disk_gib])
     run(incus, args, timeout=20 * 60)
     if body.get("nixosShare"):

@@ -2,9 +2,27 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'
 
-import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, effectiveConsoleScale, handleConsoleWheel, mouseButtonFromEvent, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, resolveSuperKey, screenshotFilename, shouldSendConsoleInput, touchReleaseAction, wheelButtons} from '../web/src/consoleHelpers.ts'
+import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, mouseButtonFromEvent, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, resolveSuperKey, screenshotFilename, shouldSendConsoleInput, touchReleaseAction, wheelButtons} from '../web/src/consoleHelpers.ts'
 
 describe('console helpers', () => {
+	test('phone keyboard keeps the remote picture its size instead of shrinking it into black bars', async () => {
+		// Keyboard opens: same width, noVNC fits the picture smaller; zoom back up by the same amount.
+		assert.equal(keepSizeZoom(390, 390, 0.3, 0.2), 0.3 / 0.2)
+		// Keyboard closes: the zoom comes back down.
+		assert.equal(keepSizeZoom(390, 390, 0.2, 0.3), 0.2 / 0.3)
+		// Rotation or a window change (the width changed): refit as before.
+		assert.equal(keepSizeZoom(390, 844, 0.3, 0.2), null)
+		// Nothing rescaled, or no picture yet.
+		assert.equal(keepSizeZoom(390, 390, 0.3, 0.3), null)
+		assert.equal(keepSizeZoom(390, 390, undefined, 0.3), null)
+		assert.equal(keepSizeZoom(390, 390, 0.3, 0), null)
+
+		const src = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
+		assert.match(src, /keepSizeZoom\(widthBefore, widthAfter, before, after\)/)
+		// Phones never ask the machine to change its resolution.
+		assert.match(src, /r\.resizeSession = false/)
+	})
+
 	test('#120: reconnects on clean and unclean disconnects unless disposed or superseded', async () => {
 		assert.equal(consoleDisconnectAction({disposed: false, superseded: false, clean: true}), 'reconnect')
 		assert.equal(consoleDisconnectAction({disposed: false, superseded: false, clean: false}), 'reconnect')

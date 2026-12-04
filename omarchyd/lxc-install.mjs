@@ -155,6 +155,7 @@ async function incusExecRetry(run, name, cmd, {sleep, attempts = 10, timeout} = 
  */
 export async function installLxcConnector({
 	name,
+	hostId = 'server',
 	username,
 	osId = '',
 	run,
@@ -166,6 +167,7 @@ export async function installLxcConnector({
 	excludeAddresses = [],
 } = {}) {
 	const n = String(name ?? '')
+	const host = String(hostId ?? '').trim() || 'server'
 	const user = String(username ?? '').trim()
 	if (!n) throw new RpcError('BAD_REQUEST', 'Name a container')
 	if (!USER.test(user) || user === 'root') throw new RpcError('BAD_REQUEST', 'Use a lower-case username')
@@ -173,7 +175,7 @@ export async function installLxcConnector({
 	if (os === 'unsupported') throw new RpcError('PRECONDITION_FAILED', 'This operating system can’t run the connector.')
 
 	const abilities = lxcConnectorAbilities()
-	const pairOut = await pair({containerOf: n, ...abilities})
+	const pairOut = await pair({containerOf: n, containerHost: host, ...abilities})
 	const url = guestReachableUrl({addresses: pairOut.addresses, port: pairOut.port, exclude: excludeAddresses})
 	if (!url) throw new RpcError('PRECONDITION_FAILED', 'This server has no address the container can reach.')
 
@@ -236,7 +238,7 @@ export async function installLxcConnector({
 	const until = Date.now() + enrollTimeoutMs
 	while (Date.now() < until) {
 		const agents = await listAgents().catch(() => [])
-		if ((Array.isArray(agents) ? agents : []).some((a) => a?.containerOf === n)) return {status: 'ok'}
+		if ((Array.isArray(agents) ? agents : []).some((a) => a?.containerOf === n && (!a.containerHost || a.containerHost === host))) return {status: 'ok'}
 		await sleep(tick)
 	}
 	throw new RpcError('PRECONDITION_FAILED', 'The connector didn’t join in time')

@@ -34,10 +34,27 @@ export function guestAgent<T extends {guestOf?: string; online: boolean; enrolle
 	return linked.find((agent) => agent.online) ?? [...linked].sort((a, b) => b.enrolledAt - a.enrolledAt)[0]
 }
 
-/** The connector installed inside this system container. */
-export function containerAgent<T extends {containerOf?: string; online: boolean; enrolledAt: number}>(agents: readonly T[], name: string): T | undefined {
+function containerHostTag(agent: {containerHost?: string}): string {
+	const id = typeof agent.containerHost === 'string' ? agent.containerHost.trim() : ''
+	if (id === 'server' || /^[0-9a-f]{12}$/.test(id)) return id
+	return ''
+}
+
+/** The connector installed inside this system container. The computer and the name together name it. */
+export function containerAgent<T extends {containerOf?: string; containerHost?: string; online: boolean; enrolledAt?: number}>(agents: readonly T[], name: string, hostId?: string): T | undefined {
 	const linked = agents.filter((agent) => agent.containerOf === name && isContainerAgent(agent))
-	return linked.find((agent) => agent.online) ?? [...linked].sort((a, b) => b.enrolledAt - a.enrolledAt)[0]
+	const pick = (rows: readonly T[]) => rows.find((agent) => agent.online) ?? [...rows].sort((a, b) => (b.enrolledAt ?? 0) - (a.enrolledAt ?? 0))[0]
+	const wanted = hostId ? (hostId === 'server' ? 'server' : hostId) : ''
+	if (wanted) {
+		const exact = linked.filter((agent) => containerHostTag(agent) === wanted)
+		if (exact.length) return pick(exact)
+		// An untagged connector is an older install. It is not safe to use once another computer recorded this name.
+		if (linked.some((agent) => containerHostTag(agent) && containerHostTag(agent) !== wanted)) return undefined
+		return pick(linked.filter((agent) => !containerHostTag(agent)))
+	}
+	const tags = new Set(linked.map(containerHostTag).filter(Boolean))
+	if (tags.size > 1) return undefined
+	return pick(linked)
 }
 
 export type GuestTaskTime = {type: string; status: string; startedAt: number; endedAt?: number}

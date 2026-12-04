@@ -61,6 +61,13 @@ export function headingSlug(htmlOrText: string, seen: Map<string, number>): stri
   return slug;
 }
 
+// The HTML profile keeps style, and CSP style-src allows unsafe-inline. srcdoc can embed a document.
+export const renderedHtmlSanitizeConfig = {
+  USE_PROFILES: { html: true },
+  FORBID_TAGS: ["style", "form", "input"],
+  FORBID_ATTR: ["style", "srcdoc"],
+};
+
 export async function renderMarkdownHtml(src: string, MarkedCtor: typeof Marked): Promise<string> {
   const seen = new Map<string, number>();
   const instance = new MarkedCtor({ gfm: true, breaks: false });
