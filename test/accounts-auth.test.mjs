@@ -107,14 +107,14 @@ test('a failed 2FA or profile save keeps the previous account', async () => {
 		const secret = secretFromUri(totpUri)
 		await lockWrites(root)
 		try {
-			await assert.rejects(a.enable2fa('owner', {totpUri, totpToken: totpCode(secret)}), (err) => err.code === 'EACCES')
+			await assert.rejects(a.enable2fa('owner', {totpUri, totpToken: totpCode(secret), password: 'longenough'}), (err) => err.code === 'EACCES')
 		} finally {
 			await unlockWrites(root)
 		}
 		assert.equal(a.is2faEnabled('owner'), false)
 		assert.equal((await a.loginNative({userId: 'owner', password: 'longenough', client: {id: 'phone'}})).accountId, 'owner')
 
-		await a.enable2fa('owner', {totpUri, totpToken: totpCode(secret)})
+		await a.enable2fa('owner', {totpUri, totpToken: totpCode(secret), password: 'longenough'})
 		await lockWrites(root)
 		try {
 			await assert.rejects(a.disable2fa('owner', {totpToken: totpCode(secret)}), (err) => err.code === 'EACCES')
