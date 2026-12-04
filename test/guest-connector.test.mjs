@@ -10,6 +10,16 @@ import {createConnector} from '../omarchyd/connector.mjs'
 import {RpcError} from '../omarchyd/rpc.mjs'
 import {connectorKind, containerAgent, guestAgent, guestPoweredOffAt, guestUptimeSeconds, hostGuestMetrics, isContainerAgent, isGuestAgent, linuxConnectorOs} from '../web/src/swarm/guestLink.ts'
 
+test('container connectors are chosen by computer and name, not the first online match', () => {
+	const local = {id: 'local', containerOf: 'web', containerHost: 'server', online: true, enrolledAt: 1}
+	const remote = {id: 'remote', containerOf: 'web', containerHost: 'abcdabcdabcd', online: true, enrolledAt: 9}
+	assert.equal(containerAgent([remote, local], 'web'), undefined)
+	assert.equal(containerAgent([remote, local], 'web', 'server').id, 'local')
+	assert.equal(containerAgent([remote, local], 'web', 'abcdabcdabcd').id, 'remote')
+	assert.equal(containerAgent([{...local, containerHost: undefined}], 'web').id, 'local')
+	assert.equal(containerAgent([{...local, containerHost: undefined}], 'web', 'server').id, 'local')
+})
+
 test('the connector installs on Linux guests, and host stats omit disk use', () => {
 	assert.equal(connectorKind('ubuntu'), 'linux')
 	assert.equal(connectorKind('omarchy'), 'linux')

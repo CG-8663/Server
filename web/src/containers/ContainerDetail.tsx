@@ -220,7 +220,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	const owner = isOwner(useUser().data)
 	const swarm = useSwarm()
 	const boot = useBootstrap()
-	const agent = containerAgent(swarm.data ?? [], c.name)
+	const agent = containerAgent(swarm.data ?? [], c.name, c.hostId)
 	const hostName = vmHostName(
 		c.hostId,
 		boot.server?.device,

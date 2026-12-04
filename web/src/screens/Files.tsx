@@ -38,7 +38,7 @@ import { useDesktop } from "../desktop/Desktop";
 import { canQuickTransfer, QuickTransferSheet, type TransferTarget } from "./QuickTransfer";
 import { TransferJobs } from "../transfers/TransferJobs";
 import { openTerminalWith } from "../terminalEvent";
-import { isFileComputer } from "../swarm/guestLink";
+import { containerAgent, isFileComputer } from "../swarm/guestLink";
 import { safeSession } from "../safeStorage";
 import { FileRoots, PlaceList, TreeChildren, type FileRoot, type TreeActions, type TreeMachine, type TreeSource } from "../fleet/FileTree";
 import { clipImage, clipText } from "../clips";
@@ -1367,7 +1367,8 @@ export function Files({ initialPath, windowId, scope, pinned = false }: { initia
     !!(agent?.online && agent.allowed?.files && agent.on?.files);
   const containerRoots: FileRoot[] = (scope ? [] : containerRows.data ?? []).flatMap((row) => {
     const hostId = row.hostId || "server";
-    const agent = agentsAll.find((a) => a.containerOf === row.name && !a.guestOf && filesReady(a));
+    const linked = containerAgent(agentsAll, row.name, hostId);
+    const agent = linked && !linked.guestOf && filesReady(linked) ? linked : undefined;
     if (agent) {
       const place = computerPlacePath(agent.id);
       if (!place) return [];

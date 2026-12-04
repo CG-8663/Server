@@ -480,6 +480,12 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	// An LXC connector is remembered against the Incus instance name (same rules as containers.mjs NAME).
 	const CONTAINER_OF = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
 	const containerOf = (a) => (typeof a?.containerOf === 'string' && CONTAINER_OF.test(a.containerOf) ? a.containerOf : '')
+	// The computer that hosts that container. Empty on pairings made before the host was recorded.
+	const containerHostOf = (a) => {
+		const id = typeof a?.containerHost === 'string' ? a.containerHost.trim() : ''
+		if (id === 'server' || /^[0-9a-f]{12}$/.test(id)) return id
+		return ''
+	}
 	function reportedMacs(info) {
 		const nics = info?.nics
 		if (Array.isArray(nics) && nics.length) {
@@ -519,6 +525,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			enrolledAt: a.enrolledAt,
 			guestOf: guestOf(a),
 			containerOf: containerOf(a),
+			containerHost: containerOf(a) ? containerHostOf(a) : '',
 			// What it may do: allowed at pairing (and by the connector itself) and still switched on here.
 			allowed: a.allowed,
 			on: a.on,
@@ -556,12 +563,20 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (!CONTAINER_OF.test(name)) throw new RpcError('BAD_REQUEST', 'That container isn’t valid')
 		return name
 	}
+	function pairingContainerHost(input) {
+		if (input == null || input === '') return ''
+		const id = String(input).trim()
+		if (id === 'server' || /^[0-9a-f]{12}$/.test(id)) return id
+		throw new RpcError('BAD_REQUEST', 'That computer isn’t valid.')
+	}
 	async function pair(input = {}) {
 		await loaded
 		const abilities = Object.fromEntries(ABILITIES.map((k) => [k, input?.[k] === true]))
 		const linked = pairingGuest(input?.machineId)
 		const linkedContainer = pairingContainer(input?.containerOf)
+		const linkedHost = pairingContainerHost(input?.containerHost)
 		if (linked && linkedContainer) throw new RpcError('BAD_REQUEST', 'A connector can’t belong to both a virtual machine and a container')
+		if (linkedHost && !linkedContainer) throw new RpcError('BAD_REQUEST', 'That container isn’t valid')
 		const token = randomBytes(24).toString('base64url')
 		for (const [k, p] of pairings) if (p.expires < now()) pairings.delete(k)
 		const ttl = linked || linkedContainer ? GUEST_PAIR_TTL : PAIR_TTL
@@ -570,6 +585,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			expires: now() + ttl,
 			...(linked ? {guestOf: linked} : {}),
 			...(linkedContainer ? {containerOf: linkedContainer} : {}),
+			...(linkedHost ? {containerHost: linkedHost} : {}),
 		})
 		return {token, ca: await caFingerprint(), expiresAt: now() + ttl, abilities, source: connectorFileSource, port: webPort, addresses: serverAddresses()}
 	}
@@ -940,6 +956,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		tickNics(agent, reportedMacs(body?.info ?? info))
 		if (p.guestOf) agent.guestOf = p.guestOf
 		if (p.containerOf) agent.containerOf = p.containerOf
+		if (p.containerHost) agent.containerHost = p.containerHost
 		state.agents.push(agent)
 		await save()
 		return {status: 200, body: {id, key, name, abilities: allowed}}
