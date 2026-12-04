@@ -48,6 +48,11 @@ export function nextWallLayers(layers: readonly WallLayer[], url: string, size?:
 	return [...layers.filter((layer) => layer.url !== url).slice(-1), {url, size}]
 }
 
+/** After the fade: only the picture on top stays (the same array when there's nothing to drop). */
+export function settledWallLayers(layers: WallLayer[]): WallLayer[] {
+	return layers.length > 1 ? layers.slice(-1) : layers
+}
+
 /** Per-layer tile size so a crossfade never shares one picture size across layers. */
 export function wallLayerBackgroundSize(fitClass: string, size: {width: number; height: number} | undefined, screen: {width: number; height: number}): string | undefined {
 	if (fitClass !== 'bg-tile' || !size) return undefined
