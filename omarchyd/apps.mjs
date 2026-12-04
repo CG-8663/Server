@@ -685,7 +685,7 @@ async function readFirst(dir, names) {
 
 // Public listing fields. Pick these by name so a later loadStore change cannot leak folder, store, or compose.
 const LIST_FIELDS = [
-	'id', 'name', 'tagline', 'icon', 'category', 'version', 'installSize', 'developer', 'unsupported', 'caution',
+	'id', 'name', 'tagline', 'icon', 'category', 'version', 'installSize', 'developer', 'unsupported', 'caution', 'addedAt',
 	'needs', 'dependencies', 'implements', 'port', 'path', 'web', 'shared', 'folders', 'openPorts',
 	'requiresHttps', 'system', 'defaultUsername', 'defaultPassword', 'deterministicPassword', 'repo', 'oidc',
 ]
@@ -803,6 +803,130 @@ function dropLowPorts(text, expand) {
 		retainPorts(pair.value, (p) => {
 			const host = hostPortNumber(p, expand)
 			return !(host && host < 1024)
+		})
+	}
+	return emitCompose(doc)
+}
+// One app, one listing. Two stores often carry the same app (by id, by name, or by the image it
+// runs), and the App Store shows it once: the copy you installed, otherwise the first store's.
+// Images many different apps share (a web server, a database) say nothing about which app it is.
+const SHARED_IMAGES = new Set(['nginx', 'nginxinc/nginx-unprivileged', 'httpd', 'caddy', 'traefik', 'alpine', 'busybox', 'ubuntu', 'debian', 'node', 'python', 'php', 'postgres', 'redis', 'mariadb', 'mysql', 'mongo', 'linuxserver/nginx', 'linuxserver/code-server', 'jlesage/firefox'])
+const GENERIC_IMAGE_NAMES = new Set(['server', 'frontend', 'backend', 'webapp', 'webui', 'client', 'master', 'latest', 'stable', 'service', 'worker', 'nginx', 'proxy'])
+export function imageName(ref) {
+	let r = String(ref ?? '').trim().toLowerCase().replace(/@sha256:[a-f0-9]+$/, '')
+	const slash = r.indexOf('/')
+	if (slash > 0 && /[.:]|^localhost$/.test(r.slice(0, slash))) r = r.slice(slash + 1)
+	r = r.replace(/:[^/:]+$/, '').replace(/^library\//, '')
+	return r && !/\$/.test(r) ? r : ''
+}
+export function addedAtOf(v) {
+	const t = typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) : NaN
+	return Number.isFinite(t) && t > Date.UTC(2000, 0, 1) && t < Date.now() + 86_400_000 ? t : null
+}
+export function mainImage(text, webService) {
+	try {
+		const services = YAML.parse(String(text ?? ''))?.services ?? {}
+		// Its web service's image, unless that's a shared one (an nginx in front): then the first of its own.
+		const own = (x) => x && typeof x === 'object' && imageName(x.image) && !SHARED_IMAGES.has(imageName(x.image))
+		const svc = [webService && services[webService], ...Object.values(services)].find(own)
+		return imageName(svc?.image) || undefined
+	} catch {
+		return undefined
+	}
+}
+export function sameAppKeys(app) {
+	const keys = [`id:${String(app.id ?? '').toLowerCase()}`]
+	const name = String(app.name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '')
+	if (name.length >= 3) keys.push(`name:${name}`)
+	const image = imageName(app.image)
+	if (image && !SHARED_IMAGES.has(image)) {
+		keys.push(`image:${image}`)
+		// Its image's own name is also a name for it (eclipse-mosquitto is "Eclipse Mosquitto").
+		const base = image.split('/').pop().replace(/[^a-z0-9]+/g, '')
+		if (base.length >= 5 && !GENERIC_IMAGE_NAMES.has(base)) keys.push(`name:${base}`)
+	}
+	return [...new Set(keys)]
+}
+// The same image (or a name taken from it) isn't enough alone: a security tool can show its numbers
+// in Metabase. Their names have to start alike too (Actual and Actual Budget, AdGuard and AdGuard Home).
+const squash = (v) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '')
+function related(key, a, b) {
+	const x = squash(a.name)
+	const y = squash(b.name)
+	if (key.startsWith('id:') || (key === `name:${x}` && key === `name:${y}`)) return true
+	return x.length >= 4 && y.length >= 4 && (x.slice(0, 4) === y.slice(0, 4) || x.includes(y) || y.includes(x))
+}
+// Stores in order (first wins); an installed app keeps its own store's listing.
+export function withoutDuplicates(stores, installed = []) {
+	// key → the store that listed it first. A store's own listings never hide each other (a store
+	// may carry two editions on purpose, such as Brave and Brave Secure).
+	const seen = new Map()
+	const keep = new Set()
+	for (const st of stores) {
+		for (const a of st.apps) {
+			if (!installed.some((x) => x.id === a.id && (!x.store || x.store.toLowerCase() === String(st.url).toLowerCase()))) continue
+			keep.add(a)
+			for (const k of sameAppKeys(a)) if (!seen.has(k)) seen.set(k, {url: st.url, app: a})
+		}
+	}
+	return stores.map((st) => {
+		const apps = st.apps.filter((a) => keep.has(a) || !sameAppKeys(a).some((k) => seen.has(k) && seen.get(k).url !== st.url && related(k, a, seen.get(k).app)))
+		for (const a of apps) for (const k of sameAppKeys(a)) if (!seen.has(k)) seen.set(k, {url: st.url, app: a})
+		return {...st, apps}
+	})
+}
+
+// Ports an app publishes besides its web page (an MCP port, a sync port). Other devices find some of
+// them by number (DNS, discovery, VPN, game servers, most UDP), so those stay where they are; a TCP
+// port only the app's own clients use can move to a free one when another program already has it.
+const FIXED_PORTS = new Set([1883, 1900, 3478, 5353, 8883, 21027, 22000, 25565, 27015, 32400, 32410, 32412, 32413, 32414, 32469, 41641, 51820])
+export function portIsFixed(port, proto = 'tcp') {
+	return port < 1024 || proto === 'udp' || proto === 'sctp' || FIXED_PORTS.has(port)
+}
+// Every host port a compose file publishes outside 127.0.0.1: {service, host, proto, item}.
+export function publishedHostPorts(text, expand = (v) => expandVars(String(v), {})) {
+	const doc = YAML.parse(String(text ?? '')) ?? {}
+	const out = []
+	for (const [service, svc] of Object.entries(doc.services ?? {})) {
+		if (!svc || typeof svc !== 'object' || svc.network_mode === 'host') continue
+		for (const item of Array.isArray(svc.ports) ? svc.ports : []) {
+			const long = !!item && typeof item === 'object'
+			const raw = long ? String(item.published ?? '') : expand(String(item))
+			const proto = long ? String(item.protocol ?? 'tcp') : (raw.split('/')[1] ?? 'tcp')
+			const parts = long ? null : raw.split('/')[0].split(':')
+			const ip = long ? String(item.host_ip ?? '') : parts.length >= 3 ? parts.slice(0, -2).join(':') : ''
+			if (ip === '127.0.0.1' || ip === '::1' || ip === '[::1]') continue
+			const hostPart = long ? expand(raw) : parts.length >= 2 ? parts[parts.length - 2] : ''
+			if (!/^\d+$/.test(String(hostPart))) continue // no host port (a random one), or a range: left as written
+			out.push({service, host: Number(hostPart), proto, item})
+		}
+	}
+	return out
+}
+// Rewrites the host side of the listed ports: moves is {"8001": 18001}.
+function movePorts(text, moves, expand) {
+	if (!moves || !Object.keys(moves).length) return text
+	const doc = YAML.parseDocument(String(text ?? ''))
+	const services = doc.get('services')
+	if (!YAML.isMap(services)) return text
+	for (const pair of services.items) {
+		if (!YAML.isMap(pair.value)) continue
+		const ports = pair.value.get('ports')
+		if (!YAML.isSeq(ports)) continue
+		ports.items = ports.items.map((node) => {
+			const item = asJSON(node)
+			if (item && typeof item === 'object') {
+				const to = moves[String(expand(String(item.published ?? '')))]
+				return to ? doc.createNode({...item, published: String(to)}) : node
+			}
+			const raw = expand(String(item))
+			const [spec, proto] = raw.split('/')
+			const parts = spec.split(':')
+			if (parts.length < 2) return node
+			const to = moves[parts[parts.length - 2]]
+			if (!to) return node
+			parts[parts.length - 2] = String(to)
+			return doc.createNode(`${parts.join(':')}${proto ? `/${proto}` : ''}`)
 		})
 	}
 	return emitCompose(doc)
@@ -1503,6 +1627,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				...(unsupported ? {unsupported} : {}),
 				...(caution ? {caution} : {}),
 				folder: join(dir, entry.name),
+				image: mainImage(compose, a.web?.service),
+				// When the store added it (a date or milliseconds): the App Store's "Newly added" row.
+				...(addedAtOf(a.addedAt) ? {addedAt: addedAtOf(a.addedAt)} : {}),
 			})
 		}
 		if (!meta?.id) {
@@ -2208,6 +2335,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 					return {defaultUsername: a.defaultUsername, defaultPassword: password, showBeforeOpen: !!password, ...(apiToken ? {label: 'API token'} : {})}
 				})(),
 				...(a.store === PUBLISHED_STORE && a.openPorts?.[0] ? {apiPort: a.openPorts[0]} : {}),
+				...(a.portMoves && Object.keys(a.portMoves).length ? {movedPorts: Object.entries(a.portMoves).map(([from, to]) => ({from: Number(from), to}))} : {}),
 				computerId: 'server',
 				...(a.oidc?.enabled ? {oidc: {enabled: true, mode: a.oidc.mode}} : {}),
 			}
@@ -2357,6 +2485,182 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return allocateLoopback(app.id, takenLoopbacks(app.id), keep)
 	}
 
+	// Host ports other apps hold: their web pages and the extra ports each one publishes.
+	function heldPorts(exceptId) {
+		const held = new Map()
+		for (const other of state.apps) {
+			if (other.id === exceptId || other.state === 'error') continue
+			for (const p of [other.port, other.viewPort, ...(other.openPorts ?? []), ...(other.hostPorts ?? [])]) if (Number.isInteger(p)) held.set(p, other.name ?? other.id)
+		}
+		return held
+	}
+	// A fixed port someone else has stops the install, and says who has it; a movable one moves.
+	// The app keeps its moves (an update publishes the same ports) and the ports it holds.
+	async function placeHostPorts(app, text, expand) {
+		const held = heldPorts(app.id)
+		const own = new Set(app.hostPorts ?? [])
+		// An update of an app installed before ports were recorded: its own containers hold its
+		// ports, so only another app's recorded port counts as taken. It keeps them as they are.
+		const fresh = app.state === 'installing'
+		const moves = {...(app.portMoves ?? {})}
+		const final = []
+		const taken = new Set(held.keys())
+		for (const p of publishedHostPorts(text, expand)) {
+			// Ports below 1024 have their own step (the low-ports permission, and a helper that binds them).
+			if (p.host < 1024) {
+				final.push(p.host)
+				continue
+			}
+			if (moves[p.host]) {
+				final.push(moves[p.host])
+				continue
+			}
+			const busy = held.has(p.host) || taken.has(p.host) || (fresh && !own.has(p.host) && !(await portFree(p.host)))
+			if (!busy) {
+				taken.add(p.host)
+				final.push(p.host)
+				continue
+			}
+			if (portIsFixed(p.host, p.proto)) {
+				const who = held.get(p.host)
+				throw new RpcError('CONFLICT', `${app.name ?? app.id} needs port ${p.host}${p.proto === 'udp' ? ' (UDP)' : ''}, and ${who ? `${who} already uses it` : 'another program on this server already uses it'}. Other devices look for it on that number, so it can’t move.`)
+			}
+			let to = null
+			for (let start = Math.max(p.host, 10_000); !to; ) {
+				const next = nextHostPort(start, taken)
+				if (!next) break
+				if (await portFree(next)) to = next
+				else (taken.add(next), (start = next))
+			}
+			if (!to) throw new RpcError('CONFLICT', `No free port to move ${app.name ?? app.id}’s port ${p.host} to`)
+			taken.add(to)
+			moves[p.host] = to
+			final.push(to)
+		}
+		if (Object.keys(moves).length) app.portMoves = moves
+		else delete app.portMoves
+		if (final.length) app.hostPorts = [...new Set(final)]
+		else delete app.hostPorts
+		return movePorts(text, moves, expand)
+	}
+	// An installed app's ports as you can change them: its web page's port (the sign-in gateway in front
+	// of it) and the extra ports it publishes on the server, each with the port its file asked for.
+	async function portsOf(app) {
+		const text = await readFile(join(appDir(app.id), 'compose.omarchy.yml'), 'utf8').catch(() => '')
+		const back = Object.fromEntries(Object.entries(app.portMoves ?? {}).map(([from, to]) => [to, Number(from)]))
+		let extra = []
+		try {
+			extra = publishedHostPorts(text, whereFor(app).expand).map((p) => ({service: p.service, port: p.host, original: back[p.host] ?? p.host, proto: p.proto, fixed: portIsFixed(back[p.host] ?? p.host, p.proto)}))
+		} catch {
+			// a file that doesn't read has no ports to change
+		}
+		// An app on the server's own network holds its web port itself: that one can't move.
+		const web = app.port ? {port: app.port, movable: !!app.internalPort} : null
+		return {web, extra: extra.filter((p) => p.port !== app.port)}
+	}
+	// Change an installed app's ports. The web page's port moves its sign-in gateway; an extra port is
+	// rewritten in the app's compose file (and kept on updates). The app restarts if it was running.
+	async function setPorts(input) {
+		await ready
+		const app = findInstalled(String(input?.appId ?? ''))
+		if (app.system) throw new RpcError('PRECONDITION_FAILED', `${app.name} doesn’t run in a container.`)
+		if (busy.has(app.id)) throw new RpcError('CONFLICT', `${app.name} is busy`)
+		const now = await portsOf(app)
+		const wanted = []
+		const check = async (to, label, mine) => {
+			if (!Number.isInteger(to) || to < 1024 || to > 65535) throw new RpcError('BAD_REQUEST', `Use a port from 1024 to 65535 for ${label}`)
+			if (RESERVED(to)) throw new RpcError('BAD_REQUEST', `Port ${to} is kept for My Own Data Center itself`)
+			const who = heldPorts(app.id).get(to)
+			if (who) throw new RpcError('CONFLICT', `${who} already uses port ${to}`)
+			if (wanted.includes(to)) throw new RpcError('BAD_REQUEST', `Port ${to} is given twice`)
+			if (!mine.includes(to) && !(await portFree(to))) throw new RpcError('CONFLICT', `Another program on this server already uses port ${to}`)
+			wanted.push(to)
+		}
+		const mine = [app.port, app.viewPort, ...now.extra.map((p) => p.port)].filter(Number.isInteger)
+		let webTo = null
+		if (input?.port !== undefined && input.port !== null && Number(input.port) !== app.port) {
+			if (!now.web) throw new RpcError('PRECONDITION_FAILED', `${app.name} has no web page`)
+			if (!now.web.movable) throw new RpcError('PRECONDITION_FAILED', `${app.name} runs its page on port ${app.port} itself (it uses the server’s own network), so that port can’t move`)
+			webTo = Number(input.port)
+			await check(webTo, 'its web page', mine)
+		}
+		const rewrites = {}
+		const moves = {...(app.portMoves ?? {})}
+		for (const [from, toRaw] of Object.entries(input?.extra ?? {})) {
+			const entry = now.extra.find((p) => p.original === Number(from) || p.port === Number(from))
+			if (!entry) throw new RpcError('BAD_REQUEST', `${app.name} doesn’t publish port ${from}`)
+			const to = Number(toRaw)
+			if (to === entry.port) continue
+			await check(to, `port ${entry.original}`, mine)
+			rewrites[entry.port] = to
+			if (to === entry.original) delete moves[entry.original]
+			else moves[entry.original] = to
+		}
+		if (webTo === null && !Object.keys(rewrites).length) return {changed: false}
+		busy.set(app.id, {state: 'restarting'})
+		const composePath = join(appDir(app.id), 'compose.omarchy.yml')
+		const before = {port: app.port, portMoves: app.portMoves, hostPorts: app.hostPorts, openPorts: app.openPorts, file: await readFile(composePath, 'utf8').catch(() => null)}
+		try {
+			const running = (await liveState(app)) === 'running'
+			if (Object.keys(rewrites).length && before.file != null) {
+				await writeFile(composePath, movePorts(before.file, rewrites, whereFor(app).expand), {mode: 0o600})
+				if (Object.keys(moves).length) app.portMoves = moves
+				else delete app.portMoves
+				app.hostPorts = [...new Set([...(app.hostPorts ?? now.extra.map((p) => p.port)).map((p) => rewrites[p] ?? p)])]
+				// A port the firewall let through for it moves with it.
+				if (app.openPorts?.length) {
+					for (const [old] of Object.entries(rewrites)) if (app.openPorts.includes(Number(old))) await firewall?.close(Number(old))
+					app.openPorts = app.openPorts.map((p) => rewrites[p] ?? p)
+				}
+			}
+			if (webTo !== null) {
+				closeGateway(app.id)
+				await firewall?.close(app.port)
+				app.port = webTo
+			}
+			await save()
+			// Its variables (APP_PROXY_PORT) and published ports change, so its containers are recreated.
+			if (running) {
+				await compose(app, 'up', '-d', '--remove-orphans')
+				markStarted(app.id)
+			}
+			await openGateways(app)
+		} catch (error) {
+			if (before.file != null) await writeFile(composePath, before.file, {mode: 0o600}).catch(() => {})
+			closeGateway(app.id)
+			for (const k of ['port', 'portMoves', 'hostPorts', 'openPorts']) {
+				if (before[k] === undefined) delete app[k]
+				else app[k] = before[k]
+			}
+			await save().catch(() => {})
+			await openGateways(app).catch(() => {})
+			throw new RpcError('INTERNAL', `${app.name}’s ports couldn’t change: ${error.message}`)
+		} finally {
+			busy.delete(app.id)
+		}
+		return {changed: true, ...(await portsOf(app))}
+	}
+	// Before anything installs: a fixed port that another app or program already holds.
+	async function fixedPortConflict(src, planPorts) {
+		const file = src.folder ? await readFirst(src.folder, COMPOSE_FILES).catch(() => null) : null
+		if (!file?.text) return null
+		let list
+		try {
+			list = publishedHostPorts(file.text)
+		} catch {
+			return null
+		}
+		const held = heldPorts(src.id)
+		for (const p of list) {
+			if (src.web && p.service === src.web.service && Number(String(typeof p.item === 'object' ? p.item.target : String(p.item).split('/')[0].split(':').pop())) === src.web.port) continue
+			if (!portIsFixed(p.host, p.proto) || p.host < 1024) continue
+			const who = held.get(p.host) ?? planPorts.get(p.host)
+			if (who || !(await portFree(p.host))) return `${src.name} needs port ${p.host}${p.proto === 'udp' ? ' (UDP)' : ''}, and ${who ? `${who} already uses it` : 'another program on this server already uses it'}. Other devices look for it on that number, so it can’t move.`
+			planPorts.set(p.host, src.name)
+		}
+		return null
+	}
+
 	async function placeApp(src, app) {
 		const dir = appDir(app.id)
 		await copyListing(src, app)
@@ -2407,6 +2711,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const allowLow = (app.permissions ?? []).includes('low-ports')
 		if (low && !allowLow) finalText = dropLowPorts(finalText, where.expand)
 		else if (low && allowLow && firewall?.lowPorts) await firewall.lowPorts(Math.min(...low.what.map(Number)))
+		finalText = await placeHostPorts(app, finalText, where.expand)
 		prepared.text = finalText
 		await writeFile(join(dir, 'compose.omarchy.yml'), prepared.text, {mode: 0o600})
 		await createBindSources(app, prepared.text)
@@ -2586,6 +2891,12 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (ports.has(src.port) || state.apps.some((a) => a.port === src.port && a.state !== 'error') || !(await portFree(src.port))) throw new RpcError('CONFLICT', `Port ${src.port} is already in use, so ${src.name} can’t be installed`)
 				ports.add(src.port)
 			}
+			const planPorts = new Map()
+			for (const src of plan) {
+				if (src.system) continue
+				const clash = await fixedPortConflict(src, planPorts)
+				if (clash) throw new RpcError('CONFLICT', clash)
+			}
 			// Folders you placed yourself (see folderChoices): checked, and made, before anything installs.
 			const placed = new Map()
 			for (const f of Array.isArray(input?.folders) ? input.folders : []) {
@@ -2746,6 +3057,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		let step = 'getting its files ready'
 		// placeApp records the new loopback port before the new containers are up. Keep the old one if that fails.
 		const previousMcpPort = app.mcpInternalPort
+		const previousHostPorts = {portMoves: app.portMoves, hostPorts: app.hostPorts}
 		const composePath = join(appDir(app.id), 'compose.omarchy.yml')
 		const previousCompose = await readFile(composePath).catch(() => null)
 		const previousExports = app.exports
@@ -2782,7 +3094,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				markStarted(app.id)
 			}
 			app.permissions = [...new Set([...app.permissions, ...wants])]
-			const nextPorts = [...(src.openPorts ?? [])]
+			// A port you moved stays moved (placeApp applied the same move to the compose file).
+			const nextPorts = (src.openPorts ?? []).map((p) => app.portMoves?.[p] ?? p)
 			for (const p of app.openPorts ?? []) if (!nextPorts.includes(p)) await firewall?.close(p)
 			if (nextPorts.length) app.openPorts = nextPorts
 			else delete app.openPorts
@@ -2797,6 +3110,10 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			delete app.error
 		} catch (error) {
 			if (!switched) {
+				for (const [k, v] of Object.entries(previousHostPorts)) {
+					if (v === undefined) delete app[k]
+					else app[k] = v
+				}
 				if (previousMcpPort) app.mcpInternalPort = previousMcpPort
 				else delete app.mcpInternalPort
 			}
@@ -3233,6 +3550,16 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			throw new RpcError('BAD_REQUEST', e.message)
 		}
 		const stores = await registry()
+		// The same app already in the App Store (or installed): use that one, not a second copy.
+		const keys = sameAppKeys({id: plan.id, name: plan.name, image: mainImage(YAML.stringify(plan.compose), plan.listing.web?.service)})
+		for (const st of withoutDuplicates(stores, state.apps)) {
+			if (st.url === COMPOSE_STORE) continue
+			const same = st.apps.find((a) => sameAppKeys(a).some((k) => keys.includes(k)))
+			if (same) {
+				const here = state.apps.find((a) => a.id === same.id)
+				throw new RpcError('CONFLICT', here ? `${same.name} is already installed. Open it from Apps.` : `${same.name} is already in the App Store (${st.meta?.name ?? 'another store'}). Install it from there, so there’s only one copy.`)
+			}
+		}
 		const taken = (id) => state.apps.some((a) => a.id === id) || stores.some((st) => st.url !== COMPOSE_STORE && st.apps.some((a) => a.id === id))
 		let id = plan.id
 		for (let n = 2; taken(id); n++) id = `${plan.id.slice(0, 58)}-${n}`
@@ -3255,6 +3582,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		await mkdir(dir, {recursive: true, mode: 0o700})
 		await writeFile(join(dir, 'omarchy-app-store.yml'), 'id: compose\nname: Imported Docker Compose\n')
 		await mkdir(join(dir, id), {recursive: true})
+		const before = await readFile(join(dir, id, 'omarchy-app.yml'), 'utf8').then((t) => addedAtOf(YAML.parse(t)?.addedAt), () => null)
+		plan.listing.addedAt = new Date(before ?? Date.now()).toISOString()
 		await writeFile(join(dir, id, 'docker-compose.yml'), YAML.stringify(plan.compose))
 		await writeFile(join(dir, id, 'omarchy-app.yml'), YAML.stringify(plan.listing))
 		dropRegistry()
@@ -3538,6 +3867,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			'apps.stop': {kind: 'mutation', run: lifecycle(['stop'], 'stopping')},
 			'apps.restart': {kind: 'mutation', run: lifecycle(['restart'], 'restarting')},
 			'apps.update': {kind: 'mutation', run: update},
+			'apps.ports': {kind: 'query', run: async (input) => (await ready, portsOf(findInstalled(String(input?.appId ?? ''))))},
+			'apps.setPorts': {kind: 'mutation', run: setPorts},
 			'apps.publish': {kind: 'mutation', run: publish},
 			'apps.importCompose': {kind: 'mutation', run: importCompose},
 			'apps.removeComposeImport': {kind: 'mutation', run: removeComposeImport},
@@ -3578,7 +3909,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 					return {ticket: t, port, path: app.path ?? ''}
 				},
 			},
-			'appStore.registry': {kind: 'query', run: async () => (await registry()).map(({url, meta, apps}) => ({url, meta, apps: apps.map(toList)}))},
+			'appStore.registry': {kind: 'query', run: async () => withoutDuplicates(await registry(), state.apps).map(({url, meta, apps}) => ({url, meta, apps: apps.map(toList)}))},
 			'appStore.app': {
 				kind: 'query',
 				run: async (input) => {

@@ -30,7 +30,7 @@ import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, terminalUpgradePlan} from './connector.mjs'
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
-import {createTerminalSessions, createTmux} from './terminal.mjs'
+import {TAB_NAME, createTerminalSessions, createTmux} from './terminal.mjs'
 import {createUpdater} from './updater.mjs'
 import {createSystemApps} from './system-apps.mjs'
 import {controlHostService, hostServiceLogs, listHostServices} from './host-services.mjs'
@@ -49,7 +49,7 @@ import {viewerBackpressure} from './backpressure.mjs'
 import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
 import {isNixosOs, writeCacheFragment} from './nixos-config.mjs'
 
-export const OMARCHYD_VERSION = '0.9.126'
+export const OMARCHYD_VERSION = '0.9.129'
 // Written by install.sh when the owner turns on unattended boot: the disk then unlocks itself at boot.
 export const UNATTENDED_BOOT_CONF = '/etc/mkinitcpio.conf.d/zz-modc-unattended.conf'
 
@@ -515,6 +515,21 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 
 		// ---- not built yet: answer empty so the web app shows empty states, not errors ----------
 		// The bell: an update waiting (until it's installed or you dismiss that version).
+		// The Terminal screen's tabs: each is its own shell that keeps running when you leave it.
+		'terminal.tabs': {
+			kind: 'query',
+			run: async (_input, {auth}) => (ownerOnly(auth, 'use the terminal'), {tabs: await terminals.tabs(auth.userId)}),
+		},
+		'terminal.closeTab': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'use the terminal')
+				const tab = String(input?.tab ?? '')
+				if (tab !== 'main' && !TAB_NAME.test(tab)) throw new RpcError('BAD_REQUEST', 'That isn’t a terminal tab')
+				await terminals.closeTab(auth.userId, tab)
+				return {tabs: await terminals.tabs(auth.userId)}
+			},
+		},
 		'system.desktopShare': {
 			kind: 'mutation',
 			run: async () => {
@@ -708,6 +723,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			Object.entries(apps.procedures).map(([name, p]) =>
 				name === 'appStore.addRepository' || name === 'appStore.removeRepository'
 					? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'change app stores'), p.run(input))}]
+					: name === 'apps.setPorts'
+						? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'change an app’s ports'), p.run(input))}]
 					: name === 'apps.oidcStatus' || name === 'apps.setOidc'
 						? [name, {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, 'manage single sign-on'), p.run(input))}]
 						: name === 'apps.install'
@@ -1708,8 +1725,11 @@ WantedBy=graphical-session.target
 				if (appId && !inApp) return refuse('409 Conflict')
 				// Your shell keeps running when you close it; opening it again picks up where you left off.
 				const fresh = url.searchParams.get('fresh') === '1'
+				// Your own shell's tabs: each its own shell (the first is 'main').
+				const tab = appId ? '' : (url.searchParams.get('session') ?? '')
+				if (tab && !TAB_NAME.test(tab)) return refuse('400 Bad Request')
 				wss.handleUpgrade(req, socket, head, (ws) =>
-					terminals.attach(ws, {userId: t.userId, appId: appId ?? '', cols, rows, fresh, shell: {home, ...(inApp ?? {}), cwd: inApp?.cwd ?? home}}).catch(() => ws.close(1011, 'Couldn’t start a shell')),
+					terminals.attach(ws, {userId: t.userId, appId: appId ?? '', tab, cols, rows, fresh, shell: {home, ...(inApp ?? {}), cwd: inApp?.cwd ?? home}}).catch(() => ws.close(1011, 'Couldn’t start a shell')),
 				)
 				return
 			}

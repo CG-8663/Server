@@ -85,6 +85,85 @@ class ServerConnectionKeepalive(unittest.TestCase):
             listener.close()
 
 
+class SilentServerIsLeft(unittest.TestCase):
+    # After the computer sleeps or its network changes, the connection can be gone without the socket
+    # saying so. The server pings every 25 s: hearing nothing for READ_TIMEOUT means connect again.
+    def test_a_connection_that_goes_quiet_ends(self):
+        import base64
+        import hashlib
+        import socket
+        import threading
+
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        done = threading.Event()
+
+        def serve():
+            peer, _ = listener.accept()
+            raw = b""
+            while b"\r\n\r\n" not in raw:
+                raw += peer.recv(4096)
+            key = [l.split(b": ", 1)[1] for l in raw.split(b"\r\n") if l.lower().startswith(b"sec-websocket-key")][0].decode()
+            accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
+            peer.sendall(f"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode())
+            done.wait(5)  # then says nothing at all
+            peer.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+
+        class PlainContext:
+            def wrap_socket(self, raw, server_hostname=None):
+                return raw
+
+        try:
+            with mock.patch.object(agent, "_ssl_context", return_value=PlainContext()), mock.patch.object(agent, "READ_TIMEOUT", 0.5):
+                ws = agent.WS("wss://127.0.0.1:%d/connector/ws" % listener.getsockname()[1], {}, None)
+            started = time.monotonic()
+            with self.assertRaises(OSError):
+                ws.recv()
+            self.assertLess(time.monotonic() - started, 3)
+            ws.close()
+        finally:
+            done.set()
+            listener.close()
+
+    def test_a_report_that_cannot_be_sent_ends_the_connection(self):
+        import socket
+
+        conn = agent.Connection({"server": "https://example.test", "id": "a", "key": "b", "abilities": {}})
+        closed = []
+
+        class Sock:
+            def shutdown(self, how):
+                closed.append(how)
+
+        class FakeWs:
+            sock = Sock()
+
+            def __init__(self, *args):
+                pass
+
+            def send_text(self, text):
+                pass
+
+            def recv(self):
+                deadline = time.time() + 3
+                while not closed and time.time() < deadline:
+                    time.sleep(0.01)
+                raise ConnectionError("closed")
+
+            def close(self):
+                pass
+
+        with mock.patch.object(agent, "WS", FakeWs), mock.patch.object(agent, "REPORT_INTERVAL", 0.01), \
+                mock.patch.object(agent, "log"), mock.patch.object(agent, "info", return_value={}), \
+                mock.patch.object(conn, "_report_step", side_effect=BrokenPipeError("gone")):
+            with self.assertRaises(ConnectionError):
+                conn.run()
+        self.assertEqual(closed, [socket.SHUT_RDWR])
+
+
 class ReportLoopSurvivesAnError(unittest.TestCase):
     def test_one_failed_report_does_not_end_the_reporting(self):
         import threading
