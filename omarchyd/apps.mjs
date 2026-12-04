@@ -33,6 +33,7 @@ import {prepareRuntipiStore} from './runtipi-store.mjs'
 import {createKeyedLock} from './locks.mjs'
 import {RpcError, handleRpc, sendError} from './rpc.mjs'
 import {SYSTEM_PERMISSIONS} from './system-apps.mjs'
+import {appSessionCookie, deploymentHttps} from './cookies.mjs'
 import {dualProtocolServer, tlsContext, wantsUpgrade} from './tls.mjs'
 import {linkProxy} from './proxy-link.mjs'
 import {appMoveId, archiveOwnerMode, composeFacts, envForArchive, loopbackPort, outsideBinds, packOwnedArchive, readChunk, relayFile, unpackArchive, writeChunk} from './appMove.mjs'
@@ -1209,7 +1210,7 @@ export async function podmanHealth(run, env, home) {
 	}
 }
 
-export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = execP, gatewayHost = '0.0.0.0', allowFileStores = false, firewall = null, defaultStores = DEFAULT_STORES, tlsDir = join(dataDir, 'tls'), secure = tlsContext({dir: tlsDir, lazy: true}), startGraceMs = 120_000, systemApps = null, deviceExists = exists, forwardInstall = null, remoteApps = async () => [], callAgent = null, appHost = async () => null, rememberRemoteApp = async () => {}, forgetRemoteApp = async () => {}, openAppRelay = async () => { throw new RpcError('PRECONDITION_FAILED', 'That computer can’t open this page yet.') }, noteRemoteView = async () => {}, oidc = null, getTailscaleStatus = null, usbReleased = null, healEveryMs = 60_000, isOwner = () => true}) {
+export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = execP, gatewayHost = '0.0.0.0', allowFileStores = false, firewall = null, defaultStores = DEFAULT_STORES, tlsDir = join(dataDir, 'tls'), secure = tlsContext({dir: tlsDir, lazy: true}), startGraceMs = 120_000, systemApps = null, deviceExists = exists, forwardInstall = null, remoteApps = async () => [], callAgent = null, appHost = async () => null, rememberRemoteApp = async () => {}, forgetRemoteApp = async () => {}, openAppRelay = async () => { throw new RpcError('PRECONDITION_FAILED', 'That computer can’t open this page yet.') }, noteRemoteView = async () => {}, oidc = null, getTailscaleStatus = null, usbReleased = null, healEveryMs = 60_000, tlsOn = null, isOwner = () => true}) {
 	const base = join(dataDir, 'apps')
 	const storesDir = join(base, 'stores')
 	const installedDir = join(base, 'installed')
@@ -1524,7 +1525,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			return null
 		}
 	}
-	const sessionCookie = (token) => `${APP_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_DAYS * 86_400}`
+	// Secure when this request is HTTPS, or the deployment is (the flag Touch uses, or "always https").
+	const sessionIsSecure = (req) => deploymentHttps(req, {tlsOn: (tlsOn ? tlsOn() : false) || secure.policy?.()?.alwaysHttps === true})
+	const sessionCookie = (token, req) => appSessionCookie(token, {name: APP_COOKIE, maxAge: SESSION_DAYS * 86_400, secure: sessionIsSecure(req)})
 
 	// ---- gateway --------------------------------------------------------------------------------
 	function forwardHeaders(req) {
@@ -1603,7 +1606,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 					res.writeHead(403, {'content-type': 'text/plain'})
 					return res.end('This link has expired. Open the app again from My Own Data Center.')
 				}
-				res.writeHead(302, {'set-cookie': sessionCookie(issueSession(t.userId)), location: safePath(url.searchParams.get('r')), 'cache-control': 'no-store'})
+				res.writeHead(302, {'set-cookie': sessionCookie(issueSession(t.userId), req), location: safePath(url.searchParams.get('r')), 'cache-control': 'no-store'})
 				return res.end()
 			}
 			if (!checkSession(parseCookies(req.headers.cookie)[APP_COOKIE])) {
