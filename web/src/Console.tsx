@@ -18,7 +18,7 @@ import {HyprlandView, supportsWebCodecs, type HyprlandStatus, type HyprlandWindo
 import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
 import {clipImage, clipText} from './clips'
 import {consoleShouldTakeFocus} from './consoleFocus'
-import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, effectiveConsoleScale, handleConsoleWheel, keysymOfChar, mouseButtonFromEvent, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, resolveSuperKey, screenshotFilename, shouldSendConsoleInput, touchReleaseAction, type Pt, type SuperKey} from './consoleHelpers'
+import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, resolveSuperKey, screenshotFilename, shouldSendConsoleInput, touchReleaseAction, type Pt, type SuperKey} from './consoleHelpers'
 import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
 import {Icon} from './icons'
 import {keysymFromEvent, setConsoleKeyHandler} from './desktop/hyprland/consoleBridge'
@@ -808,6 +808,22 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		const z = Math.min(MAX_ZOOM, Math.max(s.clientWidth / pic.w, s.clientHeight / pic.h))
 		applyView({z, x: s.clientWidth / 2 - (pic.x + pic.w / 2) * z, y: s.clientHeight / 2 - (pic.y + pic.h / 2) * z}, true)
 	}
+	// After noVNC rescaled the picture by 1/f, zoom the view by f about the top middle of the screen, so
+	// the picture stays the size and place it was on screen (what's under the keyboard can be dragged
+	// into view). The pointer stays in view if it would be under the keyboard.
+	const keepPictureSize = (f: number) => {
+		const s = screenRef.current
+		if (!s) return
+		const v = view.current
+		const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, v.z * f))
+		const ax = s.clientWidth / 2
+		const ay = 0
+		const sx = (ax - v.x) / v.z
+		const sy = (ay - v.y) / v.z
+		applyView({z, x: ax - sx * z, y: ay - sy * z})
+		const c = mode === 'mouse' && cursor.current.x >= 0 ? toScreen(cursor.current) : null
+		if (c && c.y > s.clientHeight - 24) applyView({...view.current, y: view.current.y - (c.y - s.clientHeight + 48)})
+	}
 	// Refit whenever the screen area changes size (rotation, keyboard, window), not only on window resize.
 	useEffect(() => {
 		const el = screenRef.current
@@ -830,6 +846,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		if (!vv || !root) return
 		let timers: number[] = []
 		let last = ''
+		let lastWidth = vv.width
 		const sync = () => {
 			const box = `${vv.offsetTop},${vv.offsetLeft},${vv.width},${vv.height}`
 			root.style.top = `${vv.offsetTop}px`
@@ -841,12 +858,23 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 			if (vv.offsetTop < 1 && (window.scrollY !== 0 || document.documentElement.scrollTop !== 0)) window.scrollTo(0, 0)
 			if (box === last) return
 			last = box
+			const widthBefore = lastWidth
+			const widthAfter = vv.width
+			lastWidth = vv.width
 			requestAnimationFrame(() => {
 				// noVNC's own resize check can think nothing changed; refit directly.
 				const r = rfbRef.current as any
+				const before: number | undefined = r?._display?.scale
 				r?._updateClip?.()
 				r?._updateScale?.()
-				applyView(view.current)
+				const after: number | undefined = r?._display?.scale
+				// Only the height changed (the on-screen keyboard, the address bar): keep the picture the
+				// size it was, instead of shrinking the whole desktop into the shorter area with black
+				// bars beside it. The keyboard covers the bottom; drag to see what's under it. When it
+				// closes, the same sum brings the zoom back to where it was.
+				const f = keepSizeZoom(widthBefore, widthAfter, before, after)
+				if (f) keepPictureSize(f)
+				else applyView(view.current)
 			})
 		}
 		const settle = () => {
