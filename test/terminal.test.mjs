@@ -23,8 +23,11 @@ before(async () => {
 	const owner = state.users[0]
 	state.users.push({userId: 'sam', name: 'Sam', role: 'member', language: 'en', salt: owner.salt, hash: owner.hash, createdAt: Date.now()})
 	await writeFile(file, JSON.stringify(state, null, '\t'))
-	// Stand-in for wayvnc on 127.0.0.1.
-	vnc = net.createServer((sock) => sock.end('RFB 003.008\n'))
+	// Stand-in for wayvnc on 127.0.0.1. A share check connects and drops at once.
+	vnc = net.createServer((sock) => {
+		sock.on('error', () => {})
+		sock.end('RFB 003.008\n')
+	})
 	await new Promise((r) => vnc.listen(0, '127.0.0.1', r))
 	d = await startOmarchyd({port: 0, dataDir: data, home: root, desktopVncPort: vnc.address().port, desktopVncSocket: join(root, 'no-such.sock')})
 	const login = await (await fetch(`${d.url}/trpc/user.loginNative`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({userId: 'owner', password: 'correct horse', client: {id: 't'}})})).json()
@@ -195,6 +198,40 @@ test('each person, and each app, has their own shell', async () => {
 	}
 })
 
+test('terminal tabs: each tab is its own shell that keeps running; + adds one, × closes it', async () => {
+	const rpc = async (name, input = {}, headers = auth) => {
+		const query = name === 'terminal.tabs'
+		const url = new URL(`${d.url}/trpc/${name}`)
+		if (query) url.searchParams.set('input', JSON.stringify(input))
+		return (await fetch(url, query ? {headers} : {method: 'POST', headers, body: JSON.stringify(input)})).json()
+	}
+	const first = await open({cols: '80', rows: '24'})
+	first.ws.send('export WHICH=first-tab; echo at-$WHICH\n')
+	await first.until(/at-first-tab/)
+	const second = await open({cols: '80', rows: '24', session: '2'})
+	assert.equal(second.control[0].resumed, false, 'a new tab is a new shell')
+	second.ws.send('echo second-sees-[$WHICH]\n')
+	await second.until(/second-sees-\[\]/)
+	await second.close()
+	assert.deepEqual((await rpc('terminal.tabs')).result.data.tabs, ['main', '2'])
+	// Back on tab 2: the same shell, still there.
+	const again = await open({cols: '80', rows: '24', session: '2'})
+	assert.equal(again.control[0].resumed, true)
+	// × ends it.
+	const closed = new Promise((r) => again.ws.once('close', r))
+	assert.deepEqual((await rpc('terminal.closeTab', {tab: '2'})).result.data.tabs, ['main'])
+	await closed
+	// A member has no tabs, and a tab name is letters, numbers and dashes.
+	assert.match(JSON.stringify((await rpc('terminal.tabs', {}, memberAuth)).error), /FORBIDDEN|owner/)
+	assert.equal(await refused(`${d.url.replace('http', 'ws')}/terminal?cols=80&rows=24&session=${encodeURIComponent('../x')}&ticket=${await ticket('terminal')}`), true)
+	// An app's tabs are a different list, and two targets at once is not a terminal.
+	assert.deepEqual((await rpc('terminal.tabs', {appId: 'wiki'})).result.data.tabs, ['main'])
+	assert.match(JSON.stringify((await rpc('terminal.tabs', {agentId: '0123456789ab', appId: 'wiki'})).error), /Say which terminal/)
+	assert.match(JSON.stringify((await rpc('terminal.tabs', {agentId: 'nope'})).error), /Unknown computer/)
+	first.ws.send('exit\n')
+	await new Promise((r) => first.ws.once('close', r))
+})
+
 test('a machines ticket can’t open a shell; bad sizes are refused', async () => {
 	assert.equal(await refused(`${d.url.replace('http', 'ws')}/terminal?cols=80&rows=24&ticket=${await ticket('machines')}`), true)
 	assert.equal(await refused(`${d.url.replace('http', 'ws')}/terminal?cols=2&rows=24&ticket=${await ticket('terminal')}`), true)
@@ -248,4 +285,14 @@ test('a member’s ticket cannot open this server’s shell or a swarm computer�
 	assert.equal(await handshake(`${ws}/machines/console?machineId=desktop&ticket=${await ticket('machines', memberAuth)}`, ['binary']), 403, 'this server’s desktop is the owner’s session')
 	assert.equal(await handshake(`${ws}/machines/console?machineId=desktop&ticket=${await ticket('machines')}`, ['binary']), 101, 'the owner can still open it')
 	assert.equal(await handshake(`${ws}/terminal?cols=80&rows=24&ticket=${await ticket('terminal')}`), 101, 'the owner can still open a shell')
+})
+
+test('system.desktopShare is owner-only', async () => {
+	const call = (headers) => fetch(`${d.url}/trpc/system.desktopShare`, {method: 'POST', headers, body: '{}'})
+	const member = await call(memberAuth)
+	assert.equal(member.status, 403)
+	assert.match((await member.json()).error.message, /Only the server’s owner can open this server’s desktop/)
+	const owner = await call(auth)
+	assert.equal(owner.status, 200)
+	assert.equal((await owner.json()).result.data, true)
 })

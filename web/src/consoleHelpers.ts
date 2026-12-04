@@ -83,6 +83,16 @@ export function effectiveConsoleScale(saved: ConsoleScale, canResize: boolean | 
 	return saved
 }
 
+// Phones: when only the height of the screen area changed (the on-screen keyboard or the address bar
+// coming or going) and noVNC rescaled the picture from `before` to `after`, the zoom to multiply by so
+// the picture stays the size it was on screen (no shrinking into black bars). null: refit as usual.
+export function keepSizeZoom(widthBefore: number, widthAfter: number, before: number | undefined, after: number | undefined): number | null {
+	if (Math.abs(widthAfter - widthBefore) >= 1) return null
+	if (!before || !after || !Number.isFinite(before) || !Number.isFinite(after)) return null
+	if (Math.abs(after - before) <= 0.001) return null
+	return before / after
+}
+
 // Phone typing: an input event mid-IME is not committed text. compositionend is.
 export function shouldSendConsoleInput(event: {type: 'input' | 'compositionend'; isComposing: boolean}): boolean {
 	if (event.type === 'compositionend') return true

@@ -236,6 +236,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'machines_capabilities',
 		'machines_movePreview',
 		'containers_movePreview',
+		'apps_movePreview',
 		'transfers_list',
 		'clips_list',
 		'containers_status',
@@ -306,10 +307,16 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'clips_paste').parameters.required, ['id', 'dest'])
 	assert.equal(WRITE_TOOLS.find((t) => t.name === 'machines_create').parameters.properties.hostId.type, 'string')
 	assert.equal(WRITE_TOOLS.find((t) => t.name === 'containers_create').parameters.properties.connector.type, 'boolean')
-	assert.equal(toolsFor('member').some((t) => t.name === 'machines_move' || t.name === 'containers_move' || t.name === 'machines_movePreview'), false)
+	assert.equal(toolsFor('member').some((t) => t.name === 'machines_move' || t.name === 'containers_move' || t.name === 'machines_movePreview' || t.name === 'apps_move' || t.name === 'apps_movePreview'), false)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'apps_movePreview').rpc, 'apps.movePreview')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'apps_movePreview').ownerOnly, true)
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'apps_move').rpc, 'apps.move')
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'apps_move').ownerOnly, true)
+	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'apps_move').parameters.required, ['appId', 'fromHostId', 'toHostId'])
 	assert.equal(toolsFor('member').some((t) => t.name === 'transfers_list' || t.name === 'clips_list' || t.name === 'clips_paste'), true)
 	assert.equal([...READ_TOOLS, ...WRITE_TOOLS].some((t) => /sudo|password/i.test(t.name)), false)
 	assert.match(SYSTEM_PROMPT, /machines_movePreview/)
+	assert.match(SYSTEM_PROMPT, /apps_movePreview/)
 	assert.match(SYSTEM_PROMPT, /transfers_resume/)
 	assert.match(SYSTEM_PROMPT, /clips_paste/)
 	assert.match(SYSTEM_PROMPT, /current list/)
@@ -547,6 +554,23 @@ test('a member tool list omits swarm_list and swarm is not loaded', async () => 
 		assert.equal(seen[0].body.messages[0].content.includes('nas'), false)
 		assert.match(seen[0].body.messages[0].content, /Role: member/)
 		assert.equal(events.some((e) => e.event === 'done'), true)
+	} finally {
+		await box.close()
+	}
+})
+
+test('a member turn does not invoke an owner-only read tool even if the model names it', async () => {
+	const {calls, runProcedure} = factsProcedure()
+	const {seen, fetchImpl} = scripted([toolSse('call_s', 'swarm_list', '{"id":"abc","password":"nope"}'), textSse('no')])
+	const box = await withAssistant({runProcedure, fetchImpl})
+	try {
+		await box.asst.keys.update({userId: 'owner', role: 'owner'}, {id: box.key.id, systemDefault: true})
+		await box.asst.runTurn({userId: 'sam', role: 'member', message: 'list computers', keyId: box.key.id, emit: () => {}})
+		assert.equal(calls.some((c) => c.name === 'swarm.list'), false)
+		const tool = seen[1].body.messages.find((m) => m.role === 'tool')
+		assert.equal(tool.tool_call_id, 'call_s')
+		assert.equal(tool.content, 'unknown tool')
+		assert.equal(tool.content.includes('nope'), false)
 	} finally {
 		await box.close()
 	}

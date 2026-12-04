@@ -138,6 +138,104 @@ class LxcHelperNixos(unittest.TestCase):
         self.assertIn("readonly=true", mount)
         self.assertTrue(any(x.startswith("source=") for x in mount))
 
+    def test_launch_allows_only_library_aliases_templates_and_create_config_keys(self):
+        calls = []
+
+        def fake_run(cmd, args, input=None, timeout=120):
+            calls.append(args)
+            return ""
+
+        self.assertEqual(
+            lxc_helper.LAUNCH_CONFIG_KEYS,
+            frozenset(
+                {
+                    "limits.cpu",
+                    "limits.cpu.allowance",
+                    "limits.memory",
+                    "limits.memory.swap",
+                    "boot.autostart",
+                    "security.nesting",
+                    "user.modc.nixos",
+                }
+            ),
+        )
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            out = json.loads(
+                lxc_helper.launch_containers(
+                    run=fake_run,
+                    body={
+                        "name": "web",
+                        "source": "images:debian/12",
+                        "configs": [
+                            "limits.cpu=2",
+                            "limits.cpu.allowance=50%",
+                            "limits.memory=1024MiB",
+                            "limits.memory.swap=true",
+                            "boot.autostart=true",
+                        ],
+                        "diskGiB": 8,
+                    },
+                )
+            )
+            self.assertEqual(out["name"], "web")
+            self.assertEqual(
+                calls[0],
+                [
+                    "launch",
+                    "images:debian/12",
+                    "web",
+                    "--config",
+                    "limits.cpu=2",
+                    "--config",
+                    "limits.cpu.allowance=50%",
+                    "--config",
+                    "limits.memory=1024MiB",
+                    "--config",
+                    "limits.memory.swap=true",
+                    "--config",
+                    "boot.autostart=true",
+                    "--device",
+                    "root,size=8GiB",
+                ],
+            )
+            lxc_helper.launch_containers(
+                run=fake_run,
+                body={
+                    "name": "nix1",
+                    "source": "modc/nixos",
+                    "configs": ["security.nesting=true", "user.modc.nixos=true"],
+                    "diskGiB": 8,
+                },
+            )
+            lxc_helper.launch_containers(
+                run=fake_run,
+                body={"name": "saved", "source": "modc/web-1", "configs": [], "diskGiB": 4},
+            )
+            rejected = [
+                {"name": "web", "source": "images:debian/12/default", "configs": []},
+                {"name": "web", "source": "template:modc/web", "configs": []},
+                {"name": "web", "source": "/tmp/rootfs", "configs": []},
+                {"name": "web", "source": "https://evil.example/img", "configs": []},
+                {"name": "web", "source": "e3b0c44298fc1c14", "configs": []},
+                {"name": "web", "source": "images:Debian/12", "configs": []},
+                {"name": "web", "source": "local:modc/web", "configs": []},
+                {"name": "web", "source": "modc/Web", "configs": []},
+                {"name": "web", "source": "", "configs": []},
+                {"name": "../etc", "source": "images:debian/12", "configs": []},
+                {"name": "web", "source": "images:debian/12", "configs": ["security.privileged=true"]},
+                {"name": "web", "source": "images:debian/12", "configs": ["raw.lxc=lxc.cap.drop="]},
+                {"name": "web", "source": "images:debian/12", "configs": ["user.modc.notes=hi"]},
+                {"name": "web", "source": "images:debian/12", "configs": ["boot.autostart.priority=1"]},
+                {"name": "web", "source": "images:debian/12", "configs": ["limits.processes=10"]},
+                {"name": "web", "source": "images:debian/12", "configs": ["limits.cpu.priority=5"]},
+                {"name": "web", "source": "images:debian/12", "configs": ["limits.cpu="]},
+                {"name": "web", "source": "images:debian/12", "configs": ["security.nesting=true\nraw.lxc=x"]},
+            ]
+            for body in rejected:
+                with self.assertRaises(lxc_helper.HelperError):
+                    lxc_helper.launch_containers(run=fake_run, body=body)
+        self.assertEqual(len(calls), 3)
+
 
 class LxcFirstSetup(unittest.TestCase):
     def test_password_and_key_go_in_on_stdin_not_argv(self):

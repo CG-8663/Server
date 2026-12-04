@@ -42,7 +42,7 @@ import {
 import {LiveStats} from './StatRegion'
 import {useServerGaugeMetrics} from './serverGauges'
 const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
-const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 type Alert = {agentId: string; severity: 'info' | 'warning' | 'critical'}
 
@@ -701,7 +701,7 @@ export function MachineManager({
 			const c = containerById.get(member.id)
 			if (!c) continue
 			const state = containerState(c)
-			const agent = containerAgent(agents, c.name)
+			const agent = containerAgent(agents, c.name, c.hostId)
 			const connectorOnline = !!agent?.online
 			const alert = worstAlert(alerts.filter((a) => agent && a.agentId === agent.id).map((a) => a.severity))
 			listed.push({
@@ -903,7 +903,7 @@ export function MachineManager({
 					if (member.kind === 'container') {
 						const c = containerById.get(member.id)
 						if (!c) return null
-						const agent = containerAgent(agents, c.name)
+						const agent = containerAgent(agents, c.name, c.hostId)
 						return (
 							<MotionSlot key={slot.id} phase={slot.phase}>
 								<ContainerFleetRow
@@ -943,7 +943,7 @@ export function MachineManager({
 			{!loading && rows.length === 0 && <p className="quiet mm-empty">No machines match.</p>}
 			{term && (
 				<Suspense fallback={null}>
-					<TerminalScreen agent={term} onClose={() => setTerm(null)} />
+					<TerminalTabs agent={term} onClose={() => setTerm(null)} />
 				</Suspense>
 			)}
 			{screen && (

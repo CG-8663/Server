@@ -73,6 +73,7 @@ const SLOW_RPC = new Set([
 	'machines.clone',
 	'machines.move',
 	'containers.move',
+	'apps.move',
 	'machines.installConnector',
 	'containers.installConnector',
 	'wifi.connect',
@@ -283,6 +284,8 @@ export type UserApp = {
 	torOnly?: boolean
 	/** LAN port of a published job API. The token is credentials.defaultPassword. */
 	apiPort?: number
+	/** Extra ports that were taken when it installed, and the free ones it uses instead. */
+	movedPorts?: {from: number; to: number}[]
 	credentials?: {defaultUsername?: string; defaultPassword?: string; showBeforeOpen?: boolean; label?: string}
 	dependencies?: string[]
 	error?: string
@@ -291,7 +294,9 @@ export type UserApp = {
 	/** Which machine this install is on. Absent or "server" is this server. */
 	computerId?: string
 	computerName?: string
-	/** Installed on another machine. It does not open through this server’s gateway. */
+	/** server and physical can hand a USB stick to the app. A virtual machine or a system container cannot. */
+	computerKind?: 'server' | 'physical' | 'virtual' | 'container'
+	/** Installed on another machine. Open uses a view gateway on this server that tunnels to that machine. */
 	remote?: boolean
 	oidc?: {enabled: boolean; mode: 'auto' | 'assisted'}
 }
@@ -362,6 +367,8 @@ export const diskPct = (d: DiskUsage) => (d.totalUsed + d.available > 0 ? (100 *
 export type RegistryApp = {
 	id: string
 	name: string
+	/** When its store added it (milliseconds). */
+	addedAt?: number
 	tagline?: string
 	icon?: string
 	category?: string

@@ -197,7 +197,8 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 	const usedSteps = new Map() // userId -> last 2FA time step used (a code works once)
 	async function verify(input, opts) {
 		adoptOwnerFromDisk()
-		const key = input?.userId ?? state.users[0]?.userId ?? '-'
+		// A missing id is not the first account, and must not spend that account's guess budget.
+		const key = input?.userId || '-'
 		const prev = queues.get(key) ?? Promise.resolve()
 		const run = prev.catch(() => {}).then(async () => {
 			const recent = (failures.get(key) ?? []).filter((t) => now() - t < 15 * 60_000)
@@ -221,7 +222,8 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 	}
 	async function check({userId, password, totpToken}, {twoFactor = true} = {}) {
 		adoptOwnerFromDisk()
-		const user = userId ? userById(userId) : state.users[0]
+		// No user id does not mean the first account. An unknown account and a wrong password say the same thing.
+		const user = userId ? userById(userId) : undefined
 		if (!user || typeof password !== 'string' || !(await checkPassword(password, user))) {
 			await new Promise((r) => setTimeout(r, 300 + Math.random() * 300))
 			throw new RpcError('UNAUTHORIZED', 'Incorrect password')
@@ -325,12 +327,23 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 			const label = encodeURIComponent(`MODC:${u?.name ?? 'owner'}`)
 			return `otpauth://totp/${label}?secret=${base32(randomBytes(20))}&issuer=${encodeURIComponent('MODC')}&algorithm=SHA1&digits=6&period=30`
 		},
-		async enable2fa(userId, {totpUri, totpToken} = {}) {
+		// The account password is required every time. A secret that is already stored is replaced
+		// only when a current code from that secret matches. A code from the new secret is not enough.
+		async enable2fa(userId, {totpUri, totpToken, password, currentTotpToken} = {}) {
 			const u = userById(userId)
 			const secret = secretFromUri(totpUri)
 			if (!u || !secret) throw new RpcError('BAD_REQUEST', 'Scan the code again')
+			const verified = await verify({userId: u.userId, password}, {twoFactor: false})
+			const previous = verified.totp ?? null
+			if (previous && !totpOk(Buffer.from(previous, 'base64'), currentTotpToken)) throw new RpcError('BAD_REQUEST', 'That code isn’t right. Enter the one your app shows now.')
 			if (!totpOk(secret, totpToken)) throw new RpcError('BAD_REQUEST', 'That code isn’t right. Enter the one your app shows now.')
-			await commit((s) => ({...s, users: s.users.map((user) => (user.userId === u.userId ? {...user, totp: secret.toString('base64')} : user))}))
+			await commit((s) => {
+				const user = s.users.find((x) => x.userId === verified.userId)
+				// The secret may have changed while the password was being checked. Do not overwrite it
+				// with a code that was not checked against the one stored now.
+				if (!user || (user.totp ?? null) !== previous) throw new RpcError('BAD_REQUEST', 'Scan the code again')
+				return {...s, users: s.users.map((x) => (x.userId === verified.userId ? {...x, totp: secret.toString('base64')} : x))}
+			})
 		},
 		async disable2fa(userId, {totpToken} = {}) {
 			const u = userById(userId)
@@ -454,7 +467,7 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 			if (!u || u.expiresAt < now()) return null
 			const b = state.browsers[u.bearer]
 			const cookie = /(?:^|;\s*)OMARCHY_BROWSER_SESSION=([^;]+)/.exec(req.headers.cookie ?? '')?.[1]
-			if (!b || !cookie || cookie !== b.cookie) return null
+			if (!b || !cookie || cookie.length !== b.cookie.length || !timingSafeEqual(Buffer.from(cookie), Buffer.from(b.cookie))) return null
 			return {userId: b.userId}
 		},
 		async logout(auth) {

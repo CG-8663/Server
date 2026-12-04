@@ -13,6 +13,7 @@ import {
 	handleDocumentLinkClick,
 	headingSlug,
 	renderMarkdownHtml,
+	renderedHtmlSanitizeConfig,
 	shouldIgnoreViewerKey,
 	zipTruncatedNote,
 } from '../web/src/screens/viewer/helpers.ts'
@@ -147,6 +148,60 @@ test('handleDocumentLinkClick handles anchors, external links, mailto, and relat
 	const a5 = handleDocumentLinkClick(noHrefClick.event, openExternal)
 	assert.equal(a5, null)
 	assert.equal(noHrefClick.isPrevented(), false)
+})
+
+test('rendered HTML drops style and srcdoc, and link clicks open only external http(s) with noopener', () => {
+	assert.deepEqual(renderedHtmlSanitizeConfig.USE_PROFILES, {html: true})
+	assert.deepEqual(renderedHtmlSanitizeConfig.FORBID_TAGS, ['style', 'form', 'input'])
+	assert.deepEqual(renderedHtmlSanitizeConfig.FORBID_ATTR, ['style', 'srcdoc'])
+
+	const opened = []
+	const previous = globalThis.window
+	globalThis.window = {
+		open(...args) {
+			opened.push(args)
+			return null
+		},
+	}
+	try {
+		const httpsClick = makeAnchorEvent('https://example.com/a')
+		assert.deepEqual(handleDocumentLinkClick(httpsClick.event), {kind: 'external', url: 'https://example.com/a'})
+		assert.equal(httpsClick.isPrevented(), true)
+
+		const httpClick = makeAnchorEvent('http://example.com/a')
+		assert.deepEqual(handleDocumentLinkClick(httpClick.event), {kind: 'external', url: 'http://example.com/a'})
+		assert.equal(httpClick.isPrevented(), true)
+		assert.deepEqual(opened, [
+			['https://example.com/a', '_blank', 'noopener,noreferrer'],
+			['http://example.com/a', '_blank', 'noopener,noreferrer'],
+		])
+
+		// Same-origin paths stay closed. The raw href is what is classified, not a resolved a.href.
+		for (const href of ['/api/files/secret', 'docs/a.md', '//evil.example/x', 'javascript:alert(1)']) {
+			const click = makeAnchorEvent(href)
+			assert.deepEqual(handleDocumentLinkClick(click.event), {kind: 'ignore'})
+			assert.equal(click.isPrevented(), true)
+		}
+		assert.equal(opened.length, 2)
+
+		const mailClick = makeAnchorEvent('mailto:a@b.c')
+		assert.deepEqual(handleDocumentLinkClick(mailClick.event), {kind: 'mailto'})
+		assert.equal(mailClick.isPrevented(), false)
+		assert.equal(opened.length, 2)
+	} finally {
+		if (previous === undefined) delete globalThis.window
+		else globalThis.window = previous
+	}
+})
+
+test('assistant and file viewer sanitize rendered HTML and follow the same link allowlist', async () => {
+	const viewer = await readFile(new URL('../web/src/screens/viewer/FileViewer.tsx', import.meta.url), 'utf8')
+	const assistant = await readFile(new URL('../web/src/screens/Assistant.tsx', import.meta.url), 'utf8')
+	assert.equal(viewer.match(/DOMPurify\.sanitize\([^)]*renderedHtmlSanitizeConfig/g)?.length, 2)
+	assert.match(assistant, /DOMPurify\.sanitize\(html, renderedHtmlSanitizeConfig\)/)
+	assert.match(assistant, /onClick=\{\(e\) => void handleDocumentLinkClick\(e\)\}/)
+	assert.doesNotMatch(assistant, /a\?\.href/)
+	assert.doesNotMatch(assistant, /window\.open\(a\.href/)
 })
 
 test('text decode is editable only for valid UTF-8 and a save keeps the BOM and line ending', () => {

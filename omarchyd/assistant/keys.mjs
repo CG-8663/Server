@@ -221,7 +221,7 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 		async clearDefault(actor) {
 			await loaded
 			assertWritable()
-			if (actor.role === 'member') throw new RpcError('FORBIDDEN', 'Only the server’s owner can set the default key')
+			if (actor.role !== 'owner') throw new RpcError('FORBIDDEN', 'Only the server’s owner can set the default key')
 			for (const k of state.keys) if (k.ownerUserId === actor.userId) k.systemDefault = false
 			await save()
 			return true
@@ -274,10 +274,10 @@ export function createKeyStore({dataDir, now = () => Date.now()}) {
 			let makeDefault = false
 			let clearDefault = false
 			if (input?.systemDefault === true) {
-				if (actor.role === 'member') throw new RpcError('FORBIDDEN', 'Only the server’s owner can set the default key')
+				if (actor.role !== 'owner') throw new RpcError('FORBIDDEN', 'Only the server’s owner can set the default key')
 				if (k.ownerUserId !== actor.userId) throw new RpcError('FORBIDDEN', 'You can only make a key you own the default')
 				makeDefault = true
-			} else if (input?.systemDefault === false && k.ownerUserId === actor.userId && actor.role !== 'member') {
+			} else if (input?.systemDefault === false && k.ownerUserId === actor.userId && actor.role === 'owner') {
 				clearDefault = true
 			}
 			if (k.ownerUserId !== actor.userId && input?.sharedWith === undefined && input?.name === undefined && input?.model === undefined && input?.apiKey === undefined && input?.baseUrl === undefined && input?.api === undefined && input?.effort === undefined && input?.systemDefault === undefined) {
