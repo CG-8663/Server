@@ -172,6 +172,9 @@ def _keepalive(sock):
 
 # ---------------------------------------------------------------------------------------------
 # A small WebSocket client (RFC 6455), enough for this: text and binary frames, ping/pong, close.
+READ_TIMEOUT = 90
+
+
 class WS:
     def __init__(self, url, headers, cafile, dial=""):
         u = urllib.parse.urlsplit(url)
@@ -199,7 +202,10 @@ class WS:
         accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
         if accept.encode() not in head:
             raise ConnectionError("Bad handshake")
-        self.sock.settimeout(None)
+        # The server pings every 25 s. Hearing nothing for this long means the connection is gone (the
+        # computer slept, or its network changed) even though the socket never said so: give up on it
+        # and connect again, instead of waiting on it forever.
+        self.sock.settimeout(READ_TIMEOUT)
         self.lock = threading.Lock()
 
     def _send(self, opcode, data):
@@ -5538,6 +5544,14 @@ class Connection:
                 # the reporting for as long as this connection lasts.
                 try:
                     last_hello = self._report_step(live_sampler, last_hello, time.monotonic())
+                except (ConnectionError, socket.timeout) as e:
+                    # Sending failed: the connection is gone. End it now so the connector reconnects.
+                    log("report:", e)
+                    try:
+                        self.ws.sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    return
                 except Exception as e:  # noqa: BLE001
                     log("report:", e)
 

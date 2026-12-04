@@ -91,3 +91,21 @@ test('the Windows installer adds TightVNC only with the owner’s yes, for this 
 	const agent = readFileSync(AGENT, 'utf8')
 	assert.match(agent, /obj = \(WinScreen if IS_WINDOWS else Screen\)\(self, ch\)/)
 })
+
+test('the Windows connector stays on until you turn it off on that PC', () => {
+	const ps = readFileSync(new URL('../connector/install.ps1', import.meta.url), 'utf8')
+	// At sign-in, and every 5 minutes after (a run while it's already running does nothing).
+	assert.match(ps, /New-ScheduledTaskTrigger -AtLogOn/)
+	assert.match(ps, /-RepetitionInterval \(New-TimeSpan -Minutes 5\)/)
+	assert.match(ps, /-MultipleInstances IgnoreNew/)
+	assert.match(ps, /-Trigger @\(\$AtLogOn, \$Every\)/)
+	// Turn off disables the task (off across restarts) and stops it; Turn on enables and starts it.
+	assert.match(ps, /Disable-ScheduledTask -TaskName \$t/)
+	assert.match(ps, /Enable-ScheduledTask -TaskName \$t/)
+	assert.match(ps, /My Own Data Center connector - Turn off/)
+	assert.match(ps, /My Own Data Center connector - Turn on/)
+	// The Microsoft Store's python shortcut is not Python.
+	assert.match(ps, /\\WindowsApps\\/)
+	const agent = readFileSync(AGENT, 'utf8')
+	assert.match(agent, /self\.sock\.settimeout\(READ_TIMEOUT\)/)
+})
