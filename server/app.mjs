@@ -170,6 +170,8 @@ export const ALLOWED = {
 	'apps.stop': 'mutation',
 	'apps.restart': 'mutation',
 	'apps.update': 'mutation',
+	'terminal.tabs': 'query',
+	'terminal.closeTab': 'mutation',
 	'apps.ports': 'query',
 	'apps.setPorts': 'mutation',
 	'apps.install': 'mutation',

@@ -195,6 +195,36 @@ test('each person, and each app, has their own shell', async () => {
 	}
 })
 
+test('terminal tabs: each tab is its own shell that keeps running; + adds one, × closes it', async () => {
+	const rpc = async (name, input = {}, headers = auth) => {
+		const query = name === 'terminal.tabs'
+		const url = new URL(`${d.url}/trpc/${name}`)
+		if (query) url.searchParams.set('input', JSON.stringify(input))
+		return (await fetch(url, query ? {headers} : {method: 'POST', headers, body: JSON.stringify(input)})).json()
+	}
+	const first = await open({cols: '80', rows: '24'})
+	first.ws.send('export WHICH=first-tab; echo at-$WHICH\n')
+	await first.until(/at-first-tab/)
+	const second = await open({cols: '80', rows: '24', session: '2'})
+	assert.equal(second.control[0].resumed, false, 'a new tab is a new shell')
+	second.ws.send('echo second-sees-[$WHICH]\n')
+	await second.until(/second-sees-\[\]/)
+	await second.close()
+	assert.deepEqual((await rpc('terminal.tabs')).result.data.tabs, ['main', '2'])
+	// Back on tab 2: the same shell, still there.
+	const again = await open({cols: '80', rows: '24', session: '2'})
+	assert.equal(again.control[0].resumed, true)
+	// × ends it.
+	const closed = new Promise((r) => again.ws.once('close', r))
+	assert.deepEqual((await rpc('terminal.closeTab', {tab: '2'})).result.data.tabs, ['main'])
+	await closed
+	// A member has no tabs, and a tab name is letters, numbers and dashes.
+	assert.match(JSON.stringify((await rpc('terminal.tabs', {}, memberAuth)).error), /FORBIDDEN|owner/)
+	assert.equal(await refused(`${d.url.replace('http', 'ws')}/terminal?cols=80&rows=24&session=${encodeURIComponent('../x')}&ticket=${await ticket('terminal')}`), true)
+	first.ws.send('exit\n')
+	await new Promise((r) => first.ws.once('close', r))
+})
+
 test('a machines ticket can’t open a shell; bad sizes are refused', async () => {
 	assert.equal(await refused(`${d.url.replace('http', 'ws')}/terminal?cols=80&rows=24&ticket=${await ticket('machines')}`), true)
 	assert.equal(await refused(`${d.url.replace('http', 'ws')}/terminal?cols=2&rows=24&ticket=${await ticket('terminal')}`), true)

@@ -43,6 +43,8 @@ set -ga terminal-overrides ',xterm*:smcup@:rmcup@'
 set -g default-command 'stty -ixon 2>/dev/null; exec "\${SHELL:-/bin/sh}" -l'
 `
 const TMUX_NAME = /^[A-Za-z0-9._-]{1,40}$/
+// A terminal tab past the first: its own shell, kept like the first one (tmux session tab-<name>).
+export const TAB_NAME = /^[A-Za-z0-9-]{1,24}$/
 
 export function createTmux({conf, socket = 'omarchy', exec = execFile} = {}) {
 	const run = (cmd, args, timeout = 10_000) =>
@@ -74,6 +76,12 @@ export function createTmux({conf, socket = 'omarchy', exec = execFile} = {}) {
 		},
 		async kill(name) {
 			if (TMUX_NAME.test(name) && (await available())) await run('tmux', [...base(), 'kill-session', '-t', `=${name}`])
+		},
+		/** The sessions it keeps (names), or [] without tmux. */
+		async list() {
+			if (!(await available())) return []
+			const r = await run('tmux', [...base(), 'list-sessions', '-F', '#{session_name}'])
+			return r.ok ? r.stdout.split('\n').filter((n) => TMUX_NAME.test(n)) : []
 		},
 	}
 }
@@ -355,8 +363,12 @@ export function createTerminalSessions({exec = execFile, tmux = null} = {}) {
 
 	// Attach a WebSocket: to the shell that's already there (resumed), or a new one.
 	// `fresh` ends the old shell first. `shell` is how to start one ({command, cwd, env, home}).
-	async function attach(ws, {userId, appId = '', cols, rows, fresh = false, shell = {}}) {
-		const key = `${userId}:${appId}`
+	async function attach(ws, {userId, appId = '', tab = '', cols, rows, fresh = false, shell = {}}) {
+		// Your own shell's other tabs (the first tab is 'main', as it always was).
+		const tabName = !appId && tab && tab !== 'main' ? tab : ''
+		if (tabName && !TAB_NAME.test(tabName)) throw new Error('bad tab')
+		const key = tabName ? `${userId}:tab:${tabName}` : `${userId}:${appId}`
+		const tmuxName = tabName ? `tab-${tabName}` : 'main'
 		let s = sessions.get(key)
 		if (s && (fresh || s.child.exitCode !== null)) {
 			end(key, s)
@@ -367,9 +379,9 @@ export function createTerminalSessions({exec = execFile, tmux = null} = {}) {
 			// Your own shell (not an app's) lives in tmux when it's there, so it outlives omarchyd.
 			// (Only the server's owner has a shell here, so one session.)
 			if (tmux && !shell.command && !appId) {
-				if (fresh) await tmux.kill('main')
-				const kept = await tmux.has('main').catch(() => false)
-				const command = await tmux.attachCommand('main', cols, rows).catch(() => null)
+				if (fresh) await tmux.kill(tmuxName)
+				const kept = await tmux.has(tmuxName).catch(() => false)
+				const command = await tmux.attachCommand(tmuxName, cols, rows).catch(() => null)
 				if (command) {
 					shell = {...shell, command}
 					resumed = kept
@@ -437,6 +449,23 @@ export function createTerminalSessions({exec = execFile, tmux = null} = {}) {
 
 	return {
 		attach,
+		/** Your shell's tabs, in order: 'main' first, then the others by number. */
+		async tabs(userId) {
+			const names = new Set(['main'])
+			for (const key of sessions.keys()) if (key.startsWith(`${userId}:tab:`)) names.add(key.slice(`${userId}:tab:`.length))
+			for (const n of (await tmux?.list().catch(() => [])) ?? []) if (n.startsWith('tab-') && TAB_NAME.test(n.slice(4))) names.add(n.slice(4))
+			return [...names].sort((a, b) => (a === 'main' ? -1 : b === 'main' ? 1 : a.localeCompare(b, undefined, {numeric: true})))
+		},
+		/** Close a tab: its shell ends, with whatever was running in it. */
+		async closeTab(userId, tab) {
+			const name = tab === 'main' ? '' : tab
+			if (name && !TAB_NAME.test(name)) return false
+			const key = name ? `${userId}:tab:${name}` : `${userId}:`
+			const s = sessions.get(key)
+			if (s) end(key, s)
+			await tmux?.kill(name ? `tab-${name}` : 'main').catch(() => {})
+			return true
+		},
 		// For tests and Settings: which shells are running.
 		list: () => [...sessions].map(([key, s]) => ({key, cols: s.cols, rows: s.rows, attached: s.sockets.size, used: s.used})),
 		close() {
