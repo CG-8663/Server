@@ -385,6 +385,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 						)}
 					</Group>
 				)}
+				{owner && !app.system && <PortsGroup app={app} busy={busy} />}
 				{owner && !app.system && app.state !== 'installing' && (
 					<button className="btn block" onClick={() => setMoveOpen(true)} disabled={busy}>
 						<Icon name="share" size={19} />
@@ -438,5 +439,75 @@ function LogsSheet({appId, name, icon, onClose}: {appId: string; name: string; i
 				{logs.isLoading ? 'Loading…' : logs.error ? (logs.error as Error).message : logs.data?.trim() || 'No log output yet.'}
 			</pre>
 		</Sheet>
+	)
+}
+
+type AppPorts = {web: {port: number; movable: boolean} | null; extra: {service: string; port: number; original: number; proto: string; fixed: boolean}[]}
+
+/** The app's ports: its web page's and the extra ones it publishes. Each can be changed; the app restarts. */
+function PortsGroup({app, busy}: {app: UserApp; busy: boolean}) {
+	const qc = useQueryClient()
+	const toast = useToast()
+	const ports = useQuery({queryKey: ['apps.ports', app.id, app.port], queryFn: () => query<AppPorts>('apps.ports', {appId: app.id})})
+	const [draft, setDraft] = useState<Record<string, string>>({})
+	const save = useMutation({
+		mutationFn: () => {
+			const extra: Record<string, number> = {}
+			for (const p of ports.data?.extra ?? []) if (draft[`x${p.original}`] && Number(draft[`x${p.original}`]) !== p.port) extra[p.original] = Number(draft[`x${p.original}`])
+			const web = draft.web && Number(draft.web) !== ports.data?.web?.port ? Number(draft.web) : undefined
+			return mutate('apps.setPorts', {appId: app.id, ...(web ? {port: web} : {}), extra})
+		},
+		onSuccess: async () => {
+			setDraft({})
+			toast(`${app.name}’s ports changed`)
+			await qc.invalidateQueries({queryKey: ['apps.list']})
+			await qc.invalidateQueries({queryKey: ['apps.ports', app.id]})
+		},
+		onError: (e) => toast((e as Error).message, true),
+	})
+	const data = ports.data
+	if (!data || (!data.web && !data.extra.length)) return null
+	const changed = Object.entries(draft).some(([k, v]) => v !== '' && Number(v) !== (k === 'web' ? data.web?.port : data.extra.find((p) => `x${p.original}` === k)?.port))
+	const input = (key: string, value: number, label: string, disabled = false) => (
+		<input
+			className="field mono"
+			inputMode="numeric"
+			aria-label={label}
+			style={{width: 96, textAlign: 'right', padding: '6px 10px'}}
+			value={draft[key] ?? String(value)}
+			disabled={disabled || busy || save.isPending}
+			onChange={(e) => setDraft({...draft, [key]: e.target.value.replace(/[^0-9]/g, '').slice(0, 5)})}
+		/>
+	)
+	return (
+		<Group title="Ports" footer="Ports from 1024 to 65535. Changing one restarts the app. Devices that look for a port by its number (DNS, discovery, game and VPN ports) need to be told the new one.">
+			{data.web && (
+				<Row
+					icon="browser"
+					label="Web page"
+					sub={data.web.movable ? 'Opened through your sign-in' : 'It uses the server’s own network, so this port stays'}
+					trailing={input('web', data.web.port, 'Web page port', !data.web.movable)}
+				/>
+			)}
+			{data.extra.map((p) => (
+				<Row
+					key={`${p.original}-${p.proto}`}
+					icon="network"
+					label={`${p.service} · ${p.proto.toUpperCase()}`}
+					sub={p.port !== p.original ? `Its file asks for ${p.original}` : p.fixed ? 'Other devices may look for this number' : undefined}
+					trailing={input(`x${p.original}`, p.port, `Port ${p.original}`)}
+				/>
+			))}
+			{changed && (
+				<div style={{display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '10px 14px'}}>
+					<button type="button" className="btn small" onClick={() => setDraft({})} disabled={save.isPending}>
+						Cancel
+					</button>
+					<button type="button" className="btn small primary" onClick={() => save.mutate()} disabled={save.isPending || busy}>
+						{save.isPending ? 'Restarting…' : 'Save and restart'}
+					</button>
+				</div>
+			)}
+		</Group>
 	)
 }

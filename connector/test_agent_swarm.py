@@ -473,9 +473,12 @@ if __name__ == "__main__":
 
 
 class WindowsConnectorTests(unittest.TestCase):
-    def test_windows_keeps_only_terminal_files_and_power(self):
+    def test_windows_keeps_terminal_files_power_and_desktop(self):
+        # Desktop on Windows goes through TightVNC (WinScreen); a Mac still has no screen sharing.
         got = agent.supported_abilities({k: True for k in agent.ABILITY_NAMES}, windows=True)
-        self.assertEqual({k for k, v in got.items() if v}, {"terminal", "files", "manage"})
+        self.assertEqual({k for k, v in got.items() if v}, {"terminal", "files", "manage", "desktop"})
+        mac = agent.supported_abilities({k: True for k in agent.ABILITY_NAMES}, windows=False, mac=True)
+        self.assertEqual({k for k, v in mac.items() if v}, {"terminal", "files", "manage"})
         self.assertTrue(agent.supported_abilities({"desktop": True}, windows=False)["desktop"])
 
     def test_loads_and_reads_as_windows(self):
