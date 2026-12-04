@@ -197,7 +197,8 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 	const usedSteps = new Map() // userId -> last 2FA time step used (a code works once)
 	async function verify(input, opts) {
 		adoptOwnerFromDisk()
-		const key = input?.userId ?? state.users[0]?.userId ?? '-'
+		// A missing id is not the first account, and must not spend that account's guess budget.
+		const key = input?.userId || '-'
 		const prev = queues.get(key) ?? Promise.resolve()
 		const run = prev.catch(() => {}).then(async () => {
 			const recent = (failures.get(key) ?? []).filter((t) => now() - t < 15 * 60_000)
@@ -221,7 +222,8 @@ export async function openAccounts(dataDir, {create = true} = {}) {
 	}
 	async function check({userId, password, totpToken}, {twoFactor = true} = {}) {
 		adoptOwnerFromDisk()
-		const user = userId ? userById(userId) : state.users[0]
+		// No user id does not mean the first account. An unknown account and a wrong password say the same thing.
+		const user = userId ? userById(userId) : undefined
 		if (!user || typeof password !== 'string' || !(await checkPassword(password, user))) {
 			await new Promise((r) => setTimeout(r, 300 + Math.random() * 300))
 			throw new RpcError('UNAUTHORIZED', 'Incorrect password')

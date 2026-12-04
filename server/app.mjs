@@ -1546,20 +1546,26 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		// Every sign-in needs the account's name and its password. The name is matched here, on
 		// the server, and a wrong name and a wrong password give the same answer.
 		const WRONG = {error: {code: 'UNAUTHORIZED', message: 'Incorrect username or password'}}
-		const known = await backend.query('user.listAccounts').catch(() => null)
-		let userId
-		if (Array.isArray(known) && known.length) {
-			const wanted = username.trim().toLowerCase()
-			const match = known.find((a) => typeof a.name === 'string' && a.name.trim().toLowerCase() === wanted)
-			if (!match) {
-				await new Promise((r) => setTimeout(r, 400 + Math.random() * 300))
-				return res.status(401).json(WRONG)
-			}
-			userId = match.userId
+		// A failed or unusable account list must not continue without a user id. omarchyd would
+		// otherwise check the password against the first account.
+		const unavailable = () => res.status(502).json({error: {code: 'UNAVAILABLE', message: 'Couldn’t sign you in. Try again.'}})
+		let known
+		try {
+			known = await backend.query('user.listAccounts')
+		} catch {
+			return unavailable()
+		}
+		if (!Array.isArray(known)) return unavailable()
+		const wanted = username.trim().toLowerCase()
+		const match = known.find((a) => typeof a.name === 'string' && a.name.trim().toLowerCase() === wanted)
+		const userId = typeof match?.userId === 'string' ? match.userId : ''
+		if (!userId) {
+			await new Promise((r) => setTimeout(r, 400 + Math.random() * 300))
+			return res.status(401).json(WRONG)
 		}
 		const userAgent = req.headers['user-agent']
 		const nativeClient = nativeClientFor(userAgent)
-		const credentials = {password, ...(totpToken ? {totpToken: String(totpToken)} : {}), ...(userId ? {userId} : {})}
+		const credentials = {password, ...(totpToken ? {totpToken: String(totpToken)} : {}), userId}
 		let session
 		try {
 			const result = await backend.mutation('user.loginNative', {...credentials, client: nativeClient}, {userAgent})
