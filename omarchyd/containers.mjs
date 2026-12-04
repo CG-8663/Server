@@ -401,8 +401,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (cut < 0) return {hostId: 'server', name: text}
 		return {hostId: text.slice(0, cut) || 'server', name: text.slice(cut + 1)}
 	}
-	const pendingNamed = (n) => {
-		for (const [key, value] of pending) if (taskParts(key).name === n && value && !value.error) return true
+	const pendingNamed = (n, hostId = 'server') => {
+		const want = hostId && hostId !== 'server' ? hostId : 'server'
+		for (const [key, value] of pending) {
+			const parts = taskParts(key)
+			if (parts.name === n && parts.hostId === want && value && !value.error) return true
+		}
 		return false
 	}
 	const notBusy = (n, hostId = 'server') => {
@@ -497,8 +501,8 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	})
 
 	// complete is true only when this server's Incus answered and every joined computer did too.
-	// Identity is (hostId, name). An incomplete list hides an offline computer's containers, so
-	// create will not claim a name until every computer has answered.
+	// An incomplete list hides an offline computer's containers. The trace sweep waits.
+	// A new name is checked only on the computer that will hold it.
 	async function gatherContainers() {
 		let localOk = true
 		let localAbsent = false
@@ -541,20 +545,16 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		}
 		return {complete: localOk && remotesOk, localAbsent, remotesOk, rows}
 	}
-	const FLEET_UNANSWERED = 'A computer didn’t answer, so a container name can’t be checked yet. Try again when every computer is online.'
-	// No swarm means this server is the only container host. A missing local Incus is not a hidden fleet.
+	// Another computer being offline, or its list call failing, does not refuse a name here.
 	async function requireFleet() {
-		const found = await gatherContainers()
-		if (typeof connector?.call !== 'function') return found
-		const localsKnown = found.complete || found.localAbsent
-		if (!localsKnown || !found.remotesOk) throw new RpcError('PRECONDITION_FAILED', FLEET_UNANSWERED)
-		return found
+		return gatherContainers()
 	}
-	async function assertNameFree(n, message) {
+	async function assertNameFree(n, hostId, message) {
+		const host = normalizeHostId(hostId)
 		const found = await requireFleet()
 		const taken = message ?? `There’s already a container named ${n}`
-		if (pendingNamed(n)) throw new RpcError('CONFLICT', message ?? `${n} is already being created`)
-		if (found.rows.some((row) => row.name === n)) throw new RpcError('CONFLICT', taken)
+		if (pendingNamed(n, host)) throw new RpcError('CONFLICT', message ?? `${n} is already being created`)
+		if (found.rows.some((row) => row.name === n && (row.hostId || 'server') === host)) throw new RpcError('CONFLICT', taken)
 	}
 	async function releaseAbsentContainerConnectors(rows) {
 		if (typeof connector?.releaseAbsentContainers !== 'function') return
@@ -883,7 +883,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		// Stock images:nixos has no apply-on-boot module; always launch the MODC image.
 		if (nixos) source = MODC_NIXOS_ALIAS
 		const cred = secrets(input)
-		await assertNameFree(n)
+		await assertNameFree(n, hostId)
 		if (hostId !== 'server') {
 			const agents = await listedAgents()
 			await remoteAgent(hostId)
@@ -1220,7 +1220,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const from = name(input.name)
 		const to = name(input.as)
 		const hostId = await containerHost(from, input.hostId)
-		await assertNameFree(to)
+		await assertNameFree(to, hostId)
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
 			background(pending, taskKey(hostId, to), 'cloning', () => remoteDo(hostId, 'lxc-copy', {name: from, as: to}, 30 * 60_000), {from, hostId})
@@ -1347,13 +1347,13 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const restoreConflict = `There’s already a container named ${as}. Restore under a new name, or delete it first.`
 		if (hostId !== 'server') {
 			await remoteAgent(hostId)
-			await assertNameFree(as, restoreConflict)
+			await assertNameFree(as, hostId, restoreConflict)
 			background(pending, taskKey(hostId, as), 'restoring', () => remoteDo(hostId, 'lxc-restore-backup', {file, as}, 30 * 60_000), {from: m[1], hostId})
 			return {name: as}
 		}
 		const dir = needBackups()
 		await stat(join(dir, file)).catch(() => Promise.reject(new RpcError('NOT_FOUND', 'No such backup')))
-		await assertNameFree(as, restoreConflict)
+		await assertNameFree(as, hostId, restoreConflict)
 		background(pending, taskKey('server', as), 'restoring', async () => {
 			const share = await scrubInstanceBackup(join(dir, file))
 			await importInstanceBackup(join(dir, file), as)

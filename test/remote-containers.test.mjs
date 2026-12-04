@@ -494,13 +494,32 @@ test('create will not reuse a name that is already on another computer', async (
 		(err) => err.code === 'CONFLICT' && /already a container named web/.test(err.message),
 	)
 	assert.equal(launched, false)
+	let serverLaunched = false
+	const local = createContainers({
+		run: async (args) => {
+			if (args[0] === 'launch') serverLaunched = true
+			if (args[0] === 'list') return '[]'
+			if (args[0] === 'image') return JSON.stringify([DEB_IMG])
+			return ''
+		},
+		connector: {
+			list: async () => [{id: hostId, name: 'Kitchen', online: true, allowed: {containers: true}, on: {containers: true}}],
+			call: async (_id, name) => {
+				if (name === 'lxc-list') return JSON.stringify([row])
+				if (name === 'lxc-status') return JSON.stringify({available: true})
+				return '[]'
+			},
+		},
+	})
+	assert.deepEqual(await local.procedures['containers.create'].run({name: 'web', image: 'debian/12', diskGiB: 8}), {name: 'web'})
+	assert.equal(serverLaunched, true)
 })
 
-test('create refuses a name while a computer has not answered', async () => {
-	let launched = false
+test('create launches while another computer is offline', async () => {
+	const launches = []
 	const mod = createContainers({
 		run: async (args) => {
-			if (args[0] === 'launch') launched = true
+			if (args[0] === 'launch') launches.push('server')
 			if (args[0] === 'list') return '[]'
 			if (args[0] === 'image') return JSON.stringify([DEB_IMG])
 			return ''
@@ -511,22 +530,20 @@ test('create refuses a name while a computer has not answered', async () => {
 				{id: 'bbbbbbbbbbbb', name: 'Den', online: false, allowed: {containers: true}, on: {containers: true}},
 			],
 			call: async (id, name) => {
-				if (name === 'lxc-launch') launched = true
+				if (name === 'lxc-launch') {
+					launches.push(id)
+					return ''
+				}
 				if (id === 'bbbbbbbbbbbb') throw new Error('Den is offline right now')
+				if (name === 'lxc-status') return JSON.stringify({available: true})
 				if (name === 'lxc-list') return '[]'
 				return '[]'
 			},
 		},
 	})
-	await assert.rejects(
-		() => mod.procedures['containers.create'].run({name: 'web', image: 'debian/12', diskGiB: 8}),
-		(err) => err.code === 'PRECONDITION_FAILED' && /didn’t answer/.test(err.message),
-	)
-	await assert.rejects(
-		() => mod.procedures['containers.create'].run({hostId: 'abcdabcdabcd', name: 'web', image: 'debian/12', diskGiB: 8}),
-		(err) => err.code === 'PRECONDITION_FAILED' && /didn’t answer/.test(err.message),
-	)
-	assert.equal(launched, false)
+	await mod.procedures['containers.create'].run({name: 'web', image: 'debian/12', diskGiB: 8})
+	await mod.procedures['containers.create'].run({hostId: 'abcdabcdabcd', name: 'web', image: 'debian/12', diskGiB: 8})
+	assert.deepEqual(launches, ['server', 'abcdabcdabcd'])
 })
 
 test('a job on one computer is not shown on another container with the same name', async () => {
