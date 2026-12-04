@@ -1665,7 +1665,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	api.post('/prefs', catchSave(async (req, res) => {
 		const session = requireSession(req, res)
 		if (!session) return
-		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
+		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
 		const patch = {}
 		// How the assistant looks for this account (character, name, motion). Appearance only: it never
 		// reaches the assistant itself. Checked field by field; anything else is dropped.
@@ -1686,6 +1686,15 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (omarchyBackground !== undefined) {
 			if (omarchyBackground !== null && (typeof omarchyBackground !== 'string' || !/^[0-9a-f]{16}$/.test(omarchyBackground))) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown background'}})
 			patch.omarchyBackground = omarchyBackground
+		}
+		// The app's Omarchy theme: null follows the desktop's; 'standalone' keeps its own (omarchyTheme).
+		if (omarchySync !== undefined) {
+			if (omarchySync !== null && omarchySync !== 'standalone') return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown theme sync'}})
+			patch.omarchySync = omarchySync
+		}
+		if (omarchyTheme !== undefined) {
+			if (omarchyTheme !== null && (typeof omarchyTheme !== 'string' || !/^[a-z0-9_][a-z0-9._+-]{0,80}$/.test(omarchyTheme))) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown Omarchy theme'}})
+			patch.omarchyTheme = omarchyTheme
 		}
 		if (theme !== undefined) {
 			if (!THEME_IDS.includes(theme)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown theme'}})
@@ -1719,8 +1728,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			patch.statView = statView
 		}
 		// Desktop Machines compact list for this account. Absent means off.
+		// Null is off too: the app sends null for a setting never chosen (an account's first save sends every one).
 		if (machinesCompact !== undefined) {
-			if (typeof machinesCompact !== 'boolean') return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad compact setting'}})
+			if (machinesCompact !== null && typeof machinesCompact !== 'boolean') return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad compact setting'}})
 			patch.machinesCompact = machinesCompact
 		}
 		// Notes this account has closed. One id is one note, on every device.

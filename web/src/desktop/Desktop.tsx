@@ -27,6 +27,7 @@ import {ScreenErrorBoundary} from '../screenBoundary'
 import {queryClearsOnSignOut} from '../signOutQueries'
 import {ThemeModeButton} from '../theme/ThemeModeButton'
 import {backgroundFitClass, nextWallLayers, settledWallLayers, wallLayerBackgroundSize, type WallLayer} from '../backgroundFit'
+import {appOmarchyBackground} from '../omarchyAppTheme'
 import {AppIcon, AssistantIcon, InWindow, PortalRoot, StatChip, StoreIcon, TerminalIcon, TerminalsIcon, VersionTag, customBackgroundUrl, omarchyBackgroundUrl, setLayoutPref, useConfirm, useOmarchyThemes, useToast, wallpaperUrl, type Prefs} from '../ui'
 import {resetDeskConfig, solidOf, useDeskConfig, withTerminals, type DeskConfig, type DeskIcon} from './config'
 import {placeableKeys} from './places'
@@ -1286,7 +1287,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	const omarchy = useOmarchyThemes(cfg.wallpaper === 'omarchy')
 	const wallUrl =
 		cfg.wallpaper === 'omarchy'
-			? omarchyBackgroundUrl(prefs.omarchyBackground, omarchy.data?.current)
+			? omarchyBackgroundUrl(appOmarchyBackground(prefs, omarchy.data?.groups), omarchy.data?.current)
 			: cfg.wallpaper === 'photo'
 				? (customBackgroundUrl(prefs.backgroundVersion) ?? wallpaperUrl(user.data?.wallpaper))
 				: cfg.wallpaper === 'server'

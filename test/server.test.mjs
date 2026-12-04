@@ -398,6 +398,15 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		assert.equal(r.body.prefs.machinesCompact, true)
 		r = await touch.req('POST', '/api/prefs', {machinesCompact: false})
 		assert.equal(r.body.prefs.machinesCompact, false)
+		r = await touch.req('POST', '/api/prefs', {machinesCompact: null})
+		assert.equal(r.status, 200)
+		assert.equal(r.body.prefs.machinesCompact, null)
+		// An account's first save sends every setting, the unchosen ones as null: all of it is accepted.
+		const first = {theme: 'omarchy', darkTheme: 'mocha', lightTheme: 'latte', pictureTheme: 'omarchy', accent: 'wallpaper', customBrandHsl: null, omarchyBackground: null, omarchySync: null, omarchyTheme: null, solidColor: null, backgroundFit: null, assistantLook: null, statView: null, machinesCompact: null, statPicks: null, tempPicks: null, tempUnit: null, dismissedTutorials: []}
+		assert.equal((await touch.req('POST', '/api/prefs', first)).status, 200)
+		const {SYNCED_PREF_KEYS} = await import('../web/src/prefsSync.ts')
+		assert.deepEqual(Object.keys(first).sort(), [...SYNCED_PREF_KEYS].sort())
+		r = await touch.req('POST', '/api/prefs', {theme: 'tokyo'})
 		r = await touch.req('POST', '/api/prefs', {dismissedTutorials: ['machines-filters']})
 		assert.equal(r.status, 200)
 		assert.deepEqual(r.body.prefs.dismissedTutorials, ['machines-filters'])
@@ -421,6 +430,14 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 			assert.equal((await touch.req('POST', '/api/prefs', {omarchyBackground: bad})).status, 400)
 		}
 		assert.equal((await touch.req('POST', '/api/prefs', {omarchyBackground: ['0123456789abcdef']})).status, 400)
+		// The app's Omarchy theme: in step with the desktop (null) or standalone, with a theme of its own.
+		r = await touch.req('POST', '/api/prefs', {omarchySync: 'standalone', omarchyTheme: 'tokyo-night'})
+		assert.equal(r.status, 200)
+		assert.deepEqual([r.body.prefs.omarchySync, r.body.prefs.omarchyTheme], ['standalone', 'tokyo-night'])
+		for (const bad of ['always', 1, ['standalone']]) assert.equal((await touch.req('POST', '/api/prefs', {omarchySync: bad})).status, 400)
+		for (const bad of ['../etc', 'Tokyo Night', ['tokyo-night'], 5]) assert.equal((await touch.req('POST', '/api/prefs', {omarchyTheme: bad})).status, 400)
+		r = await touch.req('POST', '/api/prefs', {omarchySync: null})
+		assert.deepEqual([r.body.prefs.omarchySync, r.body.prefs.omarchyTheme], [null, 'tokyo-night'])
 		assert.equal((await touch.req('GET', '/api/prefs')).body.prefs.customBrandHsl ?? null, null)
 		const anon = await fetch(`${touch.base}/api/prefs`)
 		assert.equal(anon.status, 401)
