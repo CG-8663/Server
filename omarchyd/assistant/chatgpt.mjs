@@ -8,8 +8,9 @@
 //   this server, omarchyd catches it on that port. From a phone or another computer, that page won't
 //   load: the person pastes its address back into My Own Data Center, which checks it the same way.
 // - Access and refresh tokens stay in omarchyd (keys.json, 0600) and never reach the browser. A
-//   repeat sign-in puts the ID token on the OpenAI authorize URL as a login hint. Access tokens last
-//   an hour and are refreshed here; each refresh rotates the refresh token.
+//   repeat sign-in sends the email as login_hint only — never the ID token, which would land in
+//   browser history and logs. Access tokens last an hour and are refreshed here; each refresh
+//   rotates the refresh token.
 import {createHash, createPublicKey, randomBytes, randomUUID, verify} from 'node:crypto'
 import {mkdir, readFile, writeFile} from 'node:fs/promises'
 import http from 'node:http'
@@ -159,7 +160,7 @@ export function createChatGpt({dataDir, keys, fetchImpl = fetch, now = Date.now,
 			ext_agent_host_id: await hostId(),
 		})
 		if (p.clientId) {
-			if (again.chatgpt?.idToken) q.set('id_token_hint', again.chatgpt.idToken)
+			// Email only. The ID token is a credential and must not appear on a URL the browser opens.
 			if (again.chatgpt?.email) q.set('login_hint', again.chatgpt.email)
 		} else q.set('agent_name_hint', AGENT_NAME)
 		return {url: `${AUTHORIZE}?${q}`, redirect: p.redirect}

@@ -10,6 +10,7 @@ import {SERVER_DESKTOP, logout, mutate, query, type Bootstrap, type Machine, typ
 import {HyprlandView, supportsWebCodecs, type HyprlandApp, type HyprlandStatus, type HyprlandWindow} from '../HyprlandView'
 import {StreamProfilerSheet} from '../screens/StreamProfiler'
 import {AppSheet} from '../AppSheet'
+import {appFramePolicy} from '../appFrame'
 import {askApp, explainProbe} from '../openApp'
 import {appUrl, useAction, useApps, useBootstrap, useCpu, useMachines, useMemory, useNotifications, useUpdates, useUser} from '../data'
 import {useServerReachable} from '../connection'
@@ -26,7 +27,8 @@ import {hasOpenDialog, pickFocusTarget, useDialogFocus, useInert, useMenuFocus} 
 import {ScreenErrorBoundary} from '../screenBoundary'
 import {queryClearsOnSignOut} from '../signOutQueries'
 import {ThemeModeButton} from '../theme/ThemeModeButton'
-import {backgroundFitClass, tileBackgroundSize} from '../backgroundFit'
+import {backgroundFitClass, nextWallLayers, settledWallLayers, wallLayerBackgroundSize, type WallLayer} from '../backgroundFit'
+import {appOmarchyBackground} from '../omarchyAppTheme'
 import {AppIcon, AssistantIcon, InWindow, PortalRoot, StatChip, StoreIcon, TerminalIcon, TerminalsIcon, VersionTag, customBackgroundUrl, omarchyBackgroundUrl, setLayoutPref, useConfirm, useOmarchyThemes, useToast, wallpaperUrl, type Prefs} from '../ui'
 import {resetDeskConfig, solidOf, useDeskConfig, withTerminals, type DeskConfig, type DeskIcon} from './config'
 import {placeableKeys} from './places'
@@ -71,7 +73,7 @@ const Home = lazy(() => import('../screens/Home').then((m) => ({default: m.Home}
 const Clips = lazy(() => import('../screens/Clips').then((m) => ({default: m.Clips})))
 const More = lazy(() => import('../screens/More').then((m) => ({default: m.More})))
 const Settings = lazy(() => import('../screens/Settings').then((m) => ({default: m.Settings})))
-const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const Assistant = lazy(() => import('../screens/Assistant').then((m) => ({default: m.Assistant})))
 const Personalize = lazy(() => import('./Personalize').then((m) => ({default: m.Personalize})))
 const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
@@ -1285,7 +1287,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	const omarchy = useOmarchyThemes(cfg.wallpaper === 'omarchy')
 	const wallUrl =
 		cfg.wallpaper === 'omarchy'
-			? omarchyBackgroundUrl(prefs.omarchyBackground, omarchy.data?.current)
+			? omarchyBackgroundUrl(appOmarchyBackground(prefs, omarchy.data?.groups), omarchy.data?.current)
 			: cfg.wallpaper === 'photo'
 				? (customBackgroundUrl(prefs.backgroundVersion) ?? wallpaperUrl(user.data?.wallpaper))
 				: cfg.wallpaper === 'server'
@@ -1797,8 +1799,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 }
 
 function Wall({url, fit}: {url: string; fit: string}) {
-	const [layers, setLayers] = useState<string[]>([])
-	const [picture, setPicture] = useState<{width: number; height: number} | null>(null)
+	const [layers, setLayers] = useState<WallLayer[]>([])
 	const [screen, setScreen] = useState(() => ({width: window.innerWidth, height: window.innerHeight}))
 	useEffect(() => {
 		const onResize = () => setScreen({width: window.innerWidth, height: window.innerHeight})
@@ -1808,19 +1809,27 @@ function Wall({url, fit}: {url: string; fit: string}) {
 	useEffect(
 		() =>
 			loadWallpaper(url, {
-				onLoad: (u, size) => {
-					setLayers((l) => [...l.filter((x) => x !== u).slice(-1), u])
-					if (size) setPicture(size)
-				},
+				onLoad: (u, size) => setLayers((l) => nextWallLayers(l, u, size)),
 			}),
 		[url],
 	)
-	const tile = fit === 'bg-tile' && picture ? tileBackgroundSize(picture, screen) : undefined
+	// Once the new picture has faded in, the old one goes. Two full-screen pictures held at once cost
+	// the browser's graphics memory, and running short of it makes Chrome drop everything drawn over
+	// the wallpaper for a frame (the whole desktop flickers). Without the fade (reduced motion) the
+	// timer does it.
+	const settle = () => setLayers((l) => settledWallLayers(l))
+	useEffect(() => {
+		if (layers.length < 2) return
+		const t = setTimeout(settle, 1200)
+		return () => clearTimeout(t)
+	}, [layers])
 	return (
 		<div className="desk-wall" aria-hidden="true">
-			{layers.map((u, i) => (
-				<div key={u} className={`wall-layer${i === layers.length - 1 ? ' in' : ''}${fit ? ` ${fit}` : ''}`} style={{backgroundImage: `url(${u})`, ...(tile ? {backgroundSize: tile} : {})}} />
-			))}
+			{layers.map((layer, i) => {
+				const tile = wallLayerBackgroundSize(fit, layer.size, screen)
+				const last = i === layers.length - 1
+				return <div key={layer.url} className={`wall-layer${last ? ' in' : ''}${fit ? ` ${fit}` : ''}`} style={{backgroundImage: `url(${layer.url})`, ...(tile ? {backgroundSize: tile} : {})}} onAnimationEnd={last ? settle : undefined} />
+			})}
 		</div>
 	)
 }
@@ -3271,6 +3280,22 @@ const checkAccess = (appId: string): Promise<Access> =>
 		.then((b) => (['ok', 'signin', 'not-shared'].includes(b?.state) ? b.state : 'unknown'))
 		.catch(() => 'unknown' as const)
 
+// An installed app in a desktop window or the phone viewer. Not the sign-in hand-off.
+function InstalledAppFrame({src, title, onLoad}: {src: string; title: string; onLoad: () => void}) {
+	const {sandbox, allow} = appFramePolicy(src, location.href)
+	return (
+		<iframe
+			className="app-frame"
+			src={src}
+			title={title}
+			onLoad={onLoad}
+			sandbox={sandbox}
+			allow={allow}
+			allowFullScreen
+		/>
+	)
+}
+
 // An app through Touch's relay: ask for its address, check it's reachable, then show it.
 function RelayedFrame({app}: {app: UserApp}) {
 	const [src, setSrc] = useState<string | null>(null)
@@ -3333,16 +3358,7 @@ function RelayedFrame({app}: {app: UserApp}) {
 					<span className="spinner" />
 				</div>
 			)}
-			{src && (
-				<iframe
-					className="app-frame"
-					src={src}
-					title={name}
-					onLoad={() => setLoaded(true)}
-					allow="clipboard-read; clipboard-write; fullscreen; camera; microphone; display-capture"
-					allowFullScreen
-				/>
-			)}
+			{src && <InstalledAppFrame src={src} title={name} onLoad={() => setLoaded(true)} />}
 		</>
 	)
 }
@@ -3503,15 +3519,7 @@ export function AppFrame({app, url, onClose}: {app?: UserApp; url: string | null
 		return (
 			<>
 				{!loaded && <SlowLoad key={`slow-${reloadKey}`} app={app} url={url} onRetry={() => (setLoaded(false), setReloadKey((n) => n + 1))} />}
-				<iframe
-					key={`frame-${reloadKey}`}
-					className="app-frame"
-					src={src}
-					title={name}
-					onLoad={() => setLoaded(true)}
-					allow="clipboard-read; clipboard-write; fullscreen; camera; microphone; display-capture"
-					allowFullScreen
-				/>
+				<InstalledAppFrame key={`frame-${reloadKey}`} src={src} title={name} onLoad={() => setLoaded(true)} />
 			</>
 		)
 	}
@@ -3623,15 +3631,7 @@ export function AppFrame({app, url, onClose}: {app?: UserApp; url: string | null
 	return (
 		<>
 			{!loaded && <SlowLoad key={`slow-${reloadKey}`} app={app} url={url} onRetry={() => (setLoaded(false), setReloadKey((n) => n + 1))} />}
-			<iframe
-				key={`frame-${reloadKey}`}
-				className="app-frame"
-				src={src}
-				title={name}
-				onLoad={() => setLoaded(true)}
-				allow="clipboard-read; clipboard-write; fullscreen; camera; microphone; display-capture"
-				allowFullScreen
-			/>
+			<InstalledAppFrame key={`frame-${reloadKey}`} src={src} title={name} onLoad={() => setLoaded(true)} />
 		</>
 	)
 }
@@ -3699,7 +3699,8 @@ const WindowContent = memo(
 						/>
 					)
 				case 'terminal':
-					return owner ? <TerminalScreen embedded app={win.payload?.term} agent={win.payload?.agent} input={win.payload?.input} onClose={close} /> : <div className="win-empty">Only the server’s owner can open a terminal.</div>
+					if (!owner) return <div className="win-empty">Only the server’s owner can open a terminal.</div>
+					return <TerminalTabs embedded app={win.payload?.term} agent={win.payload?.agent} input={win.payload?.input} onClose={close} />
 				case 'console':
 					return <ConsoleWindow machineId={win.payload!.machineId!} windowId={win.id} onClose={close} />
 				case 'rail':
@@ -3770,7 +3771,7 @@ function AppsWindow() {
 	return (
 		<>
 			<Apps onOpenApp={(a) => setAppId(a.id)} onStore={() => desk.open('store')} />
-			<AppSheet app={app} update={update} onClose={() => setAppId(null)} onTerminal={(t) => (setAppId(null), desk.openTerminal(t))} />
+			<AppSheet app={app} update={update} onClose={() => setAppId(null)} onTerminal={(t) => (setAppId(null), desk.openTerminal({id: t.id, name: t.name, icon: t.icon}, undefined, t.agent))} />
 		</>
 	)
 }

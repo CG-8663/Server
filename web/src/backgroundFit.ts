@@ -39,3 +39,22 @@ export function tileBackgroundSize(image: {width: number; height: number}, scree
 	const h = Math.max(1, Math.round(ih * scale))
 	return `${w}px ${h}px`
 }
+
+/** One crossfade layer on the desktop wall. Size belongs to this URL only. */
+export type WallLayer = {url: string; size?: {width: number; height: number}}
+
+/** Keep the previous layer for the fade, and store the new picture's own size (or none). */
+export function nextWallLayers(layers: readonly WallLayer[], url: string, size?: {width: number; height: number}): WallLayer[] {
+	return [...layers.filter((layer) => layer.url !== url).slice(-1), {url, size}]
+}
+
+/** After the fade: only the picture on top stays (the same array when there's nothing to drop). */
+export function settledWallLayers(layers: WallLayer[]): WallLayer[] {
+	return layers.length > 1 ? layers.slice(-1) : layers
+}
+
+/** Per-layer tile size so a crossfade never shares one picture size across layers. */
+export function wallLayerBackgroundSize(fitClass: string, size: {width: number; height: number} | undefined, screen: {width: number; height: number}): string | undefined {
+	if (fitClass !== 'bg-tile' || !size) return undefined
+	return tileBackgroundSize(size, screen)
+}

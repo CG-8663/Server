@@ -4,6 +4,76 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.132',
+		date: '2026-12-04',
+		title: 'Your own Omarchy theme, and steadier screens',
+		added: [
+			'Appearance has a switch for the Omarchy theme: Sync with desktop, or Standalone. Standalone, the app keeps a theme of its own for your account. Choosing one changes only the app, and the desktop keeps its own.',
+		],
+		fixed: [
+			'On a phone, opening the keyboard on a remote desktop no longer shrinks the picture between black bars. It stays the same size, and you can drag to see what the keyboard covers.',
+			'The app no longer flickers on and off when Chrome is short of graphics memory. Copy buttons work on a plain http:// address too.',
+			'The Windows connector installs from PowerShell 7 as well as Windows PowerShell. It stops an older connector first, and if joining fails it says whether this PC can reach the server.',
+			'Appearance changes are saved to your account the first time too. Before, a new account’s first save was refused, and changes stayed in that one browser.',
+		],
+	},
+	{
+		version: '0.9.131',
+		date: '2026-12-03',
+		title: 'Joining a Windows PC works from any address you sign in on',
+		fixed: [
+			'Add a computer puts this server’s home-network address in the install command, even when you’re signed in through Cloud Connect. A computer can’t join through the Cloud Connect address, so a command with it timed out.',
+			'The Windows install command and installer turn on TLS 1.2 first. Windows PowerShell 5.1 tried only older versions, and stopped with “The underlying connection was closed”.',
+		],
+	},
+	{
+		version: '0.9.130',
+		date: '2026-12-03',
+		title: 'An app can move, and a machine says what it is',
+		added: [
+			'An App Store app can move to this server, a joined computer, or a virtual machine. It stops, its folder and data are copied, and it starts there. The old copy is removed once the new one is running. The app sheet is the same on every computer.',
+			'The machine page shows the kind beside the name: Server, Physical, Virtual Machine on the host, or Container on the host.',
+			'Storage filters by name, and by drives or pools, mounted or not, and healthy or not. Appearance can draw a picture as Fit, Stretch, Letterbox, Tiled, or Center.',
+		],
+		fixed: [
+			'Updating the connector no longer stops a virtual machine or an app container that was running with it.',
+		],
+	},
+	{
+		version: '0.9.129',
+		date: '2026-12-03',
+		title: 'The Windows connector stays on',
+		added: [
+			'A Windows computer’s connector stays on until you turn it off on that PC: Start menu → My Own Data Center connector - Turn off, and Turn on again. It starts when you sign in to Windows and comes back by itself every few minutes if it stopped.',
+		],
+		fixed: [
+			'A connector reconnects by itself after the computer sleeps or its network changes, instead of waiting on a connection that was already gone.',
+			'The Windows install command says what it’s doing straight away, and when the PC can’t reach the server it says so after 30 seconds instead of waiting. The installer shows each step, and offers to install Python when it’s missing.',
+		],
+	},
+	{
+		version: '0.9.128',
+		date: '2026-12-03',
+		title: 'Terminal tabs',
+		added: [
+			'The Terminal has tabs, like a web browser. Press + for a new tab with its own shell, or × to close one: that tab’s shell ends and the others keep running. A tab you switch away from keeps what’s on screen, and the tabs are still there the next time you open the Terminal.',
+		],
+	},
+	{
+		version: '0.9.127',
+		date: '2026-12-03',
+		title: 'Change an app’s ports, and remote desktop on Windows',
+		added: [
+			'An app’s page has Ports: its web page’s port and every other port it uses. Type a new one and press Save and restart. A port another app or program has, a port below 1024 and the ports this server keeps are refused with the reason. An update keeps the ports you chose. An app on the server’s own network keeps its web port.',
+			'Remote desktop on a joined Windows computer. The connector installer offers to install TightVNC, reachable only through the connector. A TightVNC you already have is left as it is.',
+			'The App Store shows each app once, even when two stores have it: the copy you installed, otherwise the first store’s. Importing a Compose file of an app a store already has points to that one.',
+			'The App Store has a Newly added row: apps a store added in the last two weeks.',
+		],
+		fixed: [
+			'Every port an app opens is checked before it installs. One another app already uses moves to a free port, and the app’s Ports shows where. A port other devices look for (DNS, discovery, VPN) stays put, and the install stops first and says which app has it.',
+		],
+	},
+	{
 		version: '0.9.126',
 		date: '2026-12-02',
 		title: 'Every machine opens on one page',

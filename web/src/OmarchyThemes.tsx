@@ -7,7 +7,8 @@ import {Icon} from './icons'
 import {isMoreThemeBusy, runThemeAction, shouldPollThemes} from './omarchyThemesLogic'
 import {themeAction} from './theme/themeAction'
 import {RADIO_SELECTOR, rovingKeyDown} from './roving'
-import {haptic, useConfirm, useToast} from './ui'
+import {haptic, Segmented, useConfirm, useToast} from './ui'
+import type {OmarchySync} from './omarchyAppTheme'
 
 type Job = {state: 'installing' | 'switching' | 'removing' | 'error'; error?: string}
 type Colors = {background?: string | null; foreground?: string | null; accent?: string | null; dots?: string[]} | null
@@ -15,9 +16,32 @@ type Installed = {slug: string; name: string; user: boolean; current: boolean; c
 type More = {slug: string; name: string; url: string; preview: string | null; job?: Job}
 type Themes = {available: boolean; current: string | null; installed: Installed[]; more: More[]; source: string}
 
-// Settings → Appearance → Omarchy → Themes: this server's themes. They drive the app's colours
-// and wallpaper. Another computer's theme is changed from that computer, through the connector.
-export function OmarchyThemes({owner, onSwitched}: {owner: boolean; onSwitched?: () => void}) {
+// In step with the desktop, or standalone: the switch in Appearance and on the Themes page.
+export function OmarchySyncSwitch({value, onChange}: {value: OmarchySync; onChange: (v: OmarchySync) => void}) {
+	return (
+		<>
+			<Segmented
+				label="Omarchy theme"
+				value={value}
+				onChange={(v) => (haptic(6), onChange(v))}
+				options={[
+					{id: 'desktop', label: 'Sync with desktop'},
+					{id: 'standalone', label: 'Standalone'},
+				]}
+			/>
+			<p className="footer-note pz-note">
+				{value === 'desktop'
+					? 'The app uses the Omarchy theme the desktop has on. Choosing a theme here switches the desktop too.'
+					: 'The app keeps its own Omarchy theme, just for you. Choosing one changes only the app, and the desktop keeps its own.'}
+			</p>
+		</>
+	)
+}
+
+// Settings → Appearance → Omarchy → Themes: this server's themes. In step with the desktop they drive
+// the app's colours and wallpaper; standalone, choosing one changes only the app (`standalone`).
+// Another computer's theme is changed from that computer, through the connector.
+export function OmarchyThemes({owner, onSwitched, standalone}: {owner: boolean; onSwitched?: () => void; standalone?: {slug: string | null; onPick: (slug: string) => void} | null}) {
 	const qc = useQueryClient()
 	const toast = useToast()
 	const confirm = useConfirm()
@@ -37,7 +61,8 @@ export function OmarchyThemes({owner, onSwitched}: {owner: boolean; onSwitched?:
 		if (lastCurrent.current !== undefined && lastCurrent.current !== data.current) {
 			qc.invalidateQueries({queryKey: ['omarchy-themes']})
 			setPending(null)
-			toast(`Desktop theme: ${data.installed.find((t) => t.current)?.name ?? data.current}`)
+			// Standalone, the app doesn't follow the desktop, so there's nothing to say here.
+			if (!standalone) toast(`Desktop theme: ${data.installed.find((t) => t.current)?.name ?? data.current}`)
 		}
 		lastCurrent.current = data.current
 		for (const t of [...data.installed, ...data.more]) if (t.job?.state === 'error' && pending === t.slug) (setPending(null), toast(t.job.error ?? 'That didn’t work', true))
@@ -66,24 +91,32 @@ export function OmarchyThemes({owner, onSwitched}: {owner: boolean; onSwitched?:
 
 	return (
 		<div className="omt">
-			{!data.available && (
+			{!data.available && !standalone && (
 				<div className="error" role="alert">
 					<Icon name="alert" size={18} />
 					Omarchy’s theme commands weren’t found, so themes can be shown but not switched here.
 				</div>
 			)}
-			{!owner && <p className="footer-note" style={{textAlign: 'left'}}>Only the server’s owner can change the desktop’s theme.</p>}
+			{!owner && !standalone && <p className="footer-note" style={{textAlign: 'left'}}>Only the server’s owner can change the desktop’s theme. Choose Standalone above to give the app a theme of its own.</p>}
 			<div className="omt-grid" role="radiogroup" aria-label="Omarchy themes" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR)}>
 				{data.installed.map((t) => {
-					const busy = (t.job && t.job.state !== 'error') || (pending === t.slug && !t.current)
+					// Standalone: the app's own theme is the one marked; the desktop's is labelled.
+					const on = standalone ? t.slug === (standalone.slug ?? data.current) : t.current
+					const busy = (t.job && t.job.state !== 'error') || (!standalone && pending === t.slug && !t.current)
 					return (
-						<div key={t.slug} className={`omt-card${t.current ? ' on' : ''}`} style={{background: t.colors?.background ?? undefined, color: t.colors?.foreground ?? undefined}}>
+						<div key={t.slug} className={`omt-card${on ? ' on' : ''}`} style={{background: t.colors?.background ?? undefined, color: t.colors?.foreground ?? undefined}}>
 							<button
 								role="radio"
-								aria-checked={t.current}
+								aria-checked={on}
 								className="omt-pick"
-								disabled={!owner || !data.available || t.current || !!busy}
+								disabled={standalone ? on || !!busy : !owner || !data.available || t.current || !!busy}
 								onClick={() => {
+									if (standalone) {
+										haptic(8)
+										standalone.onPick(t.slug)
+										toast(`App theme: ${t.name}`)
+										return
+									}
 									onSwitched?.()
 									const call = themeAction({kind: 'server', slug: t.slug})
 									if ('path' in call) act(call.path, t.slug)
@@ -92,7 +125,8 @@ export function OmarchyThemes({owner, onSwitched}: {owner: boolean; onSwitched?:
 								{t.preview ? <img src={`/api/omarchy/preview/${t.slug}`} alt="" loading="lazy" decoding="async" /> : <span className="omt-noimg" />}
 								<span className="omt-name">
 									{t.name}
-									{t.current && <Icon name="check" size={14} stroke={3} />}
+									{on && <Icon name="check" size={14} stroke={3} />}
+									{standalone && t.current && <span className="omt-desk">Desktop</span>}
 								</span>
 								<span className="omt-dots">
 									{(t.colors?.dots ?? []).map((d, i) => (
@@ -124,7 +158,7 @@ export function OmarchyThemes({owner, onSwitched}: {owner: boolean; onSwitched?:
 						<h2>Get more themes</h2>
 					</div>
 					<p className="footer-note" style={{textAlign: 'left', margin: '0 2px 10px'}}>
-						Community themes from the Omarchy manual. Getting one downloads it to this server and switches the desktop to it.
+						Community themes from the Omarchy manual. Getting one downloads it to this server and switches the desktop to it{standalone ? '; the app keeps its own theme until you choose it above.' : '.'}
 					</p>
 					<input className="omt-search" type="search" placeholder={`Search ${plural(data.more.length, 'theme')}`} value={search} onChange={(e) => setSearch(e.target.value)} />
 					<div className="omt-grid">

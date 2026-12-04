@@ -1,6 +1,6 @@
 import {lazy, Suspense, useState, type ReactNode} from 'react'
 
-import {mutate, query, type Machine, type PortForward} from '../../api'
+import {mutate, query, type Machine, type PortForward, type UserApp} from '../../api'
 import {useBootstrap, useMachines} from '../../data'
 import {GuestClips} from '../../clips/GuestClips'
 import {GuestLive} from '../../fleet/GuestLive'
@@ -35,7 +35,7 @@ import {usePhoneStack} from './PhoneStack'
 import {useSectionPlace} from './sectionPlace'
 import {ConnectorLogs, coresLabel, loadLabel, ServicesSummaryRow, SummaryEnd, useGuestVirtualization, useHostedMachineLabel} from './SummaryEnd'
 
-const TerminalScreen = lazy(() => import('../../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 function vmPowerState(state: string): MachinePowerState {
 	if (state === 'running') return 'running'
@@ -45,7 +45,7 @@ function vmPowerState(state: string): MachinePowerState {
 	return 'busy'
 }
 
-export function VmMachinePage({machine: m, onClose, onConsole, onBack}: {machine: Machine; onClose: () => void; onConsole: () => void; onBack?: () => void; bare?: boolean}) {
+export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp}: {machine: Machine; onClose: () => void; onConsole: () => void; onBack?: () => void; onOpenApp?: (app: UserApp) => void; bare?: boolean}) {
 	const status = machineStatus(m.state)
 	const details = useMachineDetails(m.id)
 	const d = details.data
@@ -104,7 +104,7 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack}: {machine
 	if (guestTerm) {
 		return (
 			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-				<TerminalScreen agent={{id: guestTerm.id, name: guestTerm.name}} input={guestTerm.input} onClose={() => setGuestTerm(null)} />
+				<TerminalTabs agent={{id: guestTerm.id, name: guestTerm.name}} input={guestTerm.input} onClose={() => setGuestTerm(null)} />
 			</Suspense>
 		)
 	}
@@ -161,6 +161,7 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack}: {machine
 			machine={m}
 			address={d && d.guestIps.length > 0 ? <AddressList addresses={d.guestIps} /> : <AddressList note={`${typeof location !== 'undefined' ? location.hostname : 'This server'} (shared with the server; forward ports to reach it)`} />}
 			onOpenDesktop={onConsole}
+			onOpenApp={onOpenApp}
 			onOpenTerminal={(next, input) => setGuestTerm({id: next.id, name: next.name, input})}
 			onOpenStore={() => (onClose(), openStore({id: m.id, kind: 'guest', name: m.name}))}
 			tabs={(sections) => (

@@ -50,9 +50,22 @@ export function connectorInstallCommandWindows({
 	const origin = server.replace(/\/+$/, '')
 	const src = remote ? given : `${origin}/api/connector`
 	const script = remote ? `${src}/main/connector/install.ps1` : `${src}/install.ps1`
-	const fetch = remote
-		? `$s = irm '${script}'`
-		: `$s = if ($PSVersionTable.PSVersion.Major -ge 6) { irm -SkipCertificateCheck '${script}' } else { [Net.ServicePointManager]::ServerCertificateValidationCallback = {$true}; try { irm '${script}' } finally { [Net.ServicePointManager]::ServerCertificateValidationCallback = $null } }`
+	const get = remote
+		? `irm -TimeoutSec 30 '${script}'`
+		: `if ($PSVersionTable.PSVersion.Major -ge 6) { irm -TimeoutSec 30 -SkipCertificateCheck '${script}' } else { [Net.ServicePointManager]::ServerCertificateValidationCallback = {$true}; try { irm -TimeoutSec 30 '${script}' } finally { [Net.ServicePointManager]::ServerCertificateValidationCallback = $null } }`
+	// Says what it's doing straight away, gives up after 30 seconds instead of waiting on an address this
+	// PC can't reach, and says what to do then.
+	const host = (() => {
+		try {
+			return new URL(remote ? script : origin).host
+		} catch {
+			return origin
+		}
+	})()
+	// Windows PowerShell 5.1 offers only TLS 1.0/1.1 unless told otherwise; this server (and GitHub)
+	// need TLS 1.2 or newer ("The underlying connection was closed: An unexpected error occurred on a send").
+	const tls = `[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12`
+	const fetch = `Write-Host 'Getting the connector installer from ${host} ...'; ${tls}; try { $s = ${get} } catch { Write-Host "This PC can't reach ${host}: $($_.Exception.Message)" -ForegroundColor Red; Write-Host 'Open My Own Data Center on this PC with an address that works here (like https://192.168.1.10:7780), and copy the command from there.'; return }`
 	const list = allow ? ` -Allow '${allow}'` : ''
 	return {
 		command: `${fetch}; & ([scriptblock]::Create($s)) -Server '${server}' -Ca '${ca}' -Token '${token}'${list} -Source '${src}'`,

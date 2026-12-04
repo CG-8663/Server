@@ -174,7 +174,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 						state: containerState(c),
 						hostId: c.hostId,
 						hostName: c.hostId && c.hostId !== SERVER_FLEET_ID ? agents.find((a) => a.id === c.hostId)?.name : undefined,
-						connector: !!containerAgent(agents, c.name),
+						connector: !!containerAgent(agents, c.name, c.hostId),
 					}),
 				),
 			}),
@@ -258,7 +258,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 			const guest = guestAgent(agents, selected.id)
 			if (guest) desk.open('section', {section: 'services', agent: {id: guest.id, name: selected.name}, name: `Services · ${selected.name}`})
 		} else if (selectedContainer) {
-			const linked = containerAgent(agents, selectedContainer.name)
+			const linked = containerAgent(agents, selectedContainer.name, selectedContainer.hostId)
 			if (linked) desk.open('section', {section: 'services', agent: {id: linked.id, name: selectedContainer.name}, name: `Services · ${selectedContainer.name}`})
 		}
 	}
@@ -273,7 +273,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				<>
 					{selected && !consoleMachine && (
 						<PhoneStack onBack={() => setSelectedId(null)} label={selected.name}>
-							<VmMachinePage machine={selected} onClose={() => setSelectedId(null)} onConsole={() => openGuestConsole(selected.id)} />
+							<VmMachinePage machine={selected} onClose={() => setSelectedId(null)} onConsole={() => openGuestConsole(selected.id)} onOpenApp={onOpenApp} />
 						</PhoneStack>
 					)}
 					{selectedContainer && (
@@ -419,6 +419,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 												else openMember('computer', hostId)
 											}}
 											onConsole={() => openGuestConsole(selected.id)}
+											onOpenApp={onOpenApp}
 										/>
 									</DesktopShell>
 								) : selectedContainer ? (

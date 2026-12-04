@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {createHash} from 'node:crypto'
 import {test} from 'node:test'
 import {cardFor, cardForMcp, namesFromInventory} from '../omarchyd/assistant/loop.mjs'
 
@@ -19,6 +20,7 @@ test('approve cards name the action and skip ids', () => {
 		{name: 'apps_restart', args: {appId: 'homeassistant'}, title: 'Restart Home Assistant', detail: ''},
 		{name: 'apps_uninstall', args: {appId: 'homeassistant'}, title: 'Uninstall Home Assistant', detail: ''},
 		{name: 'apps_update', args: {appId: 'homeassistant'}, title: 'Update Home Assistant', detail: ''},
+		{name: 'apps_move', args: {appId: 'homeassistant', fromHostId: 'server', toHostId: 'abc'}, title: 'Move Home Assistant to kitchen-pi', detail: 'It stops while it moves'},
 		{name: 'apps_start', args: {}, title: 'Start this app', detail: ''},
 		{name: 'machines_start', args: {id: 'abcd1234'}, title: 'Start virtual machine “Family NAS”', detail: ''},
 		{name: 'machines_stop', args: {id: 'abcd1234'}, title: 'Stop virtual machine “Family NAS”', detail: ''},
@@ -27,9 +29,12 @@ test('approve cards name the action and skip ids', () => {
 		{name: 'machines_move', args: {id: 'abcd1234', hostId: 'abc', mode: 'offline'}, title: 'Move Family NAS to kitchen-pi', detail: 'and leave it shut down'},
 		{name: 'machines_move', args: {id: 'abcd1234', hostId: 'server', mode: 'live'}, title: 'Move Family NAS to this server', detail: 'while it is running'},
 		{name: 'containers_move', args: {name: 'web', toHostId: 'abc', mode: 'offline'}, title: 'Move web to kitchen-pi', detail: 'and leave it shut down'},
-		{name: 'containers_create', args: {name: 'web', image: 'debian/12', hostId: 'abc'}, title: 'Create container “web”', detail: 'on kitchen-pi · debian/12'},
+		{name: 'containers_create', args: {name: 'web', image: 'debian/12', hostId: 'abc'}, title: 'Create container “web”', detail: 'on kitchen-pi · debian/12 · Root password set. You type it when you approve'},
 		{name: 'transfers_resume', args: {id: 'aaaaaaaaaaaaaaaa'}, title: 'Resume this transfer', detail: ''},
-		{name: 'clips_paste', args: {id: 'bbbbbbbbbbbbbbbb', dest: {folder: '/Home'}}, title: 'Paste a clip', detail: ''},
+		{name: 'clips_paste', args: {id: 'bbbbbbbbbbbbbbbb', dest: {folder: '/Home'}}, title: 'Paste a clip', detail: 'on this server · /Home'},
+		{name: 'clips_paste', args: {id: 'bbbbbbbbbbbbbbbb', dest: {computer: 'abc', folder: 'inbox'}}, title: 'Paste a clip', detail: 'on kitchen-pi · inbox'},
+		{name: 'clips_paste', args: {id: 'bbbbbbbbbbbbbbbb', dest: {container: 'abc', containerName: 'web', folder: '/root'}}, title: 'Paste a clip', detail: 'web on kitchen-pi · /root'},
+		{name: 'clips_paste', args: {id: 'bbbbbbbbbbbbbbbb', dest: {folder: '/Home', text: true, clipboard: 'server', path: '/etc/passwd'}}, title: 'Paste a clip', detail: 'on this server · /Home'},
 		{name: 'machines_start', args: {id: 'deadbeef'}, title: 'Start this virtual machine', detail: ''},
 		{name: 'machines_updateSettings', args: {id: 'abcd1234', portForwards: [{}, {}]}, title: 'Change port forwards on Family NAS', detail: '2 port forwards'},
 		{name: 'machines_create', args: {name: 'ubuntu', osId: 'ubuntu-2404', cores: 2, memoryGb: 4, diskSizeGb: 32, username: 'chris'}, title: 'Create virtual machine “ubuntu”', detail: 'Ubuntu 24.04 · 2 cores · 4 GB memory · 32 GB disk · user chris · You type its password when you approve'},
@@ -61,6 +66,24 @@ test('approve cards name the action and skip ids', () => {
 		assert.doesNotMatch(got.title, /abcd1234|deadbeef|usb-Nabu/)
 		assert.doesNotMatch(got.detail, /abcd1234|aaaaaaaaaaaaaaaa|usb-Nabu/)
 	}
+})
+
+test('a container card shows a root password and an SSH key fingerprint, never the secret', () => {
+	const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl chris@laptop'
+	const fp = createHash('sha256').update(key).digest('hex').slice(0, 8)
+	const secret = 'correct horse battery'
+	const got = cardFor('containers_create', {name: 'web', image: 'debian/12', hostId: 'abc', rootPassword: secret, sshKey: key}, names)
+	assert.equal(got.title, 'Create container “web”')
+	assert.match(got.detail, /Root password set\. You type it when you approve/)
+	assert.match(got.detail, new RegExp(`SSH public key set ${fp}$`))
+	assert.equal(JSON.stringify(got).includes(secret), false)
+	assert.equal(JSON.stringify(got).includes(key), false)
+	const priv = '-----BEGIN OPENSSH PRIVATE KEY-----\nsecret-key\n-----END OPENSSH PRIVATE KEY-----'
+	const dropped = cardFor('containers_create', {name: 'web', image: 'debian/12', rootPassword: secret, sshKey: priv}, names)
+	assert.equal(dropped.detail.includes('SSH public key'), false)
+	assert.equal(JSON.stringify(dropped).includes(secret), false)
+	assert.equal(JSON.stringify(dropped).includes('BEGIN OPENSSH'), false)
+	assert.equal(JSON.stringify(dropped).includes('secret-key'), false)
 })
 
 test('MCP cards use the app name, the tool description, and argument values', () => {

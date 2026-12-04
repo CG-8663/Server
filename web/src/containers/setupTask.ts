@@ -46,10 +46,15 @@ export function containerSetupUrl(agentId: string): string {
 	return `/api/terminal?${new URLSearchParams({agentId, setup: '1', cols: '80', rows: '24'})}`
 }
 
-const TASKS = new Set(['update', 'screen-share', 'permissions', 'connector'])
+const TASKS = new Set(['update', 'screen-share', 'permissions', 'connector', 'app-runtime'])
 
 /** The socket for one named task on a joined computer. An unknown task is not a shell. */
 export function connectorTaskUrl(agentId: string, task: string): string {
 	if (!/^[0-9a-f]{12}$/.test(agentId) || !TASKS.has(task)) return ''
 	return `/api/terminal?${new URLSearchParams({agentId, task, cols: '80', rows: '24'})}`
+}
+
+/** Podman on this server. The same password prompt, with no computer id and no shell command. */
+export function serverRuntimeTaskUrl(): string {
+	return `/api/terminal?${new URLSearchParams({task: 'app-runtime', cols: '80', rows: '24'})}`
 }

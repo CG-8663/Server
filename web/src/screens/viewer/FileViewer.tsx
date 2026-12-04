@@ -8,7 +8,7 @@ import { parseComputerPlace, parseContainerPlace } from "../../fleet/filePlaces"
 import { useDialogFocus } from "../../focus";
 import { Icon, type IconName } from "../../icons";
 import { bytes, haptic, useConfirm, usePortalRoot, useToast } from "../../ui";
-import { ZIP_ENTRY_LIMIT, decodeTextFile, encodeTextFile, handleDocumentLinkClick, nextGridCell, renderMarkdownHtml, shouldIgnoreViewerKey, zipTruncatedNote } from "./helpers";
+import { ZIP_ENTRY_LIMIT, decodeTextFile, encodeTextFile, handleDocumentLinkClick, nextGridCell, renderMarkdownHtml, renderedHtmlSanitizeConfig, shouldIgnoreViewerKey, zipTruncatedNote } from "./helpers";
 import type { Sheet, Shape, ZipEntry } from "./office";
 import { panDeltaForKey } from "./panKeys";
 import { canQuickTransfer } from "../QuickTransfer";
@@ -949,7 +949,7 @@ function useText(f: FileEntry, reload: number) {
 async function renderMarkdown(src: string) {
   const [{ Marked }, { default: DOMPurify }] = await Promise.all([import("marked"), import("dompurify")]);
   const html = await renderMarkdownHtml(src, Marked);
-  return DOMPurify.sanitize(html, { FORBID_TAGS: ["style", "form", "input"], USE_PROFILES: { html: true } });
+  return DOMPurify.sanitize(html, renderedHtmlSanitizeConfig);
 }
 function TextView(b: BodyProps) {
   const { f } = b;
@@ -1286,7 +1286,7 @@ async function readDocx(buf: ArrayBuffer) {
     { arrayBuffer: buf },
     { styleMap: ["p[style-name='Title'] => h1.doc-title:fresh", "p[style-name='Subtitle'] => p.doc-subtitle:fresh"] },
   );
-  return DOMPurify.sanitize(res.value, { USE_PROFILES: { html: true }, FORBID_TAGS: ["style", "form", "input"] });
+  return DOMPurify.sanitize(res.value, renderedHtmlSanitizeConfig);
 }
 function DocxView(b: BodyProps) {
   const { value: html, error, loading } = useParsed(b.f, readDocx);

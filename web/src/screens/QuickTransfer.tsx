@@ -6,7 +6,17 @@ import { useBootstrap } from "../data";
 import { Icon } from "../icons";
 import { Sheet, SheetHeader, useToast } from "../ui";
 
-export type TransferTarget = { kind: "download" | "upload"; path: string; name: string; size?: number };
+export type TransferTarget = {
+  kind: "download" | "upload";
+  path?: string;
+  name: string;
+  size?: number;
+  /** A link that is not a file path. The body is only kind, theme, and background. */
+  endpoint?: string;
+  title?: string;
+  subtitle?: string;
+  note?: string;
+};
 
 const THEME_VARS = ["--bg", "--bg-solid", "--fg", "--fg-2", "--muted", "--glass", "--glass-2", "--line", "--sheet", "--accent", "--accent-text", "--on-accent"];
 
@@ -63,11 +73,14 @@ export function QuickTransferSheet({ target, onClose }: { target: TransferTarget
   useEffect(() => {
     let gone = false;
     const { theme, background } = themeSnapshot();
-    fetch("/api/transfer", {
+    const body = target.endpoint
+      ? { kind: target.kind, theme, background }
+      : { kind: target.kind, path: target.path, name: target.name, size: target.size, theme, background };
+    fetch(target.endpoint ?? "/api/transfer", {
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json", "x-omarchy-server": "1" },
-      body: JSON.stringify({ kind: target.kind, path: target.path, name: target.name, size: target.size, theme, background }),
+      body: JSON.stringify(body),
     })
       .then(async (r) => {
         const body = await r.json().catch(() => null);
@@ -109,12 +122,17 @@ export function QuickTransferSheet({ target, onClose }: { target: TransferTarget
     );
 
   const upload = target.kind === "upload";
+  const title = target.title ?? (upload ? `Upload to ${target.name}` : target.name);
+  const subtitle = target.subtitle ?? (upload ? "Scan with a phone to send files into this folder" : "Scan with a phone to download this file");
+  const note =
+    target.note ??
+    `No sign-in needed: anyone with this code can ${upload ? "add files to this folder" : "download this file"} for 10 minutes. The phone must be able to reach this server, usually on the same Wi-Fi.`;
   return (
-    <Sheet open onClose={onClose} label={upload ? "Upload from a phone" : "Share with a QR code"}>
+    <Sheet open onClose={onClose} label={title}>
       <SheetHeader
         icon={<Icon name={upload ? "upload" : "share"} size={28} />}
-        title={upload ? `Upload to ${target.name}` : target.name}
-        subtitle={upload ? "Scan with a phone to send files into this folder" : "Scan with a phone to download this file"}
+        title={title}
+        subtitle={subtitle}
         onClose={onClose}
       />
       <div className="qt-body">
@@ -133,9 +151,7 @@ export function QuickTransferSheet({ target, onClose }: { target: TransferTarget
             <button className="qt-link" onClick={copy} title="Copy the link">
               {link.url}
             </button>
-            <p className="qt-note">
-              No sign-in needed: anyone with this code can {upload ? "add files to this folder" : "download this file"} for 10 minutes. The phone must be able to reach this server, usually on the same Wi-Fi.
-            </p>
+            <p className="qt-note">{note}</p>
           </>
         )}
         <div className="primary-row">
