@@ -559,6 +559,23 @@ test('a member tool list omits swarm_list and swarm is not loaded', async () => 
 	}
 })
 
+test('a member turn does not invoke an owner-only read tool even if the model names it', async () => {
+	const {calls, runProcedure} = factsProcedure()
+	const {seen, fetchImpl} = scripted([toolSse('call_s', 'swarm_list', '{"id":"abc","password":"nope"}'), textSse('no')])
+	const box = await withAssistant({runProcedure, fetchImpl})
+	try {
+		await box.asst.keys.update({userId: 'owner', role: 'owner'}, {id: box.key.id, systemDefault: true})
+		await box.asst.runTurn({userId: 'sam', role: 'member', message: 'list computers', keyId: box.key.id, emit: () => {}})
+		assert.equal(calls.some((c) => c.name === 'swarm.list'), false)
+		const tool = seen[1].body.messages.find((m) => m.role === 'tool')
+		assert.equal(tool.tool_call_id, 'call_s')
+		assert.equal(tool.content, 'unknown tool')
+		assert.equal(tool.content.includes('nope'), false)
+	} finally {
+		await box.close()
+	}
+})
+
 const rejectedKey = () => ({
 	ok: false,
 	status: 401,
