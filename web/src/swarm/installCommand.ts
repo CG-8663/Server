@@ -62,7 +62,10 @@ export function connectorInstallCommandWindows({
 			return origin
 		}
 	})()
-	const fetch = `Write-Host 'Getting the connector installer from ${host} ...'; try { $s = ${get} } catch { Write-Host "This PC can't reach ${host}: $($_.Exception.Message)" -ForegroundColor Red; Write-Host 'Open My Own Data Center on this PC with an address that works here (like https://192.168.1.10:7780), and copy the command from there.'; return }`
+	// Windows PowerShell 5.1 offers only TLS 1.0/1.1 unless told otherwise; this server (and GitHub)
+	// need TLS 1.2 or newer ("The underlying connection was closed: An unexpected error occurred on a send").
+	const tls = `[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12`
+	const fetch = `Write-Host 'Getting the connector installer from ${host} ...'; ${tls}; try { $s = ${get} } catch { Write-Host "This PC can't reach ${host}: $($_.Exception.Message)" -ForegroundColor Red; Write-Host 'Open My Own Data Center on this PC with an address that works here (like https://192.168.1.10:7780), and copy the command from there.'; return }`
 	const list = allow ? ` -Allow '${allow}'` : ''
 	return {
 		command: `${fetch}; & ([scriptblock]::Create($s)) -Server '${server}' -Ca '${ca}' -Token '${token}'${list} -Source '${src}'`,
