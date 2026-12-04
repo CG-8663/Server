@@ -236,6 +236,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'machines_capabilities',
 		'machines_movePreview',
 		'containers_movePreview',
+		'apps_movePreview',
 		'transfers_list',
 		'clips_list',
 		'containers_status',
@@ -306,10 +307,16 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'clips_paste').parameters.required, ['id', 'dest'])
 	assert.equal(WRITE_TOOLS.find((t) => t.name === 'machines_create').parameters.properties.hostId.type, 'string')
 	assert.equal(WRITE_TOOLS.find((t) => t.name === 'containers_create').parameters.properties.connector.type, 'boolean')
-	assert.equal(toolsFor('member').some((t) => t.name === 'machines_move' || t.name === 'containers_move' || t.name === 'machines_movePreview'), false)
+	assert.equal(toolsFor('member').some((t) => t.name === 'machines_move' || t.name === 'containers_move' || t.name === 'machines_movePreview' || t.name === 'apps_move' || t.name === 'apps_movePreview'), false)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'apps_movePreview').rpc, 'apps.movePreview')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'apps_movePreview').ownerOnly, true)
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'apps_move').rpc, 'apps.move')
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'apps_move').ownerOnly, true)
+	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'apps_move').parameters.required, ['appId', 'fromHostId', 'toHostId'])
 	assert.equal(toolsFor('member').some((t) => t.name === 'transfers_list' || t.name === 'clips_list' || t.name === 'clips_paste'), true)
 	assert.equal([...READ_TOOLS, ...WRITE_TOOLS].some((t) => /sudo|password/i.test(t.name)), false)
 	assert.match(SYSTEM_PROMPT, /machines_movePreview/)
+	assert.match(SYSTEM_PROMPT, /apps_movePreview/)
 	assert.match(SYSTEM_PROMPT, /transfers_resume/)
 	assert.match(SYSTEM_PROMPT, /clips_paste/)
 	assert.match(SYSTEM_PROMPT, /current list/)

@@ -40,8 +40,8 @@ export function MachineApps({computerId, name, onOpenApp}: {computerId: string; 
 						</span>
 					</>
 				)
-				// A remote install does not open through this server’s gateway.
-				return onOpenApp && !app.remote ? (
+				// A remote install opens its sheet. Open loads the page through this server.
+				return onOpenApp ? (
 					<button key={key} type="button" className="run-row" onClick={() => (haptic(6), onOpenApp(app))}>
 						{body}
 					</button>

@@ -3769,7 +3769,7 @@ function AppsWindow() {
 	return (
 		<>
 			<Apps onOpenApp={(a) => setAppId(a.id)} onStore={() => desk.open('store')} />
-			<AppSheet app={app} update={update} onClose={() => setAppId(null)} onTerminal={(t) => (setAppId(null), desk.openTerminal(t))} />
+			<AppSheet app={app} update={update} onClose={() => setAppId(null)} onTerminal={(t) => (setAppId(null), desk.openTerminal({id: t.id, name: t.name, icon: t.icon}, undefined, t.agent))} />
 		</>
 	)
 }

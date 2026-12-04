@@ -31,6 +31,7 @@ import {closeReason, connectorScriptName, createConnector, terminalUpgradePlan} 
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
 import {TAB_NAME, createTerminalSessions, createTmux} from './terminal.mjs'
+import {attachServerRuntime} from './runtimeTask.mjs'
 import {createUpdater} from './updater.mjs'
 import {createSystemApps} from './system-apps.mjs'
 import {controlHostService, hostServiceLogs, listHostServices} from './host-services.mjs'
@@ -159,6 +160,16 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		throw new RpcError('PRECONDITION_FAILED', 'That computer can’t take this install yet.')
 	}
 	let remoteApps = async () => []
+	let callAgent = async () => {
+		throw new RpcError('PRECONDITION_FAILED', 'That computer can’t move an app yet.')
+	}
+	let appHost = async () => null
+	let rememberRemoteApp = async () => {}
+	let forgetRemoteApp = async () => {}
+	let openAppRelay = async () => {
+		throw new RpcError('PRECONDITION_FAILED', 'That computer can’t open this page yet.')
+	}
+	let noteRemoteView = async () => {}
 	const apps = createApps({
 		dataDir,
 		home,
@@ -172,6 +183,12 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		usbReleased: (devices) => usbReleased(devices),
 		forwardInstall: (...args) => forwardInstall(...args),
 		remoteApps: () => remoteApps(),
+		callAgent: (...args) => callAgent(...args),
+		appHost: (id) => appHost(id),
+		rememberRemoteApp: (...args) => rememberRemoteApp(...args),
+		forgetRemoteApp: (...args) => forgetRemoteApp(...args),
+		openAppRelay: (...args) => openAppRelay(...args),
+		noteRemoteView: (...args) => noteRemoteView(...args),
 		oidc,
 		getTailscaleStatus: () => tailscale.procedures['tailscale.status'].run().catch(() => null),
 	})
@@ -185,6 +202,11 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const connect = createConnect({dataDir, accounts, version: OMARCHYD_VERSION, ...(process.env.NODE_TEST_CONTEXT ? {autoStart: false, fetchImpl: async () => Promise.reject(Object.assign(new Error('offline in tests'), {code: 'ENOTFOUND'})), tunnelOptions: {unitDir: join(dataDir, 'test-units'), systemPaths: [], sh: async () => ({ok: false, code: 1, out: '', err: ''})}, ssoOptions: {post: async () => Promise.reject(new Error('offline in tests'))}} : {}), ...connectOptions})
 	const usb = createUsb({
 		enumerate: () => listHostUsb(usbOptions),
+		remoteUsb: {
+			inventory: (computerId) => apps.remoteUsbInventory(computerId),
+			bind: (computerId, appId, deviceId) => apps.remoteUsbBind(computerId, appId, deviceId),
+			unbind: (computerId, deviceId) => apps.remoteUsbUnbind(computerId, deviceId),
+		},
 		guests: {
 			bindings: async () => [...(await machines.usbBindings()), ...(await apps.usbBindings())],
 			bind: (guest, rec) => (guest.kind === 'machine' ? machines.bindUsb(guest.id, rec) : apps.bindUsb(guest.id, rec)),
@@ -755,7 +777,9 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 											},
 										},
 									]
-								: [name, p],
+								: name === 'apps.move' || name === 'apps.movePreview'
+									? [name, {kind: p.kind, run: (input, ctx) => (ownerOnly(ctx.auth, 'move an app to another computer'), p.run(input, ctx))}]
+									: [name, p],
 			),
 		),
 		...Object.fromEntries(
@@ -916,6 +940,12 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	void transfers.kick()
 	forwardInstall = (target, payload) => connector.forwardAppInstall(target, payload)
 	remoteApps = () => connector.remoteApps()
+	callAgent = (id, name, args, timeout) => connector.call(id, name, args, timeout)
+	appHost = (id) => connector.appHost(id)
+	rememberRemoteApp = (target, app) => connector.rememberRemoteApp(target, app)
+	forgetRemoteApp = (computerId, appId) => connector.forgetRemoteApp(computerId, appId)
+	openAppRelay = (agentId, appId, port) => connector.openAppRelay(agentId, appId, port)
+	noteRemoteView = (computerId, appId, viewPort) => connector.noteRemoteView(computerId, appId, viewPort)
 	const transfer = createFileTransfer({
 		files,
 		fleet: connector.files,
@@ -937,6 +967,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	}
 	machines.bindJobs(guestJobs)
 	containers.bindJobs(guestJobs)
+	apps.bindJobs(guestJobs)
 	forgetGuests = async ({id, name, liveIds, liveNames} = {}) => {
 		const chats = await assistant.conversations.scrubGuests({liveIds, liveNames}).catch((error) => {
 			console.error('[omarchyd] guest chats', error?.message ?? error)
@@ -1699,10 +1730,21 @@ WantedBy=graphical-session.target
 				if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 10 || cols > 500 || rows < 4 || rows > 300) return refuse('400 Bad Request')
 				// A computer in the local swarm: its connector opens the shell.
 				const agentId = url.searchParams.get('agentId')
+				const planFirst = terminalUpgradePlan(url.searchParams)
+				// This server's own Podman install. The browser names the task. It is not a shell.
+				if (planFirst.kind === 'local-task') {
+					return wss.handleUpgrade(req, socket, head, (ws) => attachServerRuntime(ws, {cols, rows}).catch(() => ws.close(1011, 'Podman didn’t install')))
+				}
+				if (url.searchParams.get('task') && !agentId) return refuse('400 Bad Request')
 				if (agentId) {
 					if (!/^[0-9a-f]{12}$/.test(agentId)) return refuse('400 Bad Request')
 					const plan = terminalUpgradePlan(url.searchParams)
 					if (plan.kind === 'refuse') return refuse('400 Bad Request')
+					if (plan.kind === 'app-shell') {
+						const onHost = await apps.remoteOn(plan.appId, agentId).catch(() => false)
+						if (!onHost) return refuse('409 Conflict')
+						return wss.handleUpgrade(req, socket, head, (ws) => connector.openChannel(agentId, 'app-shell', ws, {appId: plan.appId, cols, rows}))
+					}
 					if (plan.kind === 'setup' || plan.kind === 'task' || plan.kind === 'lxc') return wss.handleUpgrade(req, socket, head, (ws) => connector.openChannel(agentId, plan.kind, ws, {task: plan.task, name: plan.name, mode: plan.mode, cols, rows}))
 					const sessionParam = url.searchParams.get('session') ?? ''
 					const session = /^[A-Za-z0-9._-]{1,40}$/.test(sessionParam) ? sessionParam : 'main'

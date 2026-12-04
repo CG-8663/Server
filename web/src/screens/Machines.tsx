@@ -273,7 +273,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				<>
 					{selected && !consoleMachine && (
 						<PhoneStack onBack={() => setSelectedId(null)} label={selected.name}>
-							<VmMachinePage machine={selected} onClose={() => setSelectedId(null)} onConsole={() => openGuestConsole(selected.id)} />
+							<VmMachinePage machine={selected} onClose={() => setSelectedId(null)} onConsole={() => openGuestConsole(selected.id)} onOpenApp={onOpenApp} />
 						</PhoneStack>
 					)}
 					{selectedContainer && (
@@ -419,6 +419,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 												else openMember('computer', hostId)
 											}}
 											onConsole={() => openGuestConsole(selected.id)}
+											onOpenApp={onOpenApp}
 										/>
 									</DesktopShell>
 								) : selectedContainer ? (

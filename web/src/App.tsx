@@ -397,7 +397,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 					</button>
 				))}
 			</nav>
-			<AppSheet app={app} update={update} onClose={() => setAppId(null)} onTerminal={openTerminal} />
+			<AppSheet app={app} update={update} onClose={() => setAppId(null)} onTerminal={openTerminal && ((t) => openTerminal({id: t.id, name: t.name, icon: t.icon}, undefined, t.agent))} />
 			{viewing && <AppViewer app={viewing} onClose={() => setViewing(null)} />}
 
 			{terminal && (
