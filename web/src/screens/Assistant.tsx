@@ -32,6 +32,7 @@ import {AssistantCharacter, lookName, useAssistantLook} from '../character/Assis
 import {patchDeskConfig} from '../desktop/config'
 import {SHOW_SHELL_KEY} from '../desktop/settingsPage'
 import {haptic, omarchyBackgroundUrl, resetZoom, setLayoutPref, useLayout, useOmarchyThemes, usePortalRoot, useScreenLock, type Prefs} from '../ui'
+import {handleDocumentLinkClick, renderedHtmlSanitizeConfig} from './viewer/helpers'
 
 const prettyTool = (name: string) => name.replaceAll('_', ' ')
 
@@ -72,7 +73,7 @@ async function waitForServer() {
 async function renderMarkdown(src: string) {
 	const [{marked}, {default: DOMPurify}] = await Promise.all([import('marked'), import('dompurify')])
 	const html = await marked.parse(src, {gfm: true, breaks: true})
-	return DOMPurify.sanitize(html, {FORBID_TAGS: ['style', 'form', 'input'], USE_PROFILES: {html: true}})
+	return DOMPurify.sanitize(html, renderedHtmlSanitizeConfig)
 }
 
 function LiveMark({streaming, content}: {streaming?: boolean; content?: string}) {
@@ -102,12 +103,7 @@ function BubbleMarkdown({text}: {text: string}) {
 		<div
 			className="md"
 			dangerouslySetInnerHTML={{__html: html}}
-			onClick={(e) => {
-				const a = (e.target as HTMLElement).closest('a')
-				if (!a?.href) return
-				e.preventDefault()
-				window.open(a.href, '_blank', 'noopener,noreferrer')
-			}}
+			onClick={(e) => void handleDocumentLinkClick(e)}
 		/>
 	)
 }
