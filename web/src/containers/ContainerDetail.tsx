@@ -35,7 +35,7 @@ import {bytes, containerPill, osColor, osLabel, useContainerAction, type Backup,
 import {showEmbeddedContainerTerminal} from './startupTerminal'
 
 const ComputerBackups = lazy(() => import('../backups').then((m) => ({default: m.ComputerBackups})))
-const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 /** The container's console while it starts or the connector installs. The page's own error replaces it. */
 function EmbeddedConsole({name, hostId, onFull}: {name: string; hostId?: string; onFull: () => void}) {
@@ -54,7 +54,7 @@ function EmbeddedConsole({name, hostId, onFull}: {name: string; hostId?: string;
 					<PortalRoot.Provider value={el}>
 						<Suspense fallback={null}>
 							{/* Enter brings up the login prompt. */}
-							<TerminalScreen embedded container={{name, mode: 'console', ...(agentId ? {agentId} : {})}} input={'\r'} onClose={() => setOn(false)} />
+							<TerminalTabs embedded container={{name, mode: 'console', ...(agentId ? {agentId} : {})}} input={'\r'} onClose={() => setOn(false)} />
 						</Suspense>
 					</PortalRoot.Provider>
 				)}
@@ -285,7 +285,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	const terminal = term ? (
 		<Suspense fallback={null}>
 			{/* The console starts at the container's login prompt; Enter brings the prompt up. */}
-			<TerminalScreen container={{name: c.name, mode: 'console', ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {agentId: c.hostId} : {})}} overSheet input={'\r'} onClose={() => setTerm(null)} />
+			<TerminalTabs container={{name: c.name, mode: 'console', ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {agentId: c.hostId} : {})}} overSheet input={'\r'} onClose={() => setTerm(null)} />
 		</Suspense>
 	) : null
 
@@ -414,7 +414,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 					) : null}
 					{agentTerm !== null && agent && (
 						<Suspense fallback={null}>
-							<TerminalScreen agent={{id: agent.id, name: c.name}} overSheet input={agentTerm || undefined} onClose={() => setAgentTerm(null)} />
+							<TerminalTabs agent={{id: agent.id, name: c.name}} overSheet input={agentTerm || undefined} onClose={() => setAgentTerm(null)} />
 						</Suspense>
 					)}
 					{askUser && (

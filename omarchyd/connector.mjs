@@ -26,7 +26,7 @@ import {GUEST_PAIR_TTL} from './guest-install.mjs'
 import {createKeyedLock} from './locks.mjs'
 import {updateNics} from './nics.mjs'
 import {RpcError} from './rpc.mjs'
-import {parseResize} from './terminal.mjs'
+import {TAB_NAME, parseResize} from './terminal.mjs'
 import {fanoutWake} from './wol.mjs'
 
 // backup: the computer backs up folders you choose to this server (see backups.mjs). Its restic
@@ -1894,6 +1894,26 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		})
 	}
 
+	function sortTerminalTabs(names) {
+		const tabs = new Set(['main'])
+		for (const n of Array.isArray(names) ? names : []) {
+			const name = String(n ?? '')
+			if (name === 'main' || TAB_NAME.test(name)) tabs.add(name)
+		}
+		return [...tabs].sort((a, b) => (a === 'main' ? -1 : b === 'main' ? 1 : a.localeCompare(b, undefined, {numeric: true})))
+	}
+	async function terminalTabs(agentId) {
+		const a = await requireAbility({id: agentId}, 'terminal', 'Terminal')
+		const data = await call(a.id, 'terminal-tabs', {}, 15_000)
+		return sortTerminalTabs(data?.tabs)
+	}
+	async function closeTerminalTab(agentId, tab) {
+		const a = await requireAbility({id: agentId}, 'terminal', 'Terminal')
+		const name = String(tab ?? '')
+		if (name !== 'main' && !TAB_NAME.test(name)) throw new RpcError('BAD_REQUEST', 'That isn’t a terminal tab')
+		const data = await call(a.id, 'terminal-close-tab', {tab: name}, 15_000)
+		return sortTerminalTabs(data?.tabs)
+	}
 	const fleetFiles = {stat: statFile, list: listFiles, pull: pullFile, push: pushFile, copy: (id, from, to) => transferOn(id, from, to, true), move: (id, from, to) => transferOn(id, from, to, false), remove: removeOn, mkdir: mkdirOn, recents: recentsOn, agents: fileAgents}
 
 	return {
@@ -1912,6 +1932,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		files: fleetFiles,
 		backup,
 		call,
+		terminalTabs,
+		closeTerminalTab,
 		progress: (id) => live.get(id)?.progress ?? null,
 		procedures: {
 			'swarm.list': {kind: 'query', run: list},

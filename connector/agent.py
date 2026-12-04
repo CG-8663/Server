@@ -1962,8 +1962,9 @@ class Shell(Channel):
 
 
 SHELL_SCROLLBACK_MAX = 256 * 1024
-MAX_SHELL_SESSIONS = 6
+MAX_SHELL_SESSIONS = 10  # one shell per terminal tab
 SESSION_NAME = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
+TAB_NAME = re.compile(r"^[A-Za-z0-9-]{1,24}$")
 
 
 def _trim_scrollback(buf, limit=SHELL_SCROLLBACK_MAX):
@@ -2488,6 +2489,55 @@ def kill_shell_session(name="*"):
     for s in targets:
         s.kill("Shell ended")
     return len(targets)
+
+
+def _tab_sort_key(name):
+    return (name != "main", [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", name)])
+
+
+def shell_tab_names(memory, tmux_names):
+    """Tab names for this computer: main, plus shells whose names are terminal tabs."""
+    names = {"main"}
+    for raw in list(memory or []) + list(tmux_names or []):
+        name = raw if isinstance(raw, str) else ""
+        if name == "main" or TAB_NAME.match(name):
+            names.add(name)
+    return sorted(names, key=_tab_sort_key)
+
+
+def tmux_session_names():
+    """Session names on this connector's tmux server. Empty when tmux isn't there."""
+    if not tmux_available():
+        return []
+    try:
+        out = subprocess.run(
+            _tmux_base() + ["list-sessions", "-F", "#{session_name}"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            text=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode != 0:
+        return []
+    return [line for line in (out.stdout or "").splitlines() if line]
+
+
+def terminal_tabs():
+    with _shell_sessions_lock:
+        memory = list(_shell_sessions)
+    return shell_tab_names(memory, tmux_session_names())
+
+
+def terminal_close_tab(name):
+    name = "" if name is None else str(name)
+    if name != "main" and not TAB_NAME.match(name):
+        raise RuntimeError("That isn’t a terminal tab")
+    kill_shell_session(name)
+    tmux_kill(name)
+    return terminal_tabs()
 
 
 class Screen(Channel):
@@ -6996,6 +7046,14 @@ class Connection:
             # Always on, like metrics: any powered-on computer can relay a wake packet.
             if name == "wol":
                 data = wol_action(msg.get("args") or {})
+                return self.send({"op": "result", "id": msg.get("id"), "ok": True, "data": data})
+            if name in ("terminal-tabs", "terminal-close-tab"):
+                if not self.allowed.get("terminal"):
+                    raise RuntimeError("This computer doesn’t allow the terminal")
+                if name == "terminal-close-tab":
+                    data = {"tabs": terminal_close_tab((msg.get("args") or {}).get("tab"))}
+                else:
+                    data = {"tabs": terminal_tabs()}
                 return self.send({"op": "result", "id": msg.get("id"), "ok": True, "data": data})
             if name == "app-install":
                 data = app_install(msg.get("args") or {})

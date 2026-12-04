@@ -1,6 +1,6 @@
-// The Terminal screen's tabs, like a web browser's: + opens a new shell, × closes one, and a tab you
-// leave keeps its shell running (and what's on it), so coming back picks up where it was.
-// Each tab is its own shell on this server (the first is the one the Terminal always had).
+// The Terminal screen's tabs: + opens a new shell, × closes one.
+// On this server, a joined computer, an app, or a system container here, a tab you leave keeps
+// running. A shell inside an app or a container on another computer starts fresh on each tab.
 import {useEffect, useRef, useState, type ComponentProps} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {mutate, query} from './api'
@@ -12,6 +12,22 @@ const MAIN = 'main'
 const MAX_TABS = 10
 const KEY = 'modc.terminal.tab'
 
+type TabProps = Omit<ComponentProps<typeof TerminalScreen>, 'session' | 'tabs'>
+
+/** Which terminal these tabs belong to. One place only. */
+export function terminalScope(props: TabProps): {id: string; persistent: boolean; input?: Record<string, string>; storageKey: string} {
+	const agentId = props.agent?.id
+	const appId = props.app?.id
+	const container = props.container
+	// Those channels ignore the tab name, so a tab is a new shell and it ends when you leave it.
+	if (container && (container.agentId || agentId)) return {id: `once:container:${container.agentId || agentId}:${container.name}:${container.mode ?? 'shell'}`, persistent: false, storageKey: ''}
+	if (agentId && appId) return {id: `once:app:${agentId}:${appId}`, persistent: false, storageKey: ''}
+	if (agentId) return {id: `agent:${agentId}`, persistent: true, input: {agentId}, storageKey: `modc.terminal.tab:agent:${agentId}`}
+	if (appId) return {id: `app:${appId}`, persistent: true, input: {appId}, storageKey: `modc.terminal.tab:app:${appId}`}
+	if (container) return {id: `container:${container.name}:${container.mode ?? 'shell'}`, persistent: true, input: {containerId: container.name, mode: container.mode ?? 'shell'}, storageKey: `modc.terminal.tab:container:${container.name}:${container.mode ?? 'shell'}`}
+	return {id: 'server', persistent: true, storageKey: KEY}
+}
+
 /** Tab names in order: the first is 'main', the rest by number. A new tab is the next number. */
 export function nextTabName(tabs: string[]) {
 	const used = tabs.map((t) => (t === MAIN ? 1 : Number(t))).filter((n) => Number.isInteger(n))
@@ -21,41 +37,54 @@ export function sortTabs(tabs: string[]) {
 	return [...new Set([MAIN, ...tabs])].sort((a, b) => (a === MAIN ? -1 : b === MAIN ? 1 : a.localeCompare(b, undefined, {numeric: true})))
 }
 
-export function TerminalTabs(props: Omit<ComponentProps<typeof TerminalScreen>, 'session' | 'tabs'>) {
+export function TerminalTabs(props: TabProps) {
+	const scope = terminalScope(props)
+	return <TerminalTabSet key={scope.id} {...props} />
+}
+
+function TerminalTabSet(props: TabProps) {
+	const scope = terminalScope(props)
 	const qc = useQueryClient()
 	const toast = useToast()
 	const confirm = useConfirm()
-	const listed = useQuery({queryKey: ['terminal.tabs'], queryFn: () => query<{tabs: string[]}>('terminal.tabs')})
+	const listed = useQuery({
+		queryKey: ['terminal.tabs', scope.id],
+		enabled: scope.persistent,
+		queryFn: () => query<{tabs: string[]}>('terminal.tabs', scope.input),
+	})
 	// Tabs opened here before the server lists them (a new tab's shell starts when it connects).
 	const [opened, setOpened] = useState<string[]>([])
 	const [closed, setClosed] = useState<string[]>([])
-	const open = sortTabs([...(listed.data?.tabs ?? []), ...opened]).filter((t) => !closed.includes(t))
+	const fromServer = scope.persistent && listed.data?.tabs ? listed.data.tabs : []
+	const open = sortTabs([...fromServer, ...opened]).filter((t) => !closed.includes(t))
 	// Closing the last other tab after the first one was closed leaves a fresh first tab.
 	const tabs = open.length ? open : [MAIN]
 	const [active, setActive] = useState<string>(() => {
+		if (!scope.persistent) return MAIN
 		try {
-			return localStorage.getItem(KEY) || MAIN
+			return localStorage.getItem(scope.storageKey) || MAIN
 		} catch {
 			return MAIN
 		}
 	})
 	const current = tabs.includes(active) ? active : MAIN
 	useEffect(() => {
+		if (!scope.persistent) return
 		try {
-			localStorage.setItem(KEY, current)
+			localStorage.setItem(scope.storageKey, current)
 		} catch {
 			// private browsing: the first tab next time
 		}
-	}, [current])
+	}, [current, scope.persistent, scope.storageKey])
 	const strip = useRef<HTMLDivElement>(null)
 	useEffect(() => {
 		strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({block: 'nearest', inline: 'nearest'})
 	}, [current])
 
 	const close = useMutation({
-		mutationFn: (tab: string) => mutate<{tabs: string[]}>('terminal.closeTab', {tab}),
+		mutationFn: (tab: string) => mutate<{tabs: string[]}>('terminal.closeTab', {...(scope.input ?? {}), tab}),
 		onSuccess: (r, tab) => {
-			qc.setQueryData(['terminal.tabs'], r)
+			qc.setQueryData(['terminal.tabs', scope.id], r)
 			setOpened((o) => o.filter((t) => t !== tab))
 		},
 		onError: (e, tab) => {
@@ -75,7 +104,9 @@ export function TerminalTabs(props: Omit<ComponentProps<typeof TerminalScreen>, 
 		haptic(6)
 		const ok = await confirm({
 			title: `Close ${label(tab, tabs)}?`,
-			body: 'Its shell ends, along with anything still running in it. The other tabs keep running.',
+			body: scope.persistent
+				? 'Its shell ends, along with anything still running in it. The other tabs keep running.'
+				: 'Its shell ends. A tab here is a new shell, and it ends when you leave it.',
 			confirm: 'Close tab',
 			icon: 'close',
 		})
@@ -83,6 +114,10 @@ export function TerminalTabs(props: Omit<ComponentProps<typeof TerminalScreen>, 
 		const i = tabs.indexOf(tab)
 		if (tab === current) setActive(tabs[i + 1] ?? tabs[i - 1] ?? MAIN)
 		setClosed((c) => [...c, tab])
+		if (!scope.persistent) {
+			setOpened((o) => o.filter((t) => t !== tab))
+			return
+		}
 		close.mutate(tab)
 	}
 
