@@ -4,6 +4,18 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.129',
+		date: '2026-12-03',
+		title: 'The Windows connector stays on',
+		added: [
+			'A Windows computer’s connector stays on until you turn it off on that PC: Start menu → My Own Data Center connector - Turn off, and Turn on again. It starts when you sign in to Windows and comes back by itself every few minutes if it stopped.',
+		],
+		fixed: [
+			'A connector reconnects by itself after the computer sleeps or its network changes, instead of waiting on a connection that was already gone.',
+			'The Windows install command says what it’s doing straight away, and when the PC can’t reach the server it says so after 30 seconds instead of waiting. The installer shows each step, and offers to install Python when it’s missing.',
+		],
+	},
+	{
 		version: '0.9.128',
 		date: '2026-12-03',
 		title: 'Terminal tabs',
