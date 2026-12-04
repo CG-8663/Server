@@ -4,6 +4,40 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.129',
+		date: '2026-12-03',
+		title: 'The Windows connector stays on',
+		added: [
+			'A Windows computer’s connector stays on until you turn it off on that PC: Start menu → My Own Data Center connector - Turn off, and Turn on again. It starts when you sign in to Windows and comes back by itself every few minutes if it stopped.',
+		],
+		fixed: [
+			'A connector reconnects by itself after the computer sleeps or its network changes, instead of waiting on a connection that was already gone.',
+			'The Windows install command says what it’s doing straight away, and when the PC can’t reach the server it says so after 30 seconds instead of waiting. The installer shows each step, and offers to install Python when it’s missing.',
+		],
+	},
+	{
+		version: '0.9.128',
+		date: '2026-12-03',
+		title: 'Terminal tabs',
+		added: [
+			'The Terminal has tabs, like a web browser. Press + for a new tab with its own shell, or × to close one: that tab’s shell ends and the others keep running. A tab you switch away from keeps what’s on screen, and the tabs are still there the next time you open the Terminal.',
+		],
+	},
+	{
+		version: '0.9.127',
+		date: '2026-12-03',
+		title: 'Change an app’s ports, and remote desktop on Windows',
+		added: [
+			'An app’s page has Ports: its web page’s port and every other port it uses. Type a new one and press Save and restart. A port another app or program has, a port below 1024 and the ports this server keeps are refused with the reason. An update keeps the ports you chose. An app on the server’s own network keeps its web port.',
+			'Remote desktop on a joined Windows computer. The connector installer offers to install TightVNC, reachable only through the connector. A TightVNC you already have is left as it is.',
+			'The App Store shows each app once, even when two stores have it: the copy you installed, otherwise the first store’s. Importing a Compose file of an app a store already has points to that one.',
+			'The App Store has a Newly added row: apps a store added in the last two weeks.',
+		],
+		fixed: [
+			'Every port an app opens is checked before it installs. One another app already uses moves to a free port, and the app’s Ports shows where. A port other devices look for (DNS, discovery, VPN) stays put, and the install stops first and says which app has it.',
+		],
+	},
+	{
 		version: '0.9.126',
 		date: '2026-12-02',
 		title: 'Every machine opens on one page',

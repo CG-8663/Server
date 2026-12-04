@@ -72,6 +72,7 @@ const Clips = lazy(() => import('../screens/Clips').then((m) => ({default: m.Cli
 const More = lazy(() => import('../screens/More').then((m) => ({default: m.More})))
 const Settings = lazy(() => import('../screens/Settings').then((m) => ({default: m.Settings})))
 const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const Assistant = lazy(() => import('../screens/Assistant').then((m) => ({default: m.Assistant})))
 const Personalize = lazy(() => import('./Personalize').then((m) => ({default: m.Personalize})))
 const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
@@ -3695,7 +3696,9 @@ const WindowContent = memo(
 						/>
 					)
 				case 'terminal':
-					return owner ? <TerminalScreen embedded app={win.payload?.term} agent={win.payload?.agent} input={win.payload?.input} onClose={close} /> : <div className="win-empty">Only the server’s owner can open a terminal.</div>
+					if (!owner) return <div className="win-empty">Only the server’s owner can open a terminal.</div>
+					// Your own shell on this server has tabs; an app's or another computer's shell is one.
+					return win.payload?.term || win.payload?.agent ? <TerminalScreen embedded app={win.payload?.term} agent={win.payload?.agent} input={win.payload?.input} onClose={close} /> : <TerminalTabs embedded input={win.payload?.input} onClose={close} />
 				case 'console':
 					return <ConsoleWindow machineId={win.payload!.machineId!} windowId={win.id} onClose={close} />
 				case 'rail':
