@@ -9,7 +9,8 @@ server can't widen):
   watch     always: CPU, memory, disks, GPU, battery, temperature, uptime, updates waiting
   terminal  a shell, as you
   desktop   your screen (wayvnc on Hyprland/Sway and other wlroots desktops, x11vnc on X11),
-            shared only through a private socket in your runtime folder
+            shared only through a private socket in your runtime folder; on Windows, TightVNC
+            set to accept connections from this PC only, signed in to by the connector
   manage    a short fixed list: Omarchy plugins (verified, pinned), Omarchy theme, restart
   storage   extra disks: list, mount, unmount, format, pools, sleep (helper)
   backup    back up the folders in your home folder that you choose on the server, on its schedule,
@@ -38,6 +39,7 @@ import select
 import shlex
 import shutil
 import signal
+import tarfile
 import socket
 import ssl
 import stat
@@ -171,6 +173,9 @@ def _keepalive(sock):
 
 # ---------------------------------------------------------------------------------------------
 # A small WebSocket client (RFC 6455), enough for this: text and binary frames, ping/pong, close.
+READ_TIMEOUT = 90
+
+
 class WS:
     def __init__(self, url, headers, cafile, dial=""):
         u = urllib.parse.urlsplit(url)
@@ -198,7 +203,10 @@ class WS:
         accept = base64.b64encode(hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode()
         if accept.encode() not in head:
             raise ConnectionError("Bad handshake")
-        self.sock.settimeout(None)
+        # The server pings every 25 s. Hearing nothing for this long means the connection is gone (the
+        # computer slept, or its network changed) even though the socket never said so: give up on it
+        # and connect again, instead of waiting on it forever.
+        self.sock.settimeout(READ_TIMEOUT)
         self.lock = threading.Lock()
 
     def _send(self, opcode, data):
@@ -1599,7 +1607,13 @@ def _xauthority():
 
 def desktop_kind():
     if IS_WINDOWS:
-        return {"kind": "none", "ok": False, "why": "Sharing a Windows computer’s screen isn’t available yet."}
+        try:
+            installed = tightvnc_settings() is not None
+        except Exception:  # noqa: BLE001
+            installed = False
+        if installed:
+            return {"kind": "tightvnc", "ok": True, "why": ""}
+        return {"kind": "none", "ok": False, "why": "Remote desktop on Windows needs TightVNC. Run the connector’s install command again and answer yes to remote desktop."}
     if IS_MAC:
         return {"kind": "none", "ok": False, "why": "Sharing a Mac’s screen isn’t available yet."}
     wl = _wayland_display()
@@ -1710,6 +1724,82 @@ class Channel:
         if not self.closed:
             self.close()
             self.conn.send({"op": "closed", "ch": self.ch, "reason": reason, "code": code})
+
+
+class AppTunnel(Channel):
+    """One page connection to an app on this computer. Bytes only, to 127.0.0.1."""
+
+    def __init__(self, conn, ch, sock):
+        super().__init__(conn, ch)
+        self.sock = sock
+        self.lock = threading.Lock()
+        self._cv = threading.Condition(self.lock)
+        self._out = bytearray()
+        threading.Thread(target=self._write_loop, daemon=True).start()
+        threading.Thread(target=self._read_loop, daemon=True).start()
+
+    def write(self, data):
+        if not data:
+            return
+        with self.lock:
+            if self.closed:
+                return
+            if len(self._out) + len(data) > (1 << 20):
+                overflow = True
+            else:
+                self._out.extend(data)
+                overflow = False
+                self._cv.notify()
+        if overflow:
+            self.ended("The page fell behind", 1011)
+
+    def _write_loop(self):
+        while True:
+            with self.lock:
+                while not self._out and not self.closed:
+                    self._cv.wait()
+                if not self._out:
+                    return
+                data = bytes(self._out)
+                self._out.clear()
+                sock = self.sock
+            if sock is None:
+                return
+            try:
+                sock.sendall(data)
+            except OSError:
+                self.ended("The page closed", 1000)
+                return
+
+    def _read_loop(self):
+        try:
+            while not self.closed:
+                data = self.sock.recv(65536)
+                if not data:
+                    break
+                self.out(data)
+        except OSError:
+            pass
+        self.ended()
+
+    def close(self):
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            sock = self.sock
+            self.sock = None
+            self._cv.notify_all()
+        if sock is None:
+            return
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
 
 
 # Past this much unread terminal input the program isn't reading. Close it so the
@@ -1872,8 +1962,9 @@ class Shell(Channel):
 
 
 SHELL_SCROLLBACK_MAX = 256 * 1024
-MAX_SHELL_SESSIONS = 6
+MAX_SHELL_SESSIONS = 10  # one shell per terminal tab
 SESSION_NAME = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
+TAB_NAME = re.compile(r"^[A-Za-z0-9-]{1,24}$")
 
 
 def _trim_scrollback(buf, limit=SHELL_SCROLLBACK_MAX):
@@ -2400,6 +2491,55 @@ def kill_shell_session(name="*"):
     return len(targets)
 
 
+def _tab_sort_key(name):
+    return (name != "main", [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", name)])
+
+
+def shell_tab_names(memory, tmux_names):
+    """Tab names for this computer: main, plus shells whose names are terminal tabs."""
+    names = {"main"}
+    for raw in list(memory or []) + list(tmux_names or []):
+        name = raw if isinstance(raw, str) else ""
+        if name == "main" or TAB_NAME.match(name):
+            names.add(name)
+    return sorted(names, key=_tab_sort_key)
+
+
+def tmux_session_names():
+    """Session names on this connector's tmux server. Empty when tmux isn't there."""
+    if not tmux_available():
+        return []
+    try:
+        out = subprocess.run(
+            _tmux_base() + ["list-sessions", "-F", "#{session_name}"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            text=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode != 0:
+        return []
+    return [line for line in (out.stdout or "").splitlines() if line]
+
+
+def terminal_tabs():
+    with _shell_sessions_lock:
+        memory = list(_shell_sessions)
+    return shell_tab_names(memory, tmux_session_names())
+
+
+def terminal_close_tab(name):
+    name = "" if name is None else str(name)
+    if name != "main" and not TAB_NAME.match(name):
+        raise RuntimeError("That isn’t a terminal tab")
+    kill_shell_session(name)
+    tmux_kill(name)
+    return terminal_tabs()
+
+
 class Screen(Channel):
     def __init__(self, conn, ch):
         super().__init__(conn, ch)
@@ -2443,6 +2583,211 @@ class Screen(Channel):
         except OSError:
             pass
         vnc_release()
+
+
+# ---- Windows: remote desktop through TightVNC -------------------------------------------------
+# Windows has nothing built in to share the screen, so the installer adds the TightVNC server, set to
+# accept connections from this PC only. The connector signs in to it with TightVNC's own password
+# (stored by TightVNC in the registry, obscured with the fixed key every VNC server uses) and offers
+# the viewer a session that needs none: the password never leaves this PC.
+
+_DES_PC1 = (57, 49, 41, 33, 25, 17, 9, 1, 58, 50, 42, 34, 26, 18, 10, 2, 59, 51, 43, 35, 27, 19, 11, 3, 60, 52, 44, 36, 63, 55, 47, 39, 31, 23, 15, 7, 62, 54, 46, 38, 30, 22, 14, 6, 61, 53, 45, 37, 29, 21, 13, 5, 28, 20, 12, 4)
+_DES_PC2 = (14, 17, 11, 24, 1, 5, 3, 28, 15, 6, 21, 10, 23, 19, 12, 4, 26, 8, 16, 7, 27, 20, 13, 2, 41, 52, 31, 37, 47, 55, 30, 40, 51, 45, 33, 48, 44, 49, 39, 56, 34, 53, 46, 42, 50, 36, 29, 32)
+_DES_SHIFTS = (1, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1)
+_DES_IP = (58, 50, 42, 34, 26, 18, 10, 2, 60, 52, 44, 36, 28, 20, 12, 4, 62, 54, 46, 38, 30, 22, 14, 6, 64, 56, 48, 40, 32, 24, 16, 8, 57, 49, 41, 33, 25, 17, 9, 1, 59, 51, 43, 35, 27, 19, 11, 3, 61, 53, 45, 37, 29, 21, 13, 5, 63, 55, 47, 39, 31, 23, 15, 7)
+_DES_FP = (40, 8, 48, 16, 56, 24, 64, 32, 39, 7, 47, 15, 55, 23, 63, 31, 38, 6, 46, 14, 54, 22, 62, 30, 37, 5, 45, 13, 53, 21, 61, 29, 36, 4, 44, 12, 52, 20, 60, 28, 35, 3, 43, 11, 51, 19, 59, 27, 34, 2, 42, 10, 50, 18, 58, 26, 33, 1, 41, 9, 49, 17, 57, 25)
+_DES_E = (32, 1, 2, 3, 4, 5, 4, 5, 6, 7, 8, 9, 8, 9, 10, 11, 12, 13, 12, 13, 14, 15, 16, 17, 16, 17, 18, 19, 20, 21, 20, 21, 22, 23, 24, 25, 24, 25, 26, 27, 28, 29, 28, 29, 30, 31, 32, 1)
+_DES_P = (16, 7, 20, 21, 29, 12, 28, 17, 1, 15, 23, 26, 5, 18, 31, 10, 2, 8, 24, 14, 32, 27, 3, 9, 19, 13, 30, 6, 22, 11, 4, 25)
+_DES_S = (
+    (14, 4, 13, 1, 2, 15, 11, 8, 3, 10, 6, 12, 5, 9, 0, 7, 0, 15, 7, 4, 14, 2, 13, 1, 10, 6, 12, 11, 9, 5, 3, 8, 4, 1, 14, 8, 13, 6, 2, 11, 15, 12, 9, 7, 3, 10, 5, 0, 15, 12, 8, 2, 4, 9, 1, 7, 5, 11, 3, 14, 10, 0, 6, 13),
+    (15, 1, 8, 14, 6, 11, 3, 4, 9, 7, 2, 13, 12, 0, 5, 10, 3, 13, 4, 7, 15, 2, 8, 14, 12, 0, 1, 10, 6, 9, 11, 5, 0, 14, 7, 11, 10, 4, 13, 1, 5, 8, 12, 6, 9, 3, 2, 15, 13, 8, 10, 1, 3, 15, 4, 2, 11, 6, 7, 12, 0, 5, 14, 9),
+    (10, 0, 9, 14, 6, 3, 15, 5, 1, 13, 12, 7, 11, 4, 2, 8, 13, 7, 0, 9, 3, 4, 6, 10, 2, 8, 5, 14, 12, 11, 15, 1, 13, 6, 4, 9, 8, 15, 3, 0, 11, 1, 2, 12, 5, 10, 14, 7, 1, 10, 13, 0, 6, 9, 8, 7, 4, 15, 14, 3, 11, 5, 2, 12),
+    (7, 13, 14, 3, 0, 6, 9, 10, 1, 2, 8, 5, 11, 12, 4, 15, 13, 8, 11, 5, 6, 15, 0, 3, 4, 7, 2, 12, 1, 10, 14, 9, 10, 6, 9, 0, 12, 11, 7, 13, 15, 1, 3, 14, 5, 2, 8, 4, 3, 15, 0, 6, 10, 1, 13, 8, 9, 4, 5, 11, 12, 7, 2, 14),
+    (2, 12, 4, 1, 7, 10, 11, 6, 8, 5, 3, 15, 13, 0, 14, 9, 14, 11, 2, 12, 4, 7, 13, 1, 5, 0, 15, 10, 3, 9, 8, 6, 4, 2, 1, 11, 10, 13, 7, 8, 15, 9, 12, 5, 6, 3, 0, 14, 11, 8, 12, 7, 1, 14, 2, 13, 6, 15, 0, 9, 10, 4, 5, 3),
+    (12, 1, 10, 15, 9, 2, 6, 8, 0, 13, 3, 4, 14, 7, 5, 11, 10, 15, 4, 2, 7, 12, 9, 5, 6, 1, 13, 14, 0, 11, 3, 8, 9, 14, 15, 5, 2, 8, 12, 3, 7, 0, 4, 10, 1, 13, 11, 6, 4, 3, 2, 12, 9, 5, 15, 10, 11, 14, 1, 7, 6, 0, 8, 13),
+    (4, 11, 2, 14, 15, 0, 8, 13, 3, 12, 9, 7, 5, 10, 6, 1, 13, 0, 11, 7, 4, 9, 1, 10, 14, 3, 5, 12, 2, 15, 8, 6, 1, 4, 11, 13, 12, 3, 7, 14, 10, 15, 6, 8, 0, 5, 9, 2, 6, 11, 13, 8, 1, 4, 10, 7, 9, 5, 0, 15, 14, 2, 3, 12),
+    (13, 2, 8, 4, 6, 15, 11, 1, 10, 9, 3, 14, 5, 0, 12, 7, 1, 15, 13, 8, 10, 3, 7, 4, 12, 5, 6, 11, 0, 14, 9, 2, 7, 11, 4, 1, 9, 12, 14, 2, 0, 6, 10, 13, 15, 3, 5, 8, 2, 1, 14, 7, 4, 10, 8, 13, 15, 12, 9, 0, 3, 5, 6, 11),
+)
+
+
+def _permute(block, table, width):
+    out = 0
+    for pos in table:
+        out = (out << 1) | ((block >> (width - pos)) & 1)
+    return out
+
+
+def des_block(key, block, decrypt=False):
+    """Single-block DES (ECB), standard bit order: only for VNC's password scheme, never for secrecy."""
+    k = _permute(int.from_bytes(key, "big"), _DES_PC1, 64)
+    c, d = k >> 28, k & 0xFFFFFFF
+    subkeys = []
+    for shift in _DES_SHIFTS:
+        c = ((c << shift) | (c >> (28 - shift))) & 0xFFFFFFF
+        d = ((d << shift) | (d >> (28 - shift))) & 0xFFFFFFF
+        subkeys.append(_permute((c << 28) | d, _DES_PC2, 56))
+    if decrypt:
+        subkeys.reverse()
+    b = _permute(int.from_bytes(block, "big"), _DES_IP, 64)
+    left, right = b >> 32, b & 0xFFFFFFFF
+    for sk in subkeys:
+        x = _permute(right, _DES_E, 32) ^ sk
+        f = 0
+        for i in range(8):
+            six = (x >> (42 - 6 * i)) & 0x3F
+            f = (f << 4) | _DES_S[i][(((six & 0x20) >> 4) | (six & 1)) * 16 + ((six >> 1) & 0xF)]
+        left, right = right, left ^ _permute(f, _DES_P, 32)
+    return _permute((right << 32) | left, _DES_FP, 64).to_bytes(8, "big")
+
+
+# Every VNC server obscures its stored password with this key.
+_VNC_STORE_KEY = bytes.fromhex("e84ad660c4721ae0")
+
+
+def vnc_stored_password(blob):
+    """The password from a VNC server's stored (obscured) 8 bytes."""
+    if not blob or len(blob) < 8:
+        return b""
+    return des_block(_VNC_STORE_KEY, bytes(blob[:8]), decrypt=True).split(b"\0", 1)[0]
+
+
+def vnc_auth_response(password, challenge):
+    """VNC authentication: the 16-byte challenge DES-encrypted with the password, each key byte's bits reversed."""
+    key = bytes(int(f"{b:08b}"[::-1], 2) for b in (bytes(password)[:8] + b"\0" * 8)[:8])
+    return des_block(key, challenge[:8]) + des_block(key, challenge[8:16])
+
+
+def _recv_exact(sock, n):
+    buf = b""
+    while len(buf) < n:
+        part = sock.recv(n - len(buf))
+        if not part:
+            raise RuntimeError("The screen sharing program closed the connection.")
+        buf += part
+    return buf
+
+
+def tightvnc_settings(read_reg=None):
+    """TightVNC's port and password on this PC, or None when it isn't installed."""
+    if read_reg is None:
+        def read_reg(name):
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\TightVNC\Server") as k:
+                return winreg.QueryValueEx(k, name)[0] if name else True
+    try:
+        read_reg(None)
+    except OSError:
+        return None
+
+    def value(name, default):
+        try:
+            return read_reg(name)
+        except OSError:
+            return default
+
+    port = value("RfbPort", 5900)
+    return {"port": int(port) if str(port).isdigit() else 5900, "password": vnc_stored_password(value("Password", b"")), "auth": bool(value("UseVncAuthentication", 1))}
+
+
+def vnc_sign_in(sock, password):
+    """Do the VNC handshake with the screen sharing program, signing in with its password."""
+    version = _recv_exact(sock, 12)
+    if not version.startswith(b"RFB "):
+        raise RuntimeError("The screen sharing program didn’t answer like a VNC server.")
+    minor = int(version[8:11] or b"0")
+    if minor >= 7:
+        sock.sendall(b"RFB 003.008\n")
+        n = _recv_exact(sock, 1)[0]
+        if n == 0:
+            reason = _recv_exact(sock, struct.unpack(">I", _recv_exact(sock, 4))[0])
+            raise RuntimeError(f"TightVNC refused the connection: {reason.decode('utf-8', 'replace')[:160]}")
+        types = _recv_exact(sock, n)
+        kind = 2 if 2 in types else 1 if 1 in types else None
+        if kind is None:
+            raise RuntimeError("TightVNC asked for a kind of sign-in the connector doesn’t know.")
+        sock.sendall(bytes([kind]))
+    else:
+        sock.sendall(b"RFB 003.003\n")
+        kind = struct.unpack(">I", _recv_exact(sock, 4))[0]
+        if kind not in (1, 2):
+            raise RuntimeError("TightVNC refused the connection.")
+    if kind == 2:
+        if not password:
+            raise RuntimeError("TightVNC wants a password the connector can’t find. Run the connector’s installer again.")
+        sock.sendall(vnc_auth_response(password, _recv_exact(sock, 16)))
+    if kind == 2 or minor >= 8:
+        if struct.unpack(">I", _recv_exact(sock, 4))[0] != 0:
+            raise RuntimeError("TightVNC didn’t accept the connector’s password. Run the connector’s installer again.")
+
+
+class WinScreen(Channel):
+    """The Windows screen: TightVNC on this PC, signed in to here. The viewer gets its own handshake
+    with no password (its version, "no sign-in needed", OK), then everything is passed through."""
+
+    def __init__(self, conn, ch, settings=None, connect=None):
+        super().__init__(conn, ch)
+        cfg = settings if settings is not None else tightvnc_settings()
+        if not cfg:
+            raise RuntimeError(desktop_kind()["why"])
+        try:
+            self.sock = connect(cfg["port"]) if connect else socket.create_connection(("127.0.0.1", cfg["port"]), timeout=5)
+        except OSError:
+            raise RuntimeError("TightVNC isn’t running on this computer. Start the “TightVNC Server” service, or restart the computer.") from None
+        try:
+            self.sock.settimeout(10)
+            vnc_sign_in(self.sock, cfg["password"] if cfg.get("auth", True) else b"")
+            self.sock.settimeout(None)
+        except (OSError, RuntimeError, ValueError) as e:
+            self.sock.close()
+            raise RuntimeError(str(e) if isinstance(e, RuntimeError) else "TightVNC didn’t finish signing in.") from None
+        self._viewer = bytearray()
+        self._stage = "version"
+        self.out(b"RFB 003.008\n")
+        threading.Thread(target=self.pump, daemon=True).start()
+
+    def pump(self):
+        while not self.closed:
+            try:
+                data = self.sock.recv(65536)
+            except OSError:
+                break
+            if not data:
+                break
+            self.out(data)
+        self.ended("The screen sharing ended")
+
+    def write(self, data):
+        if self._stage != "open":
+            self._viewer += data
+            if self._stage == "version" and len(self._viewer) >= 12:
+                del self._viewer[:12]
+                self._stage = "security"
+                self.out(b"\x01\x01")  # one kind of sign-in: none
+            if self._stage == "security" and len(self._viewer) >= 1:
+                del self._viewer[:1]
+                self._stage = "open"
+                self.out(b"\x00\x00\x00\x00")  # OK
+            if self._stage != "open" or not self._viewer:
+                return
+            data, self._viewer = bytes(self._viewer), bytearray()
+        try:
+            self.sock.sendall(data)
+        except OSError:
+            self.ended("The screen sharing ended")
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
 
 
 class GuestVnc(Channel):
@@ -2974,12 +3319,105 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 THEME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._+-]{0,79}$")
 
 
+def container_exec_argv(cmd, no_new_privs=None, systemd_run=None, cwd=None, env=None):
+    """How Podman or Docker starts. NoNewPrivileges blocks Fedora's switch into the container domain.
+    The container must leave this unit's cgroup, or the unit's stop kills it and the move times out."""
+    cmd = [str(part) for part in (cmd or [])]
+    base = os.path.basename(cmd[0]) if cmd else ""
+    if base not in ("podman", "docker"):
+        return cmd
+    if no_new_privs is None:
+        no_new_privs = _no_new_privs()
+    if systemd_run is None:
+        systemd_run = shutil.which("systemd-run") or ""
+    if not (no_new_privs and systemd_run):
+        return cmd
+    argv = [systemd_run, "--user", "--quiet", "--wait", "--collect", "--pipe", "-p", "Delegate=yes", "-p", "KillMode=process"]
+    if cwd:
+        argv.append("--same-dir")
+    if isinstance(env, dict):
+        for key in ("APP_DATA_DIR", "APP_DATA_ROOT", "CONTAINERS_CONF_OVERRIDE"):
+            value = env.get(key)
+            if isinstance(value, str) and value and "\n" not in value and "\0" not in value and len(value) <= 4096:
+                argv.extend(["-E", key + "=" + value])
+    argv.append("--")
+    argv.extend(cmd)
+    return argv
+
+
+def command_error_line(stderr, stdout, fallback):
+    """The line that says why a command failed. Podman's last line only names the plugin it ran."""
+    raw = (stderr or "").strip() or (stdout or "").strip()
+    lines = [line.strip() for line in raw.splitlines() if line.strip()]
+    useful = [line for line in lines if not line.startswith(">>>>") and not line.startswith("Error: executing ")]
+    text = useful[-1] if useful else (lines[-1] if lines else fallback)
+    return text[:300]
+
+
+def containers_override_text(provider, selinux):
+    """Podman settings for one run. Prefer podman-compose, and skip SELinux labels when they stop the container."""
+    lines = []
+    if provider:
+        lines.append("[engine]")
+        lines.append("compose_providers = [%s]" % json.dumps(str(provider)))
+    if selinux:
+        lines.append("[containers]")
+        lines.append("label = false")
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
+def _selinux_enforcing():
+    try:
+        result = subprocess.run(["getenforce"], capture_output=True, text=True, timeout=3)
+        if result.returncode == 0:
+            return (result.stdout or "").strip().lower() == "enforcing"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        with open("/sys/fs/selinux/enforce", encoding="utf-8") as fh:
+            return fh.read().strip() == "1"
+    except OSError:
+        return False
+
+
+def containers_override_env():
+    text = containers_override_text(shutil.which("podman-compose") or "", _selinux_enforcing())
+    if not text:
+        return {}
+    os.makedirs(DATA_DIR, mode=0o700, exist_ok=True)
+    path = os.path.join(DATA_DIR, "containers.override.conf")
+    current = ""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            current = fh.read()
+    except OSError:
+        current = ""
+    if current != text:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    return {"CONTAINERS_CONF_OVERRIDE": path}
+
+
 def run(cmd, **kw):
+    extra = containers_override_env()
+    keep_err = kw.pop("keep_err", False)
+    env = kw.get("env")
+    if extra:
+        env = os.environ.copy() if env is None else dict(env)
+        env.update(extra)
+        kw["env"] = env
+    cmd = container_exec_argv(cmd, cwd=kw.get("cwd"), env=env)
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=kw.pop("timeout", 300), **kw)
     if r.returncode != 0:
-        lines = ((r.stderr or "").strip() or (r.stdout or "").strip()).splitlines()
-        raise RuntimeError((lines[-1] if lines else f"{cmd[0]} failed")[:300])
-    return r.stdout
+        raise RuntimeError(command_error_line(r.stderr, r.stdout, f"{cmd[0]} failed"))
+    out = r.stdout or ""
+    if keep_err and r.stderr:
+        out = out + ("" if not out or out.endswith("\n") else "\n") + r.stderr
+    return out
 
 
 def plugin_install(args):
@@ -3085,6 +3523,1038 @@ def app_install(args):
             raise RuntimeError(str(e) or "Podman isn’t on this computer, so this app can’t be installed here.") from e
     return True
 
+
+# An app move packs the app folder (and any Podman volumes it owns) and starts that copy
+# on the computer that receives it. The archive name is chosen here, so a chunk cannot name
+# another path. Members are only this app's folder, its volume files, and two JSON sidecars.
+MOVE_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}--[0-9]{10,16}\.tar\.gz$")
+VOLUME_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$")
+
+
+def _app_id(value):
+    app_id = str(value or "")
+    if not APP_ID.match(app_id) or ".." in app_id:
+        raise RuntimeError("Unknown app")
+    return app_id
+
+
+def _apps_root():
+    root = os.path.expanduser("~/.local/share/omarchy-connector/apps")
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    return root
+
+
+_PORT_MAP = re.compile(r"""^[\s-]*['"]?(?:(?:\d{1,3}\.){3}\d{1,3}:)?(\d{1,5}):(\d{1,5})(?:/(?:tcp|udp))?['"]?\s*$""")
+_LISTING_PORT = re.compile(r"""port:\s*['"]?(\d{1,5})['"]?\s*$""")
+_HOST_NETWORK = re.compile(r"""(^|\n)\s*network_mode:\s*['"]?host['"]?\s*($|\n)""")
+
+
+def published_host_ports(text):
+    """Host ports a compose file publishes. The container's own port is the number after the colon."""
+    ports = []
+    for line in str(text or "").splitlines():
+        match = _PORT_MAP.match(line.strip())
+        if not match:
+            continue
+        host = int(match.group(1))
+        if 1 <= host <= 65535 and host not in ports:
+            ports.append(host)
+    return ports
+
+
+def listing_page_port(text):
+    """The page port from an app listing: the top-level port, or the one under web:."""
+    top = 0
+    web = 0
+    in_web = False
+    for line in str(text or "").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        match = _LISTING_PORT.match(stripped)
+        if indent == 0:
+            in_web = stripped.startswith("web:")
+            if match:
+                top = int(match.group(1))
+        elif in_web and match:
+            web = int(match.group(1))
+    port = top or web
+    return port if 1 <= port <= 65535 else 0
+
+
+def app_page_ports(compose, listing, host_network=None):
+    """Ports this app actually listens on. A published port wins. Host networking uses the listing."""
+    published = published_host_ports(compose)
+    if published:
+        return published
+    if host_network is None:
+        host_network = bool(_HOST_NETWORK.search(str(compose or "")))
+    if host_network:
+        port = listing_page_port(listing)
+        return [port] if port else []
+    return []
+
+
+def _read_app_text(dest, names):
+    for name in names:
+        path = os.path.join(dest, name)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                return fh.read(200_000)
+    return ""
+
+
+def app_tunnel_port(app_id, port, root=None):
+    """The port a page tunnel may dial: 127.0.0.1, and only a port this app publishes."""
+    app_id = _app_id(app_id)
+    try:
+        listen = int(port)
+    except (TypeError, ValueError):
+        raise RuntimeError("That app has no page on this computer")
+    if listen < 1 or listen > 65535:
+        raise RuntimeError("That app has no page on this computer")
+    base = root if root is not None else _apps_root()
+    dest = os.path.join(base, app_id)
+    if not os.path.isdir(dest):
+        raise RuntimeError("That app isn’t on this computer")
+    compose = _read_app_text(dest, ("compose.yml", "compose.omarchy.yml"))
+    listing = _read_app_text(dest, ("omarchy-app.yml", "app.yml"))
+    if listen not in app_page_ports(compose, listing):
+        raise RuntimeError("That app has no page on this computer")
+    return listen
+
+
+def _moves_dir():
+    root = os.path.expanduser("~/.local/share/omarchy-connector/app-moves")
+    os.makedirs(root, mode=0o700, exist_ok=True)
+    return root
+
+
+def _move_path(file):
+    name = str(file or "")
+    if not MOVE_FILE.match(name):
+        raise RuntimeError("Unknown archive")
+    return os.path.join(_moves_dir(), name)
+
+
+def _cmd_ok(argv):
+    try:
+        return subprocess.run(container_exec_argv(argv), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def app_runtime_missing(podman, docker, compose, volumes):
+    """What this computer still needs before an app can move here. A named volume needs Podman."""
+    missing = []
+    if not (podman or (docker and not volumes)):
+        missing.append("podman")
+    if not compose:
+        missing.append("compose")
+    return missing
+
+
+def app_runtime(args):
+    volumes = bool((args or {}).get("volumes"))
+    podman = bool(shutil.which("podman"))
+    docker = bool(shutil.which("docker"))
+    compose = False
+    if podman and (shutil.which("podman-compose") or shutil.which("docker-compose") or _cmd_ok(["podman", "compose", "version"])):
+        compose = True
+    elif docker and (shutil.which("docker-compose") or _cmd_ok(["docker", "compose", "version"])):
+        compose = True
+    missing = app_runtime_missing(podman, docker, compose, volumes)
+    return {"ok": not missing, "missing": missing}
+
+
+def _compose_engine():
+    if shutil.which("podman"):
+        return ["podman", "compose"]
+    if shutil.which("docker"):
+        return ["docker", "compose"]
+    raise RuntimeError("Podman isn’t on this computer, so this app can’t be moved here.")
+
+
+def _ps_rows(text):
+    raw = str(text or "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        return [parsed]
+    if isinstance(parsed, list):
+        return [row for row in parsed if isinstance(row, dict)]
+    rows = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line or line[0] not in "{[":
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            rows.append(item)
+        elif isinstance(item, list):
+            rows.extend(row for row in item if isinstance(row, dict))
+    return rows
+
+
+def compose_reports_running(text):
+    """True only when a container list shows one still running. An immediate exit is not a successful start."""
+    for row in _ps_rows(text):
+        if str(row.get("State") or row.get("state") or "").lower() == "running":
+            return True
+    return False
+
+
+def compose_project_running(text, project):
+    """True when this compose project has a running container. podman-compose has no ps --format json."""
+    project = str(project or "")
+    if not project:
+        return False
+    for row in _ps_rows(text):
+        if str(row.get("State") or row.get("state") or "").lower() != "running":
+            continue
+        labels = row.get("Labels") or row.get("labels") or {}
+        if isinstance(labels, str):
+            parsed = {}
+            for part in labels.split(","):
+                if "=" in part:
+                    key, value = part.split("=", 1)
+                    parsed[key.strip()] = value.strip()
+            labels = parsed
+        if not isinstance(labels, dict):
+            labels = {}
+        if labels.get("com.docker.compose.project") == project or labels.get("io.podman.compose.project") == project:
+            return True
+        names = row.get("Names") or row.get("names") or row.get("Name") or row.get("name") or ""
+        if isinstance(names, str):
+            names = [names]
+        for name in names if isinstance(names, list) else []:
+            text_name = str(name)
+            if text_name == project or text_name.startswith(project + "-") or text_name.startswith(project + "_"):
+                return True
+    return False
+
+
+def _compose_files(dest):
+    files = ["-f", "compose.yml"]
+    # A USB overlay is written beside the compose file. It is included only when it exists.
+    if os.path.isfile(os.path.join(dest, "compose.usb.yml")):
+        files += ["-f", "compose.usb.yml"]
+    return files
+
+
+def _compose(dest, *args, **kw):
+    app_id = os.path.basename(dest)
+    if not os.path.isfile(os.path.join(dest, "compose.yml")) and os.path.isfile(os.path.join(dest, "compose.omarchy.yml")):
+        shutil.copyfile(os.path.join(dest, "compose.omarchy.yml"), os.path.join(dest, "compose.yml"))
+    env = os.environ.copy()
+    env["APP_DATA_DIR"] = dest
+    env["APP_DATA_ROOT"] = dest
+    return run(_compose_engine() + ["-p", f"omarchy-{app_id}", *_compose_files(dest), *args], cwd=dest, env=env, timeout=kw.get("timeout", 600), keep_err=kw.get("keep_err", False))
+
+
+def _assert_compose_running(dest):
+    # podman compose on these machines is podman-compose, and its ps command rejects --format json.
+    app_id = os.path.basename(dest)
+    project = "omarchy-%s" % app_id
+    engine = "podman" if shutil.which("podman") else "docker"
+    if not shutil.which(engine):
+        raise RuntimeError("The app started, then stopped. The copy on the old computer was left in place.")
+    text = run([engine, "ps", "-a", "--format", "json"], timeout=60)
+    if not compose_project_running(text, project):
+        raise RuntimeError("The app started, then stopped. The copy on the old computer was left in place.")
+
+
+def _remember_volume(names, src):
+    src = str(src or "").strip().strip("'\"")
+    if not src or src.startswith(("/", ".", "~", "$")) or "${" in src:
+        return
+    if VOLUME_NAME.match(src) and src not in names:
+        names.append(src)
+
+
+def _logical_volumes(compose_text):
+    # Short form is `- name:/path`. Long form puts the name on a `source:` line.
+    names = []
+    for line in str(compose_text or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("- "):
+            body = stripped[2:].strip().strip("'\"")
+            if body.startswith(("type:", "source:", "target:", "read_only:", "consistency:")):
+                if body.startswith("source:"):
+                    _remember_volume(names, body.split(":", 1)[1])
+            else:
+                _remember_volume(names, body.split(":", 1)[0])
+        elif stripped.startswith("source:"):
+            _remember_volume(names, stripped.split(":", 1)[1])
+    return names
+
+
+def _volume_names(app_id, logical):
+    return [f"omarchy-{app_id}_{logical}", f"{app_id}_{logical}", logical]
+
+
+def _export_volumes(app_id, compose_text, folder):
+    logicals = _logical_volumes(compose_text)
+    if not logicals:
+        return
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    if not shutil.which("podman"):
+        raise RuntimeError("This app keeps data in a Podman volume, and Podman isn’t available to read it.")
+    try:
+        listed = json.loads(run(["podman", "volume", "ls", "--format", "json"], timeout=60) or "[]")
+    except (RuntimeError, ValueError) as e:
+        raise RuntimeError("This app keeps data in a Podman volume, and that volume couldn’t be read.") from e
+    if not isinstance(listed, list):
+        raise RuntimeError("This app keeps data in a Podman volume, and that volume couldn’t be read.")
+    have = {str(row.get("Name") or "") for row in listed if isinstance(row, dict)}
+    for logical in logicals:
+        found = next((name for name in _volume_names(app_id, logical) if name in have), "")
+        if not found:
+            continue
+        run(["podman", "volume", "export", found, "-o", os.path.join(folder, f"{logical}.tar")], timeout=60 * 60)
+
+
+def _access_denied(exc):
+    current = exc
+    seen = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, PermissionError):
+            return True
+        if isinstance(current, OSError) and current.errno in (errno.EACCES, errno.EPERM):
+            return True
+        current = current.__cause__ or current.__context__
+    return "permission denied" in str(exc).lower()
+
+
+def archive_owner_mode(text):
+    try:
+        data = json.loads(text or "")
+    except ValueError:
+        return ""
+    if isinstance(data, dict) and data.get("archiveOwners") == "podman-namespace":
+        return "podman-namespace"
+    return ""
+
+
+def _archive_owner_mode_file(path):
+    # record.json is written by us. Listing it does not need the container's own files.
+    listed = subprocess.run(["tar", "-xOf", path, "record.json"], capture_output=True, timeout=60)
+    if listed.returncode != 0 or not listed.stdout:
+        return ""
+    return archive_owner_mode(listed.stdout[:65536].decode("utf-8", "replace"))
+
+
+def namespace_tar_pack(out, parent, app_id, stage, extras):
+    cmd = ["podman", "unshare", "tar", "--numeric-owner", "-czf", out, "-C", parent, app_id]
+    if extras:
+        cmd.extend(["-C", stage, *extras])
+    return cmd
+
+
+def namespace_tar_extract(archive, dest):
+    return ["podman", "unshare", "tar", "--numeric-owner", "-xzf", archive, "-C", dest]
+
+
+def _write_namespace_record(stage):
+    path = os.path.join(stage, "record.json")
+    data = {"archiveOwners": "podman-namespace"}
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                old = json.load(fh)
+            if isinstance(old, dict):
+                data = old
+                data["archiveOwners"] = "podman-namespace"
+        except (OSError, ValueError):
+            data = {"archiveOwners": "podman-namespace"}
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, json.dumps(data).encode())
+    finally:
+        os.close(fd)
+
+
+def _assert_archive_listing(path, app_id):
+    names = subprocess.run(["tar", "-tzf", path], capture_output=True, text=True, timeout=120)
+    if names.returncode != 0:
+        raise RuntimeError("That archive isn’t safe")
+    for line in names.stdout.splitlines():
+        if line and _unsafe_member(line, app_id):
+            raise RuntimeError("That archive isn’t safe")
+    kinds = subprocess.run(["tar", "-tvzf", path], capture_output=True, text=True, timeout=120)
+    if kinds.returncode != 0:
+        raise RuntimeError("That archive isn’t safe")
+    for line in kinds.stdout.splitlines():
+        # Files, directories, symlinks, and hard links. Not devices or fifos.
+        if line and line[0] not in "dlh-":
+            raise RuntimeError("That archive isn’t safe")
+
+
+def _rm_tree(path):
+    # Container-owned files are not removable as this user. Podman's user namespace can.
+    if not path or not os.path.exists(path):
+        return
+    if shutil.which("podman"):
+        try:
+            run(["podman", "unshare", "rm", "-rf", path], timeout=180)
+            if not os.path.exists(path):
+                return
+        except RuntimeError:
+            pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
+def _pack_app_archive(out, src, app_id, stage):
+    parent = os.path.dirname(src)
+    volumes = os.path.join(stage, "volumes")
+    env_path = ""
+    try:
+        env_path = _stage_env(src, stage)
+        with tarfile.open(out, "w:gz") as tar:
+            tar.add(src, arcname=app_id)
+            if os.path.isdir(volumes):
+                tar.add(volumes, arcname="volumes")
+            if env_path:
+                tar.add(env_path, arcname="env.json")
+        return
+    except (OSError, tarfile.TarError) as exc:
+        if not _access_denied(exc):
+            raise
+        try:
+            os.unlink(out)
+        except OSError:
+            pass
+        if not shutil.which("podman"):
+            raise RuntimeError("This app’s files belong to its container, and Podman isn’t available to pack them.") from exc
+        _write_namespace_record(stage)
+        extras = ["record.json"]
+        if env_path:
+            extras.append("env.json")
+        if os.path.isdir(volumes):
+            extras.append("volumes")
+        run(namespace_tar_pack(out, parent, app_id, stage, extras), timeout=60 * 60)
+
+
+def _unsafe_member(name, app_id):
+    norm = str(name or "").replace("\\", "/").lstrip("./")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.rstrip("/")
+    if not norm or norm.startswith("/") or ".." in norm.split("/"):
+        return True
+    if norm in ("record.json", "env.json", "volumes"):
+        return False
+    if norm == app_id or norm.startswith(app_id + "/"):
+        return False
+    if norm.startswith("volumes/"):
+        rest = norm[len("volumes/"):]
+        if not rest.endswith(".tar"):
+            return True
+        return not VOLUME_NAME.match(rest[:-4])
+    return True
+
+
+def _safe_extract(path, dest_root, app_id):
+    # Packed with podman unshare. Extract the same way so mode-600 files stay the container's.
+    if _archive_owner_mode_file(path) == "podman-namespace":
+        _assert_archive_listing(path, app_id)
+        if not shutil.which("podman"):
+            raise RuntimeError("This app’s files belong to its container, and Podman isn’t available to restore them.")
+        run(namespace_tar_extract(path, dest_root), timeout=60 * 60)
+        return
+    with tarfile.open(path, "r:gz") as tar:
+        members = []
+        for member in tar.getmembers():
+            if _unsafe_member(member.name, app_id):
+                raise RuntimeError("That archive isn’t safe")
+            members.append(member)
+        kwargs = {"members": members}
+        if hasattr(tarfile, "data_filter"):
+            kwargs["filter"] = "data"
+        tar.extractall(dest_root, **kwargs)
+
+
+def _write_move_env(dest, raw):
+    lines = [f"APP_DATA_DIR={dest}", f"APP_DATA_ROOT={dest}"]
+    if isinstance(raw, dict):
+        for key, value in list(raw.items())[:64]:
+            name = str(key)
+            if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name) or name in ("APP_DATA_DIR", "APP_DATA_ROOT"):
+                continue
+            text = str(value)
+            if text.startswith("__APP__"):
+                text = dest + text[len("__APP__"):]
+            if not text or "\n" in text or "\0" in text or len(text) > 2000:
+                continue
+            lines.append(f"{name}={text}")
+    path = os.path.join(dest, ".env.move")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, ("\n".join(lines) + "\n").encode())
+    finally:
+        os.close(fd)
+    # Compose reads .env itself. Keep an existing .env and fill only what the move knows.
+    env_path = os.path.join(dest, ".env")
+    if not os.path.exists(env_path):
+        os.replace(path, env_path)
+    else:
+        os.unlink(path)
+
+
+def _import_volumes(app_id, folder):
+    if not os.path.isdir(folder):
+        return
+    tars = [name for name in os.listdir(folder) if name.endswith(".tar")]
+    if not tars:
+        return
+    if not shutil.which("podman"):
+        raise RuntimeError("This app keeps data in a Podman volume, and Podman isn’t available to restore it.")
+    for name in sorted(tars):
+        logical = name[:-4]
+        if not VOLUME_NAME.match(logical):
+            raise RuntimeError("That archive isn’t safe")
+        target = f"omarchy-{app_id}_{logical}"
+        try:
+            run(["podman", "volume", "create", target], timeout=60)
+        except RuntimeError:
+            pass
+        run(["podman", "volume", "import", target, os.path.join(folder, name)], timeout=60 * 60)
+
+
+def _stage_env(src, stage):
+    # A later move reads env.json. The first install only has the .env Compose wrote.
+    existing = os.path.join(src, "env.json")
+    if os.path.isfile(existing):
+        return existing
+    dotenv = os.path.join(src, ".env")
+    if not os.path.isfile(dotenv):
+        return ""
+    out = {}
+    with open(dotenv, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            text = line.strip()
+            if not text or text.startswith("#") or "=" not in text:
+                continue
+            key, value = text.split("=", 1)
+            key = key.strip()
+            value = value.strip().strip("'\"")
+            if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key) or key in ("APP_DATA_DIR", "APP_DATA_ROOT"):
+                continue
+            if value.startswith(src):
+                value = "__APP__" + value[len(src):]
+            elif value.startswith("/"):
+                continue
+            if (not value) or ("\n" in value) or ("\0" in value) or len(value) > 2000:
+                continue
+            out[key] = value
+            if len(out) >= 64:
+                break
+    if not out:
+        return ""
+    dest = os.path.join(stage, "env.json")
+    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, json.dumps(out).encode())
+    finally:
+        os.close(fd)
+    return dest
+
+
+def app_export_begin(args):
+    app_id = _app_id((args or {}).get("appId"))
+    src = os.path.join(_apps_root(), app_id)
+    if not os.path.isdir(src):
+        raise RuntimeError("That app isn’t installed")
+    stopped = False
+    try:
+        _compose(src, "stop")
+        stopped = True
+    except RuntimeError:
+        pass
+    compose_text = ""
+    for candidate in ("compose.yml", "compose.omarchy.yml"):
+        path = os.path.join(src, candidate)
+        if os.path.isfile(path):
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                compose_text = fh.read()
+            break
+    stamp = str(int(time.time() * 1000))
+    file = f"{app_id}--{stamp}.tar.gz"
+    out = _move_path(file)
+    stage = os.path.join(_moves_dir(), ".%s-%s" % (app_id, stamp))
+    os.makedirs(stage, mode=0o700, exist_ok=True)
+    try:
+        try:
+            _export_volumes(app_id, compose_text, os.path.join(stage, "volumes"))
+            _pack_app_archive(out, src, app_id, stage)
+        except Exception:
+            # The copy never left this computer. Start the app again and drop the partial archive.
+            if stopped and os.path.isdir(src):
+                try:
+                    _compose(src, "up", "-d")
+                except RuntimeError:
+                    pass
+            try:
+                os.unlink(out)
+            except OSError:
+                pass
+            raise
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    return {"file": file, "size": os.path.getsize(out)}
+
+
+def app_export_abort(args):
+    # The destination did not start. Drop the archive and start the app here again.
+    app_id = _app_id((args or {}).get("appId"))
+    try:
+        app_export_delete(args)
+    except RuntimeError:
+        pass
+    dest = os.path.join(_apps_root(), app_id)
+    if os.path.isdir(dest):
+        _compose(dest, "up", "-d")
+    return True
+
+
+def app_export_chunk(args):
+    path = _move_path((args or {}).get("file"))
+    offset = int((args or {}).get("offset") or 0)
+    length = int((args or {}).get("length") or 0)
+    if offset < 0 or length < 1 or length > 1024 * 1024:
+        raise RuntimeError("Bad copy window")
+    with open(path, "rb") as fh:
+        fh.seek(offset)
+        blob = fh.read(length)
+    return {"data": base64.b64encode(blob).decode(), "bytes": len(blob)}
+
+
+def app_export_delete(args):
+    try:
+        os.unlink(_move_path((args or {}).get("file")))
+    except OSError:
+        pass
+    return True
+
+
+def app_import_begin(args):
+    app_id = _app_id((args or {}).get("appId"))
+    if os.path.isdir(os.path.join(_apps_root(), app_id)):
+        raise RuntimeError("That app is already on this computer")
+    file = f"{app_id}--{int(time.time())}.tar.gz"
+    path = _move_path(file)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.close(fd)
+    return {"file": file}
+
+
+def app_import_chunk(args):
+    path = _move_path((args or {}).get("file"))
+    offset = int((args or {}).get("offset") or 0)
+    if offset < 0:
+        raise RuntimeError("Bad copy window")
+    blob = base64.b64decode(str((args or {}).get("data") or ""), validate=True)
+    if len(blob) > 1024 * 1024:
+        raise RuntimeError("Bad copy window")
+    with open(path, "r+b") as fh:
+        fh.seek(offset)
+        fh.write(blob)
+    return True
+
+
+def app_import_finish(args):
+    app_id = _app_id((args or {}).get("appId"))
+    path = _move_path((args or {}).get("file"))
+    root = _apps_root()
+    dest = os.path.join(root, app_id)
+    if os.path.isdir(dest):
+        raise RuntimeError("That app is already on this computer")
+    stage = os.path.join(_moves_dir(), ".in-%s-%d" % (app_id, int(time.time() * 1000)))
+    os.makedirs(stage, mode=0o700)
+    try:
+        _safe_extract(path, stage, app_id)
+        src = os.path.join(stage, app_id)
+        if not os.path.isdir(src):
+            raise RuntimeError("That archive has no app")
+        os.rename(src, dest)
+        raw_env = {}
+        env_path = os.path.join(stage, "env.json")
+        if os.path.isfile(env_path):
+            try:
+                with open(env_path, encoding="utf-8") as fh:
+                    loaded = json.load(fh)
+                if isinstance(loaded, dict):
+                    raw_env = loaded
+            except (OSError, ValueError):
+                raw_env = {}
+        try:
+            _import_volumes(app_id, os.path.join(stage, "volumes"))
+            _write_move_env(dest, raw_env)
+            _compose(dest, "up", "-d")
+            _assert_compose_running(dest)
+        except Exception:
+            try:
+                _compose(dest, "down", "--volumes", "--remove-orphans")
+            except RuntimeError:
+                pass
+            _rm_tree(dest)
+            raise
+    finally:
+        _rm_tree(stage)
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    return True
+
+
+def app_remove(args):
+    app_id = _app_id((args or {}).get("appId"))
+    dest = os.path.join(_apps_root(), app_id)
+    if os.path.isdir(dest):
+        try:
+            _compose(dest, "down", "--volumes", "--remove-orphans")
+        except RuntimeError:
+            pass
+        _rm_tree(dest)
+    return True
+
+
+def _row_names(row):
+    names = row.get("Names") or row.get("names") or row.get("Name") or row.get("name") or ""
+    if isinstance(names, str):
+        return [names]
+    if isinstance(names, list):
+        return [str(name) for name in names if name]
+    return []
+
+
+def _row_labels(row):
+    labels = row.get("Labels") or row.get("labels") or {}
+    if isinstance(labels, str):
+        parsed = {}
+        for part in labels.split(","):
+            if "=" in part:
+                key, value = part.split("=", 1)
+                parsed[key.strip()] = value.strip()
+        return parsed
+    return labels if isinstance(labels, dict) else {}
+
+
+def _row_in_project(row, project):
+    if str(row.get("State") or row.get("state") or "").lower() != "running":
+        return False
+    labels = _row_labels(row)
+    if labels.get("com.docker.compose.project") == project or labels.get("io.podman.compose.project") == project:
+        return True
+    for name in _row_names(row):
+        if name == project or name.startswith(project + "-") or name.startswith(project + "_"):
+            return True
+    return False
+
+
+def app_shell_container(text, project):
+    """The running container for this compose project. The name is checked before it is executed."""
+    project = str(project or "")
+    if not project:
+        return ""
+    for row in _ps_rows(text):
+        if not _row_in_project(row, project):
+            continue
+        for name in _row_names(row):
+            if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,128}", name):
+                return name
+    return ""
+
+
+def app_shell_argv(app_id, ps_text=None, engine=None):
+    """A shell in that app's container. The browser does not choose the command or the container."""
+    app_id = _app_id(app_id)
+    project = "omarchy-%s" % app_id
+    engine = engine or ("podman" if shutil.which("podman") else "docker" if shutil.which("docker") else "")
+    if engine not in ("podman", "docker"):
+        raise RuntimeError("Podman isn’t on this computer, so this app has no terminal.")
+    if ps_text is None:
+        ps_text = run([engine, "ps", "--format", "json"], timeout=30)
+    name = app_shell_container(ps_text, project)
+    if not name:
+        raise RuntimeError("That app isn’t running")
+    return [engine, "exec", "-i", name, "sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash || exec sh"]
+
+
+def _app_dir(app_id):
+    dest = os.path.join(_apps_root(), app_id)
+    if not os.path.isdir(dest):
+        raise RuntimeError("That app isn’t on this computer")
+    return dest
+
+
+def _app_running(app_id):
+    project = "omarchy-%s" % app_id
+    engine = "podman" if shutil.which("podman") else "docker" if shutil.which("docker") else ""
+    if not engine:
+        return False
+    text = run([engine, "ps", "-a", "--format", "json"], timeout=60)
+    return compose_project_running(text, project)
+
+
+def app_control(args):
+    """Start, stop, restart, or read logs for an app installed on this computer."""
+    app_id = _app_id((args or {}).get("appId"))
+    verb = str((args or {}).get("verb") or "")
+    dest = _app_dir(app_id)
+    if verb == "state":
+        return {"state": "running" if _app_running(app_id) else "stopped"}
+    if verb == "logs":
+        text = _compose(dest, "logs", "--no-color", "--tail", "500", keep_err=True)
+        if not isinstance(text, str):
+            text = ""
+        return {"logs": text[-200_000:]}
+    if verb == "start":
+        _compose(dest, "up", "-d")
+        return {"state": "running" if _app_running(app_id) else "stopped"}
+    if verb == "stop":
+        _compose(dest, "stop")
+        return {"state": "stopped"}
+    if verb == "restart":
+        _compose(dest, "up", "-d", "--force-recreate")
+        return {"state": "running" if _app_running(app_id) else "stopped"}
+    raise RuntimeError("Unknown action")
+
+
+USB_SYS = re.compile(r"^[0-9]+-[0-9.]+$")
+USB_ID = re.compile(r"^[A-Za-z0-9._:-]{1,160}$")
+USB_SERIAL = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+# Same binds as omarchyd/usb.mjs. A colon in a by-id name cannot be written as HOST:CONTAINER.
+USB_SERIAL_PATH = re.compile(r"^/dev/(serial/by-id/usb-[A-Za-z0-9._+-]+|ttyUSB[0-9]+|ttyACM[0-9]+)$")
+USB_BY_ID_PATH = re.compile(r"^/dev/serial/by-id/usb-[A-Za-z0-9._+:@=#-]+$")
+USB_TTY_NODE = re.compile(r"^/dev/tty(?:USB|ACM)[0-9]+$")
+
+
+def _usb_hex(text, width):
+    t = (text or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]+", t or ""):
+        return ""
+    return t.zfill(width)[-width:]
+
+
+def _usb_text(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def _usb_excluded(root, name, devdir):
+    if _usb_hex(_usb_text(os.path.join(devdir, "bDeviceClass")), 2) in ("08", "09"):
+        return True
+    iface_dirs = []
+    try:
+        kids = os.listdir(devdir)
+    except OSError:
+        kids = []
+    iface_dirs.extend(os.path.join(devdir, kid) for kid in kids if ":" in kid)
+    try:
+        parent = os.listdir(root)
+    except OSError:
+        parent = []
+    iface_dirs.extend(os.path.join(root, item) for item in parent if item.startswith(name + ":"))
+    for iface in iface_dirs:
+        cls = _usb_hex(_usb_text(os.path.join(iface, "bInterfaceClass")), 2)
+        if cls in ("08", "09"):
+            return True
+        sub = _usb_hex(_usb_text(os.path.join(iface, "bInterfaceSubClass")), 2)
+        proto = _usb_hex(_usb_text(os.path.join(iface, "bInterfaceProtocol")), 2)
+        if cls == "03" and sub == "01" and proto in ("01", "02"):
+            return True
+    return False
+
+
+def _usb_bind(device):
+    path = device.get("path") or ""
+    node = device.get("node") or ""
+    if USB_SERIAL_PATH.fullmatch(path):
+        return "%s:%s" % (path, path)
+    if not USB_BY_ID_PATH.fullmatch(path):
+        return None
+    if USB_TTY_NODE.fullmatch(node):
+        return "%s:%s" % (node, node)
+    return {"source": path, "target": path, "permissions": "rwm"}
+
+
+def _yaml_quote(value):
+    text = str(value)
+    if re.fullmatch(r"[A-Za-z0-9_./:@+=#-]+", text):
+        return text
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def compose_service_names(text):
+    names = []
+    in_services = False
+    for line in str(text or "").splitlines():
+        if re.match(r"^services:\s*$", line):
+            in_services = True
+            continue
+        if not in_services:
+            continue
+        if line and not line.startswith((" ", "\t", "#")):
+            break
+        match = re.match(r"^  ([A-Za-z0-9_.-]{1,64}):\s*(?:#.*)?$", line)
+        if match:
+            names.append(match.group(1))
+    return names
+
+
+def app_usb_overlay(service_names, devices):
+    """Compose overlay that passes this computer's serial sticks into the app. Paths come from the scan."""
+    blocks = []
+    for name in service_names:
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", str(name or "")):
+            continue
+        binds = []
+        for device in devices or []:
+            bind = _usb_bind(device)
+            if isinstance(bind, str):
+                binds.append("      - %s" % _yaml_quote(bind))
+            elif isinstance(bind, dict):
+                binds.append("      - source: %s" % _yaml_quote(bind["source"]))
+                binds.append("        target: %s" % _yaml_quote(bind["target"]))
+                binds.append("        permissions: rwm")
+        if binds:
+            blocks.append("  %s:\n    devices:\n%s" % (name, "\n".join(binds)))
+    if not blocks:
+        return ""
+    return "services:\n" + "\n".join(blocks) + "\n"
+
+
+def app_usb_list(sysfs=None, by_id=None):
+    """Serial and Zigbee sticks on this computer. Hubs, disks, and the keyboard and mouse stay out."""
+    root = sysfs or "/sys/bus/usb/devices"
+    serial_dir = by_id or "/dev/serial/by-id"
+    devices = []
+    try:
+        names = sorted(os.listdir(root))
+    except OSError:
+        names = []
+    for name in names:
+        if USB_SYS.fullmatch(name) is None:
+            continue
+        devdir = os.path.join(root, name)
+        if not os.path.isdir(devdir) or os.path.islink(devdir):
+            continue
+        if _usb_excluded(root, name, devdir):
+            continue
+        vendor = _usb_hex(_usb_text(os.path.join(devdir, "idVendor")), 4)
+        product = _usb_hex(_usb_text(os.path.join(devdir, "idProduct")), 4)
+        if not vendor or not product:
+            continue
+        serial = _usb_text(os.path.join(devdir, "serial"))
+        manufacturer = _usb_text(os.path.join(devdir, "manufacturer"))
+        product_name = _usb_text(os.path.join(devdir, "product"))
+        devices.append({
+            "vendorId": vendor,
+            "productId": product,
+            "serial": serial or None,
+            "name": product_name or " ".join(part for part in (manufacturer, product_name) if part) or "%s:%s" % (vendor, product),
+            "path": None,
+            "node": None,
+            "id": ("%s-%s-%s" % (vendor, product, serial)) if serial and USB_SERIAL.fullmatch(serial) else ("%s-%s" % (vendor, product)),
+        })
+    try:
+        links = sorted(os.listdir(serial_dir))
+    except OSError:
+        links = []
+    for link in links:
+        if not link.startswith("usb-"):
+            continue
+        target = os.path.realpath(os.path.join(serial_dir, link))
+        stem = re.sub(r"-if\d+.*$", "", link)
+        by_serial = [d for d in devices if d.get("serial") and (stem.endswith("_" + d["serial"]) or stem.endswith("-" + d["serial"]))]
+        match = None
+        for device in by_serial:
+            if match is None or len(device["serial"]) > len(match["serial"]):
+                match = device
+        if match is None:
+            lowered = link.lower()
+            match = next((d for d in devices if ("%s_%s" % (d["vendorId"], d["productId"])) in lowered), None)
+        if match is None:
+            continue
+        match["path"] = "/dev/serial/by-id/%s" % link
+        match["node"] = target
+        if USB_ID.fullmatch(link):
+            match["id"] = link
+    for device in devices:
+        if not USB_ID.fullmatch(str(device.get("id") or "")):
+            device["id"] = "%s-%s" % (device["vendorId"], device["productId"])
+        if device.get("path") and not USB_BY_ID_PATH.fullmatch(device["path"]) and not USB_SERIAL_PATH.fullmatch(device["path"]):
+            device["path"] = None
+            device["node"] = None
+    return devices
+
+
+def app_usb(args, sysfs=None, by_id=None):
+    """List this computer's sticks, or pass the chosen ones into an app. The browser does not send a path."""
+    verb = str((args or {}).get("verb") or "")
+    if verb == "list":
+        return {"devices": app_usb_list(sysfs, by_id)}
+    if verb != "apply":
+        raise RuntimeError("Unknown action")
+    app_id = _app_id((args or {}).get("appId"))
+    dest = _app_dir(app_id)
+    raw_ids = (args or {}).get("devices") or []
+    if not isinstance(raw_ids, list) or len(raw_ids) > 16:
+        raise RuntimeError("Choose a USB device")
+    wanted = []
+    for item in raw_ids:
+        device_id = str(item or "")
+        if not USB_ID.fullmatch(device_id) or ".." in device_id:
+            raise RuntimeError("Choose a USB device")
+        wanted.append(device_id)
+    present = {d["id"]: d for d in app_usb_list(sysfs, by_id)}
+    chosen = [present[device_id] for device_id in wanted if present.get(device_id) and present[device_id].get("path")]
+    compose = _read_app_text(dest, ("compose.yml", "compose.omarchy.yml"))
+    overlay = app_usb_overlay(compose_service_names(compose), chosen)
+    path = os.path.join(dest, "compose.usb.yml")
+    if not overlay:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+    else:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(overlay)
+    try:
+        running = _app_running(app_id)
+    except RuntimeError:
+        running = False
+    return {"applied": [d["id"] for d in chosen], "running": running}
+
+
+APP_MOVE_ACTIONS = {
+    "app-export-begin": app_export_begin,
+    "app-export-chunk": app_export_chunk,
+    "app-export-delete": app_export_delete,
+    "app-export-abort": app_export_abort,
+    "app-import-begin": app_import_begin,
+    "app-import-chunk": app_import_chunk,
+    "app-import-finish": app_import_finish,
+    "app-remove": app_remove,
+    "app-runtime": app_runtime,
+    "app-control": app_control,
+    "app-usb": app_usb,
+}
 
 
 def _mac_power(what):
@@ -3197,10 +4667,10 @@ def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch
     return {"sha256": actual, "restarting": True, "helpers": helpers}
 
 
-# What a Windows computer or a Mac can do so far: its terminal, its files and power. The rest
-# (screen, disks, backups, services) needs Linux. An LXC system container keeps those, but has
-# no desktop, host disks, or nested virtual machines.
-WINDOWS_ABILITIES = ("terminal", "files", "manage")
+# What a Windows computer or a Mac can do so far: its terminal, its files and power, and on Windows
+# its screen (through TightVNC). The rest (disks, backups, services) needs Linux. An LXC system
+# container keeps those, but has no desktop, host disks, or nested virtual machines.
+WINDOWS_ABILITIES = ("terminal", "files", "manage", "desktop")
 MAC_ABILITIES = ("terminal", "files", "manage")
 LXC_ABILITIES = ("terminal", "files", "manage", "backup", "services")
 MAC_LABEL = "org.myowndatacenter.connector"  # its LaunchAgent (connector/install.sh)
@@ -3348,6 +4818,29 @@ def sudo_password_prompt(data):
     return _SUDO_PROMPT.search(_ANSI.sub(b"", bytes(data))) is not None
 
 
+def _no_new_privs():
+    """True when this process cannot raise privileges. sudo then refuses to run as root."""
+    try:
+        with open("/proc/self/status", "r", encoding="utf-8", errors="replace") as status:
+            for line in status:
+                if line.startswith("NoNewPrivs:"):
+                    return line.split(":", 1)[1].strip() == "1"
+    except OSError:
+        return False
+    return False
+
+
+def setup_exec_argv(script_path, args, no_new_privs=None, systemd_run=None):
+    """How a setup script starts. The connector keeps NoNewPrivileges, so sudo runs in a sibling user unit."""
+    if no_new_privs is None:
+        no_new_privs = _no_new_privs()
+    if systemd_run is None:
+        systemd_run = shutil.which("systemd-run") or ""
+    if no_new_privs and systemd_run:
+        return [systemd_run, "--user", "--quiet", "--pty", "--wait", "--collect", "--", script_path, *list(args or [])]
+    return [script_path, *list(args or [])]
+
+
 class SetupTask(Channel):
     """One setup script on a terminal of its own. Keystrokes are delivered only while sudo is asking."""
 
@@ -3374,7 +4867,8 @@ class SetupTask(Channel):
                 os.chdir(me.pw_dir)
                 env = dict(os.environ)
                 env.update(TERM="xterm-256color", COLORTERM="truecolor", HOME=me.pw_dir, USER=me.pw_name, LOGNAME=me.pw_name, SHELL=me.pw_shell or "/bin/bash", LANG=os.environ.get("LANG") or "C.UTF-8")
-                os.execvpe(script_path, [script_path, *self._args], env)
+                argv = setup_exec_argv(script_path, self._args)
+                os.execvpe(argv[0], argv, env)
             except BaseException:  # noqa: BLE001
                 pass
             os._exit(127)
@@ -3503,7 +4997,7 @@ def open_setup_task(conn, ch, body, work_dir):
     return SetupTask(conn, ch, path)
 
 
-_TASK_FILES = {"task-update", "task-screen-share", "task-connector", "install.sh"}
+_TASK_FILES = {"task-update", "task-screen-share", "task-connector", "task-app-runtime", "install.sh"}
 _TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,80}$")
 _CA_RE = re.compile(r"^[0-9a-f]{64}$")
 
@@ -3521,6 +5015,20 @@ def task_update_command(pkg, omarchy):
         "brew": "brew upgrade",
         "softwareupdate": "sudo softwareupdate -i -a",
     }.get(pkg or "", "")
+
+
+def task_app_runtime_command(pkg):
+    """Install Podman and Compose. The package names are fixed here. A request cannot name another package."""
+    commands = {
+        "pacman": "sudo pacman -S --needed --noconfirm podman podman-compose",
+        "apt": "sudo DEBIAN_FRONTEND=noninteractive apt-get install -y podman podman-compose",
+        "dnf": "sudo dnf install -y podman podman-compose",
+        "zypper": "sudo zypper --non-interactive install podman podman-compose",
+    }
+    command = commands.get(pkg or "")
+    if not command:
+        raise RuntimeError("This computer’s package manager can’t install Podman from here.")
+    return command
 
 
 def task_screen_share_command(pkg, desktop):
@@ -3700,6 +5208,10 @@ def build_named_task(name, cfg, fields=None, pkg=None, omarchy=None, desktop=Non
             pkg = package_manager()
         desk = desktop_kind() if desktop is None else desktop
         return {"filename": "task-screen-share", "body": _bash_task(task_screen_share_command(pkg, desk)), "argv": []}
+    if name == "app-runtime":
+        if pkg is None:
+            pkg = package_manager()
+        return {"filename": "task-app-runtime", "body": _bash_task(task_app_runtime_command(pkg)), "argv": []}
     if name == "permissions":
         return {"filename": "install.sh", "body": None, "argv": permissions_argv(cfg, fields)}
     raise RuntimeError("This computer doesn’t know that task")
@@ -5217,6 +6729,41 @@ class Connection:
 
         threading.Thread(target=start, daemon=True).start()
 
+    def _open_app(self, ch, app_id, port):
+        token = object()
+        lock, tokens = self._ch_state()
+        with lock:
+            tokens[ch] = token
+
+        def start():
+            sock = None
+            try:
+                listen = app_tunnel_port(app_id, port)
+                sock = socket.create_connection(("127.0.0.1", listen), timeout=5)
+                sock.settimeout(None)
+                obj = AppTunnel(self, ch, sock)
+                sock = None
+            except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
+                if sock is not None:
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
+                return
+            with lock:
+                if tokens.get(ch) is not token:
+                    drop = True
+                else:
+                    self.channels[ch] = obj
+                    drop = False
+            if drop:
+                obj.close()
+                return
+            self.send({"op": "ready", "ch": ch})
+
+        threading.Thread(target=start, daemon=True).start()
+
     def _open_vnc(self, ch):
         token = object()
         lock, tokens = self._ch_state()
@@ -5225,7 +6772,7 @@ class Connection:
 
         def start():
             try:
-                obj = Screen(self, ch)
+                obj = (WinScreen if IS_WINDOWS else Screen)(self, ch)
             except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
                 self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
                 return
@@ -5326,6 +6873,14 @@ class Connection:
                 # the reporting for as long as this connection lasts.
                 try:
                     last_hello = self._report_step(live_sampler, last_hello, time.monotonic())
+                except (ConnectionError, socket.timeout) as e:
+                    # Sending failed: the connection is gone. End it now so the connector reconnects.
+                    log("report:", e)
+                    try:
+                        self.ws.sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    return
                 except Exception as e:  # noqa: BLE001
                     log("report:", e)
 
@@ -5367,6 +6922,11 @@ class Connection:
                 except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
                     self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
                 return
+            # A page on this computer. The server names the app and the port. This dials 127.0.0.1
+            # only when that app publishes the port. A browser never opens this channel itself.
+            if kind == "app":
+                self._open_app(ch, msg.get("app"), msg.get("port"))
+                return
             # A guest id is that VM's console. Do not start wayvnc or open the desktop socket.
             if kind == "vnc" and "guest" in msg:
                 if not self.allowed.get("vms"):
@@ -5401,12 +6961,26 @@ class Connection:
                         return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow managing it"})
                     self._start_task(ch, "connector", msg)
                     return
+                if task_name == "app-runtime":
+                    if not self.allowed.get("manage"):
+                        return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow managing it"})
+                    self._start_task(ch, "app-runtime", msg)
+                    return
                 return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t know that task"})
             if kind == "lxc":
                 if not self.allowed.get("containers"):
                     return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow system containers"})
                 try:
                     argv = lxc_channel_argv(msg)
+                    self.channels[ch] = Shell(self, ch, msg.get("cols"), msg.get("rows"), argv=argv)
+                except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
+                    self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
+                return
+            if kind == "app-shell":
+                if not self.allowed.get("terminal"):
+                    return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow the terminal"})
+                try:
+                    argv = app_shell_argv(msg.get("appId"))
                     self.channels[ch] = Shell(self, ch, msg.get("cols"), msg.get("rows"), argv=argv)
                 except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
                     self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
@@ -5473,8 +7047,19 @@ class Connection:
             if name == "wol":
                 data = wol_action(msg.get("args") or {})
                 return self.send({"op": "result", "id": msg.get("id"), "ok": True, "data": data})
+            if name in ("terminal-tabs", "terminal-close-tab"):
+                if not self.allowed.get("terminal"):
+                    raise RuntimeError("This computer doesn’t allow the terminal")
+                if name == "terminal-close-tab":
+                    data = {"tabs": terminal_close_tab((msg.get("args") or {}).get("tab"))}
+                else:
+                    data = {"tabs": terminal_tabs()}
+                return self.send({"op": "result", "id": msg.get("id"), "ok": True, "data": data})
             if name == "app-install":
                 data = app_install(msg.get("args") or {})
+                return self.send({"op": "result", "id": msg.get("id"), "ok": True, "data": data})
+            if name in APP_MOVE_ACTIONS:
+                data = APP_MOVE_ACTIONS[name](msg.get("args") or {})
                 return self.send({"op": "result", "id": msg.get("id"), "ok": True, "data": data})
             if name in FILES_ACTIONS:
                 if not self.allowed.get("files"):

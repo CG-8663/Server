@@ -8,12 +8,13 @@ import {useBootstrap, useUser} from '../data'
 import {checkLiveText} from '../focus'
 import {isOwner} from '../isOwner'
 import {Icon, type IconName} from '../icons'
-import {Card, Field, Group, InWindow, Row, Segmented, Sheet, SheetHeader, Switch, VersionTag, haptic, initials, scrollPhoneToTop, useConfirm, useToast, type Prefs} from '../ui'
+import {Card, Field, Group, InWindow, Row, Segmented, Sheet, SheetHeader, Switch, VersionTag, haptic, initials, scrollPhoneToTop, useConfirm, useOmarchyThemes, useToast, type Prefs} from '../ui'
 import {agoText} from '../plural'
 import {Personalize} from '../desktop/Personalize'
 import {AssistantAppearanceSettings} from '../character/widgets'
 import {StoragePage} from './Storage'
-import {OmarchyThemes} from '../OmarchyThemes'
+import {OmarchySyncSwitch, OmarchyThemes} from '../OmarchyThemes'
+import {omarchySyncOf, withAppOmarchyTheme, withOmarchySync} from '../omarchyAppTheme'
 import {UnraidPage} from '../unraid'
 import {OidcSheet} from './Oidc'
 import {ConnectPage, connectSummary, useConnectStatus} from './Connect'
@@ -202,13 +203,7 @@ export function Settings({
 					</button>
 					<h1 className="title">Themes</h1>
 				</div>
-				<OmarchyThemes
-					owner={owner}
-					onSwitched={() => {
-						setPrefs({...prefs, theme: 'omarchy', pictureTheme: 'omarchy', solidColor: null})
-						patchDeskConfig({preset: null, wallpaper: 'omarchy'})
-					}}
-				/>
+				<OmarchyThemesPage owner={owner} prefs={prefs} setPrefs={setPrefs} />
 			</div>
 		)
 	if (page === 'appearance')
@@ -590,6 +585,7 @@ type HermesStatus = {
 	apiServer: {enabled: boolean; port: number | null; local: boolean; reachable: boolean; baseUrl?: string | null}
 	connected: boolean
 	mode: 'full' | 'read'
+	approval?: 'prompt' | 'auto'
 	engine: 'builtin' | 'hermes'
 	model: string | null
 }
@@ -641,7 +637,9 @@ function AssistantEngine({owner}: {owner: boolean}) {
 						h.connected
 							? h.mode === 'read'
 								? 'Hermes can look at this server (apps, files, machines, storage, backups) but can’t change anything.'
-								: 'Hermes can look after this server from anywhere it runs: here, Telegram, Discord or its CLI. Changes run as you.'
+								: h.approval === 'auto'
+									? 'Hermes can look after this server from anywhere it runs: here, Telegram, Discord or its CLI. Hermes can change this server without asking.'
+									: 'Hermes can look after this server from anywhere it runs: here, Telegram, Discord or its CLI. A change waits until you approve it in the Assistant.'
 							: h.found
 								? `Found on this server at ${h.home}. Connecting turns on Hermes’ API server on this machine only and adds this server to its tools. A copy of each Hermes file is kept first.`
 								: 'No Hermes on this server. If it runs on another computer or in the cloud, connect it by its address.'
@@ -673,6 +671,19 @@ function AssistantEngine({owner}: {owner: boolean}) {
 									onChange={(mode) => !busy && run('hermes.setMode', {mode}, mode === 'read' ? 'Hermes is now read only' : 'Hermes can now make changes')}
 								/>
 							</div>
+							{h.mode === 'full' && (
+								<div className="row static">
+									<Segmented<'prompt' | 'auto'>
+										label="Changes"
+										value={h.approval === 'auto' ? 'auto' : 'prompt'}
+										options={[
+											{id: 'prompt', label: 'Prompt for approval'},
+											{id: 'auto', label: 'Fully automated'},
+										]}
+										onChange={(approval) => !busy && run('hermes.setApproval', {approval}, approval === 'prompt' ? 'Hermes will ask before a change' : 'Hermes will make changes on its own')}
+									/>
+								</div>
+							)}
 							<Row icon="signout" color="var(--red)" label="Disconnect Hermes" disabled={busy} onClick={disconnect} />
 						</>
 					)}
@@ -1521,9 +1532,14 @@ function TwoFactorSheet({open, enabled, onClose}: {open: boolean; enabled: boole
 	// drops that key so the next open asks for a new one.
 	const uri = useQ<string>('user.generateTotpUri', undefined, {enabled: open && !enabled, staleTime: Infinity, refetchOnWindowFocus: false, refetchOnReconnect: false})
 	const [code, setCode] = useState('')
-	useEffect(() => setCode(''), [open])
+	const [password, setPassword] = useState('')
+	useEffect(() => {
+		setCode('')
+		setPassword('')
+	}, [open])
 	const secret = uri.data ? (new URL(uri.data).searchParams.get('secret') ?? '') : ''
 	const done = {refresh: ['user.is2faEnabled']}
+	const digits = code.replace(/\s/g, '')
 	return (
 		<FormSheet
 			open={open}
@@ -1536,12 +1552,12 @@ function TwoFactorSheet({open, enabled, onClose}: {open: boolean; enabled: boole
 			submit={enabled ? 'Turn off' : 'Turn on'}
 			danger={enabled}
 			busy={save.isPending}
-			disabled={code.replace(/\s/g, '').length !== 6 || (!enabled && !uri.data)}
+			disabled={digits.length !== 6 || (!enabled && (!uri.data || !password))}
 			onSubmit={() =>
 				save.mutate(
 					enabled
-						? {path: 'user.disable2fa', input: {totpToken: code.replace(/\s/g, '')}, done: 'Two-factor is off', ...done}
-						: {path: 'user.enable2fa', input: {totpUri: uri.data, totpToken: code.replace(/\s/g, '')}, done: 'Two-factor is on', ...done},
+						? {path: 'user.disable2fa', input: {totpToken: digits}, done: 'Two-factor is off', ...done}
+						: {path: 'user.enable2fa', input: {totpUri: uri.data, totpToken: digits, password}, done: 'Two-factor is on', ...done},
 					{onSuccess: () => {
 						clearTotpSetupQuery(qc, 'success')
 						onClose()
@@ -1577,10 +1593,11 @@ function TwoFactorSheet({open, enabled, onClose}: {open: boolean; enabled: boole
 						<span className="spinner" />
 					)}
 					<p className="prose" style={{margin: '14px 0 0'}}>
-						2. Enter the 6-digit code it shows.
+						2. Enter your password and the 6-digit code it shows.
 					</p>
 				</Card>
 			)}
+			{!enabled && <Field id="totp-password" label="Current password" type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />}
 			<Field
 				id="code"
 				label={enabled ? 'Enter a code from your authenticator to turn it off' : '6-digit code'}
@@ -1671,5 +1688,26 @@ function SecurityGroup() {
 			<Row icon="key" color="var(--blue)" label="Always use the secure address" trailing={<Switch on={!!s?.alwaysHttps} disabled={!s} label="Always use the secure address" onChange={(v) => set({alwaysHttps: v}, v ? 'Pages now open over https://' : 'http:// pages allowed again')} />} />
 			<Row icon="clock" color="var(--peach)" label="Lock after viewing remotely" trailing={<Switch on={s?.lockAfterRemote !== false} disabled={!s} label="Lock after viewing remotely" onChange={(v) => set({lockAfterRemote: v}, v ? 'The screen locks after remote viewing' : 'The screen stays signed in')} />} />
 		</Group>
+	)
+}
+
+// Settings → Appearance → Themes: the switch (in step with the desktop, or standalone), then the themes.
+function OmarchyThemesPage({owner, prefs, setPrefs}: {owner: boolean; prefs: Prefs; setPrefs: (p: Prefs) => void}) {
+	const desktopSlug = useOmarchyThemes().data?.theme ?? null
+	const sync = omarchySyncOf(prefs)
+	const showOmarchyWallpaper = () => patchDeskConfig({preset: null, wallpaper: 'omarchy'})
+	return (
+		<>
+			<OmarchySyncSwitch value={sync} onChange={(v) => setPrefs(withOmarchySync(prefs, v, desktopSlug))} />
+			<div style={{height: 14}} />
+			<OmarchyThemes
+				owner={owner}
+				standalone={sync === 'standalone' ? {slug: prefs.omarchyTheme ?? null, onPick: (slug) => (setPrefs(withAppOmarchyTheme(prefs, slug)), showOmarchyWallpaper())} : null}
+				onSwitched={() => {
+					setPrefs({...prefs, theme: 'omarchy', pictureTheme: 'omarchy', solidColor: null})
+					showOmarchyWallpaper()
+				}}
+			/>
+		</>
 	)
 }

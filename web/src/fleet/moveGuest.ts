@@ -9,6 +9,8 @@ export type MoveHost = {
 export type MovePreview = {
 	live: {ok: boolean; reason?: string}
 	offline: {ok: boolean; warnings: string[]}
+	/** Set when the destination needs a connector update or Podman before the move can start. */
+	setup?: {hostId: string; name: string; kind: 'connector' | 'runtime'; missing?: string[]} | null
 }
 
 /** Computers that can take this guest. The one it is already on is left out. */

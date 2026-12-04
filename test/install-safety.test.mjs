@@ -308,7 +308,8 @@ test('#765 the live installer does not ask you to sign in after the restart', as
 
 test('#561 the local swarm steps list five abilities and their defaults', async () => {
 	const readme = await readFile(readmePath, 'utf8')
-	const swarm = readme.slice(readme.indexOf('## Local swarm'), readme.indexOf('## Security'))
+	const swarm = readme.slice(readme.indexOf('## Your other computers'), readme.indexOf('## Security'))
+	assert.ok(readme.includes('## Your other computers'))
 	assert.match(swarm, /Terminal/)
 	assert.match(swarm, /Desktop/)
 	assert.match(swarm, /Manage/)

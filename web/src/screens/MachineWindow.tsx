@@ -57,7 +57,7 @@ export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id:
 			const guest = guestAgent(agents, selected.id)
 			if (guest) desk.open('section', {section: 'services', agent: {id: guest.id, name: selected.name}, name: `Services · ${selected.name}`})
 		} else if (kind === 'container' && selectedContainer) {
-			const linked = containerAgent(agents, selectedContainer.name)
+			const linked = containerAgent(agents, selectedContainer.name, selectedContainer.hostId)
 			if (linked) desk.open('section', {section: 'services', agent: {id: linked.id, name: selectedContainer.name}, name: `Services · ${selectedContainer.name}`})
 		}
 	}

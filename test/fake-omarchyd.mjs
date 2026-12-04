@@ -374,6 +374,7 @@ export async function startFakeserverd({
 		'user.get': {kind: 'query', run: (_i, auth) => ({...accountOf(auth.userId), wallpaper, sambaUsername: 'chris'})},
 		'apps.recentlyOpened': {kind: 'query', run: () => ['immich', 'home-assistant']},
 		'system.uptime': {kind: 'query', run: () => 1_234_567},
+		'system.desktopShare': {kind: 'mutation', run: () => true},
 		'system.cpuTemperature': {kind: 'query', run: () => ({warning: 'normal', temperature: 52})},
 		'system.cpuUsage': {
 			kind: 'query',
@@ -752,10 +753,10 @@ export async function startFakeserverd({
 				if (!k) return {error: ['NOT_FOUND', 'That key isn’t here']}
 				const role = accountOf(auth.userId).role
 				if (input?.systemDefault === true) {
-					if (role === 'member') return {error: ['FORBIDDEN', 'Only the server’s owner can set the default key']}
+					if (role !== 'owner') return {error: ['FORBIDDEN', 'Only the server’s owner can set the default key']}
 					if (k.ownerUserId !== auth.userId) return {error: ['FORBIDDEN', 'You can only make a key you own the default']}
 					for (const x of assistantKeys) x.systemDefault = x.id === k.id
-				} else if (input?.systemDefault === false && k.ownerUserId === auth.userId && role !== 'member') {
+				} else if (input?.systemDefault === false && k.ownerUserId === auth.userId && role === 'owner') {
 					k.systemDefault = false
 				}
 				if (k.ownerUserId !== auth.userId && (input?.sharedWith || input?.name || input?.model || input?.apiKey || input?.baseUrl)) {

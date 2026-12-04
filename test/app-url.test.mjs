@@ -30,6 +30,12 @@ test('an app holding its own port: straight there over http, through its view ga
 	assert.equal(appUrl({...ownPort, requiresHttps: true}, '192.168.1.5', false), 'https://192.168.1.5:7942/')
 })
 
+test('an app on another computer opens through the view gateway on this server', () => {
+	assert.equal(appUrl({port: 8123, viewPort: 7942, remote: true, path: ''}, '192.168.1.5', false), 'http://192.168.1.5:7942/')
+	assert.equal(appUrl({port: 8123, viewPort: 7942, remote: true, requiresHttps: true, path: ''}, '192.168.1.5', false), 'https://192.168.1.5:7942/')
+	assert.equal(appUrl({port: 8123, remote: true, path: ''}, '192.168.1.5', false), null)
+})
+
 test('paths and apps without a web page', () => {
 	assert.equal(appUrl({...behindGateway, path: '/admin'}, 'h', false), 'http://h:3003/admin')
 	assert.equal(appUrl({port: null}, 'h', false), null)

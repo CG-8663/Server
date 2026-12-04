@@ -144,7 +144,7 @@ export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 
 							c.hostId && c.hostId !== SERVER_FLEET_ID
 								? (swarm.data ?? []).find((a) => a.id === c.hostId)?.name
 								: undefined,
-						connector: !!containerAgent(swarm.data ?? [], c.name),
+						connector: !!containerAgent(swarm.data ?? [], c.name, c.hostId),
 					}),
 				),
 			}),

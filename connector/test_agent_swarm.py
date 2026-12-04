@@ -315,6 +315,38 @@ class TelemetryPowerAndSessionsTests(unittest.TestCase):
         time.sleep(0.3)
         self.assertFalse(agent.tmux_has("tmux-keep"))
 
+    def test_shell_tab_names_keep_main_and_drop_other_sessions(self):
+        self.assertEqual(agent.shell_tab_names(["2", "weird.name", "main"], ["10", "not a tab"]), ["main", "2", "10"])
+
+    def test_terminal_close_tab_rejects_a_bad_name(self):
+        with self.assertRaises(RuntimeError) as caught:
+            agent.terminal_close_tab("../x")
+        self.assertIn("isn’t a terminal tab", str(caught.exception))
+
+    def test_terminal_close_tab_ends_that_shell(self):
+        with mock.patch.object(agent, "kill_shell_session") as kill, mock.patch.object(agent, "tmux_kill") as tmux, mock.patch.object(agent, "terminal_tabs", return_value=["main"]):
+            self.assertEqual(agent.terminal_close_tab("2"), ["main"])
+        kill.assert_called_once_with("2")
+        tmux.assert_called_once_with("2")
+
+    def test_terminal_tabs_call_needs_the_terminal_ability(self):
+        sent = []
+        conn = mock.Mock()
+        conn.allowed = {}
+        conn.send = sent.append
+        agent.Connection.call(conn, {"id": 1, "name": "terminal-tabs", "args": {}})
+        self.assertFalse(sent[0]["ok"])
+        self.assertIn("doesn’t allow the terminal", sent[0]["error"])
+
+    def test_terminal_tabs_call_lists_shells(self):
+        sent = []
+        conn = mock.Mock()
+        conn.allowed = {"terminal": True}
+        conn.send = sent.append
+        with mock.patch.object(agent, "terminal_tabs", return_value=["main", "2"]):
+            agent.Connection.call(conn, {"id": 7, "name": "terminal-tabs", "args": {}})
+        self.assertEqual(sent[0], {"op": "result", "id": 7, "ok": True, "data": {"tabs": ["main", "2"]}})
+
     def test_power_actions_registered(self):
         self.assertIn("shutdown", agent.ACTIONS)
         self.assertIn("suspend", agent.ACTIONS)
@@ -473,9 +505,12 @@ if __name__ == "__main__":
 
 
 class WindowsConnectorTests(unittest.TestCase):
-    def test_windows_keeps_only_terminal_files_and_power(self):
+    def test_windows_keeps_terminal_files_power_and_desktop(self):
+        # Desktop on Windows goes through TightVNC (WinScreen); a Mac still has no screen sharing.
         got = agent.supported_abilities({k: True for k in agent.ABILITY_NAMES}, windows=True)
-        self.assertEqual({k for k, v in got.items() if v}, {"terminal", "files", "manage"})
+        self.assertEqual({k for k, v in got.items() if v}, {"terminal", "files", "manage", "desktop"})
+        mac = agent.supported_abilities({k: True for k in agent.ABILITY_NAMES}, windows=False, mac=True)
+        self.assertEqual({k for k, v in mac.items() if v}, {"terminal", "files", "manage"})
         self.assertTrue(agent.supported_abilities({"desktop": True}, windows=False)["desktop"])
 
     def test_loads_and_reads_as_windows(self):

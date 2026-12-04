@@ -91,6 +91,7 @@ test('--user-enroll-only enrolls without sudo and enables the user unit', {skip}
 	assert.match(log, /enroll https:\/\/192\.168\.1\.20:7780 abc123 terminal,desktop,manage,storage,files$/m)
 	const unit = await readFile(join(home, '.config/systemd/user/omarchy-connector.service'), 'utf8')
 	assert.match(unit, /ExecStart=\/usr\/bin\/env python3 .*\/omarchy-connector\/agent\.py/)
+	assert.match(unit, /^KillMode=process$/m)
 	await access(join(home, '.config/omarchy-connector/server-ca.crt'))
 	assert.match(r.out, /Guest box" is now in your server/)
 })
@@ -186,6 +187,7 @@ test('--allow vms installs the helper as the user and qemu packages, and keeps N
 	assert.equal(/libexec\/omarchy-connector\/vm-helper/.test(log), false)
 	const unit = await readFile(join(home, '.config/systemd/user/omarchy-connector.service'), 'utf8')
 	assert.match(unit, /NoNewPrivileges=yes/)
+	assert.match(unit, /^KillMode=process$/m)
 })
 
 test('--allow terminal does not install qemu', {skip}, async () => {

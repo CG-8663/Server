@@ -27,7 +27,7 @@ import {hashId, newSessionId} from './store.mjs'
 import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 
-export const VERSION = '0.9.126'
+export const VERSION = '0.9.132'
 
 /** Close codes the browser may see. 1011 carries why a console was refused. */
 export function relayCloseCode(code) {
@@ -170,6 +170,10 @@ export const ALLOWED = {
 	'apps.stop': 'mutation',
 	'apps.restart': 'mutation',
 	'apps.update': 'mutation',
+	'terminal.tabs': 'query',
+	'terminal.closeTab': 'mutation',
+	'apps.ports': 'query',
+	'apps.setPorts': 'mutation',
 	'apps.install': 'mutation',
 	'appStore.addRepository': 'mutation',
 	'appStore.removeRepository': 'mutation',
@@ -220,6 +224,7 @@ export const ALLOWED = {
 	'hermes.connect': 'mutation',
 	'hermes.disconnect': 'mutation',
 	'hermes.setMode': 'mutation',
+	'hermes.setApproval': 'mutation',
 	'hermes.connectRemote': 'mutation',
 	'hermes.remoteSetup': 'query',
 	'hermes.rotateToken': 'mutation',
@@ -257,6 +262,8 @@ export const ALLOWED = {
 	'hyprland.profileSave': 'mutation',
 	'hyprland.profileDelete': 'mutation',
 	'apps.uninstall': 'mutation',
+	'apps.movePreview': 'query',
+	'apps.move': 'mutation',
 	'apps.trackOpen': 'mutation',
 	'machines.start': 'mutation',
 	'machines.stop': 'mutation',
@@ -493,7 +500,7 @@ export const ALLOWED = {
 }
 
 // Long-running mutations: omarchyd answers when the operation finishes.
-export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.rename', 'containers.trash', 'containers.mkdir', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.update', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'apps.importCompose', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'containers.move'])
+export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.rename', 'containers.trash', 'containers.mkdir', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.move', 'apps.update', 'apps.setPorts', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'apps.importCompose', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'containers.move'])
 export const timeoutFor = (path) => (SLOW.has(path) ? 30 * 60 * 1000 : 20_000)
 
 // An IPv6 address in a URL needs brackets; req.hostname and URL.hostname may already have them.
@@ -506,6 +513,14 @@ function hostOf(origin) {
 	} catch {
 		return null
 	}
+}
+
+// SameSite does not separate ports, and CSRF checks skip GET. A browser GET from another
+// port sends no matching Origin (and Sec-Fetch-Site is same-site, not same-origin).
+function sameOriginRequest(req) {
+	const origin = typeof req.headers.origin === 'string' ? req.headers.origin : ''
+	if (origin && hostOf(origin) === req.headers.host) return true
+	return req.headers['sec-fetch-site'] === 'same-origin'
 }
 
 // Forwarding headers: x-forwarded-*, forwarded, x-real-ip and Cloudflare's cf-* (cf-connecting-ip,
@@ -1250,11 +1265,17 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (configured && !store.getSession(req.sid)) {
 			return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Sign in first to change the server address'}})
 		}
-		// …and only the owner may (a family member's account can't repoint it to collect the
-		// owner's password). If the current backend can't be asked, a signed-in session still will do.
+		// A signed-in caller must be shown to be the owner. A member, or a role lookup that
+		// fails, must not retarget the server: a new address clears every Touch session.
+		// First-run setup stays open only until a backend URL is stored.
 		if (configured) {
-			const me = await authedCall(req, 'user.get', 'query').catch(() => null)
-			if (me?.role === 'member') return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Only the server’s owner can change the server address'}})
+			let owner = false
+			try {
+				owner = await sessionIsOwner(req.sid)
+			} catch {
+				owner = false
+			}
+			if (!owner) return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Only the server’s owner can change the server address'}})
 		}
 		let url
 		try {
@@ -1526,20 +1547,26 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		// Every sign-in needs the account's name and its password. The name is matched here, on
 		// the server, and a wrong name and a wrong password give the same answer.
 		const WRONG = {error: {code: 'UNAUTHORIZED', message: 'Incorrect username or password'}}
-		const known = await backend.query('user.listAccounts').catch(() => null)
-		let userId
-		if (Array.isArray(known) && known.length) {
-			const wanted = username.trim().toLowerCase()
-			const match = known.find((a) => typeof a.name === 'string' && a.name.trim().toLowerCase() === wanted)
-			if (!match) {
-				await new Promise((r) => setTimeout(r, 400 + Math.random() * 300))
-				return res.status(401).json(WRONG)
-			}
-			userId = match.userId
+		// A failed or unusable account list must not continue without a user id. omarchyd would
+		// otherwise check the password against the first account.
+		const unavailable = () => res.status(502).json({error: {code: 'UNAVAILABLE', message: 'Couldn’t sign you in. Try again.'}})
+		let known
+		try {
+			known = await backend.query('user.listAccounts')
+		} catch {
+			return unavailable()
+		}
+		if (!Array.isArray(known)) return unavailable()
+		const wanted = username.trim().toLowerCase()
+		const match = known.find((a) => typeof a.name === 'string' && a.name.trim().toLowerCase() === wanted)
+		const userId = typeof match?.userId === 'string' ? match.userId : ''
+		if (!userId) {
+			await new Promise((r) => setTimeout(r, 400 + Math.random() * 300))
+			return res.status(401).json(WRONG)
 		}
 		const userAgent = req.headers['user-agent']
 		const nativeClient = nativeClientFor(userAgent)
-		const credentials = {password, ...(totpToken ? {totpToken: String(totpToken)} : {}), ...(userId ? {userId} : {})}
+		const credentials = {password, ...(totpToken ? {totpToken: String(totpToken)} : {}), userId}
 		let session
 		try {
 			const result = await backend.mutation('user.loginNative', {...credentials, client: nativeClient}, {userAgent})
@@ -1659,7 +1686,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	api.post('/prefs', catchSave(async (req, res) => {
 		const session = requireSession(req, res)
 		if (!session) return
-		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
+		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
 		const patch = {}
 		// How the assistant looks for this account (character, name, motion). Appearance only: it never
 		// reaches the assistant itself. Checked field by field; anything else is dropped.
@@ -1680,6 +1707,15 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (omarchyBackground !== undefined) {
 			if (omarchyBackground !== null && (typeof omarchyBackground !== 'string' || !/^[0-9a-f]{16}$/.test(omarchyBackground))) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown background'}})
 			patch.omarchyBackground = omarchyBackground
+		}
+		// The app's Omarchy theme: null follows the desktop's; 'standalone' keeps its own (omarchyTheme).
+		if (omarchySync !== undefined) {
+			if (omarchySync !== null && omarchySync !== 'standalone') return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown theme sync'}})
+			patch.omarchySync = omarchySync
+		}
+		if (omarchyTheme !== undefined) {
+			if (omarchyTheme !== null && (typeof omarchyTheme !== 'string' || !/^[a-z0-9_][a-z0-9._+-]{0,80}$/.test(omarchyTheme))) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown Omarchy theme'}})
+			patch.omarchyTheme = omarchyTheme
 		}
 		if (theme !== undefined) {
 			if (!THEME_IDS.includes(theme)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Unknown theme'}})
@@ -1713,8 +1749,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			patch.statView = statView
 		}
 		// Desktop Machines compact list for this account. Absent means off.
+		// Null is off too: the app sends null for a setting never chosen (an account's first save sends every one).
 		if (machinesCompact !== undefined) {
-			if (typeof machinesCompact !== 'boolean') return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad compact setting'}})
+			if (machinesCompact !== null && typeof machinesCompact !== 'boolean') return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad compact setting'}})
 			patch.machinesCompact = machinesCompact
 		}
 		// Notes this account has closed. One id is one note, on every device.
@@ -2129,6 +2166,24 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const t = transfers.create({kind, path, name: shown, size: kind === 'download' ? Number(size) : null, sid: req.sid, accountId: session.accountId, theme, bg: background})
 		res.json({path: `/t/${t.token}`, token: t.token, expiresAt: t.expiresAt})
 	}))
+	// The unlock key. Not a file path: a path on this request is ignored, and the link only
+	// downloads or accepts that one archive. Owner only, for 10 minutes, while they stay signed in.
+	api.post('/unlock-key', async (req, res) => {
+		try {
+			const session = requireSession(req, res)
+			if (!session) return
+			if (!(await sessionIsOwner(req.sid))) return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Only the server’s owner can save or bring back the unlock key'}})
+			const asked = req.body?.kind
+			if (asked !== 'download' && asked !== 'upload') return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Choose save or bring back'}})
+			const {theme, background} = req.body ?? {}
+			const kind = asked === 'download' ? 'unlock-download' : 'unlock-upload'
+			const name = asked === 'download' ? 'unlock-key.tar' : 'Unlock key'
+			const t = transfers.create({kind, path: null, name, sid: req.sid, accountId: session.accountId, theme, bg: background})
+			res.json({path: `/t/${t.token}`, token: t.token, expiresAt: t.expiresAt})
+		} catch (error) {
+			sendError(res, error)
+		}
+	})
 	api.delete('/transfer/:token', (req, res) => {
 		if (!requireSession(req, res)) return
 		res.json({ok: transfers.revoke(req.params.token, req.sid)})
@@ -2278,9 +2333,10 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	//   signin: My Own Data Center wants this browser to sign in first · unknown: couldn't tell
 	const appFrameCache = new Map() // `${appId}:${signedIn}` -> {verdict, at}
 	async function frameVerdict(app, serverHost, cookieHeader) {
-		if (!app?.port) return 'unknown'
+		const page = pageApp(app)
+		if (!page?.port) return 'unknown'
 		if (app.requiresHttps) return 'tab'
-		const origin = `http://${bracketHost(serverHost)}:${app.port}`
+		const origin = `http://${bracketHost(serverHost)}:${page.port}`
 		let url = new URL(app.path || '/', origin)
 		for (let hop = 0; hop < 5; hop++) {
 			let r
@@ -2416,6 +2472,16 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		return appHostPattern.match.exec(host)?.[1] ?? null
 	}
 
+	// A remote app's own port is on the other computer. The page on this server is its view gateway.
+	function shownPort(app) {
+		const port = app?.remote ? Number(app.viewPort) : Number(app?.port)
+		return Number.isInteger(port) && port > 0 && port < 65536 ? port : 0
+	}
+	function pageApp(app) {
+		if (!app?.remote) return app
+		const port = shownPort(app)
+		return {...app, port: port || 0}
+	}
 	function startRelay(app, serverHost) {
 		const relay = {appId: app.id, port: 0, targetPort: app.port, ancestors: new Set(), server: null}
 		const upstream = (req, sid) => ({host: serverHost, port: relay.targetPort, method: req.method, path: req.url, headers: relayHeaders(req, sid)})
@@ -2519,7 +2585,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const relaysByApp = new Map() // appId -> relay (subdomain mode; no listener of its own)
 	async function hostRelay(appId, sid) {
 		const apps = await getClient().query('apps.list', undefined, {token: await accessTokenFor(sid, store.getSession(sid))}).catch(() => null)
-		const app = apps?.find((a) => a.id === appId)
+		const app = pageApp(apps?.find((a) => a.id === appId))
 		if (!app?.port) return null
 		let relay = relaysByApp.get(appId)
 		if (!relay || relay.targetPort !== app.port) {
@@ -2704,8 +2770,10 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			if (!/^[a-zA-Z0-9-]{1,100}$/.test(id)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad app'}})
 			const apps = await authedCall(req, 'apps.list', 'query')
 			await releaseUnusedRelays(apps)
-			const app = apps.find((a) => a.id === id)
-			if (!app?.port) return res.status(404).json({error: {code: 'NOT_FOUND', message: 'That app has no web interface'}})
+			const raw = apps.find((a) => a.id === id)
+			const app = pageApp(raw)
+			if (!raw?.port) return res.status(404).json({error: {code: 'NOT_FOUND', message: 'That app has no web interface'}})
+			if (!app?.port) return res.status(503).json({error: {code: 'UNAVAILABLE', message: 'That page isn’t open yet'}})
 			const mode = relayMode(req)
 			const path = typeof app.path === 'string' && app.path.startsWith('/') ? app.path : '/'
 			const ancestor = publicOrigin(req)
@@ -2744,6 +2812,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const ownDesktop = req.query.machineId === 'desktop'
 			if ((terminal || agent || ownDesktop) && !(await sessionIsOwner(req.sid))) {
 				throw new BackendError(terminal ? 'Only the server’s owner can open a shell' : ownDesktop ? 'Only the server’s owner can open this server’s desktop' : 'Only the server’s owner can manage the local swarm', {code: 'FORBIDDEN', status: 403})
+			}
+			// Do not start screen sharing from a cross-site or cross-port GET. The page itself
+			// sends Origin or Sec-Fetch-Site: same-origin; a missing Origin must not start it.
+			if (ownDesktop && !sameOriginRequest(req)) {
+				throw new BackendError('Cross-site request refused', {code: 'FORBIDDEN', status: 403})
 			}
 			await consoleTicket(req.sid, terminal ? 'terminal' : 'machines') // single-use, 30s; discarded
 			// The server's own desktop: make sure its screen sharing is running (starts it if not),
@@ -2918,7 +2991,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 					const session = url.searchParams.get('session') ?? ''
 					if (session && !/^[A-Za-z0-9._-]{1,40}$/.test(session)) return refuse('400 Bad Request')
 					const taskName = url.searchParams.get('task') ?? ''
-					if (taskName && (!agentId || !/^(update|screen-share|permissions|connector)$/.test(taskName))) return refuse('400 Bad Request')
+					if (taskName && !/^(update|screen-share|permissions|connector|app-runtime)$/.test(taskName)) return refuse('400 Bad Request')
+					// A named task needs a computer, except Podman on this server, which has no connector.
+					if (taskName && taskName !== 'app-runtime' && !agentId) return refuse('400 Bad Request')
 					params = {...(appId ? {appId} : {}), ...(agentId ? {agentId} : {}), ...(containerId ? {containerId, containerMode} : {}), ...(session ? {session} : {}), cols: String(cols), rows: String(rows), ...(url.searchParams.get('fresh') === '1' ? {fresh: '1'} : {}), ...(url.searchParams.get('setup') === '1' && agentId ? {setup: '1'} : {}), ...(taskName ? {task: taskName} : {})}
 				}
 				const needsOwner = route === 'terminal' || route === 'hyprland' || params.machineId === 'desktop' || /^agent-[0-9a-f]{12}$/.test(params.machineId ?? '')
@@ -3475,9 +3550,82 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			sendError(res, error)
 		}
 	}
+	// Read a short JSON answer. The body is not logged.
+	const upstreamMessage = async (upstream, fallback) => {
+		const text = await upstream.text().catch(() => '')
+		try {
+			const body = JSON.parse(text.slice(0, 4000))
+			const message = typeof body?.error?.message === 'string' ? body.error.message : typeof body?.error === 'string' ? body.error : ''
+			if (message) return message.slice(0, 240)
+		} catch {
+			/* not JSON */
+		}
+		return fallback
+	}
+	// The phone's URL cannot choose a file. This always reads the same omarchyd route.
+	const sendUnlockArchive = async (req, res, share) => {
+		try {
+			if (!store.getSession(share.sid)) return res.status(401).json({error: {code: 'UNAUTHORIZED', message: 'Signed out'}})
+			if (!(await sessionIsOwner(share.sid))) return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Only the server’s owner can save or bring back the unlock key'}})
+			const backend = getClient()
+			if (!backend) return res.status(503).json({error: {code: 'UNAVAILABLE', message: 'The server isn’t connected'}})
+			const auth = await browserAuth(share.sid)
+			const upstream = await fetchImpl(`${backend.baseUrl}/api/backups/unlock-key`, {
+				headers: {authorization: `Bearer ${auth.token}`, cookie: auth.cookie},
+				signal: AbortSignal.timeout(60_000),
+			})
+			if (!upstream.ok) return res.status(upstream.status).json({error: {code: 'ERROR', message: await upstreamMessage(upstream, 'Couldn’t read the unlock key')}})
+			res.status(200)
+			res.setHeader('Content-Type', 'application/x-tar')
+			res.setHeader('Content-Disposition', 'attachment; filename="unlock-key.tar"')
+			res.setHeader('Cache-Control', 'no-store')
+			res.setHeader('X-Content-Type-Options', 'nosniff')
+			const len = upstream.headers.get('content-length')
+			if (len && /^\d{1,12}$/.test(len)) res.setHeader('Content-Length', len)
+			if (!upstream.body) return res.end()
+			const {Readable} = await import('node:stream')
+			const body = Readable.fromWeb(upstream.body)
+			req.on('close', () => body.destroy())
+			body.on('error', () => res.destroy())
+			body.pipe(res)
+		} catch (error) {
+			if (!res.headersSent) sendError(res, error)
+			else res.destroy()
+		}
+	}
+	const receiveUnlockArchive = async (req, res, share) => {
+		try {
+			if (!store.getSession(share.sid)) return res.status(401).json({error: {code: 'UNAUTHORIZED', message: 'Signed out'}})
+			if (!(await sessionIsOwner(share.sid))) return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Only the server’s owner can save or bring back the unlock key'}})
+			const backend = getClient()
+			if (!backend) return res.status(503).json({error: {code: 'UNAVAILABLE', message: 'The server isn’t connected'}})
+			const auth = await browserAuth(share.sid)
+			const {Readable} = await import('node:stream')
+			const length = typeof req.headers['content-length'] === 'string' && /^\d{1,12}$/.test(req.headers['content-length']) ? req.headers['content-length'] : ''
+			const upstream = await fetchImpl(`${backend.baseUrl}/api/backups/unlock-key`, {
+				method: 'POST',
+				headers: {
+					authorization: `Bearer ${auth.token}`,
+					cookie: auth.cookie,
+					'content-type': 'application/octet-stream',
+					...(length ? {'content-length': length} : {}),
+				},
+				body: Readable.toWeb(req),
+				duplex: 'half',
+				signal: AbortSignal.timeout(60_000),
+			})
+			if (!upstream.ok) return res.status(upstream.status).json({error: {code: 'BAD_REQUEST', message: await upstreamMessage(upstream, 'Couldn’t bring the unlock key back')}})
+			await upstream.body?.cancel?.().catch(() => {})
+			res.json({ok: true})
+		} catch (error) {
+			if (!res.headersSent) sendError(res, error)
+			else res.destroy()
+		}
+	}
 	app.get('/t/:token/file', (req, res) => {
 		transferHeaders(res)
 		const s = transferOf(req)
+		if (s?.kind === 'unlock-download') return sendUnlockArchive(req, res, s)
 		const place = s && s.kind === 'download' ? transferPlace(s.path) : null
 		if (place?.where === 'computer') return sendComputerFile(req, res, s, place)
 		return transferFile(req, res)
@@ -3562,6 +3710,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		// Only the portal's own script sends this header; another site would need a CORS preflight, which is refused.
 		if (req.headers['x-modc-transfer'] !== '1') return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Refused'}})
 		const s = transferOf(req)
+		if (s?.kind === 'unlock-upload') return receiveUnlockArchive(req, res, s)
 		const place = s && s.kind === 'upload' ? transferPlace(s.path) : null
 		if (place?.where === 'computer') return sendComputerUpload(req, res, s, place)
 		transferUpload(req, res)
