@@ -188,6 +188,51 @@ describe('files: Trash', () => {
 		assert.deepEqual(await readdir(outside), ['secret.txt'], 'nothing restored outside Home')
 	})
 
+	test('a .trashinfo Path inside dataDir does not create a file there', async () => {
+		const scratch = await realpath(await mkdtemp(join(os.tmpdir(), 'omarchy-trash-datadir-')))
+		const h = join(scratch, 'home')
+		const dataDir = join(h, '.local/share/omarchy-server')
+		const assistant = join(dataDir, 'assistant')
+		await mkdir(assistant, {recursive: true})
+		await mkdir(join(h, 'Documents'), {recursive: true})
+		await writeFile(join(dataDir, 'accounts.json'), '{"users":[]}', {mode: 0o600})
+		await writeFile(join(assistant, 'keys.json'), '{"keys":[]}', {mode: 0o600})
+		const f = createFiles({home: h, dataDir})
+		const run = (name, input) => f.procedures[name].run(input)
+		const trashFiles = join(h, '.local/share/Trash/files')
+		const trashInfo = join(h, '.local/share/Trash/info')
+		try {
+			await mkdir(trashFiles, {recursive: true})
+			await mkdir(trashInfo, {recursive: true})
+			await writeFile(join(h, 'Documents', 'ok.txt'), 'ok')
+			await run('files.trash', {path: '/Home/Documents/ok.txt'})
+			assert.equal(await run('files.restore', {path: '/Trash/ok.txt'}), '/Home/Documents/ok.txt')
+			assert.equal(await readFile(join(h, 'Documents', 'ok.txt'), 'utf8'), 'ok')
+
+			const planted = join(dataDir, 'nested', 'pwned.txt')
+			await writeFile(join(trashFiles, 'pwned.txt'), 'stolen')
+			await writeFile(join(trashInfo, 'pwned.txt.trashinfo'), `[Trash Info]\nPath=${encodeURI(planted)}\nDeletionDate=2026-11-14T10:00:00\n`)
+			assert.equal(await run('files.restore', {path: '/Trash/pwned.txt'}), '/Home/pwned.txt')
+			assert.equal(await readFile(join(h, 'pwned.txt'), 'utf8'), 'stolen')
+			await assert.rejects(() => stat(planted))
+			await assert.rejects(() => stat(join(dataDir, 'nested')))
+
+			await symlink(dataDir, join(h, 'Documents', 'store'))
+			const via = join(h, 'Documents', 'store', 'via-link.txt')
+			await writeFile(join(trashFiles, 'via-link.txt'), 'nope')
+			await writeFile(join(trashInfo, 'via-link.txt.trashinfo'), `[Trash Info]\nPath=${encodeURI(via)}\nDeletionDate=2026-11-14T10:00:00\n`)
+			assert.equal(await run('files.restore', {path: '/Trash/via-link.txt'}), '/Home/via-link.txt')
+			assert.equal(await readFile(join(h, 'via-link.txt'), 'utf8'), 'nope')
+			await assert.rejects(() => stat(join(dataDir, 'via-link.txt')))
+
+			assert.equal(await readFile(join(dataDir, 'accounts.json'), 'utf8'), '{"users":[]}')
+			assert.equal(await readFile(join(assistant, 'keys.json'), 'utf8'), '{"keys":[]}')
+			assert.deepEqual((await readdir(dataDir)).sort(), ['accounts.json', 'assistant'])
+		} finally {
+			await rm(scratch, {recursive: true, force: true})
+		}
+	})
+
 	test('only the Trash can be deleted from; Home itself can’t be trashed', async () => {
 		await assert.rejects(call('files.delete', {path: '/Home/Documents/notes.txt'}), (e) => e.code === 'BAD_REQUEST')
 		await assert.rejects(call('files.trash', {path: '/Home'}), (e) => e.code === 'BAD_REQUEST')

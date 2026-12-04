@@ -166,6 +166,20 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		}
 	}
 	const privateRoots = typeof dataDir === 'string' ? [dataDir, join(dataDir, 'assistant')] : []
+	// dataDir often sits inside Home. Refuse that tree for a real path (resolve) and for a Path
+	// that does not exist yet (restore must not mkdir it). Home itself, or a parent of Home, is not a private root.
+	async function refusesPrivate(abs) {
+		if (typeof abs !== 'string' || abs === '') return false
+		const homeRoot = await roots()
+		for (const target of privateRoots) {
+			const lexical = pathResolve(target)
+			if (lexical !== homeRoot && !homeRoot.startsWith(lexical + sep) && (abs === lexical || abs.startsWith(lexical + sep))) return true
+			const blocked = await cachedReal(target)
+			if (!blocked || blocked === homeRoot || homeRoot.startsWith(blocked + sep)) continue
+			if (abs === blocked || abs.startsWith(blocked + sep)) return true
+		}
+		return false
+	}
 
 	// Virtual path -> real path, refusing anything outside /Home or /Trash.
 	async function resolve(virtual, {mustExist = true} = {}) {
@@ -192,12 +206,7 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		}
 		const baseReal = top === 'Home' ? base : await realpath(base).catch(() => base)
 		if (resolved !== baseReal && !resolved.startsWith(baseReal + sep)) throw new RpcError('FORBIDDEN', '[outside-home]')
-		const homeRoot = await roots()
-		for (const target of privateRoots) {
-			const blocked = await cachedReal(target)
-			if (!blocked || blocked === homeRoot || homeRoot.startsWith(blocked + sep)) continue
-			if (resolved === blocked || resolved.startsWith(blocked + sep)) throw new RpcError('FORBIDDEN', '[outside-home]')
-		}
+		if (await refusesPrivate(resolved)) throw new RpcError('FORBIDDEN', '[outside-home]')
 		return {real, top, base}
 	}
 	// Trash lives inside Home, so it's checked first.
@@ -433,7 +442,8 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		const h = await roots()
 		// The .trashinfo can be written by anything that can write to the Trash, so where it says the
 		// item came from is only trusted inside Home: normalised (no "../" tricks) and, once its folder
-		// exists, checked again with symlinks followed.
+		// exists, checked again with symlinks followed. dataDir is inside Home but resolve refuses it,
+		// so a Path there is put beside Home instead of creating that tree.
 		let dest = null
 		try {
 			// .trashinfo Path is a percent-encoded pathname, not a full URI. decodeURI leaves
@@ -444,11 +454,14 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 			dest = null
 		}
 		const inside = (p) => p === h || p.startsWith(h + sep)
-		if (!dest || !inside(dest) || dest === h) dest = join(h, basename(real))
+		const beside = () => join(h, basename(real))
+		if (!dest || !inside(dest) || dest === h || (await refusesPrivate(dest))) dest = beside()
 		// Its nearest existing folder must really be inside Home (a symlinked folder could point out).
 		let near = dirname(dest)
 		while (near !== h && !(await lstat(near).then(() => true, () => false))) near = dirname(near)
-		if (!inside(await realpath(near).catch(() => ''))) dest = join(h, basename(real))
+		const nearReal = await realpath(near).catch(() => '')
+		if (!inside(nearReal) || (await refusesPrivate(nearReal))) dest = beside()
+		if (await refusesPrivate(dest)) throw new RpcError('FORBIDDEN', '[outside-home]')
 		await mkdirOp(dirname(dest), {recursive: true})
 		if (await lstat(dest).then(() => true, () => false)) dest = await freeName(dirname(dest), basename(dest), await isDirPath(real))
 		await rename(real, dest)
