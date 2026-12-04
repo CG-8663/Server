@@ -270,6 +270,9 @@ export const PERMISSIONS = {
 	system: {label: 'Reach into the server’s system', detail: 'It can see or talk to parts of the server outside its container (other programs, system services or kernel features). Monitoring tools and smart-home hubs sometimes need this.'},
 	...SYSTEM_PERMISSIONS,
 }
+// These reach the host. Anyone who is not the owner may install an ordinary app.
+// Only the owner may grant them, until accounts have finer roles.
+const OWNER_ONLY_GRANTS = new Set(['privileged', 'devices', 'containers', 'host-network', 'host-files', 'system'])
 // Bind mounts no app may have, whatever it asks: your whole home folder, its hidden folders (SSH keys,
 // settings, My Own Data Center's own data and keys), and the system's own folders.
 // An app's own data is under ~/.local too. createBindSources still claims that one folder.
@@ -719,6 +722,27 @@ function toDetail(a) {
 // Text that screens draw. A listing can write a list or a mapping where text belongs, and a screen
 // cannot draw that, so anything that is not text (or a number or true/false) is left out.
 const listingText = (v) => (typeof v === 'string' ? v : typeof v === 'number' && Number.isFinite(v) ? String(v) : typeof v === 'boolean' ? String(v) : undefined)
+// A listing path is only a path on the app's own host. An absolute URL (https://…) or a
+// scheme-relative one (//…) would replace that host when a browser opens the app. Empty stays empty.
+const APP_PATH_BASE = 'http://app.invalid'
+export function appPath(raw) {
+	if (typeof raw !== 'string' || raw === '') return ''
+	let url
+	try {
+		url = new URL(raw, APP_PATH_BASE)
+	} catch {
+		return ''
+	}
+	if (url.origin !== APP_PATH_BASE) return ''
+	const path = `${url.pathname}${url.search}${url.hash}`
+	if (!path.startsWith('/') || path.startsWith('//')) return ''
+	try {
+		if (new URL(path, APP_PATH_BASE).origin !== APP_PATH_BASE) return ''
+	} catch {
+		return ''
+	}
+	return path
+}
 const stringList = (v) => (Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : typeof x === 'number' && Number.isFinite(x) ? String(x) : null)).filter(Boolean) : [])
 // The apps `id` needs, dependencies first (a depth-first post-order).
 function orderNeeds(id, byId, seen = new Set(), out = []) {
@@ -1032,6 +1056,115 @@ export function prepareCompose(appId, text, allocatePort, {shared = false, vars 
 	return {text: emitCompose(doc), internalPort, mcpInternalPort}
 }
 
+function rootlessSocketPath() {
+	const host = process.env.DOCKER_HOST ?? `unix://${process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid?.() ?? 1000}`}/podman/podman.sock`
+	return String(host).replace(/^unix:\/\//, '')
+}
+function forwardHome(home) {
+	if (typeof home !== 'string' || !home.startsWith('/') || home.includes('\0')) return os.homedir()
+	const base = resolve(home).replace(/\/+$/, '')
+	if (!base || base === '/' || ['/etc', '/usr', '/var', '/run', '/bin', '/home'].includes(base)) return os.homedir()
+	return base
+}
+function forwardDataRoot(dataDir, home) {
+	if (typeof dataDir === 'string' && dataDir.startsWith('/') && !dataDir.includes('\0')) {
+		const root = resolve(dataDir)
+		if (root !== '/' && !['/etc', '/usr', '/var', '/run', '/bin', '/home'].includes(root)) return root
+	}
+	return join(home, '.local', 'share', 'omarchy')
+}
+// A placed folder has to stay inside home after resolving the deepest directory that exists,
+// so a link cannot mark /etc as the app's own.
+function placedFolderOk(path, home) {
+	if (!folderAllowed(path, home)) return false
+	let probe = path
+	for (;;) {
+		try {
+			lstatSync(probe)
+			break
+		} catch {
+			const parent = probe.slice(0, probe.lastIndexOf('/')) || '/'
+			if (parent === probe) break
+			probe = parent
+		}
+	}
+	let real = probe
+	try {
+		real = realpathSync(probe)
+	} catch {
+		real = probe
+	}
+	if (real === probe) return true
+	const combined = `${real}${path.slice(probe.length)}`.replace(/\/+$/, '') || '/'
+	return folderAllowed(combined, home)
+}
+function assertForwardPerms(text, where, {grant, publish, label}) {
+	const perms = appPermissions(text, where)
+	if (publish && !perms.some((p) => p.id === 'publish')) perms.push({id: 'publish', ...PERMISSIONS.publish, what: []})
+	const refused = perms.find((p) => p.id === 'refused')
+	if (refused) throw new RpcError('FORBIDDEN', `${label} asks for folders this server never gives an app: ${refused.what.join(', ')}.`)
+	const missing = perms.map((p) => p.id).filter((p) => !grant.has(p))
+	if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
+	return perms
+}
+// Same permission rules as a local install (including grant). The other computer gets the
+// app's own compose: this server's paths are used only to decide, never written in.
+export function gateForwardedCompose(appId, text, options = {}) {
+	const id = String(appId ?? '')
+	if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$/.test(id) || id.includes('..')) throw new RpcError('BAD_REQUEST', 'Unknown app')
+	const label = String(options.name || id).slice(0, 80) || id
+	const body = String(text ?? '')
+	if (!body || body.length > 200_000 || body.includes('\0')) throw new RpcError('PRECONDITION_FAILED', `${label} has no compose file this computer can install.`)
+	const dotenvText = typeof options.dotenv === 'string' ? options.dotenv : ''
+	if (dotenvText.length > 200_000 || dotenvText.includes('\0')) throw new RpcError('PRECONDITION_FAILED', `${label} has no compose file this computer can install.`)
+	const home = forwardHome(options.home)
+	const root = forwardDataRoot(options.dataDir, home)
+	const dir = join(root, 'apps', 'installed', id)
+	const sharedRoot = join(root, 'apps', 'shared-root')
+	const grant = new Set((Array.isArray(options.grant) ? options.grant : []).map(String))
+	const extra = {}
+	if (options.env && typeof options.env === 'object' && !Array.isArray(options.env)) {
+		for (const [k, v] of Object.entries(options.env)) {
+			if (typeof v !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) continue
+			if (v.length > 8000 || v.includes('\0')) throw new RpcError('PRECONDITION_FAILED', `${label} has no compose file this computer can install.`)
+			extra[k] = v
+		}
+	}
+	const folderEnv = {}
+	const folderIds = [...(Array.isArray(options.folderIds) ? options.folderIds : []), ...(options.folders && typeof options.folders === 'object' && !Array.isArray(options.folders) ? Object.keys(options.folders) : [])]
+	for (const fid of folderIds) {
+		if (typeof fid !== 'string' || !/^[a-z][a-z0-9_]{0,30}$/.test(fid)) continue
+		const chosen = options.folders && typeof options.folders === 'object' ? options.folders[fid] : undefined
+		if (typeof chosen === 'string') {
+			const path = chosen.replace(/\/+$/, '')
+			if (!placedFolderOk(path, home)) throw new RpcError('BAD_REQUEST', `${label} can’t use ${path}: pick a folder inside your home folder (not a hidden one).`)
+			folderEnv[folderVar(fid)] = path
+		} else if (!folderEnv[folderVar(fid)]) folderEnv[folderVar(fid)] = join(dir, 'folders', fid)
+	}
+	const sock = rootlessSocketPath()
+	const fixed = {
+		HOME: home,
+		APP_DATA_DIR: dir,
+		APP_DATA_ROOT: dir,
+		APP_ID: id,
+		DOCKER_SOCKET: sock,
+		UMBREL_ROOT: sharedRoot,
+		...Object.fromEntries(Object.entries(USER_DIRS).map(([k, d]) => [k, join(home, d)])),
+		...folderEnv,
+	}
+	const merged = {...expandDotEnv(parseDotEnv(dotenvText), {...process.env, ...extra, ...fixed}), ...process.env, ...extra, ...fixed}
+	const allowed = [dir, sharedRoot, ...Object.values(USER_DIRS).map((d) => join(home, d)), ...Object.values(folderEnv)]
+	const where = {
+		home,
+		cwd: dir,
+		expand: (v) => expandVars(String(v), merged).replace(/^\.(?=\/|$)/, dir).replace(/^~(?=\/|$)/, home),
+		allowed,
+	}
+	const publish = options.publish === true
+	assertForwardPerms(body, where, {grant, publish, label})
+	return body
+}
+
 // Can a browser use this app's web page right now? One answer for every screen:
 //   ready         its page answers (a sign-in page or a "not found" counts: the app is there)
 //   starting      not answering yet, and it was started only a moment ago
@@ -1077,7 +1210,7 @@ export async function podmanHealth(run, env, home) {
 	}
 }
 
-export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = execP, gatewayHost = '0.0.0.0', allowFileStores = false, firewall = null, defaultStores = DEFAULT_STORES, tlsDir = join(dataDir, 'tls'), secure = tlsContext({dir: tlsDir, lazy: true}), startGraceMs = 120_000, systemApps = null, deviceExists = exists, forwardInstall = null, remoteApps = async () => [], callAgent = null, appHost = async () => null, rememberRemoteApp = async () => {}, forgetRemoteApp = async () => {}, openAppRelay = async () => { throw new RpcError('PRECONDITION_FAILED', 'That computer can’t open this page yet.') }, noteRemoteView = async () => {}, oidc = null, getTailscaleStatus = null, usbReleased = null, healEveryMs = 60_000, tlsOn = null}) {
+export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = execP, gatewayHost = '0.0.0.0', allowFileStores = false, firewall = null, defaultStores = DEFAULT_STORES, tlsDir = join(dataDir, 'tls'), secure = tlsContext({dir: tlsDir, lazy: true}), startGraceMs = 120_000, systemApps = null, deviceExists = exists, forwardInstall = null, remoteApps = async () => [], callAgent = null, appHost = async () => null, rememberRemoteApp = async () => {}, forgetRemoteApp = async () => {}, openAppRelay = async () => { throw new RpcError('PRECONDITION_FAILED', 'That computer can’t open this page yet.') }, noteRemoteView = async () => {}, oidc = null, getTailscaleStatus = null, usbReleased = null, healEveryMs = 60_000, tlsOn = null, isOwner = () => true}) {
 	const base = join(dataDir, 'apps')
 	const storesDir = join(base, 'stores')
 	const installedDir = join(base, 'installed')
@@ -1144,7 +1277,14 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				Array.isArray(data.stores) &&
 				data.stores.every((s) => plain(s) && typeof s.url === 'string') &&
 				(data.recent === undefined || Array.isArray(data.recent))
-			if (ok) state = {...state, ...data, recent: Array.isArray(data.recent) ? data.recent : []}
+			if (ok) {
+				state = {...state, ...data, recent: Array.isArray(data.recent) ? data.recent : []}
+				for (const a of state.apps) {
+					if (typeof a.path !== 'string') continue
+					const path = appPath(a.path)
+					if (path !== a.path) a.path = path
+				}
+			}
 			else stateDamaged = true
 		}
 		if (stateDamaged) console.error('[omarchyd] couldn’t load apps.json; leaving it unchanged')
@@ -1702,7 +1842,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				version: a.version !== undefined ? String(a.version) : undefined,
 				...(installSize !== undefined ? {installSize} : {}),
 				port: Number(a.port) || undefined,
-				path: typeof a.path === 'string' ? a.path : '',
+				path: appPath(a.path),
 				description: listingText(a.description),
 				developer: listingText(a.developer),
 				website: listingText(a.website),
@@ -1861,7 +2001,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			/* nothing published */
 		}
 		// Apps that are part of the server itself (Tailscale) come first, so a store can't stand in for them.
-		if (systemApps) list.unshift({url: BUILTIN_STORE, meta: {id: 'omarchy-server', name: 'MODC'}, apps: systemApps.listings()})
+		if (systemApps) list.unshift({url: BUILTIN_STORE, meta: {id: 'omarchy-server', name: 'MODC'}, apps: systemApps.listings().map((a) => ({...a, path: appPath(a.path)}))})
 		const current = list.filter((l) => l.url === BUILTIN_STORE || l.url === IMPORTED_STORE || l.url === COMPOSE_STORE || l.url === PUBLISHED_STORE || stillAdded(l.url))
 		// Installed apps pick up how their listing says to open them (https, an https app inside),
 		// so an app installed before its listing changed doesn't need reinstalling.
@@ -2446,7 +2586,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				port: a.port,
 				internalPort: a.internalPort,
 				...(a.viewPort ? {viewPort: a.viewPort} : {}),
-				path: a.path ?? '',
+				path: appPath(a.path),
 				...(a.requiresHttps ? {requiresHttps: true} : {}),
 				...(a.system ? {system: true} : {}),
 				state: b?.state ?? (a.state === 'error' ? 'unknown' : (live.get(a.id) ?? 'unknown')),
@@ -2970,7 +3110,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return plan
 	}
 
-	async function install(input) {
+	async function install(input, ctx) {
 		const target = installTargetId(input?.target)
 		if (target === false) throw new RpcError('BAD_REQUEST', 'That computer can’t take this install.')
 		const id = String(input?.appId ?? '')
@@ -2978,15 +3118,40 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			if (typeof forwardInstall !== 'function') throw new RpcError('PRECONDITION_FAILED', 'That computer can’t take this install yet.')
 			await ready
 			const plan = await installPlan(id)
+			const granted = new Set(Array.isArray(input?.grant) ? input.grant.map(String) : [])
+			// Same folder rules as a local install. Nothing is created here: the folder is on the other computer.
+			const placed = new Map()
+			for (const f of Array.isArray(input?.folders) ? input.folders : []) {
+				const src = plan.find((p) => p.id === f?.appId)
+				if (!src || !(src.folders ?? []).some((c) => c.id === f.id) || !f.path) continue
+				const path = String(f.path).replace(/\/+$/, '')
+				if (!folderAllowed(path, home)) throw new RpcError('BAD_REQUEST', `${src.name} can’t use ${path}: pick a folder inside your home folder (not a hidden one).`)
+				let probe = path
+				while (!(await exists(probe))) probe = probe.slice(0, probe.lastIndexOf('/')) || '/'
+				const real = await realpath(probe)
+				if (real !== probe && !folderAllowed(join(real, path.slice(probe.length)), home)) throw new RpcError('BAD_REQUEST', `${path} leads outside your home folder, so ${src.name} can’t use it.`)
+				if ((await exists(path)) && !(await stat(path)).isDirectory()) throw new RpcError('BAD_REQUEST', `${path} isn’t a folder.`)
+				placed.set(`${src.id}/${f.id}`, path)
+			}
 			const payload = []
 			for (const src of plan) {
 				if (src.system) throw new RpcError('PRECONDITION_FAILED', `${src.name} installs on this server only.`)
 				const file = src.folder ? await readFirst(src.folder, COMPOSE_FILES) : null
 				const compose = file?.text ?? ''
 				if (!compose || compose.length > 200_000 || compose.includes('\0')) throw new RpcError('PRECONDITION_FAILED', `${src.name} has no compose file this computer can install.`)
-				payload.push({appId: src.id, name: src.name, version: src.version ?? '', icon: src.icon ?? '', compose, port: src.port, path: typeof src.path === 'string' ? src.path : ''})
+				const folderIds = (src.folders ?? []).map((f) => f.id)
+				const folders = Object.fromEntries(folderIds.filter((fid) => placed.has(`${src.id}/${fid}`)).map((fid) => [fid, placed.get(`${src.id}/${fid}`)]))
+				const perms = await permissionsOf({...src, folderIds, folders})
+				const refused = perms.find((p) => p.id === 'refused')
+				if (refused) throw new RpcError('FORBIDDEN', `${src.name} asks for folders this server never gives an app: ${refused.what.join(', ')}.`)
+				const missing = perms.map((p) => p.id).filter((p) => !granted.has(p))
+				if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
+				const dotenv = src.folder ? await readFile(join(src.folder, '.env'), 'utf8').catch(() => '') : ''
+				const exported = await listingExports({...src, folderIds, folders})
+				const env = composeEnv({id: src.id, port: src.port, version: src.version, folderIds, folders, exports: {...(src.exports ?? {}), ...exported}})
+				payload.push({appId: src.id, name: src.name, version: src.version ?? '', icon: src.icon ?? '', compose, dotenv, env, folders, folderIds, web: src.web ?? null, mcp: src.mcp ?? null, shared: !!src.shared, publish: src.publish === true, port: src.port, path: typeof src.path === 'string' ? src.path : ''})
 			}
-			await forwardInstall(target, {apps: payload})
+			await forwardInstall(target, {apps: payload, grant: [...granted], home})
 			return true
 		}
 		// Marked before the first await so uninstall cannot pass the busy check while prechecks run.
@@ -3064,6 +3229,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (refused) throw new RpcError('FORBIDDEN', `${src.name} asks for folders this server never gives an app: ${refused.what.join(', ')}.`)
 				needs.set(src.id, perms.map((p) => p.id))
 			}
+			// After refused mounts. An ordinary install stays open. Host access is owner-only until finer roles exist.
+			if ([...granted].some((id) => OWNER_ONLY_GRANTS.has(id)) && !isOwner(ctx)) throw new RpcError('FORBIDDEN', 'Only the server’s owner can grant that access to an app')
 			const missing = [...new Set([...needs.values()].flat())].filter((p) => !granted.has(p))
 			if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
 			// Checks passed: clear the failed app and failed dependencies the same way, then start over.
@@ -3085,7 +3252,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				const leftover = state.apps.find((a) => a.id === src.id && a.state === 'error')
 				if (leftover) state.apps = state.apps.filter((a) => a !== leftover)
 				const oidcSpec = wantOidc && src.id === id && !src.system ? resolveAppOidcSpec(src.id, src.manifestOidc) : null
-				const app = {id: src.id, name: src.name, version: src.version, icon: src.icon, port: src.port, path: src.path, defaultUsername: src.defaultUsername, defaultPassword: src.defaultPassword, deterministicPassword: src.deterministicPassword, ...(src.requiresHttps ? {requiresHttps: true} : {}), ...(src.web?.https ? {internalHttps: true} : {}), ...(src.openPorts?.length ? {openPorts: src.openPorts} : {}), ...(src.mcp ? {mcp: src.mcp} : {}), ...(src.manifestOidc ? {manifestOidc: src.manifestOidc} : {}), ...(oidcSpec ? {oidc: {enabled: true, mode: oidcSpec.mode}} : {}), ...(src.store ? {store: src.store} : {}), ...(src.implements?.length ? {implements: src.implements} : {}), ...(src.needs?.length ? {needs: src.needs} : {}), ...(src.folders?.length ? {folderIds: src.folders.map((f) => f.id), folders: Object.fromEntries(src.folders.filter((f) => placed.has(`${src.id}/${f.id}`)).map((f) => [f.id, placed.get(`${src.id}/${f.id}`)]))} : {}), installedAt: Date.now(), state: 'installing', permissions: needs.get(src.id) ?? [], ownSecretsOnly: true}
+				const app = {id: src.id, name: src.name, version: src.version, icon: src.icon, port: src.port, path: appPath(src.path), defaultUsername: src.defaultUsername, defaultPassword: src.defaultPassword, deterministicPassword: src.deterministicPassword, ...(src.requiresHttps ? {requiresHttps: true} : {}), ...(src.web?.https ? {internalHttps: true} : {}), ...(src.openPorts?.length ? {openPorts: src.openPorts} : {}), ...(src.mcp ? {mcp: src.mcp} : {}), ...(src.manifestOidc ? {manifestOidc: src.manifestOidc} : {}), ...(oidcSpec ? {oidc: {enabled: true, mode: oidcSpec.mode}} : {}), ...(src.store ? {store: src.store} : {}), ...(src.implements?.length ? {implements: src.implements} : {}), ...(src.needs?.length ? {needs: src.needs} : {}), ...(src.folders?.length ? {folderIds: src.folders.map((f) => f.id), folders: Object.fromEntries(src.folders.filter((f) => placed.has(`${src.id}/${f.id}`)).map((f) => [f.id, placed.get(`${src.id}/${f.id}`)]))} : {}), installedAt: Date.now(), state: 'installing', permissions: needs.get(src.id) ?? [], ownSecretsOnly: true}
 				state.apps.push(app)
 				busy.set(app.id, {state: 'installing', progress: 0})
 				return {src, app}
@@ -3239,7 +3406,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			for (const p of app.openPorts ?? []) if (!nextPorts.includes(p)) await firewall?.close(p)
 			if (nextPorts.length) app.openPorts = nextPorts
 			else delete app.openPorts
-			Object.assign(app, {version: src.version, name: src.name, icon: src.icon, path: src.path, requiresHttps: src.requiresHttps || undefined, internalHttps: src.web?.https || undefined})
+			Object.assign(app, {version: src.version, name: src.name, icon: src.icon, path: appPath(src.path), requiresHttps: src.requiresHttps || undefined, internalHttps: src.web?.https || undefined})
 			if (src.mcp) app.mcp = src.mcp
 			else delete app.mcp
 			if (src.manifestOidc) app.manifestOidc = src.manifestOidc
@@ -4649,7 +4816,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 					// The view gateway's port when asked for it (or when the app has no gateway of its own).
 					// A remote page always uses the gateway on this server. The app's own port is on the other computer.
 					const port = found.remote ? app.viewPort : app.viewPort && (input?.view || !app.internalPort) ? app.viewPort : app.port
-					return {ticket: t, port, path: app.path ?? ''}
+					return {ticket: t, port, path: appPath(app.path)}
 				},
 			},
 			'appStore.registry': {kind: 'query', run: async () => withoutDuplicates(await registry(), state.apps).map(({url, meta, apps}) => ({url, meta, apps: apps.map(toList)}))},

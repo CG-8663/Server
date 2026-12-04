@@ -220,6 +220,9 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		noteRemoteView: (...args) => noteRemoteView(...args),
 		oidc,
 		getTailscaleStatus: () => tailscale.procedures['tailscale.status'].run().catch(() => null),
+		// After appOptions, so a caller cannot turn this off. Only the owner may grant host access.
+		// A missing account or any other role is refused, until accounts have finer roles.
+		isOwner: (ctx) => accounts.getUser(ctx?.auth?.userId)?.role === 'owner',
 	})
 	// Backups need apps: to pause them while their files are saved, and to know where those files are.
 	// …and the local swarm's connector (created further down), for computers that back up here.
