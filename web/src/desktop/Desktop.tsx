@@ -26,7 +26,7 @@ import {hasOpenDialog, pickFocusTarget, useDialogFocus, useInert, useMenuFocus} 
 import {ScreenErrorBoundary} from '../screenBoundary'
 import {queryClearsOnSignOut} from '../signOutQueries'
 import {ThemeModeButton} from '../theme/ThemeModeButton'
-import {backgroundFitClass, nextWallLayers, wallLayerBackgroundSize, type WallLayer} from '../backgroundFit'
+import {backgroundFitClass, nextWallLayers, settledWallLayers, wallLayerBackgroundSize, type WallLayer} from '../backgroundFit'
 import {AppIcon, AssistantIcon, InWindow, PortalRoot, StatChip, StoreIcon, TerminalIcon, TerminalsIcon, VersionTag, customBackgroundUrl, omarchyBackgroundUrl, setLayoutPref, useConfirm, useOmarchyThemes, useToast, wallpaperUrl, type Prefs} from '../ui'
 import {resetDeskConfig, solidOf, useDeskConfig, withTerminals, type DeskConfig, type DeskIcon} from './config'
 import {placeableKeys} from './places'
@@ -1812,11 +1812,22 @@ function Wall({url, fit}: {url: string; fit: string}) {
 			}),
 		[url],
 	)
+	// Once the new picture has faded in, the old one goes. Two full-screen pictures held at once cost
+	// the browser's graphics memory, and running short of it makes Chrome drop everything drawn over
+	// the wallpaper for a frame (the whole desktop flickers). Without the fade (reduced motion) the
+	// timer does it.
+	const settle = () => setLayers((l) => settledWallLayers(l))
+	useEffect(() => {
+		if (layers.length < 2) return
+		const t = setTimeout(settle, 1200)
+		return () => clearTimeout(t)
+	}, [layers])
 	return (
 		<div className="desk-wall" aria-hidden="true">
 			{layers.map((layer, i) => {
 				const tile = wallLayerBackgroundSize(fit, layer.size, screen)
-				return <div key={layer.url} className={`wall-layer${i === layers.length - 1 ? ' in' : ''}${fit ? ` ${fit}` : ''}`} style={{backgroundImage: `url(${layer.url})`, ...(tile ? {backgroundSize: tile} : {})}} />
+				const last = i === layers.length - 1
+				return <div key={layer.url} className={`wall-layer${last ? ' in' : ''}${fit ? ` ${fit}` : ''}`} style={{backgroundImage: `url(${layer.url})`, ...(tile ? {backgroundSize: tile} : {})}} onAnimationEnd={last ? settle : undefined} />
 			})}
 		</div>
 	)

@@ -166,7 +166,9 @@ export function App() {
 
 	return (
 		<>
-			<Backdrop wallpaper={wallpaper} prefs={prefs} signedIn={!!boot.data?.session} />
+			{/* Under the desktop its own wallpaper covers the whole screen: no second copy of the picture
+			    behind it (each full-screen picture costs graphics memory, and running out flickers). */}
+			<Backdrop wallpaper={wallpaper} prefs={prefs} signedIn={!!boot.data?.session} covered={!!boot.data?.session && layout.desktop} />
 			<WallInk />
 			{content}
 		</>
