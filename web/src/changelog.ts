@@ -4,6 +4,31 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.133',
+		date: '2026-12-04',
+		title: 'The same Terminal everywhere, and a key you can scan back',
+		added: [
+			'The same Terminal tabs open wherever a shell is offered: this server, a joined computer, a virtual machine, and a container.',
+			'Hermes can ask before a change, or go ahead. Until you choose, it asks.',
+			'A settings backup leaves out the unlock key. After a restore, scan the QR code from the old server and that key comes back.',
+			'Approving a new container asks for its root password on the card. The sign-in key is not written into the chat.',
+			'Pasting a clip shows the folder, computer, or container it will land in.',
+		],
+		fixed: [
+			'A container belongs to the computer it runs on. You can still create one while another computer is offline.',
+			'Turning on two-factor asks for your current password, and for the current authenticator code when one is already on.',
+			'Sign-in stops when the account list cannot be loaded, instead of entering the first account.',
+			'Desktop sharing starts only for the owner, and not from another site.',
+			'Once this server has an address, only the owner can change it. Only the owner can grant an app access to this server’s files, network, or devices.',
+			'An app opens inside its frame. It can use the clipboard, camera, microphone, and screen capture, and it cannot take over this server’s window. Its path stays on that app.',
+			'An install card stays pending when the review cannot be finished. A remote install sends the app’s own compose file, after the permissions you granted.',
+			'Trash whose recorded path points inside this server’s own data is restored beside Home.',
+			'Session cookies are marked Secure when you reach the server over HTTPS. A plain address on your home network is left as it was.',
+			'Rendered notes drop embedded styles, and assistant links open outside this app.',
+			'A download checks each redirect before following it, and stops after five.',
+		],
+	},
+	{
 		version: '0.9.132',
 		date: '2026-12-04',
 		title: 'Your own Omarchy theme, and steadier screens',
