@@ -6,7 +6,7 @@
 // and downloads, but not allow-same-origin. Top-level navigation stays blocked.
 // Compare origins the way appUrl builds them (new URL): https://host:443 is the page's origin.
 
-const APP_FRAME_ALLOW = 'fullscreen'
+const APP_FRAME_ALLOW = 'clipboard-read; clipboard-write; fullscreen; camera; microphone; display-capture'
 const APP_FRAME_SANDBOX = 'allow-scripts allow-forms allow-popups allow-downloads'
 
 export function appFramePolicy(frameUrl: string, pageUrl: string): {sandbox: string; allow: string} {

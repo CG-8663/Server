@@ -8,13 +8,14 @@ import {appUrl} from '../web/src/appUrl.ts'
 
 const cross = 'allow-scripts allow-forms allow-popups allow-downloads allow-same-origin'
 const same = 'allow-scripts allow-forms allow-popups allow-downloads'
+const allow = 'clipboard-read; clipboard-write; fullscreen; camera; microphone; display-capture'
 
 test('an app port from appUrl is cross-origin, so the frame keeps its own cookies', () => {
 	const frame = appUrl({port: 3003, internalPort: 21000, path: ''}, '192.168.1.5', false)
 	assert.equal(frame, 'http://192.168.1.5:3003/')
 	const policy = appFramePolicy(frame, 'http://192.168.1.5:7777/')
 	assert.equal(policy.sandbox, cross)
-	assert.equal(policy.allow, 'fullscreen')
+	assert.equal(policy.allow, allow)
 	assert.equal(appFramePolicy(frame, 'https://192.168.1.5/').sandbox, cross)
 })
 
@@ -36,6 +37,7 @@ test('a same-origin frame does not combine allow-scripts with allow-same-origin'
 	assert.equal(onPagePort, 'http://192.168.1.5:7777/admin')
 	const policy = appFramePolicy(onPagePort, 'http://192.168.1.5:7777/desk')
 	assert.equal(policy.sandbox, same)
+	assert.equal(policy.allow, allow)
 	assert.equal(policy.sandbox.includes('allow-scripts') && policy.sandbox.includes('allow-same-origin'), false)
 	// appUrl writes the default port explicitly; that is still the page's origin.
 	assert.equal(appFramePolicy(appUrl({port: 443, internalPort: 1}, 'h', true), 'https://h/desk').sandbox, same)
@@ -44,14 +46,14 @@ test('a same-origin frame does not combine allow-scripts with allow-same-origin'
 	assert.equal(appFramePolicy('http://[bad', 'https://touch.example.com/').sandbox, same)
 })
 
-test('top navigation stays blocked and allow keeps only fullscreen', () => {
+test('top navigation stays blocked and allow restores clipboard, camera, microphone, and screen capture', () => {
 	for (const policy of [appFramePolicy('http://h:3003/', 'http://h:7777/'), appFramePolicy('http://h:7777/app', 'http://h:7777/')]) {
-		assert.equal(policy.allow, 'fullscreen')
+		assert.equal(policy.allow, allow)
 		assert.equal(policy.sandbox.includes('allow-top-navigation'), false)
 		assert.equal(policy.sandbox.includes('allow-top-navigation-by-user-activation'), false)
-		for (const dropped of ['clipboard-read', 'clipboard-write', 'camera', 'microphone', 'display-capture']) {
-			assert.equal(policy.allow.includes(dropped), false)
-			assert.equal(policy.sandbox.includes(dropped), false)
+		for (const feature of ['clipboard-read', 'clipboard-write', 'camera', 'microphone', 'display-capture', 'fullscreen']) {
+			assert.equal(policy.allow.includes(feature), true)
+			assert.equal(policy.sandbox.includes(feature), false)
 		}
 	}
 })
@@ -62,11 +64,6 @@ test('desktop app iframes use the policy; pdf previews stay empty-sandboxed', ()
 	assert.equal(desk.match(/<InstalledAppFrame\b/g)?.length, 3)
 	assert.match(desk, /sandbox=\{sandbox\}/)
 	assert.match(desk, /allow=\{allow\}/)
-	assert.equal(desk.includes('clipboard-read'), false)
-	assert.equal(desk.includes('clipboard-write'), false)
-	assert.equal(desk.includes('display-capture'), false)
-	assert.equal(desk.includes('microphone'), false)
-	assert.equal(/\bcamera\b/.test(desk), false)
 	assert.equal(desk.includes('allow-top-navigation'), false)
 	assert.match(files, /<iframe[\s\S]*?sandbox=""/)
 })
