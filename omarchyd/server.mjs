@@ -575,7 +575,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		},
 		'system.desktopShare': {
 			kind: 'mutation',
-			run: async () => {
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'open this server’s desktop')
 				// Right after a sign-in the desktop takes a few seconds to come up.
 				for (let i = 0; ; i++) {
 					try {

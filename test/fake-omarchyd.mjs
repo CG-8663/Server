@@ -374,6 +374,7 @@ export async function startFakeserverd({
 		'user.get': {kind: 'query', run: (_i, auth) => ({...accountOf(auth.userId), wallpaper, sambaUsername: 'chris'})},
 		'apps.recentlyOpened': {kind: 'query', run: () => ['immich', 'home-assistant']},
 		'system.uptime': {kind: 'query', run: () => 1_234_567},
+		'system.desktopShare': {kind: 'mutation', run: () => true},
 		'system.cpuTemperature': {kind: 'query', run: () => ({warning: 'normal', temperature: 52})},
 		'system.cpuUsage': {
 			kind: 'query',

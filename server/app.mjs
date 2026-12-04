@@ -514,6 +514,14 @@ function hostOf(origin) {
 	}
 }
 
+// SameSite does not separate ports, and CSRF checks skip GET. A browser GET from another
+// port sends no matching Origin (and Sec-Fetch-Site is same-site, not same-origin).
+function sameOriginRequest(req) {
+	const origin = typeof req.headers.origin === 'string' ? req.headers.origin : ''
+	if (origin && hostOf(origin) === req.headers.host) return true
+	return req.headers['sec-fetch-site'] === 'same-origin'
+}
+
 // Forwarding headers: x-forwarded-*, forwarded, x-real-ip and Cloudflare's cf-* (cf-connecting-ip,
 // cf-visitor, …). Removed from any request that didn't come from this machine.
 const FORWARDING = /^(x-forwarded-|forwarded$|x-real-ip$|cf-|true-client-ip$)/
@@ -2779,6 +2787,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const ownDesktop = req.query.machineId === 'desktop'
 			if ((terminal || agent || ownDesktop) && !(await sessionIsOwner(req.sid))) {
 				throw new BackendError(terminal ? 'Only the server’s owner can open a shell' : ownDesktop ? 'Only the server’s owner can open this server’s desktop' : 'Only the server’s owner can manage the local swarm', {code: 'FORBIDDEN', status: 403})
+			}
+			// Do not start screen sharing from a cross-site or cross-port GET. The page itself
+			// sends Origin or Sec-Fetch-Site: same-origin; a missing Origin must not start it.
+			if (ownDesktop && !sameOriginRequest(req)) {
+				throw new BackendError('Cross-site request refused', {code: 'FORBIDDEN', status: 403})
 			}
 			await consoleTicket(req.sid, terminal ? 'terminal' : 'machines') // single-use, 30s; discarded
 			// The server's own desktop: make sure its screen sharing is running (starts it if not),

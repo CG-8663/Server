@@ -23,8 +23,11 @@ before(async () => {
 	const owner = state.users[0]
 	state.users.push({userId: 'sam', name: 'Sam', role: 'member', language: 'en', salt: owner.salt, hash: owner.hash, createdAt: Date.now()})
 	await writeFile(file, JSON.stringify(state, null, '\t'))
-	// Stand-in for wayvnc on 127.0.0.1.
-	vnc = net.createServer((sock) => sock.end('RFB 003.008\n'))
+	// Stand-in for wayvnc on 127.0.0.1. A share check connects and drops at once.
+	vnc = net.createServer((sock) => {
+		sock.on('error', () => {})
+		sock.end('RFB 003.008\n')
+	})
 	await new Promise((r) => vnc.listen(0, '127.0.0.1', r))
 	d = await startOmarchyd({port: 0, dataDir: data, home: root, desktopVncPort: vnc.address().port, desktopVncSocket: join(root, 'no-such.sock')})
 	const login = await (await fetch(`${d.url}/trpc/user.loginNative`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({userId: 'owner', password: 'correct horse', client: {id: 't'}})})).json()
@@ -278,4 +281,14 @@ test('a member’s ticket cannot open this server’s shell or a swarm computer�
 	assert.equal(await handshake(`${ws}/machines/console?machineId=desktop&ticket=${await ticket('machines', memberAuth)}`, ['binary']), 403, 'this server’s desktop is the owner’s session')
 	assert.equal(await handshake(`${ws}/machines/console?machineId=desktop&ticket=${await ticket('machines')}`, ['binary']), 101, 'the owner can still open it')
 	assert.equal(await handshake(`${ws}/terminal?cols=80&rows=24&ticket=${await ticket('terminal')}`), 101, 'the owner can still open a shell')
+})
+
+test('system.desktopShare is owner-only', async () => {
+	const call = (headers) => fetch(`${d.url}/trpc/system.desktopShare`, {method: 'POST', headers, body: '{}'})
+	const member = await call(memberAuth)
+	assert.equal(member.status, 403)
+	assert.match((await member.json()).error.message, /Only the server’s owner can open this server’s desktop/)
+	const owner = await call(auth)
+	assert.equal(owner.status, 200)
+	assert.equal((await owner.json()).result.data, true)
 })
