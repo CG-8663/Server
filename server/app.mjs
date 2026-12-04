@@ -27,7 +27,7 @@ import {hashId, newSessionId} from './store.mjs'
 import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 
-export const VERSION = '0.9.129'
+export const VERSION = '0.9.130'
 
 /** Close codes the browser may see. 1011 carries why a console was refused. */
 export function relayCloseCode(code) {
