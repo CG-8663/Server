@@ -947,39 +947,6 @@ function placedFolderOk(path, home) {
 	const combined = `${real}${path.slice(probe.length)}`.replace(/\/+$/, '') || '/'
 	return folderAllowed(combined, home)
 }
-function socketSource(raw, expand) {
-	const source = String(raw ?? '').split(':')[0]
-	if (!source || source.includes('\0')) return false
-	if (SOCKET.test(source)) return true
-	if (!expand) return false
-	return SOCKET.test(String(expand(source)).split(':')[0])
-}
-// Local install only rewrites a short-syntax volume whose source text matches a socket.
-// A file that will run on another computer also rewrites long-syntax `source:` and a source
-// that expands to a socket, so granting containers cannot forward the root socket.
-function rewriteForwardSockets(text, sock, expand) {
-	const edited = YAML.parseDocument(String(text ?? ''))
-	if (edited.errors.length) throw edited.errors[0]
-	const services = edited.get('services')
-	if (!YAML.isMap(services)) return emitCompose(edited)
-	for (const pair of services.items) {
-		if (!YAML.isMap(pair.value)) continue
-		const volumes = pair.value.get('volumes')
-		if (!YAML.isSeq(volumes)) continue
-		for (const item of volumes.items) {
-			if (YAML.isScalar(item) && typeof item.value === 'string' && socketSource(item.value, expand)) {
-				item.value = [sock, ...item.value.split(':').slice(1)].join(':')
-				continue
-			}
-			if (!YAML.isMap(item)) continue
-			// Map.get unwraps a scalar to its string. The node is what emitCompose writes.
-			const source = item.get('source', true)
-			if (!YAML.isScalar(source) || typeof source.value !== 'string' || !socketSource(source.value, expand)) continue
-			source.value = sock
-		}
-	}
-	return emitCompose(edited)
-}
 function assertForwardPerms(text, where, {grant, publish, label}) {
 	const perms = appPermissions(text, where)
 	if (publish && !perms.some((p) => p.id === 'publish')) perms.push({id: 'publish', ...PERMISSIONS.publish, what: []})
@@ -989,15 +956,8 @@ function assertForwardPerms(text, where, {grant, publish, label}) {
 	if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
 	return perms
 }
-function prepareFailure(label, error) {
-	if (error instanceof RpcError) throw error
-	const detail = String(error?.message ?? '').trim()
-	if (/lists no services|Compose file must|web interface|No free private port/i.test(detail)) throw new RpcError('PRECONDITION_FAILED', `${label}: ${detail}`.slice(0, 300))
-	throw new RpcError('PRECONDITION_FAILED', `${label} has no compose file this computer can install.`)
-}
-// Prepare a compose file before it is sent to another computer. Same permission rules as a
-// local install (including grant). The server's publish socket is not added: that file is
-// only meaningful on this machine.
+// Same permission rules as a local install (including grant). The other computer gets the
+// app's own compose: this server's paths are used only to decide, never written in.
 export function gateForwardedCompose(appId, text, options = {}) {
 	const id = String(appId ?? '')
 	if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$/.test(id) || id.includes('..')) throw new RpcError('BAD_REQUEST', 'Unknown app')
@@ -1050,32 +1010,8 @@ export function gateForwardedCompose(appId, text, options = {}) {
 		allowed,
 	}
 	const publish = options.publish === true
-	const asked = assertForwardPerms(body, where, {grant, publish, label})
-	let prepared
-	try {
-		const span = 9000
-		const base = 20_000
-		let next = base + (parseInt(createHash('sha256').update(id).digest('hex').slice(0, 4), 16) % span)
-		const used = new Set()
-		prepared = prepareCompose(id, body, () => {
-			for (let n = 0; n < span; n++) {
-				const cur = next
-				next = base + ((next - base + 1) % span)
-				if (!used.has(cur)) {
-					used.add(cur)
-					return cur
-				}
-			}
-			throw new Error(`No free private port for ${id}`)
-		}, {shared: options.shared === true, vars: merged, web: options.web ?? null, mcp: options.mcp ?? null})
-	} catch (error) {
-		prepareFailure(label, error)
-	}
-	let finalText = prepared.text
-	if (asked.some((p) => p.id === 'containers')) finalText = rewriteForwardSockets(finalText, sock, where.expand)
-	if (!finalText || finalText.length > 200_000 || finalText.includes('\0')) throw new RpcError('PRECONDITION_FAILED', `${label} has no compose file this computer can install.`)
-	assertForwardPerms(finalText, where, {grant, publish, label})
-	return finalText
+	assertForwardPerms(body, where, {grant, publish, label})
+	return body
 }
 
 // Can a browser use this app's web page right now? One answer for every screen:

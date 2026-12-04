@@ -1,4 +1,5 @@
-// A remote install has to refuse the same compose a local install would, before anything is sent.
+// A remote install refuses the same compose a local install would, before anything is sent.
+// The file that is sent is the app's own compose, not one rewritten for this server.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdir, mkdtemp, readFile, rm, symlink, writeFile} from 'node:fs/promises'
@@ -33,16 +34,17 @@ function withSocket(fn) {
 }
 
 describe('remote app install gates', {concurrency: false}, () => {
-	test('a plain compose is prepared and a refused mount is refused even when granted', async () => {
+	test('a plain compose is returned unchanged, and a refused mount is refused even when granted', async () => {
 		const root = await mkdtemp(join(os.tmpdir(), 'omarchy-gate-'))
 		const home = join(root, 'home')
 		const dataDir = join(root, 'data')
 		await mkdir(home, {recursive: true})
 		try {
 			const text = gateForwardedCompose('plain', plain, {grant: [], home, dataDir, web: {service: 'web', port: 80}})
-			assert.match(text, /127\.0\.0\.1:\d+:80/)
-			assert.equal(text.includes('app_proxy'), false)
+			assert.equal(text, plain)
+			assert.match(text, /app_proxy/)
 			assert.match(text, /\$\{APP_DATA_DIR\}/)
+			assert.equal(text.includes('127.0.0.1'), false)
 			assert.equal(text.includes(dataDir), false)
 			assert.throws(
 				() => gateForwardedCompose('thief', compose('    volumes:\n      - /etc:/etc\n'), {grant: ['refused', 'host-files'], home, dataDir}),
@@ -65,7 +67,7 @@ describe('remote app install gates', {concurrency: false}, () => {
 		}
 	})
 
-	test('a container socket is refused until granted, then rewritten off the root socket', () => {
+	test('a container socket is refused until granted, then left as the catalog wrote it', () => {
 		const home = '/home/chris'
 		const dataDir = '/home/chris/.local/share/omarchy'
 		const raw = compose('    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n')
@@ -74,20 +76,25 @@ describe('remote app install gates', {concurrency: false}, () => {
 			assert.match(err.message, /permission/)
 			return true
 		})
-		const text = withSocket((sock) => gateForwardedCompose('boss', raw, {grant: ['containers'], home, dataDir}))
+		const text = withSocket((sock) => {
+			const out = gateForwardedCompose('boss', raw, {grant: ['containers'], home, dataDir})
+			assert.equal(out.includes(sock), false)
+			return out
+		})
+		assert.equal(text, raw)
 		const vol = YAML.parse(text).services.web.volumes[0]
 		const source = String(vol).split(':')[0]
-		assert.match(source, /podman\.sock$/)
-		assert.equal(source.includes('/var/run/docker.sock'), false)
-		const long = withSocket(() =>
-			gateForwardedCompose(
-				'boss',
-				'services:\n  web:\n    image: demo\n    volumes:\n      - type: bind\n        source: /var/run/docker.sock\n        target: /run/docker.sock\n',
-				{grant: ['containers'], home, dataDir},
-			),
-		)
+		assert.equal(source, '/var/run/docker.sock')
+		assert.equal(source.includes('podman.sock'), false)
+		const longBody = 'services:\n  web:\n    image: demo\n    volumes:\n      - type: bind\n        source: /var/run/docker.sock\n        target: /run/docker.sock\n'
+		const long = withSocket((sock) => {
+			const out = gateForwardedCompose('boss', longBody, {grant: ['containers'], home, dataDir})
+			assert.equal(out.includes(sock), false)
+			return out
+		})
+		assert.equal(long, longBody)
 		const item = YAML.parse(long).services.web.volumes[0]
-		assert.match(item.source, /podman\.sock$/)
+		assert.equal(item.source, '/var/run/docker.sock')
 		assert.equal(item.target, '/run/docker.sock')
 	})
 
@@ -253,12 +260,16 @@ describe('remote app install gates', {concurrency: false}, () => {
 			assert.equal(sent.name, 'app-install')
 			assert.deepEqual(Object.keys(sent.args), ['apps'])
 			assert.deepEqual(Object.keys(sent.args.apps[0]).sort(), ['appId', 'compose', 'icon', 'name', 'version'])
-			assert.match(sent.args.apps[0].compose, /127\.0\.0\.1:\d+:80/)
-			assert.equal(sent.args.apps[0].compose.includes('app_proxy'), false)
+			const storePlain = await readFile(join(store, 'plain/docker-compose.yml'), 'utf8')
+			assert.equal(sent.args.apps[0].compose, storePlain)
+			assert.match(sent.args.apps[0].compose, /app_proxy/)
 			assert.match(sent.args.apps[0].compose, /\$\{APP_DATA_DIR\}/)
+			assert.equal(sent.args.apps[0].compose.includes('127.0.0.1'), false)
 			assert.equal(sent.args.apps[0].compose.includes(dataDir), false)
+			assert.equal(sent.args.apps[0].compose.includes(sock), false)
 			assert.equal(await apps.procedures['apps.install'].run({appId: 'dotenv', target: agentId}), true)
 			const dotted = calls.at(-1).args.apps[0].compose
+			assert.equal(dotted, await readFile(join(store, 'dotenv/docker-compose.yml'), 'utf8'))
 			assert.match(dotted, /\$\{STORE_BIND\}/)
 			assert.equal(dotted.includes(join(home, 'Downloads')), false)
 			const beforeSocket = calls.length
@@ -269,9 +280,12 @@ describe('remote app install gates', {concurrency: false}, () => {
 			})
 			assert.equal(calls.length, beforeSocket)
 			assert.equal(await apps.procedures['apps.install'].run({appId: 'boss', target: agentId, grant: ['containers']}), true)
-			const source = String(YAML.parse(calls.at(-1).args.apps[0].compose).services.web.volumes[0]).split(':')[0]
-			assert.equal(source, sock)
-			assert.equal(source.includes('/var/run/docker.sock'), false)
+			const bossSent = calls.at(-1).args.apps[0].compose
+			assert.equal(bossSent, await readFile(join(store, 'boss/docker-compose.yml'), 'utf8'))
+			const source = String(YAML.parse(bossSent).services.web.volumes[0]).split(':')[0]
+			assert.equal(source, '/var/run/docker.sock')
+			assert.equal(bossSent.includes(sock), false)
+			assert.equal(source.includes('podman.sock'), false)
 			const beforeThief = calls.length
 			await assert.rejects(apps.procedures['apps.install'].run({appId: 'thief', target: agentId, grant: ['refused', 'host-files']}), (err) => {
 				assert.equal(err.code, 'FORBIDDEN')
