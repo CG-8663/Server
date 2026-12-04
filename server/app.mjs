@@ -1256,11 +1256,17 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		if (configured && !store.getSession(req.sid)) {
 			return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Sign in first to change the server address'}})
 		}
-		// …and only the owner may (a family member's account can't repoint it to collect the
-		// owner's password). If the current backend can't be asked, a signed-in session still will do.
+		// A signed-in caller must be shown to be the owner. A member, or a role lookup that
+		// fails, must not retarget the server: a new address clears every Touch session.
+		// First-run setup stays open only until a backend URL is stored.
 		if (configured) {
-			const me = await authedCall(req, 'user.get', 'query').catch(() => null)
-			if (me?.role === 'member') return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Only the server’s owner can change the server address'}})
+			let owner = false
+			try {
+				owner = await sessionIsOwner(req.sid)
+			} catch {
+				owner = false
+			}
+			if (!owner) return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Only the server’s owner can change the server address'}})
 		}
 		let url
 		try {
