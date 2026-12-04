@@ -224,6 +224,7 @@ export const ALLOWED = {
 	'hermes.connect': 'mutation',
 	'hermes.disconnect': 'mutation',
 	'hermes.setMode': 'mutation',
+	'hermes.setApproval': 'mutation',
 	'hermes.connectRemote': 'mutation',
 	'hermes.remoteSetup': 'query',
 	'hermes.rotateToken': 'mutation',

@@ -585,6 +585,7 @@ type HermesStatus = {
 	apiServer: {enabled: boolean; port: number | null; local: boolean; reachable: boolean; baseUrl?: string | null}
 	connected: boolean
 	mode: 'full' | 'read'
+	approval?: 'prompt' | 'auto'
 	engine: 'builtin' | 'hermes'
 	model: string | null
 }
@@ -636,7 +637,9 @@ function AssistantEngine({owner}: {owner: boolean}) {
 						h.connected
 							? h.mode === 'read'
 								? 'Hermes can look at this server (apps, files, machines, storage, backups) but can’t change anything.'
-								: 'Hermes can look after this server from anywhere it runs: here, Telegram, Discord or its CLI. Changes run as you.'
+								: h.approval === 'auto'
+									? 'Hermes can look after this server from anywhere it runs: here, Telegram, Discord or its CLI. Hermes can change this server without asking.'
+									: 'Hermes can look after this server from anywhere it runs: here, Telegram, Discord or its CLI. A change waits until you approve it in the Assistant.'
 							: h.found
 								? `Found on this server at ${h.home}. Connecting turns on Hermes’ API server on this machine only and adds this server to its tools. A copy of each Hermes file is kept first.`
 								: 'No Hermes on this server. If it runs on another computer or in the cloud, connect it by its address.'
@@ -668,6 +671,19 @@ function AssistantEngine({owner}: {owner: boolean}) {
 									onChange={(mode) => !busy && run('hermes.setMode', {mode}, mode === 'read' ? 'Hermes is now read only' : 'Hermes can now make changes')}
 								/>
 							</div>
+							{h.mode === 'full' && (
+								<div className="row static">
+									<Segmented<'prompt' | 'auto'>
+										label="Changes"
+										value={h.approval === 'auto' ? 'auto' : 'prompt'}
+										options={[
+											{id: 'prompt', label: 'Prompt for approval'},
+											{id: 'auto', label: 'Fully automated'},
+										]}
+										onChange={(approval) => !busy && run('hermes.setApproval', {approval}, approval === 'prompt' ? 'Hermes will ask before a change' : 'Hermes will make changes on its own')}
+									/>
+								</div>
+							)}
 							<Row icon="signout" color="var(--red)" label="Disconnect Hermes" disabled={busy} onClick={disconnect} />
 						</>
 					)}
