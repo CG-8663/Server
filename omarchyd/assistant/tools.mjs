@@ -313,14 +313,23 @@ export function writeTool(name) {
 	return writeByName.get(name) ?? null
 }
 
-// Fields this tool declares. The Approve card does not show anything else, so those keys are not sent.
+function narrowDeclared(schema, value) {
+	if (schema?.type === 'object' && schema.properties && value && typeof value === 'object' && !Array.isArray(value)) return pickDeclared(schema.properties, value)
+	return value
+}
+
+function pickDeclared(props, src) {
+	const out = {}
+	const value = src && typeof src === 'object' && !Array.isArray(src) ? src : {}
+	for (const key of Object.keys(props)) if (Object.hasOwn(value, key)) out[key] = narrowDeclared(props[key], value[key])
+	return out
+}
+
+// Fields this tool declares, including inside an object. The Approve card does not show anything else, so those keys are not sent.
 export function declaredArgs(spec, args) {
 	const props = spec?.parameters?.properties
-	const src = args && typeof args === 'object' && !Array.isArray(args) ? args : {}
 	if (!props || typeof props !== 'object') return {}
-	const out = {}
-	for (const key of Object.keys(props)) if (Object.hasOwn(src, key)) out[key] = src[key]
-	return out
+	return pickDeclared(props, args)
 }
 
 export function isWriteTool(name) {
@@ -329,6 +338,7 @@ export function isWriteTool(name) {
 
 // Why a write call's arguments can't be used, or null when they are fine. Checks what the schema declares:
 // the required fields, each present field's type, and the allowed values of an enum.
+// A clip paste still needs a folder, computer, or container. text, clipboard, and path do not count.
 export function badWriteArgs(spec, args) {
 	const check = (schema, value, path) => {
 		const type = schema?.type
@@ -357,5 +367,13 @@ export function badWriteArgs(spec, args) {
 		}
 		return null
 	}
-	return check(spec?.parameters, args && typeof args === 'object' ? args : {}, '')
+	const bad = check(spec?.parameters, args && typeof args === 'object' ? args : {}, '')
+	if (bad) return bad
+	if (spec?.name === 'clips_paste') {
+		const dest = args?.dest
+		const keys = Object.keys(spec.parameters?.properties?.dest?.properties ?? {})
+		const place = keys.some((key) => typeof dest?.[key] === 'string' && dest[key].trim())
+		if (!place) return 'dest needs a folder, computer, or container'
+	}
+	return null
 }
