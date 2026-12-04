@@ -224,6 +224,10 @@ test('terminal tabs: each tab is its own shell that keeps running; + adds one, Ã
 	// A member has no tabs, and a tab name is letters, numbers and dashes.
 	assert.match(JSON.stringify((await rpc('terminal.tabs', {}, memberAuth)).error), /FORBIDDEN|owner/)
 	assert.equal(await refused(`${d.url.replace('http', 'ws')}/terminal?cols=80&rows=24&session=${encodeURIComponent('../x')}&ticket=${await ticket('terminal')}`), true)
+	// An app's tabs are a different list, and two targets at once is not a terminal.
+	assert.deepEqual((await rpc('terminal.tabs', {appId: 'wiki'})).result.data.tabs, ['main'])
+	assert.match(JSON.stringify((await rpc('terminal.tabs', {agentId: '0123456789ab', appId: 'wiki'})).error), /Say which terminal/)
+	assert.match(JSON.stringify((await rpc('terminal.tabs', {agentId: 'nope'})).error), /Unknown computer/)
 	first.ws.send('exit\n')
 	await new Promise((r) => first.ws.once('close', r))
 })

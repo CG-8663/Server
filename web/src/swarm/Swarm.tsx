@@ -52,7 +52,7 @@ import {ComputerBackups} from '../backups'
 import {Row, Sheet, SheetHeader, StatChip, StatusPill, Switch, bytes, duration, haptic, useConfirm, useToast} from '../ui'
 
 const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
-const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const HostContainers = lazy(() => import('../containers/Containers').then((m) => ({default: m.HostContainers})))
 
 type Abilities = {terminal: boolean; desktop: boolean; manage: boolean; storage: boolean; backup: boolean; services: boolean; files: boolean; vms: boolean; containers: boolean}
@@ -552,7 +552,7 @@ export function ComputerMachinePage({
 	if (term) {
 		return (
 			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-				<TerminalScreen agent={{id: a.id, name: a.name}} input={term.input} onClose={() => setTerm(null)} />
+				<TerminalTabs agent={{id: a.id, name: a.name}} input={term.input} onClose={() => setTerm(null)} />
 			</Suspense>
 		)
 	}

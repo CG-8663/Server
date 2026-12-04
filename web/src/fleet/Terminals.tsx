@@ -38,7 +38,7 @@ import {
 import {useServerGaugeMetrics} from './serverGauges'
 import {completeMachine, forEachCounts, forEachFinished, forEachShown, startForEach, supportsDirectTerminal, type ForEachPass} from './terminalsLogic'
 
-const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 const FILTER_SLOTS: FilterSlot[] = ['all', 'kind', 'health', 'reach']
 
@@ -326,7 +326,7 @@ export function Terminals() {
 									<div className="tm-card">
 										{open && tab === 'terminals' && (
 											<Suspense fallback={<div className="tm-wait"><span className="spinner" aria-label="Opening terminal" /></div>}>
-												<TerminalScreen
+												<TerminalTabs
 													inline
 													agent={!row.login && row.agentId ? {id: row.agentId, name: row.name} : undefined}
 													container={row.login ? {name: row.login.name, mode: 'console', ...(row.login.hostId ? {agentId: row.login.hostId} : {})} : undefined}

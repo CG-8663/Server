@@ -23,7 +23,7 @@ import {MoveGuestSheet} from './MoveGuestSheet'
 import {SERVER_FLEET_ID} from './list'
 
 const ComputerBackups = lazy(() => import('../backups').then((m) => ({default: m.ComputerBackups})))
-const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 export type OrchSubject =
 	| {kind: 'server'; name: string}
@@ -177,7 +177,7 @@ function OsCard({subject}: {subject: OrchSubject}) {
 				)}
 				{term && granted && (
 					<Suspense fallback={<div className="tm-wait"><span className="spinner" aria-label="Opening terminal" /></div>}>
-						<TerminalScreen inline agent={{id: agent.id, name: agent.name}} input={command} onClose={() => setTerm(false)} />
+						<TerminalTabs inline agent={{id: agent.id, name: agent.name}} input={command} onClose={() => setTerm(false)} />
 					</Suspense>
 				)}
 			</div>

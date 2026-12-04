@@ -42,7 +42,7 @@ import {
 import {LiveStats} from './StatRegion'
 import {useServerGaugeMetrics} from './serverGauges'
 const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
-const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 type Alert = {agentId: string; severity: 'info' | 'warning' | 'critical'}
 
@@ -943,7 +943,7 @@ export function MachineManager({
 			{!loading && rows.length === 0 && <p className="quiet mm-empty">No machines match.</p>}
 			{term && (
 				<Suspense fallback={null}>
-					<TerminalScreen agent={term} onClose={() => setTerm(null)} />
+					<TerminalTabs agent={term} onClose={() => setTerm(null)} />
 				</Suspense>
 			)}
 			{screen && (

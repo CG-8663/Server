@@ -31,7 +31,7 @@ import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, terminalUpgradePlan} from './connector.mjs'
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
-import {TAB_NAME, createTerminalSessions, createTmux} from './terminal.mjs'
+import {TAB_NAME, createTerminalSessions, createTmux, terminalPlace} from './terminal.mjs'
 import {attachServerRuntime} from './runtimeTask.mjs'
 import {createUpdater} from './updater.mjs'
 import {createSystemApps} from './system-apps.mjs'
@@ -562,7 +562,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		// The Terminal screen's tabs: each is its own shell that keeps running when you leave it.
 		'terminal.tabs': {
 			kind: 'query',
-			run: async (_input, {auth}) => (ownerOnly(auth, 'use the terminal'), {tabs: await terminals.tabs(auth.userId)}),
+			run: async (input, {auth}) => (ownerOnly(auth, 'use the terminal'), {tabs: await tabsFor(auth, input)}),
 		},
 		'terminal.closeTab': {
 			kind: 'mutation',
@@ -570,8 +570,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				ownerOnly(auth, 'use the terminal')
 				const tab = String(input?.tab ?? '')
 				if (tab !== 'main' && !TAB_NAME.test(tab)) throw new RpcError('BAD_REQUEST', 'That isn’t a terminal tab')
-				await terminals.closeTab(auth.userId, tab)
-				return {tabs: await terminals.tabs(auth.userId)}
+				return {tabs: await closeTabFor(auth, input, tab)}
 			},
 		},
 		'system.desktopShare': {
@@ -1693,6 +1692,20 @@ WantedBy=graphical-session.target
 	// VNC unix socket. Only reachable on localhost, and only with a fresh ticket.
 	// Your shell runs in tmux, when it's installed, so it survives omarchyd restarts and updates.
 	const terminals = createTerminalSessions({tmux: terminalTmux === undefined ? createTmux({conf: join(dataDir, 'terminal', 'tmux.conf')}) : terminalTmux})
+	// Which shells the tab bar lists. A joined computer asks its connector; everything else is a shell here.
+	async function tabsFor(auth, input) {
+		const place = terminalPlace(input)
+		if (place.error) throw new RpcError('BAD_REQUEST', place.error)
+		if (place.kind === 'agent') return connector.terminalTabs(place.agentId)
+		return terminals.tabs(auth.userId, place.appId || '')
+	}
+	async function closeTabFor(auth, input, tab) {
+		const place = terminalPlace(input)
+		if (place.error) throw new RpcError('BAD_REQUEST', place.error)
+		if (place.kind === 'agent') return connector.closeTerminalTab(place.agentId, tab)
+		await terminals.closeTab(auth.userId, tab, place.appId || '')
+		return terminals.tabs(auth.userId, place.appId || '')
+	}
 	const wss = new WebSocketServer({noServer: true, maxPayload: 16 * 1024 * 1024, perMessageDeflate: false})
 	server.on('upgrade', async (req, socket, head) => {
 		const refuse = (status) => {
@@ -1792,8 +1805,10 @@ WantedBy=graphical-session.target
 					const inContainer = await containers.shellFor(containerId, mode).catch(() => null)
 					if (!inContainer) return refuse('409 Conflict')
 					const fresh = url.searchParams.get('fresh') === '1'
+					const tab = url.searchParams.get('session') ?? ''
+					if (tab && !TAB_NAME.test(tab)) return refuse('400 Bad Request')
 					return wss.handleUpgrade(req, socket, head, (ws) =>
-						terminals.attach(ws, {userId: t.userId, appId: `container:${containerId}:${mode}`, cols, rows, fresh, shell: {home, cwd: home, ...inContainer}}).catch(() => ws.close(1011, 'Couldn’t start a shell')),
+						terminals.attach(ws, {userId: t.userId, appId: `container:${containerId}:${mode}`, tab, cols, rows, fresh, shell: {home, cwd: home, ...inContainer}}).catch(() => ws.close(1011, 'Couldn’t start a shell')),
 					)
 				}
 				const appId = url.searchParams.get('appId')
@@ -1801,8 +1816,8 @@ WantedBy=graphical-session.target
 				if (appId && !inApp) return refuse('409 Conflict')
 				// Your shell keeps running when you close it; opening it again picks up where you left off.
 				const fresh = url.searchParams.get('fresh') === '1'
-				// Your own shell's tabs: each its own shell (the first is 'main').
-				const tab = appId ? '' : (url.searchParams.get('session') ?? '')
+				// Tabs: each is its own shell (the first is 'main'), including an app's or a container's.
+				const tab = url.searchParams.get('session') ?? ''
 				if (tab && !TAB_NAME.test(tab)) return refuse('400 Bad Request')
 				wss.handleUpgrade(req, socket, head, (ws) =>
 					terminals.attach(ws, {userId: t.userId, appId: appId ?? '', tab, cols, rows, fresh, shell: {home, ...(inApp ?? {}), cwd: inApp?.cwd ?? home}}).catch(() => ws.close(1011, 'Couldn’t start a shell')),

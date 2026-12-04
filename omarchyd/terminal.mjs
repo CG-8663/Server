@@ -45,6 +45,31 @@ set -g default-command 'stty -ixon 2>/dev/null; exec "\${SHELL:-/bin/sh}" -l'
 const TMUX_NAME = /^[A-Za-z0-9._-]{1,40}$/
 // A terminal tab past the first: its own shell, kept like the first one (tmux session tab-<name>).
 export const TAB_NAME = /^[A-Za-z0-9-]{1,24}$/
+const APP_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$/
+const AGENT_ID = /^[0-9a-f]{12}$/
+const CONTAINER_NAME = /^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$/
+
+/** Which terminal a tab list belongs to. One place only: this server, one computer, one app, or one container. */
+export function terminalPlace(input) {
+	const agentId = String(input?.agentId ?? '')
+	const appId = String(input?.appId ?? '')
+	const containerId = String(input?.containerId ?? '')
+	if ([agentId, appId, containerId].filter(Boolean).length > 1) return {error: 'Say which terminal'}
+	if (agentId) {
+		if (!AGENT_ID.test(agentId)) return {error: 'Unknown computer'}
+		return {kind: 'agent', agentId}
+	}
+	if (appId) {
+		if (!APP_ID.test(appId) || appId.includes('..')) return {error: 'Unknown app'}
+		return {kind: 'app', appId}
+	}
+	if (containerId) {
+		const mode = input?.mode == null || input?.mode === '' || input?.mode === 'shell' ? 'shell' : input?.mode === 'console' ? 'console' : ''
+		if (!mode || !CONTAINER_NAME.test(containerId)) return {error: 'Unknown container'}
+		return {kind: 'container', appId: `container:${containerId}:${mode}`}
+	}
+	return {kind: 'server', appId: ''}
+}
 
 export function createTmux({conf, socket = 'omarchy', exec = execFile} = {}) {
 	const run = (cmd, args, timeout = 10_000) =>
@@ -116,7 +141,7 @@ export function parseResize(data, isBinary) {
 }
 
 const KEEP = 512 * 1024 // what's replayed when you come back: the most recent output, up to this much
-const MAX_SESSIONS = 12 // per person (your shell plus app shells); the oldest unused one goes first
+const MAX_SESSIONS = 40 // per person, across this server, each app, and each container; the oldest unused one goes first
 
 const GROUND = 0
 const ESC = 1
@@ -364,10 +389,11 @@ export function createTerminalSessions({exec = execFile, tmux = null} = {}) {
 	// Attach a WebSocket: to the shell that's already there (resumed), or a new one.
 	// `fresh` ends the old shell first. `shell` is how to start one ({command, cwd, env, home}).
 	async function attach(ws, {userId, appId = '', tab = '', cols, rows, fresh = false, shell = {}}) {
-		// Your own shell's other tabs (the first tab is 'main', as it always was).
-		const tabName = !appId && tab && tab !== 'main' ? tab : ''
+		// The first tab is 'main', as it always was. An app or a container has its own set.
+		const tabName = tab && tab !== 'main' ? tab : ''
 		if (tabName && !TAB_NAME.test(tabName)) throw new Error('bad tab')
-		const key = tabName ? `${userId}:tab:${tabName}` : `${userId}:${appId}`
+		const own = !appId
+		const key = tabName ? (own ? `${userId}:tab:${tabName}` : `${userId}:${appId}:tab:${tabName}`) : `${userId}:${appId}`
 		const tmuxName = tabName ? `tab-${tabName}` : 'main'
 		let s = sessions.get(key)
 		if (s && (fresh || s.child.exitCode !== null)) {
@@ -378,7 +404,7 @@ export function createTerminalSessions({exec = execFile, tmux = null} = {}) {
 		if (!s) {
 			// Your own shell (not an app's) lives in tmux when it's there, so it outlives omarchyd.
 			// (Only the server's owner has a shell here, so one session.)
-			if (tmux && !shell.command && !appId) {
+			if (tmux && !shell.command && own) {
 				if (fresh) await tmux.kill(tmuxName)
 				const kept = await tmux.has(tmuxName).catch(() => false)
 				const command = await tmux.attachCommand(tmuxName, cols, rows).catch(() => null)
@@ -449,21 +475,26 @@ export function createTerminalSessions({exec = execFile, tmux = null} = {}) {
 
 	return {
 		attach,
-		/** Your shell's tabs, in order: 'main' first, then the others by number. */
-		async tabs(userId) {
+		/** Tabs for one place, in order: 'main' first, then the others by number. No appId is your own shell. */
+		async tabs(userId, appId = '') {
 			const names = new Set(['main'])
-			for (const key of sessions.keys()) if (key.startsWith(`${userId}:tab:`)) names.add(key.slice(`${userId}:tab:`.length))
-			for (const n of (await tmux?.list().catch(() => [])) ?? []) if (n.startsWith('tab-') && TAB_NAME.test(n.slice(4))) names.add(n.slice(4))
+			const prefix = appId ? `${userId}:${appId}:tab:` : `${userId}:tab:`
+			for (const key of sessions.keys()) {
+				if (!key.startsWith(prefix)) continue
+				const name = key.slice(prefix.length)
+				if (TAB_NAME.test(name)) names.add(name)
+			}
+			if (!appId) for (const n of (await tmux?.list().catch(() => [])) ?? []) if (n.startsWith('tab-') && TAB_NAME.test(n.slice(4))) names.add(n.slice(4))
 			return [...names].sort((a, b) => (a === 'main' ? -1 : b === 'main' ? 1 : a.localeCompare(b, undefined, {numeric: true})))
 		},
 		/** Close a tab: its shell ends, with whatever was running in it. */
-		async closeTab(userId, tab) {
+		async closeTab(userId, tab, appId = '') {
 			const name = tab === 'main' ? '' : tab
 			if (name && !TAB_NAME.test(name)) return false
-			const key = name ? `${userId}:tab:${name}` : `${userId}:`
+			const key = name ? (appId ? `${userId}:${appId}:tab:${name}` : `${userId}:tab:${name}`) : `${userId}:${appId}`
 			const s = sessions.get(key)
 			if (s) end(key, s)
-			await tmux?.kill(name ? `tab-${name}` : 'main').catch(() => {})
+			if (!appId) await tmux?.kill(name ? `tab-${name}` : 'main').catch(() => {})
 			return true
 		},
 		// For tests and Settings: which shells are running.

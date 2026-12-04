@@ -35,7 +35,7 @@ import {usePhoneStack} from './PhoneStack'
 import {useSectionPlace} from './sectionPlace'
 import {ConnectorLogs, coresLabel, loadLabel, ServicesSummaryRow, SummaryEnd, useGuestVirtualization, useHostedMachineLabel} from './SummaryEnd'
 
-const TerminalScreen = lazy(() => import('../../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 function vmPowerState(state: string): MachinePowerState {
 	if (state === 'running') return 'running'
@@ -104,7 +104,7 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 	if (guestTerm) {
 		return (
 			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-				<TerminalScreen agent={{id: guestTerm.id, name: guestTerm.name}} input={guestTerm.input} onClose={() => setGuestTerm(null)} />
+				<TerminalTabs agent={{id: guestTerm.id, name: guestTerm.name}} input={guestTerm.input} onClose={() => setGuestTerm(null)} />
 			</Suspense>
 		)
 	}

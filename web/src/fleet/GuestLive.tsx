@@ -15,7 +15,7 @@ import {MachineApps} from './MachineApps'
 import {openStore} from './openStore'
 
 const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
-const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const MachineFiles = lazy(() => import('../screens/Files').then((m) => ({default: m.Files})))
 const ComputerBackups = lazy(() => import('../backups').then((m) => ({default: m.ComputerBackups})))
 
@@ -206,7 +206,7 @@ export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpe
 			)}
 			{terminal && !onOpenTerminal && agent && (
 				<Suspense fallback={null}>
-					<TerminalScreen agent={{id: agent.id, name: machine.name}} input={terminal.input} onClose={() => setTerminal(null)} />
+					<TerminalTabs agent={{id: agent.id, name: machine.name}} input={terminal.input} onClose={() => setTerminal(null)} />
 				</Suspense>
 			)}
 			{desktop && agent && (

@@ -46,7 +46,6 @@ const Terminals = lazy(() => import('./fleet/Terminals').then((m) => ({default: 
 const More = lazy(() => import('./screens/More').then((m) => ({default: m.More})))
 const Settings = lazy(() => import('./screens/Settings').then((m) => ({default: m.Settings})))
 const Store = lazy(() => import('./screens/Store').then((m) => ({default: m.Store})))
-const TerminalScreen = lazy(() => import('./Terminal').then((m) => ({default: m.TerminalScreen})))
 const TerminalTabs = lazy(() => import('./TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const Assistant = lazy(() => import('./screens/Assistant').then((m) => ({default: m.Assistant})))
 
@@ -405,12 +404,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 			{terminal && (
 				<ScreenErrorBoundary>
 				<Suspense fallback={<ScreenFallback />}>
-					{/* Your own shell on this server has tabs; an app's or another computer's shell is one. */}
-					{terminal.app || terminal.agent ? (
-						<TerminalScreen app={terminal.app} agent={terminal.agent} input={terminal.input} onClose={() => setTerminal(null)} />
-					) : (
-						<TerminalTabs input={terminal.input} onClose={() => setTerminal(null)} />
-					)}
+					<TerminalTabs app={terminal.app} agent={terminal.agent} input={terminal.input} onClose={() => setTerminal(null)} />
 				</Suspense>
 				</ScreenErrorBoundary>
 			)}
