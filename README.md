@@ -89,6 +89,9 @@ where you left off; add `--purge` to delete those too.
   Server sign-in.
 - **Behind your sign-in:** every app's port admits only browsers signed in to My Own Data Center.
 - Start, stop, restart, update, logs, and a shell inside any app.
+- **Ports:** an app's page lists its web page's port and any other port it uses; change one and save
+  to restart it there. Ports are checked before an app installs: one another app uses moves to a free
+  port when that's safe, and the install says which app has it when it isn't.
 - **Opening apps from outside your network** (through a tunnel or a reverse proxy on https://) needs
   each app to have its own address, which you choose with an *app addresses* pattern such as
   `{app}-touch.example.com` (`{app}` becomes the app's name). Point those names at your server, then
@@ -168,8 +171,10 @@ backing files, external data files, and QCOW2 encryption are not supported.
 
 ### Terminal
 
-A real login shell in the browser, or a shell inside any app. Right-click copies a selection or
-pastes. On a phone there's a key row with Esc, Tab, Ctrl, Alt and arrows.
+A real login shell in the browser, or a shell inside any app. Your own shell has tabs, like a web
+browser: **+** opens a new tab with its own shell, **×** closes one, and a tab you switch away from
+keeps running. Right-click copies a selection or pastes. On a phone there's a key row with Esc, Tab,
+Ctrl, Alt and arrows.
 
 ### Storage and NAS
 
@@ -188,38 +193,61 @@ pastes. On a phone there's a key row with Esc, Tab, Ctrl, Alt and arrows.
   the exact commands to grow into it.
 - Device name, Wi-Fi, logs, restart, shut down, factory reset, and a What's New after every update.
 
-## Local swarm (other Linux computers)
+## Your other computers (Linux, Mac, Windows)
 
-Join your other Linux computers to your server and see them in **Machines → Local swarm**:
-watch them (CPU, memory, disks, temperature, updates waiting), open a terminal, see and use their
-desktop, and manage them (verified Omarchy plugins, Omarchy theme, updates, restart). Linux only, on
-any distribution with systemd: Omarchy, Arch, Debian, Ubuntu, Fedora, openSUSE and their relatives.
+Join your other computers to your server and see them in **Machines**: watch them (CPU, memory,
+disks, temperature, updates waiting), open a terminal, see and use their desktop, and manage them.
 
-1. On your server: **Machines → Local swarm → Add a computer**. Choose what it may do and tap **Make the install command**. Watching is always on. Five abilities, with these defaults:
+- **Linux:** any distribution with systemd (Omarchy, Arch, Debian, Ubuntu, Fedora, openSUSE and their
+  relatives) or Alpine with OpenRC.
+- **Mac:** macOS 12 or later.
+- **Windows:** Windows 10 or later, with Python 3.8 or later (the installer offers to install it).
+
+1. On your server: **Machines → + → Add a computer**. Choose what it may do. Watching is always on.
+   Five abilities, with these defaults:
    - **Terminal** — on. A shell on that computer.
    - **Desktop** — on. See and use its screen.
    - **Manage** — on. Verified Omarchy plugins and themes, updates, and restart.
    - **Storage** — off, because it can format disks.
    - **Backups** — on. It can add backups, never delete them.
-2. On the other computer, open a terminal as the person who uses it (not root), paste the command
-   and press Enter. It asks for your password only to install Python, git and screen sharing, and
-   to keep the connector running while you're signed out.
-3. It appears in Local swarm within a few seconds.
+
+   A Mac can do the terminal, files and Manage (updates, restart). A Windows PC can do those and the
+   desktop. Storage and backups need Linux.
+2. Choose **Linux or Mac** or **Windows**, and copy the install command. It works once, for 15 minutes.
+3. On the other computer, signed in as the person who uses it:
+   - **Linux:** open a terminal (not as root), paste the command and press Enter. It asks for your
+     password only to install Python, git and screen sharing, and to keep the connector running
+     while you're signed out.
+   - **Mac:** open Terminal, paste the command and press Enter. No password: it runs as a
+     LaunchAgent while you're signed in.
+   - **Windows:** open PowerShell (no Administrator needed), paste the command and press Enter. It
+     prints each step. For remote desktop it offers to install TightVNC (Windows asks for permission
+     once), set to accept connections from that PC only.
+4. It appears in Machines within a few seconds.
+
+**On Windows** the connector starts when you sign in, reconnects by itself after sleep or a network
+change, and stays on until you turn it off: Start menu → **My Own Data Center connector - Turn off**.
+It stays off, also after a restart, until you choose **Turn on**.
 
 How it stays safe: the connector ([connector/agent.py](connector/agent.py)) runs as that user (a
-systemd user service), never as root, and dials out to your server, so the computer opens no ports.
-The command carries your server's certificate fingerprint, checked before anything is sent, and a
-pairing code that works once, for 15 minutes. The computer only ever allows what you chose when it
-joined (the connector enforces it as well as the server), there is no "run any command": the
-terminal is a shell you type into, and Manage is a short fixed list. The desktop is shared only
-through a private socket in that user's runtime folder. Remove a computer and its connector forgets
-your server and stops. To take the connector off a computer:
+systemd user service on Linux, a LaunchAgent on a Mac, a scheduled task on Windows), never as root,
+and dials out to your server, so the computer opens no ports. The command carries your server's
+certificate fingerprint, checked before anything is sent, and a pairing code that works once, for 15
+minutes. The computer only ever allows what you chose when it joined (the connector enforces it as
+well as the server), and there is no "run any command": the terminal is a shell you type into, and
+Manage is a short fixed list. The desktop is shared only through a private socket (on Windows,
+TightVNC accepts connections from that PC only, with a password the connector never sends anywhere).
+Remove a computer and its connector forgets your server and stops.
+
+To take the connector off a Linux computer or a Mac:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/MyOwnDataCenter/server/main/connector/install.sh | bash -s -- --uninstall
 ```
 
-The desktop works with Hyprland, Sway and other wlroots desktops (wayvnc) and X11 desktops
+On Windows, use the uninstall command shown in **Add a computer** (Windows).
+
+On Linux, the desktop works with Hyprland, Sway and other wlroots desktops (wayvnc) and X11 desktops
 (x11vnc). GNOME and KDE on Wayland can't be shared yet: sign in with an X11 session there.
 
 ## Security
