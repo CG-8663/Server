@@ -3496,6 +3496,14 @@ def app_install(args):
     apps = (args or {}).get("apps")
     if not isinstance(apps, list) or not apps:
         raise RuntimeError("Nothing to install")
+    # Id and size before any directory or engine, so a bad call writes nothing.
+    checked = []
+    for app in apps:
+        app_id = str((app or {}).get("appId", ""))
+        compose = (app or {}).get("compose")
+        if not APP_ID.match(app_id) or ".." in app_id or not isinstance(compose, str) or not compose or len(compose) > 200_000 or "\0" in compose:
+            raise RuntimeError("That app can’t be installed here")
+        checked.append((app_id, compose))
     if shutil.which("podman"):
         engine = ["podman", "compose"]
     elif shutil.which("docker"):
@@ -3504,11 +3512,7 @@ def app_install(args):
         raise RuntimeError("Podman isn’t on this computer, so this app can’t be installed here.")
     root = os.path.expanduser("~/.local/share/omarchy-connector/apps")
     os.makedirs(root, mode=0o700, exist_ok=True)
-    for app in apps:
-        app_id = str((app or {}).get("appId", ""))
-        compose = (app or {}).get("compose")
-        if not APP_ID.match(app_id) or ".." in app_id or not isinstance(compose, str) or not compose or len(compose) > 200_000 or "\0" in compose:
-            raise RuntimeError("That app can’t be installed here")
+    for app_id, compose in checked:
         dest = os.path.join(root, app_id)
         os.makedirs(dest, mode=0o700, exist_ok=True)
         path = os.path.join(dest, "compose.yml")
@@ -7056,6 +7060,9 @@ class Connection:
                     data = {"tabs": terminal_tabs()}
                 return self.send({"op": "result", "id": msg.get("id"), "ok": True, "data": data})
             if name == "app-install":
+                # Same gate as every other swarm action. Checked before compose is written or started.
+                if not self.allowed.get("manage"):
+                    raise RuntimeError("This computer doesn’t allow managing")
                 data = app_install(msg.get("args") or {})
                 return self.send({"op": "result", "id": msg.get("id"), "ok": True, "data": data})
             if name in APP_MOVE_ACTIONS:
