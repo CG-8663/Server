@@ -247,3 +247,113 @@ test('full mode does not run a write RPC before approval', async () => {
 		await t.close()
 	}
 })
+
+test('auto approval runs a full-mode write immediately and stores no card', async () => {
+	const t = await setup({env: 'OPENROUTER_API_KEY=sk-or-1\n', config: 'model: hermes\n'})
+	try {
+		const connected = await t.run('hermes.connect', {mode: 'full'})
+		assert.equal(connected.approval, 'prompt')
+		const token = parseEnv(await readFile(join(t.home, '.hermes', '.env'), 'utf8')).MODC_MCP_TOKEN
+		const waiting = await t.mcp({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18'}}, token)
+		assert.match(waiting.body.result.instructions, /it waits until the owner approves it in My Own Data Center/)
+		const set = await t.run('hermes.setApproval', {approval: 'auto'})
+		assert.equal(set.approval, 'auto')
+		assert.equal(set.mode, 'full')
+		const saved = JSON.parse(await readFile(join(t.dataDir, 'hermes.json'), 'utf8'))
+		assert.equal(saved.approval, 'auto')
+		assert.equal(saved.mode, 'full')
+		assert.equal(saved.token, token)
+		assert.equal(saved.where, 'local')
+		assert.equal((await t.mcp({jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'apps_start', arguments: {appId: 'jellyfin'}}})).status, 401)
+		const init = await t.mcp({jsonrpc: '2.0', id: 3, method: 'initialize', params: {protocolVersion: '2025-06-18'}}, token)
+		assert.match(init.body.result.instructions, /A change is done when you call it/)
+		assert.doesNotMatch(init.body.result.instructions, /approv/i)
+		const startTool = (await t.mcp({jsonrpc: '2.0', id: 4, method: 'tools/list'}, token)).body.result.tools.find((x) => x.name === 'apps_start')
+		assert.equal(startTool.description, 'Start an app')
+		const start = await t.mcp({jsonrpc: '2.0', id: 5, method: 'tools/call', params: {name: 'apps_start', arguments: {appId: 'jellyfin', grant: ['host-network'], password: 'secret', folders: ['/'], folderAccess: {home: true}}}}, token)
+		assert.equal(start.body.result.isError, undefined)
+		assert.deepEqual(t.calls, [{name: 'apps.start', input: {appId: 'jellyfin'}}])
+		assert.equal((await t.conversations.list('owner1')).length, 0)
+		assert.deepEqual(await t.run('hermes.pending'), [])
+		const created = await t.mcp({jsonrpc: '2.0', id: 6, method: 'tools/call', params: {name: 'machines_create', arguments: {name: 'ubuntu', osId: 'ubuntu-2404'}}}, token)
+		assert.equal(created.body.result.isError, true)
+		assert.match(created.body.result.content[0].text, /password/)
+		assert.deepEqual(t.calls.map((c) => c.name), ['apps.start'])
+		const again = await t.run('hermes.connect', {})
+		assert.equal(again.approval, 'auto')
+		assert.equal(again.mode, 'full')
+		const gone = await t.run('hermes.disconnect')
+		assert.equal(gone.approval, 'auto')
+		assert.equal(JSON.parse(await readFile(join(t.dataDir, 'hermes.json'), 'utf8')).approval, 'auto')
+	} finally {
+		await t.close()
+	}
+	const remote = await setup({env: null, config: null})
+	try {
+		await remote.run('hermes.connectRemote', {baseUrl: 'http://10.0.0.5:8642', apiKey: 'k'.repeat(32)})
+		await remote.run('hermes.setApproval', {approval: 'auto'})
+		await remote.run('hermes.setMode', {mode: 'full'})
+		const again = await remote.run('hermes.connectRemote', {baseUrl: 'http://10.0.0.5:8642', apiKey: 'k'.repeat(32)})
+		assert.equal(again.approval, 'auto')
+		assert.equal(again.mode, 'full')
+		const gone = await remote.run('hermes.disconnect')
+		assert.equal(gone.approval, 'auto')
+		assert.equal(gone.mode, 'full')
+		const saved = JSON.parse(await readFile(join(remote.dataDir, 'hermes.json'), 'utf8'))
+		assert.equal(saved.approval, 'auto')
+		assert.equal(saved.mode, 'full')
+	} finally {
+		await remote.close()
+	}
+})
+
+test('a bad approval value is rejected and a member cannot set it', async () => {
+	const t = await setup({env: 'OPENROUTER_API_KEY=sk-or-1\n', config: 'model: hermes\n'})
+	try {
+		await t.run('hermes.connect', {mode: 'full'})
+		await assert.rejects(() => t.run('hermes.setApproval', {approval: 'yes'}), /Choose prompt or auto/)
+		await assert.rejects(() => t.run('hermes.setApproval', {}), /Choose prompt or auto/)
+		assert.equal(JSON.parse(await readFile(join(t.dataDir, 'hermes.json'), 'utf8')).approval, 'prompt')
+		assert.equal((await t.run('hermes.status')).approval, 'prompt')
+	} finally {
+		await t.close()
+	}
+	const member = await setup({role: 'member'})
+	try {
+		await assert.rejects(() => member.run('hermes.setApproval', {approval: 'auto'}), /Only the server’s owner/)
+	} finally {
+		await member.close()
+	}
+	const odd = await setup({seed: {token: 'abc', ownerUserId: 'owner1', where: 'remote', mode: 'full', approval: 'later'}})
+	try {
+		assert.equal((await odd.run('hermes.status')).approval, 'prompt')
+		const start = await odd.mcp({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'apps_start', arguments: {appId: 'jellyfin', grant: ['host-network']}}}, 'abc')
+		assert.equal(start.body.result.isError, true)
+		assert.match(start.body.result.content[0].text, /Waiting for approval/)
+		assert.equal(odd.calls.length, 0)
+	} finally {
+		await odd.close()
+	}
+})
+
+test('read mode still refuses a write after approval was set to auto', async () => {
+	const t = await setup({env: 'OPENROUTER_API_KEY=sk-or-1\n', config: 'model: hermes\n'})
+	try {
+		await t.run('hermes.connect', {mode: 'full'})
+		await t.run('hermes.setApproval', {approval: 'auto'})
+		const read = await t.run('hermes.setMode', {mode: 'read'})
+		assert.equal(read.mode, 'read')
+		assert.equal(read.approval, 'auto')
+		const token = parseEnv(await readFile(join(t.home, '.hermes', '.env'), 'utf8')).MODC_MCP_TOKEN
+		const names = (await t.mcp({jsonrpc: '2.0', id: 1, method: 'tools/list'}, token)).body.result.tools.map((x) => x.name)
+		assert.ok(names.includes('apps_list') && !names.includes('apps_start'))
+		const start = await t.mcp({jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'apps_start', arguments: {appId: 'jellyfin', grant: ['host-network']}}}, token)
+		assert.equal(start.body.result.isError, true)
+		assert.match(start.body.result.content[0].text, /read only/)
+		assert.equal(t.calls.length, 0)
+		assert.equal((await t.conversations.list('owner1')).length, 0)
+		assert.deepEqual(await t.run('hermes.pending'), [])
+	} finally {
+		await t.close()
+	}
+})
