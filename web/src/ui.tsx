@@ -598,9 +598,9 @@ export function Row({
 	)
 }
 
-export function Group({title, children, footer}: {title: string; children: ReactNode; footer?: ReactNode}) {
+export function Group({title, children, footer, className}: {title: string; children: ReactNode; footer?: ReactNode; className?: string}) {
 	return (
-		<section>
+		<section className={className}>
 			<div className="section-head">
 				<h2>{title}</h2>
 			</div>
