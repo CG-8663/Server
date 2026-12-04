@@ -2129,6 +2129,24 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const t = transfers.create({kind, path, name: shown, size: kind === 'download' ? Number(size) : null, sid: req.sid, accountId: session.accountId, theme, bg: background})
 		res.json({path: `/t/${t.token}`, token: t.token, expiresAt: t.expiresAt})
 	}))
+	// The unlock key. Not a file path: a path on this request is ignored, and the link only
+	// downloads or accepts that one archive. Owner only, for 10 minutes, while they stay signed in.
+	api.post('/unlock-key', async (req, res) => {
+		try {
+			const session = requireSession(req, res)
+			if (!session) return
+			if (!(await sessionIsOwner(req.sid))) return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Only the server’s owner can save or bring back the unlock key'}})
+			const asked = req.body?.kind
+			if (asked !== 'download' && asked !== 'upload') return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Choose save or bring back'}})
+			const {theme, background} = req.body ?? {}
+			const kind = asked === 'download' ? 'unlock-download' : 'unlock-upload'
+			const name = asked === 'download' ? 'unlock-key.tar' : 'Unlock key'
+			const t = transfers.create({kind, path: null, name, sid: req.sid, accountId: session.accountId, theme, bg: background})
+			res.json({path: `/t/${t.token}`, token: t.token, expiresAt: t.expiresAt})
+		} catch (error) {
+			sendError(res, error)
+		}
+	})
 	api.delete('/transfer/:token', (req, res) => {
 		if (!requireSession(req, res)) return
 		res.json({ok: transfers.revoke(req.params.token, req.sid)})
@@ -3475,9 +3493,82 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			sendError(res, error)
 		}
 	}
+	// Read a short JSON answer. The body is not logged.
+	const upstreamMessage = async (upstream, fallback) => {
+		const text = await upstream.text().catch(() => '')
+		try {
+			const body = JSON.parse(text.slice(0, 4000))
+			const message = typeof body?.error?.message === 'string' ? body.error.message : typeof body?.error === 'string' ? body.error : ''
+			if (message) return message.slice(0, 240)
+		} catch {
+			/* not JSON */
+		}
+		return fallback
+	}
+	// The phone's URL cannot choose a file. This always reads the same omarchyd route.
+	const sendUnlockArchive = async (req, res, share) => {
+		try {
+			if (!store.getSession(share.sid)) return res.status(401).json({error: {code: 'UNAUTHORIZED', message: 'Signed out'}})
+			if (!(await sessionIsOwner(share.sid))) return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Only the server’s owner can save or bring back the unlock key'}})
+			const backend = getClient()
+			if (!backend) return res.status(503).json({error: {code: 'UNAVAILABLE', message: 'The server isn’t connected'}})
+			const auth = await browserAuth(share.sid)
+			const upstream = await fetchImpl(`${backend.baseUrl}/api/backups/unlock-key`, {
+				headers: {authorization: `Bearer ${auth.token}`, cookie: auth.cookie},
+				signal: AbortSignal.timeout(60_000),
+			})
+			if (!upstream.ok) return res.status(upstream.status).json({error: {code: 'ERROR', message: await upstreamMessage(upstream, 'Couldn’t read the unlock key')}})
+			res.status(200)
+			res.setHeader('Content-Type', 'application/x-tar')
+			res.setHeader('Content-Disposition', 'attachment; filename="unlock-key.tar"')
+			res.setHeader('Cache-Control', 'no-store')
+			res.setHeader('X-Content-Type-Options', 'nosniff')
+			const len = upstream.headers.get('content-length')
+			if (len && /^\d{1,12}$/.test(len)) res.setHeader('Content-Length', len)
+			if (!upstream.body) return res.end()
+			const {Readable} = await import('node:stream')
+			const body = Readable.fromWeb(upstream.body)
+			req.on('close', () => body.destroy())
+			body.on('error', () => res.destroy())
+			body.pipe(res)
+		} catch (error) {
+			if (!res.headersSent) sendError(res, error)
+			else res.destroy()
+		}
+	}
+	const receiveUnlockArchive = async (req, res, share) => {
+		try {
+			if (!store.getSession(share.sid)) return res.status(401).json({error: {code: 'UNAUTHORIZED', message: 'Signed out'}})
+			if (!(await sessionIsOwner(share.sid))) return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Only the server’s owner can save or bring back the unlock key'}})
+			const backend = getClient()
+			if (!backend) return res.status(503).json({error: {code: 'UNAVAILABLE', message: 'The server isn’t connected'}})
+			const auth = await browserAuth(share.sid)
+			const {Readable} = await import('node:stream')
+			const length = typeof req.headers['content-length'] === 'string' && /^\d{1,12}$/.test(req.headers['content-length']) ? req.headers['content-length'] : ''
+			const upstream = await fetchImpl(`${backend.baseUrl}/api/backups/unlock-key`, {
+				method: 'POST',
+				headers: {
+					authorization: `Bearer ${auth.token}`,
+					cookie: auth.cookie,
+					'content-type': 'application/octet-stream',
+					...(length ? {'content-length': length} : {}),
+				},
+				body: Readable.toWeb(req),
+				duplex: 'half',
+				signal: AbortSignal.timeout(60_000),
+			})
+			if (!upstream.ok) return res.status(upstream.status).json({error: {code: 'BAD_REQUEST', message: await upstreamMessage(upstream, 'Couldn’t bring the unlock key back')}})
+			await upstream.body?.cancel?.().catch(() => {})
+			res.json({ok: true})
+		} catch (error) {
+			if (!res.headersSent) sendError(res, error)
+			else res.destroy()
+		}
+	}
 	app.get('/t/:token/file', (req, res) => {
 		transferHeaders(res)
 		const s = transferOf(req)
+		if (s?.kind === 'unlock-download') return sendUnlockArchive(req, res, s)
 		const place = s && s.kind === 'download' ? transferPlace(s.path) : null
 		if (place?.where === 'computer') return sendComputerFile(req, res, s, place)
 		return transferFile(req, res)
@@ -3562,6 +3653,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		// Only the portal's own script sends this header; another site would need a CORS preflight, which is refused.
 		if (req.headers['x-modc-transfer'] !== '1') return res.status(403).json({error: {code: 'FORBIDDEN', message: 'Refused'}})
 		const s = transferOf(req)
+		if (s?.kind === 'unlock-upload') return receiveUnlockArchive(req, res, s)
 		const place = s && s.kind === 'upload' ? transferPlace(s.path) : null
 		if (place?.where === 'computer') return sendComputerUpload(req, res, s, place)
 		transferUpload(req, res)

@@ -14,6 +14,7 @@ import {openAccounts} from './accounts.mjs'
 import {writeAtomic} from './atomic.mjs'
 import {createAssistant} from './assistant.mjs'
 import {createBackups} from './backups.mjs'
+import {handleUnlockKeyRequest} from './unlock-key.mjs'
 import {createUnraid} from './unraid.mjs'
 import {APP_COOKIE, createApps} from './apps.mjs'
 import {contentDisposition, createFiles} from './files.mjs'
@@ -1450,6 +1451,13 @@ WantedBy=graphical-session.target
 			if ((fileKind === 'view' || fileKind === 'download') && req.method === 'GET') {
 				if (!accounts.checkUrlToken(url.searchParams.get('token'), req)) return sendJson(res, 401, {error: 'unauthorized'})
 				return await files.serveFile(req, res, url, fileKind)
+			}
+			// The unlock key is not a file path. The request URL cannot name another file.
+			if (url.pathname === '/api/backups/unlock-key' && (req.method === 'GET' || req.method === 'POST')) {
+				const auth = accounts.authenticate(req)
+				if (!auth || auth.kind !== 'browser') return sendJson(res, 401, {error: 'unauthorized'})
+				ownerOnly(auth, 'save or bring back the unlock key')
+				return await handleUnlockKeyRequest(req, res, {dataDir, owner: true})
 			}
 			if (url.pathname === '/api/clips/text' && req.method === 'POST') return await clips.httpText(req, res, url)
 			if (url.pathname === '/api/clips/image' && req.method === 'POST') return await clips.httpImage(req, res, url)
