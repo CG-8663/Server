@@ -293,6 +293,11 @@ npm run build
 npm test
 ```
 
+## Support the project
+
+My Own Data Center is free and open source. If it runs your home server, you can help keep it going
+by [sponsoring it on GitHub](https://github.com/sponsors/MyOwnDataCenter).
+
 ## Credits
 
 Omarchy is by DHH and the Omarchy contributors. This project is independent and not affiliated with
