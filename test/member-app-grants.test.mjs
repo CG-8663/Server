@@ -63,6 +63,7 @@ test('a member cannot grant host-reaching access; the owner still can', async ()
 		await accounts.createOwner({name: 'Chris', password: 'correct horse'})
 		const state = JSON.parse(await readFile(join(data, 'accounts.json'), 'utf8'))
 		state.users.push({...state.users[0], userId: 'member', name: 'Pat', role: 'member'})
+		state.users.push({...state.users[0], userId: 'guest', name: 'Sam', role: 'guest'})
 		await writeFile(join(data, 'accounts.json'), JSON.stringify(state, null, '\t'))
 		d = await startOmarchyd({
 			port: 0,
@@ -80,6 +81,7 @@ test('a member cannot grant host-reaching access; the owner still can', async ()
 		}
 		const owner = await login('owner')
 		const member = await login('member')
+		const guest = await login('guest')
 		const rpc = async (path, input, headers, kind = 'mutation') => {
 			const url = new URL(`${d.url}/trpc/${path}`)
 			const init = {method: kind === 'mutation' ? 'POST' : 'GET', headers: {...headers}}
@@ -99,9 +101,11 @@ test('a member cannot grant host-reaching access; the owner still can', async ()
 		}
 		await rpc('appStore.addRepository', {url: `file://${store}`}, owner)
 		for (const id of OWNER_GRANTS) {
-			const refused = await rpc('apps.install', {appId: 'box', grant: [id]}, member)
-			assert.equal(refused.status, 403, id)
-			assert.match(refused.body.error.message, /Only the server’s owner can grant that access/, id)
+			for (const who of [member, guest]) {
+				const refused = await rpc('apps.install', {appId: 'box', grant: [id]}, who)
+				assert.equal(refused.status, 403, id)
+				assert.match(refused.body.error.message, /Only the server’s owner can grant that access/, id)
+			}
 		}
 		const network = await rpc('apps.install', {appId: 'box', grant: ['network']}, member)
 		assert.notEqual(network.status, 403, 'an ordinary grant is not owner-only')

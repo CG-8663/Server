@@ -267,7 +267,8 @@ export const PERMISSIONS = {
 	system: {label: 'Reach into the server’s system', detail: 'It can see or talk to parts of the server outside its container (other programs, system services or kernel features). Monitoring tools and smart-home hubs sometimes need this.'},
 	...SYSTEM_PERMISSIONS,
 }
-// These reach the host. A member may install an ordinary app, but only the owner may grant them.
+// These reach the host. Anyone who is not the owner may install an ordinary app.
+// Only the owner may grant them, until accounts have finer roles.
 const OWNER_ONLY_GRANTS = new Set(['privileged', 'devices', 'containers', 'host-network', 'host-files', 'system'])
 // Bind mounts no app may have, whatever it asks: your whole home folder, its hidden folders (SSH keys,
 // settings, My Own Data Center's own data and keys), and the system's own folders.
@@ -2615,7 +2616,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (refused) throw new RpcError('FORBIDDEN', `${src.name} asks for folders this server never gives an app: ${refused.what.join(', ')}.`)
 				needs.set(src.id, perms.map((p) => p.id))
 			}
-			// After refused mounts. Ordinary grants (and an install with none) stay open to a member.
+			// After refused mounts. An ordinary install stays open. Host access is owner-only until finer roles exist.
 			if ([...granted].some((id) => OWNER_ONLY_GRANTS.has(id)) && !isOwner(ctx)) throw new RpcError('FORBIDDEN', 'Only the server’s owner can grant that access to an app')
 			const missing = [...new Set([...needs.values()].flat())].filter((p) => !granted.has(p))
 			if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
