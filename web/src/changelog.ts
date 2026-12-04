@@ -4,6 +4,19 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.130',
+		date: '2026-12-03',
+		title: 'An app can move, and a machine says what it is',
+		added: [
+			'An App Store app can move to this server, a joined computer, or a virtual machine. It stops, its folder and data are copied, and it starts there. The old copy is removed once the new one is running. The app sheet is the same on every computer.',
+			'The machine page shows the kind beside the name: Server, Physical, Virtual Machine on the host, or Container on the host.',
+			'Storage filters by name, and by drives or pools, mounted or not, and healthy or not. Appearance can draw a picture as Fit, Stretch, Letterbox, Tiled, or Center.',
+		],
+		fixed: [
+			'Updating the connector no longer stops a virtual machine or an app container that was running with it.',
+		],
+	},
+	{
 		version: '0.9.129',
 		date: '2026-12-03',
 		title: 'The Windows connector stays on',
