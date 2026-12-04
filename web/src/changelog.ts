@@ -4,6 +4,14 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.128',
+		date: '2026-12-03',
+		title: 'Terminal tabs',
+		added: [
+			'The Terminal has tabs, like a web browser. Press + for a new tab with its own shell, or × to close one: that tab’s shell ends and the others keep running. A tab you switch away from keeps what’s on screen, and the tabs are still there the next time you open the Terminal.',
+		],
+	},
+	{
 		version: '0.9.127',
 		date: '2026-12-03',
 		title: 'Change an app’s ports, and remote desktop on Windows',
