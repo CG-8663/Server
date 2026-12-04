@@ -1,5 +1,7 @@
 # The connector for a Windows computer (PowerShell 5.1+ or 7+). Written by kdegeek (#868).
-# Runs as the person signed in, from a scheduled task at sign-in: no Administrator prompt.
+# Runs as the person signed in, from a scheduled task: started at sign-in, and checked every few
+# minutes so it's back on its own after a crash, sleep or lost network. It stays on until you turn it
+# off on this PC (Start menu: "My Own Data Center connector - Turn off"). No Administrator prompt.
 # What it can do on Windows: the terminal, files (read, move, delete), power, and remote desktop
 # (through TightVNC, which this offers to install, set to accept connections from this PC only).
 # Disks, backups and services need Linux.
@@ -17,11 +19,17 @@ $TaskName = "OmarchyConnector"
 $InstallDir = Join-Path $env:LOCALAPPDATA "omarchy-connector"
 $AgentPath = Join-Path $InstallDir "agent.py"
 $CaPath = Join-Path $InstallDir "server-ca.crt"
+$MenuDir = Join-Path ([Environment]::GetFolderPath("Programs")) "My Own Data Center"
+
+Write-Host ""
+Write-Host "My Own Data Center connector for Windows" -ForegroundColor Cyan
 
 if ($Uninstall) {
     Write-Host "Removing My Own Data Center connector..."
     try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
     try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine -like "*omarchy-connector*agent.py*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $MenuDir) { Remove-Item -Recurse -Force $MenuDir -ErrorAction SilentlyContinue }
     if (Test-Path $InstallDir) {
         Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue
     }
@@ -42,22 +50,33 @@ if ($ExpectedCa.Length -ne 64) {
     exit 1
 }
 
-# Locate Python 3.8+
-$Python = $null
-foreach ($cand in @("python", "python3", "py")) {
-    $cmd = Get-Command $cand -ErrorAction SilentlyContinue
-    if ($cmd) {
-        $ver = & $cmd.Source -c "import sys; print(sys.version_info >= (3, 8))" 2>$null
-        if ($ver -eq "True") {
-            $Python = $cmd.Source
-            break
+# Locate Python 3.8+. "python" in WindowsApps is only Windows' shortcut to the Microsoft Store (it
+# opens the Store and prints nothing), so it doesn't count.
+function Find-Python {
+    foreach ($cand in @("python", "python3", "py")) {
+        foreach ($cmd in @(Get-Command $cand -All -ErrorAction SilentlyContinue)) {
+            if (-not $cmd.Source -or $cmd.Source -like "*\WindowsApps\*") { continue }
+            $ver = & $cmd.Source -c "import sys; print(sys.version_info >= (3, 8))" 2>$null
+            if ($ver -eq "True") { return $cmd.Source }
         }
+    }
+    return $null
+}
+Write-Host "Looking for Python 3.8 or newer ..."
+$Python = Find-Python
+if (-not $Python -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+    $answer = Read-Host "The connector needs Python, which isn't on this PC. Install Python 3.12 now? [Y/n]"
+    if ($answer -notmatch "^(n|no)$") {
+        winget install --id Python.Python.3.12 -e --scope user --silent --accept-package-agreements --accept-source-agreements
+        $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine")
+        $Python = Find-Python
     }
 }
 if (-not $Python) {
-    Write-Error "Python 3.8+ is required. Install it from https://www.python.org or with: winget install Python.Python.3.12"
+    Write-Error "Python 3.8+ is required. Install it from https://www.python.org or with: winget install Python.Python.3.12, then run this command again."
     exit 1
 }
+Write-Host "Using $Python"
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 
@@ -203,7 +222,7 @@ Start-Service -Name tvnserver
 }
 
 # Enroll with the My Own Data Center using positional arguments: enroll SERVER TOKEN [ABILITIES]
-Write-Host "Enrolling with $Server ..."
+Write-Host "Joining $Server ..."
 $EnrollArgs = @($AgentPath, "enroll", $Server, $Token)
 if ($Allow) { $EnrollArgs += $Allow }
 & $Python @EnrollArgs
@@ -212,7 +231,9 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-# Register user Scheduled Task to run on logon (no extra args; pythonw/pyw avoids console window)
+# The scheduled task: at sign-in, and every 5 minutes after (a run while it's already running does
+# nothing), so it comes back by itself after a crash or a lost connection. Turning it off disables the
+# task, which keeps it off across restarts until it's turned on again.
 try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
 try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } catch {}
 
@@ -220,9 +241,46 @@ $PythonW = $Python -replace "(?i)python(\d+(?:\.\d+)?)?\.exe$", "pythonw.exe"
 if ($PythonW -eq $Python) { $PythonW = $Python -replace "(?i)py\.exe$", "pyw.exe" }
 $Exe = if (Test-Path $PythonW) { $PythonW } else { $Python }
 $Action = New-ScheduledTaskAction -Execute $Exe -Argument "`"$AgentPath`"" -WorkingDirectory $InstallDir
-$Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 0)
-Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Description "My Own Data Center local swarm connector" | Out-Null
+$AtLogOn = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$Every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 5)
+$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -DontStopOnIdleEnd -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 0)
+Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger @($AtLogOn, $Every) -Settings $Settings -Description "My Own Data Center connector. Turn it off or on from the Start menu (My Own Data Center)." | Out-Null
 Start-ScheduledTask -TaskName $TaskName
 
-Write-Host "Joined. The connector runs at sign-in, as the scheduled task '$TaskName'."
+# Turn off / Turn on, in the Start menu. Off stops it and keeps it off (also after a restart) until On.
+$OffScript = @'
+$t = "OmarchyConnector"
+Disable-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue | Out-Null
+Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
+Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine -like "*omarchy-connector*agent.py*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Add-Type -AssemblyName PresentationFramework
+[System.Windows.MessageBox]::Show("The My Own Data Center connector is off. It stays off until you turn it on again from the Start menu.", "My Own Data Center") | Out-Null
+'@
+$OnScript = @'
+$t = "OmarchyConnector"
+Enable-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue | Out-Null
+Start-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue
+Add-Type -AssemblyName PresentationFramework
+[System.Windows.MessageBox]::Show("The My Own Data Center connector is on. It starts with Windows and reconnects by itself until you turn it off.", "My Own Data Center") | Out-Null
+'@
+$OffPath = Join-Path $InstallDir "turn-off.ps1"
+$OnPath = Join-Path $InstallDir "turn-on.ps1"
+Set-Content -Path $OffPath -Value $OffScript -Encoding UTF8
+Set-Content -Path $OnPath -Value $OnScript -Encoding UTF8
+try {
+    New-Item -ItemType Directory -Force -Path $MenuDir | Out-Null
+    $Shell = New-Object -ComObject WScript.Shell
+    foreach ($item in @(@("My Own Data Center connector - Turn off", $OffPath), @("My Own Data Center connector - Turn on", $OnPath))) {
+        $lnk = $Shell.CreateShortcut((Join-Path $MenuDir "$($item[0]).lnk"))
+        $lnk.TargetPath = "powershell.exe"
+        $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$($item[1])`""
+        $lnk.WorkingDirectory = $InstallDir
+        $lnk.Save()
+    }
+} catch {
+    Write-Warning "The Start menu items weren't made ($($_.Exception.Message)). To turn it off: Disable-ScheduledTask $TaskName; Stop-ScheduledTask $TaskName"
+}
+
+Write-Host ""
+Write-Host "Joined. The connector is on, and stays on: it starts when you sign in and reconnects by itself." -ForegroundColor Green
+Write-Host "To turn it off (or on again), open the Start menu: My Own Data Center connector - Turn off / Turn on."
