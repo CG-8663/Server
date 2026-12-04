@@ -19,5 +19,28 @@ export function appUrl(app: UrlApp, host: string, pageIsHttps = typeof location 
 	const secure = !!app.requiresHttps || pageIsHttps
 	const ownPortOnly = !app.internalPort && !!app.viewPort
 	const port = secure && ownPortOnly ? app.viewPort : app.port
-	return new URL(app.path ?? '', `${secure ? 'https:' : 'http:'}//${host}:${port}`).href
+	const base = new URL(`${secure ? 'https:' : 'http:'}//${host}:${port}`)
+	// A listing path is only a path on this host and port. An absolute URL (https://…) or a
+	// scheme-relative one (//…, or /\… which parses the same way) would replace the app's origin.
+	return new URL(sameOriginPath(app.path, base), base).href
+}
+
+function sameOriginPath(raw: string | null | undefined, base: URL) {
+	if (typeof raw !== 'string' || raw === '') return ''
+	let url: URL
+	try {
+		url = new URL(raw, base)
+	} catch {
+		return ''
+	}
+	if (url.origin !== base.origin) return ''
+	const path = `${url.pathname}${url.search}${url.hash}`
+	// Keep a path that stays a path when parsed again. "//host" is scheme-relative.
+	if (!path.startsWith('/') || path.startsWith('//')) return ''
+	try {
+		if (new URL(path, base).origin !== base.origin) return ''
+	} catch {
+		return ''
+	}
+	return path
 }
