@@ -8,12 +8,13 @@ import {useBootstrap, useUser} from '../data'
 import {checkLiveText} from '../focus'
 import {isOwner} from '../isOwner'
 import {Icon, type IconName} from '../icons'
-import {Card, Field, Group, InWindow, Row, Segmented, Sheet, SheetHeader, Switch, VersionTag, haptic, initials, scrollPhoneToTop, useConfirm, useToast, type Prefs} from '../ui'
+import {Card, Field, Group, InWindow, Row, Segmented, Sheet, SheetHeader, Switch, VersionTag, haptic, initials, scrollPhoneToTop, useConfirm, useOmarchyThemes, useToast, type Prefs} from '../ui'
 import {agoText} from '../plural'
 import {Personalize} from '../desktop/Personalize'
 import {AssistantAppearanceSettings} from '../character/widgets'
 import {StoragePage} from './Storage'
-import {OmarchyThemes} from '../OmarchyThemes'
+import {OmarchySyncSwitch, OmarchyThemes} from '../OmarchyThemes'
+import {omarchySyncOf, withAppOmarchyTheme, withOmarchySync} from '../omarchyAppTheme'
 import {UnraidPage} from '../unraid'
 import {OidcSheet} from './Oidc'
 import {ConnectPage, connectSummary, useConnectStatus} from './Connect'
@@ -202,13 +203,7 @@ export function Settings({
 					</button>
 					<h1 className="title">Themes</h1>
 				</div>
-				<OmarchyThemes
-					owner={owner}
-					onSwitched={() => {
-						setPrefs({...prefs, theme: 'omarchy', pictureTheme: 'omarchy', solidColor: null})
-						patchDeskConfig({preset: null, wallpaper: 'omarchy'})
-					}}
-				/>
+				<OmarchyThemesPage owner={owner} prefs={prefs} setPrefs={setPrefs} />
 			</div>
 		)
 	if (page === 'appearance')
@@ -1671,5 +1666,26 @@ function SecurityGroup() {
 			<Row icon="key" color="var(--blue)" label="Always use the secure address" trailing={<Switch on={!!s?.alwaysHttps} disabled={!s} label="Always use the secure address" onChange={(v) => set({alwaysHttps: v}, v ? 'Pages now open over https://' : 'http:// pages allowed again')} />} />
 			<Row icon="clock" color="var(--peach)" label="Lock after viewing remotely" trailing={<Switch on={s?.lockAfterRemote !== false} disabled={!s} label="Lock after viewing remotely" onChange={(v) => set({lockAfterRemote: v}, v ? 'The screen locks after remote viewing' : 'The screen stays signed in')} />} />
 		</Group>
+	)
+}
+
+// Settings → Appearance → Themes: the switch (in step with the desktop, or standalone), then the themes.
+function OmarchyThemesPage({owner, prefs, setPrefs}: {owner: boolean; prefs: Prefs; setPrefs: (p: Prefs) => void}) {
+	const desktopSlug = useOmarchyThemes().data?.theme ?? null
+	const sync = omarchySyncOf(prefs)
+	const showOmarchyWallpaper = () => patchDeskConfig({preset: null, wallpaper: 'omarchy'})
+	return (
+		<>
+			<OmarchySyncSwitch value={sync} onChange={(v) => setPrefs(withOmarchySync(prefs, v, desktopSlug))} />
+			<div style={{height: 14}} />
+			<OmarchyThemes
+				owner={owner}
+				standalone={sync === 'standalone' ? {slug: prefs.omarchyTheme ?? null, onPick: (slug) => (setPrefs(withAppOmarchyTheme(prefs, slug)), showOmarchyWallpaper())} : null}
+				onSwitched={() => {
+					setPrefs({...prefs, theme: 'omarchy', pictureTheme: 'omarchy', solidColor: null})
+					showOmarchyWallpaper()
+				}}
+			/>
+		</>
 	)
 }
