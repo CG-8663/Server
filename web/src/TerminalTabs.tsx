@@ -5,6 +5,7 @@ import {useEffect, useRef, useState, type ComponentProps} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {mutate, query} from './api'
 import {Icon} from './icons'
+import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from './roving'
 import {TerminalScreen} from './Terminal'
 import {haptic, useConfirm, useToast} from './ui'
 
@@ -122,10 +123,10 @@ function TerminalTabSet(props: TabProps) {
 	}
 
 	const bar = (
-		<div className="term-tabs" role="tablist" aria-label="Terminal tabs" ref={strip}>
-			{tabs.map((t) => (
+		<div className="term-tabs" role="tablist" aria-label="Terminal tabs" ref={strip} onKeyDown={(e) => rovingKeyDown(e, TAB_SELECTOR, 'horizontal')}>
+			{tabs.map((t, index) => (
 				<div key={t} className={`term-tab${t === current ? ' on' : ''}`}>
-					<button type="button" role="tab" aria-selected={t === current} className="term-tab-name" onClick={() => (haptic(4), setActive(t))}>
+					<button type="button" role="tab" aria-selected={t === current} tabIndex={rovingTabIndex(t === current, index, true)} className="term-tab-name" onClick={() => (haptic(4), setActive(t))}>
 						<Icon name="terminal" size={14} />
 						{label(t, tabs)}
 					</button>

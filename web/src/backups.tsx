@@ -10,6 +10,7 @@ import {queryProblem, useBrowserOnline} from './connection'
 import {errorText} from './queryNotice'
 import {Icon} from './icons'
 import {QuickTransferSheet} from './screens/QuickTransfer'
+import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from './roving'
 import {Field, Group, Row, Segmented, Sheet, SheetHeader, Switch, bytes, haptic, useConfirm, useToast} from './ui'
 
 type Nas = {host: string; port?: number; share: string; folder: string; username: string; domain?: string; hasPassword?: boolean}
@@ -694,9 +695,9 @@ function SetupSheet({mode, current, onClose, onDone}: {mode: 'new' | 'nas'; curr
 					{shares.length === 0 ? (
 						<p className="muted">This account can’t see any shared folders on {host}. Create one on the NAS, then try again.</p>
 					) : (
-						<div className="glass group" style={{marginBottom: 14}} role="radiogroup" aria-label="Share">
-							{shares.map((x) => (
-								<button type="button" key={x.name} className="row" role="radio" aria-checked={share === x.name} onClick={() => (haptic(5), setShare(x.name))} style={{minHeight: 52}}>
+						<div className="glass group" style={{marginBottom: 14}} role="radiogroup" aria-label="Share" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR)}>
+							{shares.map((x, index) => (
+								<button type="button" key={x.name} className="row" role="radio" aria-checked={share === x.name} tabIndex={rovingTabIndex(share === x.name, index, shares.some((s) => s.name === share))} onClick={() => (haptic(5), setShare(x.name))} style={{minHeight: 52}}>
 									<span className="row-ico" style={{'--c': 'var(--teal)'} as CSSProperties}>
 										<Icon name="folder" size={18} />
 									</span>

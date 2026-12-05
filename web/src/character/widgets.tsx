@@ -7,6 +7,7 @@ import {useAssistantActivity, useAssistantAnimationState, type CharacterState} f
 import {assistantIconBadge} from '../assistantLive'
 import {useAssistantTurn} from '../assistantTurn'
 import {Icon} from '../icons'
+import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from '../roving'
 import {ToastRow, useAccountToasts} from '../toasts/account'
 import {toastSurface} from '../toasts/view'
 import {Row, Segmented, Switch, haptic} from '../ui'
@@ -279,13 +280,14 @@ export function AssistantCharacterWidget({onOpen}: {onOpen: () => void}) {
 export function AssistantCharacterPicker({value, focus, onFocus, animate, intensity}: {value: string; focus: string; onFocus: (id: string) => void; animate: boolean; intensity: AssistantLook['intensity']}) {
 	const [hover, setHover] = useState<string | null>(null)
 	return (
-		<div className="ac-picker" role="radiogroup" aria-label="Characters">
-			{CHARACTERS.map((c) => (
+		<div className="ac-picker" role="radiogroup" aria-label="Characters" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR)}>
+			{CHARACTERS.map((c, index) => (
 				<button
 					key={c.id}
 					type="button"
 					role="radio"
 					aria-checked={c.id === focus}
+					tabIndex={rovingTabIndex(c.id === focus, index, CHARACTERS.some((x) => x.id === focus))}
 					className={`ac-pick${c.id === value ? ' in-use' : ''}`}
 					style={{'--ac-1': c.accent} as CSSProperties}
 					onPointerEnter={() => setHover(c.id)}

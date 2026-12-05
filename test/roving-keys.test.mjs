@@ -65,3 +65,25 @@ test('the app sheet and store tabs and the theme and accent radios use the same 
 	assert.match(read('src/ui.tsx'), /rovingKeyDown\(e, RADIO_SELECTOR\)/)
 	assert.match(read('src/OmarchyThemes.tsx'), /rovingKeyDown\(e, RADIO_SELECTOR\)/)
 })
+
+test('the remaining tab lists and radio groups use the same helper', () => {
+	const consoleSrc = read('src/Console.tsx')
+	assert.equal(consoleSrc.match(/rovingKeyDown\(e, RADIO_SELECTOR, 'horizontal'\)/g)?.length, 2)
+	assert.match(consoleSrc, /rovingTabIndex\(/)
+	const layout = read('src/LayoutPicker.tsx')
+	assert.equal(layout.match(/rovingKeyDown\(e, RADIO_SELECTOR\)/g)?.length, 2)
+	assert.match(layout, /rovingTabIndex\(/)
+	for (const file of ['src/TerminalTabs.tsx', 'src/desktop/Desktop.tsx', 'src/desktop/hyprland/Bar.tsx', 'src/fleet/Terminals.tsx', 'src/fleet/MachineTabs.tsx']) {
+		const src = read(file)
+		assert.match(src, /rovingKeyDown\(e, TAB_SELECTOR, 'horizontal'\)/)
+		assert.match(src, /rovingTabIndex\(/)
+	}
+	for (const file of ['src/backups.tsx', 'src/character/widgets.tsx', 'src/machines/HardwarePanel.tsx', 'src/screens/Assistant.tsx']) {
+		const src = read(file)
+		assert.match(src, /rovingKeyDown\(e, RADIO_SELECTOR\)/)
+		assert.match(src, /rovingTabIndex\(/)
+	}
+	const swarm = read('src/swarm/Swarm.tsx')
+	assert.match(swarm, /rovingKeyDown\(e, RADIO_SELECTOR, 'horizontal'\)/)
+	assert.match(swarm, /rovingTabIndex\(/)
+})

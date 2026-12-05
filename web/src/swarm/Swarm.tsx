@@ -51,6 +51,7 @@ import {MachineScreen} from '../desktop/MachineScreen'
 import {joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {AgentServices} from './AgentServices'
 import {ComputerBackups} from '../backups'
+import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from '../roving'
 import {Row, Sheet, SheetHeader, StatChip, StatusPill, Switch, bytes, duration, haptic, useConfirm, useToast} from '../ui'
 
 const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
@@ -997,9 +998,9 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 			) : (
 				<>
 					{!guest && (
-						<div className="chips" role="radiogroup" aria-label="The other computer runs" style={{margin: '0 4px 12px'}}>
-							{(['unix', 'windows'] as const).map((o) => (
-								<button key={o} type="button" role="radio" aria-checked={os === o} className={`chip${os === o ? ' on' : ''}`} onClick={() => (haptic(5), setOs(o))}>
+						<div className="chips" role="radiogroup" aria-label="The other computer runs" style={{margin: '0 4px 12px'}} onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR, 'horizontal')}>
+							{(['unix', 'windows'] as const).map((o, index) => (
+								<button key={o} type="button" role="radio" aria-checked={os === o} tabIndex={rovingTabIndex(os === o, index, true)} className={`chip${os === o ? ' on' : ''}`} onClick={() => (haptic(5), setOs(o))}>
 									{o === 'unix' ? 'Linux or Mac' : 'Windows'}
 								</button>
 							))}

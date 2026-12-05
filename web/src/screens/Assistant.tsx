@@ -32,6 +32,7 @@ import {
 import {AssistantCharacter, lookName, useAssistantLook} from '../character/AssistantCharacter'
 import {patchDeskConfig} from '../desktop/config'
 import {SHOW_SHELL_KEY} from '../desktop/settingsPage'
+import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from '../roving'
 import {haptic, omarchyBackgroundUrl, resetZoom, setLayoutPref, useLayout, useOmarchyThemes, usePortalRoot, useScreenLock, type Prefs} from '../ui'
 import {handleDocumentLinkClick, renderedHtmlSanitizeConfig} from './viewer/helpers'
 
@@ -139,12 +140,12 @@ function WallpaperPicker({
 	if (themes.isLoading) return <p>Looking for wallpapers…</p>
 	if (!items.length) return <p>No pictures for this theme.</p>
 	return (
-		<div className="assistant-bg-pick" role="radiogroup" aria-label="Wallpaper">
-			{items.map((it) => {
+		<div className="assistant-bg-pick" role="radiogroup" aria-label="Wallpaper" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR)}>
+			{items.map((it, index) => {
 				const on = selected === it.id
 				return (
 					<label key={it.id} className={`assistant-bg-row${on ? ' on' : ''}`}>
-						<input type="radio" name={`bg-${action.id}`} checked={on} disabled={disabled} onChange={() => onChange(it.id)} />
+						<input type="radio" role="radio" name={`bg-${action.id}`} checked={on} disabled={disabled} tabIndex={rovingTabIndex(on, index, items.some((x) => x.id === selected))} onChange={() => onChange(it.id)} />
 						<img src={omarchyBackgroundUrl(it.id)} alt="" loading="lazy" decoding="async" />
 						<span>{it.name}</span>
 					</label>
