@@ -233,3 +233,44 @@ test('the real download connects to the addresses it just allowed, not a second 
 		await rm(dir, {recursive: true, force: true})
 	}
 })
+
+test('a status the download client cannot turn into a response fails the job', async (t) => {
+	const lan = lanIpv4()
+	if (!lan) return t.skip('no LAN address to bind')
+	// 600 is a real HTTP status Node will deliver, and one Response refuses (only 200–599).
+	const server = http.createServer((_req, res) => {
+		res.writeHead(600, {'content-length': '4'})
+		res.end('nope')
+	})
+	try {
+		await new Promise((resolve, reject) => {
+			const onError = (error) => reject(error)
+			server.once('error', onError)
+			server.listen(0, lan, () => {
+				server.off('error', onError)
+				resolve()
+			})
+		})
+	} catch {
+		server.close()
+		return t.skip('could not bind a LAN address')
+	}
+	const port = server.address().port
+	const dir = await mkdtemp(join(os.tmpdir(), 'dl-bad-'))
+	try {
+		const jobs = new Map()
+		await startDownload({
+			url: new URL(`http://pin.invalid:${port}/bad.iso`),
+			dir,
+			name: 'bad.iso',
+			jobs,
+			lookupImpl: async () => [{address: lan, family: 4}],
+		})
+		const job = await waitDownload(jobs, 'bad.iso')
+		assert.match(job.error, /answered 600/)
+		assert.equal((await readdir(dir)).includes('bad.iso'), false)
+	} finally {
+		await new Promise((resolve) => server.close(resolve))
+		await rm(dir, {recursive: true, force: true})
+	}
+})

@@ -200,6 +200,9 @@ assert agent.compose_project_running(running, "omarchy-notes")
 assert not agent.compose_project_running(dead, "omarchy-notes")
 assert not agent.compose_project_running(other, "omarchy-notes")
 assert agent.compose_project_running('[{"Name":"omarchy-notes_web_1","State":"running"}]', "omarchy-notes")
+longer = '[{"Names":["omarchy-home-assistant-web-1"],"State":"running","Labels":{"com.docker.compose.project":"omarchy-home-assistant"}}]'
+assert not agent.compose_project_running(longer, "omarchy-home")
+assert agent.compose_project_running(longer, "omarchy-home-assistant")
 assert agent.archive_owner_mode('{"archiveOwners":"podman-namespace"}') == "podman-namespace"
 assert agent.archive_owner_mode('{"name":"Notes"}') == ""
 assert agent.archive_owner_mode("not-json") == ""

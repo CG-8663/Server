@@ -1073,6 +1073,8 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		assert.equal(r.status, 200)
 		assert.ok(fake.calls.findLast((c) => c.path === 'user.logout'))
 		assert.equal(touch.store.sessionCount(), 0)
+		assert.ok(r.setCookies.some((c) => c.startsWith('OMARCHY_APP_SESSION=;') && !c.includes('Secure')))
+		assert.ok(r.setCookies.some((c) => c.startsWith('OMARCHY_APP_SESSION=;') && c.includes('Secure')))
 	})
 
 	test('assistant.approve uses the slow timeout so long approved steps do not time out at 20s', () => {

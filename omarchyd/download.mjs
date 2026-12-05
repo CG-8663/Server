@@ -110,12 +110,26 @@ function pinnedFetch(url, addresses, signal) {
 			signal,
 			headers: {'user-agent': 'node', accept: '*/*'},
 		}, (incoming) => {
-			const headers = new Headers()
-			const location = oneHeader(incoming.headers.location)
-			const length = oneHeader(incoming.headers['content-length'])
-			if (location) headers.set('location', location)
-			if (length) headers.set('content-length', length)
-			resolve(new Response(Readable.toWeb(incoming), {status: incoming.statusCode || 0, headers}))
+			try {
+				const headers = new Headers()
+				const location = oneHeader(incoming.headers.location)
+				const length = oneHeader(incoming.headers['content-length'])
+				if (location) headers.set('location', location)
+				if (length) headers.set('content-length', length)
+				const status = incoming.statusCode
+				// Response throws on a status outside 200–599, and on 204, 205, or 304 with a body.
+				// That throw used to escape the request and leave the download stuck.
+				if (!Number.isInteger(status) || status < 200 || status > 599) {
+					incoming.resume()
+					reject(new Error(`The link answered ${status || 'nothing'}`))
+					return
+				}
+				const noBody = status === 204 || status === 205 || status === 304
+				resolve(new Response(noBody ? null : Readable.toWeb(incoming), {status, headers}))
+			} catch (error) {
+				incoming.destroy()
+				reject(error instanceof Error ? error : new Error('The link’s answer could not be read'))
+			}
 		})
 		req.on('error', reject)
 		req.end()

@@ -171,6 +171,34 @@ test('a template install prepares that system’s packages and opens the user se
 		enrollTimeoutMs: 100,
 	})
 	assert.equal(out.status, 'ok')
+	await assert.rejects(
+		installLxcConnector({
+			name: 'web',
+			hostId: 'kitchen',
+			username: 'joseph',
+			osId: 'archlinux',
+			run,
+			pair: async () => ({token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}),
+			listAgents: async () => [{containerOf: 'web'}],
+			caCertificate: async () => '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----',
+			sleep: async () => {},
+			enrollTimeoutMs: 30,
+		}),
+		/didn’t join/,
+	)
+	const joined = await installLxcConnector({
+		name: 'web',
+		hostId: 'kitchen',
+		username: 'joseph',
+		osId: 'archlinux',
+		run,
+		pair: async () => ({token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}),
+		listAgents: async () => [{containerOf: 'web', containerHost: 'kitchen'}],
+		caCertificate: async () => '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----',
+		sleep: async () => {},
+		enrollTimeoutMs: 100,
+	})
+	assert.equal(joined.status, 'ok')
 	const pkgAt = steps.findIndex((line) => /pacman -Sy --needed --noconfirm python curl ca-certificates/.test(line))
 	const lingerAt = steps.findIndex((line) => line.startsWith('loginctl'))
 	const busAt = steps.findIndex((line) => /systemctl start "user@\$\{uid\}\.service"/.test(line))
