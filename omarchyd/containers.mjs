@@ -377,11 +377,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (!NAME.test(n)) throw new RpcError('BAD_REQUEST', 'Use lowercase letters, numbers and dashes for the name (up to 63, starting with a letter).')
 		return n
 	}
-	const connectorAccount = (value) => {
-		const user = String(value ?? '').trim()
-		if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(user) || user === 'root') throw new RpcError('BAD_REQUEST', 'Use a lower-case username: letters, numbers, - and _ (not root)')
-		return user
-	}
 	const expire = (map) => {
 		for (const [k, v] of map) if (v.error && now() - v.at > 10 * 60_000) map.delete(k)
 	}
@@ -815,15 +810,10 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		return row
 	}
 
-	/** Once the container is up, install the connector as the Linux account that runs that computer. */
+	/** Once the container is up, install the connector as the container's root. */
 	async function autoInstallConnector(n, hostId, osId) {
 		if (!connector?.pair || !connector?.list) return
 		if (connectorKind(osId) === 'unsupported') return
-		const username = hostId === 'server' ? String(user ?? '').trim() : String((await remoteAgent(hostId))?.info?.user ?? '').trim()
-		if (!username) {
-			if (hostId === 'server') return
-			throw new RpcError('PRECONDITION_FAILED', 'That computer didn’t report the Linux account that runs it.')
-		}
 		let excludeAddresses = []
 		try {
 			const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === hostId)
@@ -838,7 +828,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			await installLxcConnector({
 				name: n,
 				hostId,
-				username,
 				osId,
 				run: execRun,
 				pair: (body) => connector.pair(body),
@@ -879,7 +868,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const nixos = isNixosOs(osId)
 		if (input.nixosConfig && !nixos) throw new RpcError('BAD_REQUEST', 'NixOS configuration is only for NixOS images.')
 		const wantConnector = input.connector === true && connectorKind(osId) !== 'unsupported'
-		const connectorUsername = wantConnector ? connectorAccount(input.connectorUsername) : ''
 		const config = limits({cpus: input.cpus ?? 1, memoryMiB: input.memoryMiB ?? 1024, ...(input.cpuAllowance !== undefined ? {cpuAllowance: input.cpuAllowance} : {}), ...(input.swap !== undefined ? {swap: input.swap} : {})})
 		const diskGiB = intIn(input.diskGiB ?? 8, 1, 4096, 'Use 1 to 4096 GB of disk')
 		if (input.autostart) config.push('boot.autostart=true')
@@ -929,7 +917,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 					120_000,
 				)
 			}
-			if (wantConnector) await installConnector({name: n, hostId, username: connectorUsername}, ctx)
+			if (wantConnector) await installConnector({name: n, hostId}, ctx)
 			return {name: n, hostId, ...(nixos ? {nixos: true} : {})}
 		}
 		if (nixos) {
@@ -981,7 +969,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 						if (wantConnector) await firstSetup(n, cred)
 						else background(jobs, creating, 'setting up', () => firstSetup(n, cred), {hostId: 'server'})
 					}
-					if (wantConnector) await installConnector({name: n, hostId: 'server', username: connectorUsername}, ctx)
+					if (wantConnector) await installConnector({name: n, hostId: 'server'}, ctx)
 				} catch (error) {
 					jobs.set(creating, {what: 'creating', at: now(), hostId: 'server', error: error?.message ?? String(error)})
 					throw error
@@ -1965,8 +1953,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (c.status !== 'running') throw new RpcError('PRECONDITION_FAILED', 'Start the container first.')
 		const os = connectorKind(c.os)
 		if (os === 'unsupported') return {status: 'unsupported', os: 'other', message: 'This operating system can’t run the connector. It runs on Linux with systemd or Alpine OpenRC.'}
-		const username = String(input?.username ?? '').trim()
-		if (!username) throw new RpcError('PRECONDITION_FAILED', 'Give the container account to install as.')
 		notBusy(n, hostId)
 		let execRun = run
 		if (hostId !== 'server') {
@@ -2002,7 +1988,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			installLxcConnector({
 				name: n,
 				hostId,
-				username,
 				osId: c.os,
 				run: execRun,
 				pair: (body) => connector.pair(body),

@@ -1,6 +1,6 @@
 // Install the connector into an Incus system container from the host (incus exec),
 // pairing it with containerOf. Mirrors guest-install without qemu-ga.
-import {connectorKind, guestConnectorExec, guestConnectorPrep, guestReachableUrl, isNixosGuest} from './guest-install.mjs'
+import {connectorKind, containerConnectorExec, guestConnectorPrep, guestReachableUrl, isNixosGuest} from './guest-install.mjs'
 import {RpcError} from './rpc.mjs'
 
 export const LXC_CONNECTOR_ALLOW = ['terminal', 'files', 'manage', 'backup', 'services']
@@ -13,21 +13,8 @@ export function lxcConnectorAllowList(abilities = {}) {
 	return LXC_CONNECTOR_ALLOW.filter((k) => abilities[k] === true).join(',')
 }
 
-const USER = /^[a-z_][a-z0-9_-]{0,31}$/
-
-function ensureUserCommand(username) {
-	const user = String(username ?? '').trim()
-	if (!USER.test(user) || user === 'root') throw new Error('Use a lower-case username')
-	// Alpine has /bin/sh and adduser. bash and useradd are not on the image yet.
-	// /bin/sh is the path the connector helper already allows on a joined computer.
-	return {
-		path: '/bin/sh',
-		args: ['-c', `id ${user} >/dev/null 2>&1 || useradd -m -s /bin/bash ${user} || adduser -D -s /bin/ash ${user}`],
-	}
-}
-
 // Stock images do not all ship the same tools. Debian is missing Python, Arch and
-// openSUSE are missing Python, Alpine is missing bash, curl, and runuser. Install
+// openSUSE are missing Python, Alpine is missing bash and curl. Install
 // whichever of those the template does not already have, with that template's own
 // package manager. Skip the manager entirely when the tools are already there, so a
 // mirror outage does not stop Fedora or Ubuntu.
@@ -47,7 +34,6 @@ export function lxcBasePackagesCommand() {
 		'command -v python3 >/dev/null 2>&1 || command -v python >/dev/null 2>&1 || missing=1',
 		'command -v curl >/dev/null 2>&1 || missing=1',
 		'command -v bash >/dev/null 2>&1 || missing=1',
-		'command -v runuser >/dev/null 2>&1 || missing=1',
 		'if [ "$missing" = 0 ]; then exit 0; fi',
 		'if command -v apt-get >/dev/null 2>&1; then',
 		'  export DEBIAN_FRONTEND=noninteractive',
@@ -62,7 +48,7 @@ export function lxcBasePackagesCommand() {
 		'elif command -v zypper >/dev/null 2>&1; then',
 		'  zypper --non-interactive install python3 curl ca-certificates',
 		'elif command -v apk >/dev/null 2>&1; then',
-		'  apk add --no-cache bash python3 curl runuser ca-certificates',
+		'  apk add --no-cache bash python3 curl ca-certificates',
 		'elif command -v xbps-install >/dev/null 2>&1; then',
 		'  xbps-install -Sy python3 curl ca-certificates bash',
 		'else',
@@ -75,11 +61,10 @@ export function lxcBasePackagesCommand() {
 
 // Linger does not open the user bus. systemctl --user then fails on Debian, Fedora,
 // Arch, and the other systemd templates until this session exists.
-export function lxcUserBusCommand(username) {
-	const user = String(username ?? '').trim()
+export function lxcUserBusCommand() {
 	const script = [
 		'command -v systemctl >/dev/null 2>&1 || exit 0',
-		`uid=$(id -u ${user}) || exit 1`,
+		'uid=$(id -u) || exit 1',
 		'systemctl start "user@${uid}.service" || exit 1',
 		'i=0',
 		'while [ "$i" -lt 25 ]; do',
@@ -93,38 +78,24 @@ export function lxcUserBusCommand(username) {
 	return {path: '/bin/sh', args: ['-c', script]}
 }
 
-// The container user has no nixos channel. Root's channel is the one the image ships.
-function nixosPythonCommand(username) {
-	const user = String(username)
+// The image's NixOS channel belongs to root. The connector runs as that same root.
+function nixosPythonCommand() {
 	const script = [
 		'export PATH="/run/current-system/sw/bin:$PATH"',
+		'export HOME=/root',
 		'export NIX_PATH="nixos=/nix/var/nix/profiles/per-user/root/channels/nixos${NIX_PATH:+:$NIX_PATH}"',
-		`home=$(getent passwd ${user} | cut -d: -f6)`,
-		'[ -n "$home" ] || exit 1',
-		`mkdir -p /nix/var/nix/profiles/per-user/${user}`,
-		`profile=/nix/var/nix/profiles/per-user/${user}/profile`,
-		`if ! runuser -u ${user} -- bash -lc 'export PATH="$HOME/.nix-profile/bin:/run/current-system/sw/bin:$PATH"; command -v python3 >/dev/null 2>&1'; then`,
-		'  nix-env -p "$profile" -iA nixos.python3 || exit 1',
+		'if ! command -v python3 >/dev/null 2>&1; then',
+		'  nix-env -iA nixos.python3 || exit 1',
 		'fi',
-		'ln -sfn "$profile" "$home/.nix-profile"',
-		'mkdir -p "$home/.config/environment.d"',
-		'printf \'%s\\n\' "PATH=$home/.nix-profile/bin:/run/current-system/sw/bin:/usr/bin:/bin" > "$home/.config/environment.d/99-modc-path.conf"',
-		`chown -R ${user} "$home/.config" || true`,
-		`uid=$(id -u ${user})`,
-		'systemctl restart "user@${uid}.service"',
-		`runuser -u ${user} -- bash -lc 'export PATH="$HOME/.nix-profile/bin:/run/current-system/sw/bin:$PATH"; command -v python3 >/dev/null 2>&1'`,
+		'command -v python3 >/dev/null 2>&1',
 	].join('\n')
 	return {path: '/bin/sh', args: ['-lc', script]}
 }
 
-function lxcFlagCommand(username) {
-	const user = String(username ?? '').trim()
+function lxcFlagCommand() {
 	return {
 		path: 'bash',
-		args: [
-			'-lc',
-			`runuser -u ${user} -- bash -lc 'mkdir -p "$HOME/.local/share/omarchy-connector" && touch "$HOME/.local/share/omarchy-connector/lxc"'`,
-		],
+		args: ['-lc', 'mkdir -p /root/.local/share/omarchy-connector && touch /root/.local/share/omarchy-connector/lxc'],
 	}
 }
 
@@ -150,13 +121,12 @@ async function incusExecRetry(run, name, cmd, {sleep, attempts = 10, timeout} = 
 }
 
 /**
- * Pair with containerOf, prepare the guest account, install the connector via incus exec, then
- * wait until swarm.list shows the linked agent.
+ * Pair with containerOf, install the connector as the container's root via incus exec, then
+ * wait until swarm.list shows the linked agent. A username on the call is ignored.
  */
 export async function installLxcConnector({
 	name,
 	hostId = 'server',
-	username,
 	osId = '',
 	run,
 	pair,
@@ -168,9 +138,7 @@ export async function installLxcConnector({
 } = {}) {
 	const n = String(name ?? '')
 	const host = String(hostId ?? '').trim() || 'server'
-	const user = String(username ?? '').trim()
 	if (!n) throw new RpcError('BAD_REQUEST', 'Name a container')
-	if (!USER.test(user) || user === 'root') throw new RpcError('BAD_REQUEST', 'Use a lower-case username')
 	const os = connectorKind(osId)
 	if (os === 'unsupported') throw new RpcError('PRECONDITION_FAILED', 'This operating system can’t run the connector.')
 
@@ -179,11 +147,6 @@ export async function installLxcConnector({
 	const url = guestReachableUrl({addresses: pairOut.addresses, port: pairOut.port, exclude: excludeAddresses})
 	if (!url) throw new RpcError('PRECONDITION_FAILED', 'This server has no address the container can reach.')
 
-	const ensure = await incusExecRetry(run, n, ensureUserCommand(user), {sleep})
-	if (ensure.exitcode !== 0) {
-		const why = String(ensure.stderr || '').trim().split('\n').filter(Boolean).pop() || 'still not ready'
-		throw new RpcError('PRECONDITION_FAILED', `${n} couldn’t prepare an account for the connector. ${why}`.slice(0, 300))
-	}
 	if (!isNixosGuest(osId)) {
 		const base = await incusExecRetry(run, n, lxcBasePackagesCommand(), {sleep, attempts: 2, timeout: 10 * 60_000})
 		if (base.exitcode !== 0) {
@@ -192,7 +155,7 @@ export async function installLxcConnector({
 		}
 	}
 
-	for (const cmd of guestConnectorPrep({username: user, osId})) {
+	for (const cmd of guestConnectorPrep({username: 'root', osId})) {
 		const prepared = await incusExecRetry(run, n, cmd, {sleep})
 		if (prepared.exitcode !== 0) {
 			const why = String(prepared.stderr || '').trim().split('\n').filter(Boolean).pop() || 'still not ready'
@@ -200,27 +163,26 @@ export async function installLxcConnector({
 		}
 	}
 	if (isNixosGuest(osId)) {
-		const py = await incusExec(run, n, nixosPythonCommand(user), {timeout: 15 * 60_000})
+		const py = await incusExec(run, n, nixosPythonCommand(), {timeout: 15 * 60_000})
 		if (py.exitcode !== 0) {
 			const why = String(py.stderr || '').trim().split('\n').filter(Boolean).pop() || 'still not ready'
 			throw new RpcError('PRECONDITION_FAILED', `${n} couldn’t install Python for the connector. ${why}`.slice(0, 300))
 		}
 	}
 
-	const bus = await incusExecRetry(run, n, lxcUserBusCommand(user), {sleep, attempts: 5})
+	const bus = await incusExecRetry(run, n, lxcUserBusCommand(), {sleep, attempts: 5})
 	if (bus.exitcode !== 0) {
 		const why = String(bus.stderr || '').trim().split('\n').filter(Boolean).pop() || 'the user session did not start'
 		throw new RpcError('PRECONDITION_FAILED', `${n} couldn’t prepare the connector installer. ${why}`.slice(0, 300))
 	}
 
-	const flag = await incusExec(run, n, lxcFlagCommand(user))
+	const flag = await incusExec(run, n, lxcFlagCommand())
 	if (flag.exitcode !== 0) throw new RpcError('PRECONDITION_FAILED', `${n} couldn’t mark itself as an LXC connector.`)
 
 	const caPem = /^https:\/\//i.test(String(pairOut.source ?? '')) ? undefined : await caCertificate?.()
-	const exec = guestConnectorExec({
+	const exec = containerConnectorExec({
 		os,
 		osId,
-		username: user,
 		source: pairOut.source,
 		server: url,
 		ca: pairOut.ca,

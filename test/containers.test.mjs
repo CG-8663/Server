@@ -115,7 +115,7 @@ test('create launches the picked system with its limits, and refuses bad names a
 	)
 })
 
-test('create installs the connector only when connector is true and a username is given', async () => {
+test('create installs the connector only when connector is true', async () => {
 	const f = statefulIncus()
 	const execs = []
 	const run = async (args, opts) => {
@@ -141,8 +141,11 @@ test('create installs the connector only when connector is true and a username i
 	assert.equal(execs.length, 0, 'omitted and connector false do not install')
 	await p['containers.create'].run({name: 'joined', image: 'debian/12', connector: true, connectorUsername: 'joseph'})
 	const end = Date.now() + 3_000
-	while (Date.now() < end && !execs.some((args) => args.join(' ').includes('joseph'))) await new Promise((r) => setTimeout(r, 20))
-	assert.equal(execs.some((args) => args[1] === 'joined' && args.join(' ').includes('joseph')), true)
+	while (Date.now() < end && !execs.some((args) => args.join(' ').includes('--user-enroll-only'))) await new Promise((r) => setTimeout(r, 20))
+	const joined = execs.filter((args) => args[1] === 'joined').map((args) => args.join(' '))
+	assert.equal(joined.some((line) => line.includes('--user-enroll-only')), true)
+	assert.equal(joined.some((line) => line.includes('enable-linger') && line.includes('root')), true)
+	assert.equal(joined.some((line) => line.includes('joseph')), false)
 })
 
 test('remote create installs the connector only when connector is true', async () => {
@@ -183,12 +186,14 @@ test('remote create installs the connector only when connector is true', async (
 	launched = null
 	await mod.procedures['containers.create'].run({hostId, name: 'joined', image: 'debian/12', diskGiB: 8, connector: true, connectorUsername: 'joseph'})
 	const end = Date.now() + 3_000
-	while (Date.now() < end && !calls.some((c) => c.name === 'lxc-guest-exec' && JSON.stringify(c.args).includes('joseph'))) await new Promise((r) => setTimeout(r, 20))
+	while (Date.now() < end && !calls.some((c) => c.name === 'lxc-guest-exec' && JSON.stringify(c.args).includes('--user-enroll-only'))) await new Promise((r) => setTimeout(r, 20))
 	const guest = calls.filter((c) => c.name === 'lxc-guest-exec')
 	assert.equal(guest.length > 0, true)
 	assert.equal(guest[0].id, hostId)
 	assert.equal(guest[0].args.name, 'joined')
-	assert.match(JSON.stringify(guest), /joseph/)
+	assert.match(JSON.stringify(guest), /enable-linger/)
+	assert.match(JSON.stringify(guest), /"root"/)
+	assert.doesNotMatch(JSON.stringify(guest), /joseph/)
 })
 
 test('NixOS image import falls back to a tarball when sqfs2tar is missing', async () => {
@@ -534,7 +539,7 @@ test('a root password and SSH key go in on stdin after the container starts, nev
 	assert.equal(f.calls.some((c) => c.args.join(' ').includes('useradd')), false, 'no connector was offered, so create does not install one')
 })
 
-test('creating a container installs the connector as this server’s Linux account, after root is set up', async () => {
+test('creating a container installs the connector as the container’s root, after the root password is set', async () => {
 	const f = statefulIncus()
 	const pairCalls = []
 	const ct = createContainers({
@@ -547,7 +552,7 @@ test('creating a container installs the connector as this server’s Linux accou
 				return {token: 't', ca: 'a'.repeat(64), source: 'https://example.test', port: 7780, addresses: [{address: '10.0.0.1'}]}
 			},
 			list: async () => {
-				const installed = f.calls.some((c) => c.args[0] === 'exec' && c.args.join(' ').includes('runuser'))
+				const installed = f.calls.some((c) => c.args[0] === 'exec' && c.args.join(' ').includes('--user-enroll-only'))
 				return installed ? [{id: 'agent1', name: 'db', online: true, containerOf: 'db'}] : []
 			},
 			caCertificate: async () => '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----',
@@ -564,12 +569,13 @@ test('creating a container installs the connector as this server’s Linux accou
 	}
 	assert.equal(row?.error ?? null, null)
 	assert.equal(row?.pending ?? false, false)
-	assert.equal(pairCalls.some((p) => p.containerOf === 'db'), true, 'create installs the connector for the account it was given')
+	assert.equal(pairCalls.some((p) => p.containerOf === 'db'), true, 'create installs the connector')
 	const execs = f.calls.filter((c) => c.args[0] === 'exec').map((c) => c.args.join(' '))
 	const chpasswdAt = execs.findIndex((line) => line.includes('chpasswd'))
-	const accountAt = execs.findIndex((line) => line.includes('useradd') && line.includes('owneracct'))
-	assert.ok(chpasswdAt >= 0 && accountAt > chpasswdAt, 'the root password is in place before the connector account')
-	assert.equal(execs.some((line) => line.includes('joseph')), false)
+	const enrollAt = execs.findIndex((line) => line.includes('--user-enroll-only'))
+	assert.ok(chpasswdAt >= 0 && enrollAt > chpasswdAt, 'the root password is in place before the connector')
+	assert.equal(execs.some((line) => line.includes('useradd')), false)
+	assert.equal(execs.some((line) => line.includes('enable-linger') && line.includes('root')), true)
 })
 
 test('clone, save as a template, and create from the template', async () => {

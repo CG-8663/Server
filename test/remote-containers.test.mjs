@@ -157,7 +157,7 @@ test('remote create applies a root password and SSH key on that computer', async
 	assert.equal(JSON.stringify(calls).includes('chpasswd'), false)
 })
 
-test('creating a container on a joined computer installs the connector as that computer’s Linux account', async () => {
+test('creating a container on a joined computer installs the connector as the container’s root', async () => {
 	const hostId = 'abcdabcdabcd'
 	const calls = []
 	let execs = 0
@@ -210,11 +210,17 @@ test('creating a container on a joined computer installs the connector as that c
 		connector: true,
 		connectorUsername: 'garageuser',
 	})
+	const end = Date.now() + 3_000
+	while (Date.now() < end && !calls.some((c) => c.name === 'lxc-guest-exec' && JSON.stringify(c.args).includes('--user-enroll-only'))) {
+		await new Promise((r) => setTimeout(r, 20))
+	}
 	const setupAt = calls.findIndex((c) => c.name === 'lxc-first-setup')
 	const execAt = calls.findIndex((c) => c.name === 'lxc-guest-exec')
 	assert.ok(setupAt >= 0 && execAt > setupAt, 'the connector install follows root setup')
-	const first = calls.find((c) => c.name === 'lxc-guest-exec')
-	assert.match(first.args.args.join(' '), /garageuser/)
+	const guest = calls.filter((c) => c.name === 'lxc-guest-exec')
+	assert.doesNotMatch(guest.map((c) => (c.args.args ?? []).join(' ')).join('\n'), /garageuser|useradd/)
+	assert.equal(guest.some((c) => c.args.path === 'loginctl' && c.args.args?.includes('root')), true)
+	assert.equal(guest.some((c) => (c.args.args ?? []).join(' ').includes('--user-enroll-only')), true)
 	assert.equal(calls.some((c) => JSON.stringify(c).includes('owneracct')), false)
 	assert.equal(calls.some((c) => c.name === 'pair' && c.input?.containerOf === 'web'), true)
 })

@@ -326,7 +326,7 @@ export function cardFor(name, args, names = {}) {
 	const ctVerb = {containers_start: 'Start', containers_stop: 'Shut down', containers_restart: 'Restart', containers_delete: 'Delete'}[name]
 	if (ctVerb) return {title: ctName ? `${ctVerb} container “${ctName}”` : `${ctVerb} this container`, detail: ''}
 	if (name === 'containers_installConnector') {
-		return {title: ctName ? `Install connector in “${ctName}”` : 'Install connector in a container', detail: a.username ? `as ${a.username}` : ''}
+		return {title: ctName ? `Install connector in “${ctName}”` : 'Install connector in a container', detail: 'Runs as the container’s root'}
 	}
 	if (name === 'swarm_wake') {
 		const host = lookup(maps.swarm, a.id, 'this computer')
