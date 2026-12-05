@@ -36,6 +36,7 @@ import {OPEN_TOAST_PLACE, OPEN_TRANSFER, toastDeskKind} from '../toasts/open'
 import {desktopIconKeyOpens, desktopIconKeysApply, iconSelectionClearsOnFocus} from './iconKeys'
 import {iconsInView} from './iconsInView'
 import {desktopMachineStatus, machineOpenAction} from './machineOpen'
+import {agentIdFromScreen, joinedComputerScreen, openMachineTerminal} from './openScreen'
 import {startAlreadyPending} from './startPending'
 import {dockLabel} from './dockLabel'
 import {extraWindowAction} from './extraWindow'
@@ -337,7 +338,7 @@ export function useAppFrame(ids: string[]) {
 type DesktopApi = {
 	open: (kind: Kind, payload?: Payload, opts?: {newWindow?: boolean}) => void
 	launch: (app: UserApp) => void
-	/** A machine's screen in a window: a virtual machine's id, 'desktop', or 'agent-<id>' for a connected computer. */
+	/** A Desktop window. Machine buttons open it through openRemoteDesktop. */
 	openConsole: (machineId: string, name?: string) => void
 	openTerminal: (app?: {id: string; name?: string; icon?: string}, input?: string, agent?: {id: string; name: string}) => void
 	openItem: (key: string) => void
@@ -660,8 +661,8 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			} else if (w.kind === 'console') {
 				const id = w.payload?.machineId
 				if (!id || id === 'desktop') continue
-				if (id.startsWith('agent-')) {
-					const agentId = id.slice('agent-'.length)
+				const agentId = agentIdFromScreen(id)
+				if (agentId) {
 					if (swarmAgents.isSuccess && !swarmAgents.data?.some((a) => a.id === agentId)) gone.push(w.id)
 				} else if (fleetMachines.isSuccess && !fleetMachines.data?.some((m) => m.id === id)) gone.push(w.id)
 			}
@@ -3653,7 +3654,7 @@ const WindowContent = memo(
 						<Home
 							onOpenApp={(a) => desk.launch(a)}
 							go={(tab) => (tab === 'more' ? desk.open('system') : desk.open(tab))}
-							onTerminal={() => desk.openTerminal()}
+							onTerminal={() => openMachineTerminal(desk, {kind: 'server'})}
 							onAssistant={() => desk.open('assistant')}
 						/>
 					)
@@ -3664,7 +3665,7 @@ const WindowContent = memo(
 				case 'store':
 					return <Store bound={win.payload?.store ?? null} onOpenInstalled={(a) => desk.launch(a)} />
 				case 'machines':
-					return <Machines flat={win.payload?.flat === true} windowId={win.id} prefs={prefs} setPrefs={setPrefs} onOpenApp={(a) => desk.launch(a)} onTerminal={() => desk.openTerminal()} />
+					return <Machines flat={win.payload?.flat === true} windowId={win.id} prefs={prefs} setPrefs={setPrefs} onOpenApp={(a) => desk.launch(a)} onTerminal={() => openMachineTerminal(desk, {kind: 'server'})} />
 				case 'machine': {
 					const member = win.payload?.machine
 					if (!member?.id || !member.kind) return null
@@ -3778,13 +3779,14 @@ function AppsWindow() {
 
 function ConsoleWindow({machineId, windowId, onClose}: {machineId: string; windowId: string; onClose: () => void}) {
 	if (machineId === 'desktop') return <Console embedded machine={SERVER_DESKTOP} windowId={windowId} onClose={onClose} />
-	if (/^agent-[0-9a-f]{12}$/.test(machineId)) return <ComputerConsoleWindow machineId={machineId} windowId={windowId} onClose={onClose} />
+	if (agentIdFromScreen(machineId)) return <ComputerConsoleWindow machineId={machineId} windowId={windowId} onClose={onClose} />
 	return <MachineConsoleWindow machineId={machineId} windowId={windowId} onClose={onClose} />
 }
-// A connected computer's screen, in the same viewer as a virtual machine's.
+// A joined computer's screen inside a Desktop window. The button that opens it is openRemoteDesktop.
 function ComputerConsoleWindow({machineId, windowId, onClose}: {machineId: string; windowId: string; onClose: () => void}) {
+	const agentId = agentIdFromScreen(machineId)
 	const swarm = useQuery({queryKey: ['swarm.list'], queryFn: () => query<{id: string; name: string}[]>('swarm.list'), refetchInterval: 3000})
-	const a = swarm.data?.find((x) => `agent-${x.id}` === machineId)
+	const a = agentId ? swarm.data?.find((x) => x.id === agentId) : undefined
 	if (swarm.isLoading)
 		return (
 			<div className="win-empty">
@@ -3792,7 +3794,7 @@ function ComputerConsoleWindow({machineId, windowId, onClose}: {machineId: strin
 			</div>
 		)
 	if (!a) return <div className="win-empty">This computer isn’t connected to the server any more.</div>
-	return <Console embedded machine={{id: machineId, name: a.name, state: 'running'}} windowId={windowId} onClose={onClose} />
+	return <Console embedded machine={joinedComputerScreen(a.id, a.name)} windowId={windowId} onClose={onClose} />
 }
 function MachineConsoleWindow({machineId, windowId, onClose}: {machineId: string; windowId: string; onClose: () => void}) {
 	const machines = useMachines()

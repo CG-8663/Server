@@ -11,6 +11,7 @@ import {Icon} from '../icons'
 import {isOwner} from '../isOwner'
 import {AppIcon, Sheet, SheetHeader} from '../ui'
 import {useDesktop} from '../desktop/Desktop'
+import {openMachineTerminal} from '../desktop/openScreen'
 import {setAssistantActivity, useAssistantAnimationState} from '../assistantActivity'
 import {appendLiveText, canDecideAssistantAction, canSendAssistantMessage, canStartAssistantFollow, finishLiveItems, insertLiveAction, isApprovalRequestError, liveBubbleMark, noteLiveVia, resolveFailedDecision, startLiveTurn} from '../assistantLive'
 import {
@@ -775,7 +776,7 @@ export function Assistant({onClose, onSettings, prefs, setPrefs, active = true}:
 						appId={installGate.appId}
 						appName={installGate.appName}
 						cancelLabel="Cancel"
-						openTerminal={desk ? (command) => desk.openTerminal(undefined, command) : undefined}
+						openTerminal={desk ? (command) => openMachineTerminal(desk, {kind: 'server', input: command}) : undefined}
 						onInstall={(input) => {
 							const gate = installGate
 							setInstallGate(null)

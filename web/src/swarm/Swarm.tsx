@@ -35,7 +35,6 @@ import {themeAction} from '../theme/themeAction'
 import {storageRowSub} from './storageHint'
 import {wakeOffer} from './wake'
 import {StoragePage} from '../screens/Storage'
-import {useDesktop} from '../desktop/Desktop'
 import {FilesSection} from '../machines/page/FilesSection'
 import {HostStatus} from '../machines/page/HostStatus'
 import {LogsCard} from '../machines/page/LogsCard'
@@ -47,11 +46,13 @@ import {AddressList, AgentHourly} from '../machines/page/HourlyCharts'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
 import {usePhoneStack} from '../machines/page/PhoneStack'
 import {useSectionPlace} from '../machines/page/sectionPlace'
+import {useDesktop} from '../desktop/Desktop'
+import {MachineScreen} from '../desktop/MachineScreen'
+import {joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {AgentServices} from './AgentServices'
 import {ComputerBackups} from '../backups'
 import {Row, Sheet, SheetHeader, StatChip, StatusPill, Switch, bytes, duration, haptic, useConfirm, useToast} from '../ui'
 
-const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
 const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const HostContainers = lazy(() => import('../containers/Containers').then((m) => ({default: m.HostContainers})))
 
@@ -513,7 +514,6 @@ export function ComputerMachinePage({
 	const act = useSwarmAction()
 	const confirm = useConfirm()
 	const user = useUser()
-	const shell = useDesktop()
 	const owner = isOwner(user.data)
 	const [name, setName] = useState(a.name)
 	const [services, setServices] = useState(false)
@@ -537,13 +537,14 @@ export function ComputerMachinePage({
 			? 'libvirt'
 			: 'Not available'
 	const desk = a.info?.desktop
+	const shell = useDesktop()
 	const offline = !a.online
 	const wake = wakeOffer(a)
-	const onTerminal = (input?: string) => setTerm({input})
+	const onTerminal = (input?: string) => {
+		openMachineTerminal(shell, {kind: 'computer', id: a.id, name: a.name, input}, () => setTerm({input}))
+	}
 	const onDesktop = () => {
-		// The same viewer as a virtual machine's: a window on the desktop, full screen on a phone.
-		if (shell) shell.openConsole(`agent-${a.id}`, a.name)
-		else setScreenOn(true)
+		openRemoteDesktop(shell, {kind: 'computer', id: a.id, name: a.name}, () => setScreenOn(true))
 	}
 	const openServices = () => {
 		place('services', <AgentServices id={a.id} name={a.name} onClose={() => phone?.pop()} chrome="bare" />, () => setServices(true))
@@ -557,11 +558,7 @@ export function ComputerMachinePage({
 		)
 	}
 	if (screenOn) {
-		return (
-			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-				<Console machine={{id: `agent-${a.id}`, name: a.name, state: 'running'}} onClose={() => setScreenOn(false)} />
-			</Suspense>
-		)
+		return <MachineScreen machine={joinedComputerScreen(a.id, a.name)} onClose={() => setScreenOn(false)} fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />} />
 	}
 	const tabs: MachineTab[] = [
 		...(may(a, 'files')

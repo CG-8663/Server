@@ -2,6 +2,7 @@
 import {lazy, Suspense, useEffect, useState} from 'react'
 
 import {useDesktop} from '../desktop/Desktop'
+import {openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {useBootstrap, useMachines, useUser} from '../data'
 import {isOwner} from '../isOwner'
 import {ComputerMachinePage} from '../machines/page/ComputerMachinePage'
@@ -13,7 +14,6 @@ import {ServerSheet} from '../fleet/ServerSheet'
 import {ContainerDetail, useContainers, useContainerStatus} from '../containers/Containers'
 import {containerAgent, guestAgent, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
 import {useSwarm} from '../swarm/Swarm'
-import {haptic} from '../ui'
 
 const CreateMachine = lazy(() => import('../CreateMachine').then((m) => ({default: m.CreateMachine})))
 
@@ -64,7 +64,7 @@ export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id:
 	const page = (
 		<DesktopShell mode="window" onOpen={openFeature}>
 			{kind === 'guest' && selected && (
-				<VmMachinePage machine={selected} onClose={onClose} onBack={onClose} onConsole={() => (haptic(8), desk?.openConsole(selected.id))} />
+				<VmMachinePage machine={selected} onClose={onClose} onBack={onClose} onConsole={() => openRemoteDesktop(desk, {kind: 'guest', id: selected.id, name: selected.name})} />
 			)}
 			{kind === 'container' && selectedContainer && (
 				<ContainerDetail
@@ -99,8 +99,8 @@ export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id:
 					vms={hostedVms(list, SERVER_FLEET_ID)}
 					onClose={onClose}
 					onBack={onClose}
-					onDesktop={() => (haptic(8), desk?.openConsole('desktop'))}
-					onTerminal={() => desk?.openTerminal()}
+					onDesktop={() => openRemoteDesktop(desk, {kind: 'server'})}
+					onTerminal={() => openMachineTerminal(desk, {kind: 'server'})}
 					onOpenVm={openGuest}
 					onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
 					onOpenApp={(app) => desk?.launch(app)}

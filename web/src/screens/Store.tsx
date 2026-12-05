@@ -13,6 +13,7 @@ import {isContainerAgent} from '../swarm/guestLink'
 import {BeforeInstall} from '../beforeInstall'
 import {CategoryChips} from '../CategoryChips'
 import {useDesktop} from '../desktop/Desktop'
+import {openMachineTerminal} from '../desktop/openScreen'
 import {explainProbe, openApp} from '../openApp'
 import {Icon, hasIcon} from '../icons'
 import {rovingKeyDown, TAB_SELECTOR} from '../roving'
@@ -753,7 +754,7 @@ function StoreSheet({
 	const preferredReady = preferredTarget && targets.some((t) => t.id === preferredTarget.id && t.ability === 'ready')
 	const boundReady = !bound || boundTarget?.ability === 'ready'
 	const desk = useDesktop()
-	const openTerminal = desk ? (input: string) => desk.openTerminal(undefined, input) : onTerminal
+	const openTerminal = desk ? (input: string) => openMachineTerminal(desk, {kind: 'server', input}) : onTerminal
 	const toast = useToast()
 	const action = useAction()
 	const presetId = bound?.id ?? (preferredReady ? preferredTarget!.id : null)

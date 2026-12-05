@@ -287,12 +287,22 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 				const connectCount = connects
 				setState('connected')
 				haptic(8)
+				// A desktop window can connect before it has a size. noVNC then keeps a zero scale
+				// until something resizes the browser. Fit again once the box has a size.
+				const refit = () => {
+					if (disposed || rfbRef.current !== r) return
+					const box = canvasHost.current?.getBoundingClientRect()
+					if (!box || box.width < 2 || box.height < 2) return
+					r.scaleViewport = r.scaleViewport
+				}
+				requestAnimationFrame(refit)
 				if (deskUi) {
 					window.setTimeout(() => {
 						if (disposed || rfbRef.current !== r) return
 						const metrics = readConsoleMetrics(r as any)
 						setCanResize(metrics.canResize)
 						applyScale(r, effectiveConsoleScale(readScale(), metrics.canResize))
+						refit()
 						const host = rootRef.current?.closest('.win') ?? rootRef.current
 						if (consoleShouldTakeFocus({firstConnect: connectCount === 1, activeElement: document.activeElement, windowEl: host})) r.focus()
 					}, 600)
