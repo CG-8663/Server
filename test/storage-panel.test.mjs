@@ -10,6 +10,12 @@ test('storage and backups stay in the machine tab', async () => {
 	assert.match(storage, /<MachineShell bare=\{bare\} label=\{label\} onClose=\{onClose\}>/)
 	assert.match(storage, /<StoragePage onBack=\{onClose\}/)
 	assert.match(storage, /\{onBack && \(/)
+	assert.match(storage, /<UnusedSpace onDone=\{refresh\} target=\{target\} \/>/)
+	assert.doesNotMatch(storage, /\{!swarm && <UnusedSpace/)
+	assert.match(storage, /mutate\('storage\.growSystem'/)
+	assert.match(storage, /mutate\('swarm\.storage\.growSystem'/)
+	assert.match(storage, /swarm\.storage\.growStatus/)
+	assert.match(storage, /Use the extra space/)
 
 	const server = await read('../web/src/fleet/ServerSheet.tsx')
 	assert.match(server, /<HostExtraDisks \/>/)

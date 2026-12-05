@@ -48,6 +48,9 @@ test('swarm.storage.status: missing computer is NOT_FOUND, offline is PRECONDITI
 		await assert.rejects(() => c.procedures['swarm.storage.forgetPool'].run({id, name: 'tank'}), /offline/)
 		await assert.rejects(() => c.procedures['swarm.storage.scrub'].run({id, name: 'tank'}), /offline/)
 		await assert.rejects(() => c.procedures['swarm.storage.setSleep'].run({id, device: '/dev/sda', minutes: 20}), /offline/)
+		await assert.rejects(() => c.procedures['swarm.storage.growStatus'].run({id}), /offline/)
+		await assert.rejects(() => c.procedures['swarm.storage.growSystem'].run({id}), /offline/)
+		await assert.rejects(() => c.procedures['swarm.storage.growSystem'].run({id, password: 'line\nbreak'}), /Bad password/)
 	} finally {
 		await rm(dataDir, {recursive: true, force: true})
 	}

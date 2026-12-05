@@ -2179,6 +2179,34 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					}
 				},
 			},
+			// The joined computer's system drive, and how much of it the filesystem does not use yet.
+			'swarm.storage.growStatus': {
+				kind: 'query',
+				run: async (input) => {
+					const a = await requireAgent(input, true)
+					try {
+						const drive = await call(a.id, 'storage-grow-status', {})
+						return drive && typeof drive === 'object' ? drive : null
+					} catch (e) {
+						throw storageReadError(e, a.name)
+					}
+				},
+			},
+			// Grow that drive. The disk password, if any, is passed through to the connector and is not stored.
+			'swarm.storage.growSystem': {
+				kind: 'mutation',
+				run: async (input) => {
+					const pw = typeof input?.password === 'string' ? input.password : ''
+					if (pw.length > 512 || /[\r\n]/.test(pw)) throw new RpcError('BAD_REQUEST', 'Bad password')
+					const a = await requireAgent(input, true)
+					try {
+						return await call(a.id, 'storage-grow', pw ? {password: pw} : {})
+					} catch (e) {
+						if (/Unknown action/.test(e.message)) throw new RpcError('PRECONDITION_FAILED', `Run the connector install again on ${a.name}.`)
+						throw new RpcError('PRECONDITION_FAILED', e.message)
+					}
+				},
+			},
 			// Before showing a computer's screen: can it, and if not, why (in words, not a socket code).
 			'swarm.desktopCheck': {
 				kind: 'query',

@@ -189,8 +189,9 @@ Ctrl, Alt and arrows.
 
 - Live CPU, memory, temperature, uptime and storage, with what each app and machine is using.
 - Storage pools with their space, drives, layout and errors.
-- If a drive got bigger (a resized virtual disk, say), it shows the space that isn't in use yet and
-  the exact commands to grow into it.
+- If the system drive got bigger (a resized virtual disk, say), Storage on this server or a joined
+  computer shows the space that isn’t in use yet. Use the extra space grows the partition, its
+  encryption and the filesystem.
 - Device name, Wi-Fi, logs, restart, shut down, factory reset, and a What's New after every update.
 
 ## Your other computers (Linux, Mac, Windows)
