@@ -4705,22 +4705,29 @@ def app_usb(args, sysfs=None, by_id=None):
     return {"applied": [d["id"] for d in chosen], "running": running}
 
 
-def _folder_bytes(path):
-    """Bytes in a folder. Links are not followed, and a missing folder has no size."""
-    if not os.path.isdir(path) or os.path.islink(path):
-        return None
-    total = 0
-    for root, dirs, files in os.walk(path, followlinks=False):
+def _folder_read(path):
+    """Bytes in a folder, and whether this user can read every file a copy would take."""
+    if not os.path.isdir(path) or os.path.islink(path) or not os.access(path, os.R_OK | os.X_OK):
+        return None, False
+    state = {"total": 0, "readable": True}
+
+    def unreadable(_err):
+        state["readable"] = False
+
+    for root, dirs, files in os.walk(path, followlinks=False, onerror=unreadable):
         dirs[:] = [name for name in dirs if not os.path.islink(os.path.join(root, name))]
         for name in files:
             child = os.path.join(root, name)
             if os.path.islink(child):
                 continue
+            if not os.access(child, os.R_OK):
+                state["readable"] = False
+                continue
             try:
-                total += os.lstat(child).st_size
+                state["total"] += os.lstat(child).st_size
             except OSError:
-                pass
-    return total
+                state["readable"] = False
+    return state["total"], state["readable"]
 
 
 def _place_report(ident, path, home):
@@ -4753,7 +4760,8 @@ def _place_report(ident, path, home):
         free = shutil.disk_usage(resolved).free
     except OSError:
         free = None
-    return {"id": ident, "exists": True, "directory": True, "refused": False, "resolved": resolved, "freeBytes": free}
+    writable = os.path.isdir(resolved) and not os.path.islink(resolved) and os.access(resolved, os.W_OK | os.X_OK)
+    return {"id": ident, "exists": True, "directory": True, "refused": False, "resolved": resolved, "freeBytes": free, "writable": writable}
 
 
 def app_move_sources(args, home=None):
@@ -4795,7 +4803,8 @@ def app_storage_check(args, home=None, sysfs=None, by_id=None):
         if not isinstance(item, dict):
             continue
         path = str(item.get("path") or "")
-        sizes.append({"id": str(item.get("id") or ""), "bytes": _folder_bytes(path)})
+        amount, readable = _folder_read(path)
+        sizes.append({"id": str(item.get("id") or ""), "bytes": amount, "readable": readable})
     by_device = {}
     for row in app_usb_list(sysfs, by_id):
         if isinstance(row, dict) and row.get("id"):

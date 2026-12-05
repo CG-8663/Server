@@ -282,6 +282,10 @@ class SelfUpdateTests(unittest.TestCase):
             self.assertEqual(movie["resolved"], os.path.realpath(movies))
             self.assertEqual(report["home"], os.path.abspath(home).rstrip("/"))
             self.assertGreater(movie["freeBytes"], 40)
+            self.assertTrue(movie["writable"])
+            movie_size = next(row for row in report["sizes"] if row["id"] == "movies")
+            self.assertTrue(movie_size["readable"])
+            self.assertFalse(next(row for row in report["sizes"] if row["id"] == "missing")["readable"])
             bad = next(row for row in report["places"] if row["id"] == "bad")
             self.assertTrue(bad["refused"])
             child = next(row for row in report["places"] if row["id"] == "child")
@@ -302,6 +306,35 @@ class SelfUpdateTests(unittest.TestCase):
             self.assertEqual(named["devices"][0]["vendorId"], "0781")
             self.assertEqual(named["devices"][0]["productId"], "5581")
             self.assertEqual(named["devices"][0]["serial"], "DISK1")
+
+    def test_storage_check_reports_a_folder_this_user_cannot_write_or_read(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can read and write a locked folder")
+        with tempfile.TemporaryDirectory() as tmp:
+            locked = os.path.join(tmp, "locked")
+            os.makedirs(locked)
+            os.chmod(locked, 0o555)
+            hidden = os.path.join(tmp, "movies")
+            os.makedirs(hidden)
+            secret = os.path.join(hidden, "secret.bin")
+            with open(secret, "wb") as fh:
+                fh.write(b"x" * 4)
+            os.chmod(secret, 0o000)
+            home = os.path.join(tmp, "home")
+            os.makedirs(home)
+            try:
+                report = agent.app_storage_check({
+                    "places": [{"id": "locked", "path": locked}],
+                    "sizes": [{"id": "movies", "path": hidden}],
+                }, home=home)
+            finally:
+                os.chmod(locked, 0o755)
+                os.chmod(secret, 0o644)
+            place = report["places"][0]
+            self.assertTrue(place["exists"])
+            self.assertFalse(place["writable"])
+            size = report["sizes"][0]
+            self.assertFalse(size["readable"])
 
     def test_import_drops_the_old_library_path_before_the_app_starts(self):
         with tempfile.TemporaryDirectory() as tmp:

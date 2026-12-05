@@ -39,7 +39,7 @@ import {dualProtocolServer, tlsContext, wantsUpgrade} from './tls.mjs'
 import {linkProxy} from './proxy-link.mjs'
 import {appMoveId, archiveOwnerMode, composeFacts, envForArchive, loopbackPort, outsideBinds, packOwnedArchive, readChunk, relayFile, unpackArchive, writeChunk} from './appMove.mjs'
 import {previewStorage} from './moveWalk.mjs'
-import {applyMovedApp, archiveMembers, copyFolderInto, deviceReport, folderBytes, lentEnvNames, packFolderArchive, probePlace, storagePlan, storageQueries, unpackFolderArchive} from './moveReady.mjs'
+import {applyMovedApp, archiveMembers, copyFolderInto, deviceReport, folderRead, lentEnvNames, packFolderArchive, probePlace, storagePlan, storageQueries, unpackFolderArchive} from './moveReady.mjs'
 import {listHostUsb} from './usb.mjs'
 import {serverRuntimeCommandFor} from './runtimeTask.mjs'
 import {installTargetId} from './install-target.mjs'
@@ -3875,25 +3875,25 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const places = {}
 		const sizes = {}
 		const devices = {}
-		if (!body || typeof body !== 'object' || Array.isArray(body)) return {places, sizes, devices, home: ''}
+		const reads = {}
+		if (!body || typeof body !== 'object' || Array.isArray(body)) return {places, sizes, devices, reads, home: ''}
 		for (const row of Array.isArray(body.places) ? body.places : []) if (row?.id) places[row.id] = row
-		for (const row of Array.isArray(body.sizes) ? body.sizes : []) if (row?.id) sizes[row.id] = row.bytes
+		for (const row of Array.isArray(body.sizes) ? body.sizes : []) {
+			if (!row?.id) continue
+			sizes[row.id] = row.bytes
+			if (row.readable === true || row.readable === false) reads[row.id] = row.readable
+		}
 		for (const row of Array.isArray(body.devices) ? body.devices : []) if (row?.id) devices[row.id] = row
 		const reportedHome = typeof body.home === 'string' && body.home.startsWith('/') ? body.home.replace(/\/+$/, '') : ''
-		return {places, sizes, devices, home: reportedHome}
+		return {places, sizes, devices, reads, home: reportedHome}
 	}
 	async function localStorageReport(query) {
 		const places = []
 		for (const item of query.destPlaces) places.push({id: item.id, ...(await probePlace(item.path, (path) => refusedMount(path, home)))})
 		const sizes = []
 		for (const item of query.source) {
-			let bytes = null
-			try {
-				if ((await stat(item.path)).isDirectory()) bytes = await folderBytes(item.path)
-			} catch {
-				bytes = null
-			}
-			sizes.push({id: item.id, bytes})
+			const read = await folderRead(item.path)
+			sizes.push({id: item.id, bytes: read.bytes, readable: read.readable})
 		}
 		const devices = []
 		if (query.destDevices.length) {
@@ -3946,7 +3946,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const query = storageQueries(choice, lent, typed)
 		const source = storageRows(await askStorage(sourceHost, {source: query.source, destPlaces: [], destDevices: []}))
 		const dest = storageRows(await askStorage(destHost, {source: [], destPlaces: query.destPlaces, destDevices: query.destDevices}))
-		const plan = storagePlan({choice, items: lent, destinations: typed, places: dest.places, sizes: source.sizes, devices: dest.devices})
+		const plan = storagePlan({choice, items: lent, destinations: typed, places: dest.places, sizes: source.sizes, devices: dest.devices, reads: source.reads})
 		return {plan, grants: hostFileGrants(choice, plan.attachments, dest.home, destHost?.server === true)}
 	}
 	function moveStoragePlan(input, preview) {

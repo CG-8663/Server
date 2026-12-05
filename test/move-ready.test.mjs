@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import {lstat, mkdtemp, mkdir, readFile, realpath, symlink, writeFile, rm} from 'node:fs/promises'
+import {chmod, lstat, mkdtemp, mkdir, readFile, realpath, symlink, writeFile, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -8,14 +8,14 @@ import {test} from 'node:test'
 import {createApps} from '../omarchyd/apps.mjs'
 
 import {resolveLibraryEnv} from '../omarchyd/apps.mjs'
-import {applyMovedApp, composeWithoutLent, copyFolderInto, copyLentFolders, folderBytes, gatherStorage, keptRecordPaths, probePlace, rewriteMovedEnv, storagePlan, storageQueries, unpackFolderArchive} from '../omarchyd/moveReady.mjs'
+import {applyMovedApp, composeWithoutLent, copyFolderInto, copyLentFolders, folderBytes, folderRead, gatherStorage, keptRecordPaths, probePlace, reportCheckedStorage, rewriteMovedEnv, storagePlan, storageQueries, unpackFolderArchive} from '../omarchyd/moveReady.mjs'
 
 const movies = {id: 'folder:/mnt/media/movies', kind: 'folder', path: '/mnt/media/movies', copyable: true}
 const clips = {id: 'folder:/srv/clips', kind: 'folder', path: '/srv/clips', copyable: true}
 const usb = {id: 'usb:usb-9', kind: 'usb', path: '/dev/bus/usb/001/003', copyable: false}
 const disk = {id: 'disk:/dev/sdb', kind: 'disk', path: '/dev/sdb', copyable: false}
 
-const room = {exists: true, directory: true, refused: false, freeBytes: 500}
+const room = {exists: true, directory: true, refused: false, freeBytes: 500, writable: true}
 
 test('start now adds no storage checks and keeps no old path', () => {
 	const plan = storagePlan({choice: 'start', items: [movies, usb], destinations: {}, places: {}})
@@ -118,6 +118,46 @@ test('copy needs a real folder and enough free space, and shows both sizes', () 
 		{id: movies.id, path: '/mnt/disk/movies'},
 		{id: clips.id, path: '/mnt/disk/clips'},
 	])
+})
+
+test('copy stays off until the old folder can be read and the new folder can take files', async () => {
+	const locked = await reportCheckedStorage({
+		choice: 'copy',
+		items: [movies],
+		destinations: {[movies.id]: '/mnt/new/movies'},
+		ask: async (role) => role === 'source'
+			? {sizes: [{id: movies.id, bytes: 9, readable: true}]}
+			: {places: [{id: movies.id, exists: true, directory: true, refused: false, resolved: '/mnt/new/movies', freeBytes: 1000, writable: false}]},
+	})
+	assert.equal(locked.ready, false)
+	assert.match(locked.rows[0].reason, /can’t save files/)
+	const unread = await reportCheckedStorage({
+		choice: 'copy',
+		items: [movies],
+		destinations: {[movies.id]: '/mnt/new/movies'},
+		ask: async (role) => role === 'source'
+			? {sizes: [{id: movies.id, bytes: 9, readable: false}]}
+			: {places: [{id: movies.id, ...room, resolved: '/mnt/new/movies', freeBytes: 1000}]},
+	})
+	assert.equal(unread.ready, false)
+	assert.match(unread.rows[0].reason, /can’t be read/)
+	const both = storagePlan({
+		choice: 'copy',
+		items: [movies],
+		destinations: {[movies.id]: '/mnt/new/movies'},
+		places: {[movies.id]: {...room, resolved: '/mnt/new/movies', writable: false}},
+		sizes: {[movies.id]: 9},
+		reads: {[movies.id]: false},
+	})
+	assert.match(both.rows[0].reason, /can’t be read/)
+	assert.match(both.rows[0].reason, /can’t save files/)
+	const moved = storagePlan({
+		choice: 'relocate',
+		items: [movies],
+		destinations: {[movies.id]: '/mnt/new/movies'},
+		places: {[movies.id]: {...room, resolved: '/mnt/new/movies', writable: false}},
+	})
+	assert.equal(moved.ready, true, 'moving the disk only needs the folder to be there')
 })
 
 test('relocate checks the typed folder or device and does not claim it is the same library', () => {
@@ -289,8 +329,22 @@ test('a folder on this computer reports its resolved path, free space, and size'
 		assert.equal(place.directory, true)
 		assert.equal(place.refused, false)
 		assert.equal(place.resolved, folder)
+		assert.equal(place.writable, true)
 		assert.ok(place.freeBytes > 30)
 		assert.equal(await folderBytes(folder), 30)
+		assert.deepEqual(await folderRead(folder), {bytes: 30, readable: true})
+		if (typeof process.getuid !== 'function' || process.getuid() !== 0) {
+			await chmod(folder, 0o555)
+			const locked = await probePlace(folder, refused)
+			assert.equal(locked.writable, false)
+			await chmod(folder, 0o755)
+			const hidden = join(folder, 'secret.bin')
+			await writeFile(hidden, Buffer.alloc(4))
+			await chmod(hidden, 0o000)
+			const blocked = await folderRead(folder)
+			assert.equal(blocked.readable, false)
+			await chmod(hidden, 0o644)
+		}
 		const outside = await probePlace(link, refused)
 		assert.equal(outside.refused, true)
 		assert.equal(outside.directory, false)

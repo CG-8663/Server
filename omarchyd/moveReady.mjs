@@ -3,6 +3,7 @@
 import {execFile} from 'node:child_process'
 import {listHostUsb} from './usb.mjs'
 import {relayFile, readChunk, writeChunk} from './appMove.mjs'
+import {constants} from 'node:fs'
 import {access, lstat, readdir, realpath, rm, rmdir, stat, statfs} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -48,7 +49,7 @@ function placeReady(place) {
 }
 
 /** Choice 1 adds no storage checks. Choice 2 and 3 are ready only from the destination's own report. */
-export function storagePlan({choice, items = [], destinations = {}, places = {}, sizes = {}, devices = {}} = {}) {
+export function storagePlan({choice, items = [], destinations = {}, places = {}, sizes = {}, devices = {}, reads = {}} = {}) {
 	if (choice === 'start') return {ready: true, rows: [], attachments: []}
 	const rows = []
 	const attachments = []
@@ -84,12 +85,22 @@ export function storagePlan({choice, items = [], destinations = {}, places = {},
 		else if (place.refused === true) reason = 'That folder isn’t one an app can use.'
 		else if (!ok) reason = 'That folder isn’t on the new computer yet.'
 		if (choice === 'copy') {
+			// The connector copies as the signed-in user. Proceed stays off until that user
+			// can read the old folder and save files in the new one.
+			if (reads?.[item.id] === false) {
+				rowReady = false
+				reason = reason || 'The old folder can’t be read.'
+			}
+			if (ok && place?.writable === false) {
+				rowReady = false
+				reason = reason ? `${reason} You can’t save files in that folder.` : 'You can’t save files in that folder.'
+			}
 			if (bytes == null) {
 				rowReady = false
 				reason = reason || 'The size of the old folder isn’t known yet.'
 			} else if (ok && (freeBytes == null || freeBytes < bytes)) {
 				rowReady = false
-				reason = 'The new folder needs more free space.'
+				reason = reason || 'The new folder needs more free space.'
 			}
 		}
 		if (!rowReady) ready = false
@@ -267,11 +278,16 @@ function readStorageBody(body) {
 	const places = {}
 	const sizes = {}
 	const devices = {}
-	if (!body || typeof body !== 'object' || Array.isArray(body)) return {places, sizes, devices}
+	const reads = {}
+	if (!body || typeof body !== 'object' || Array.isArray(body)) return {places, sizes, devices, reads}
 	for (const row of Array.isArray(body.places) ? body.places : []) if (row?.id) places[row.id] = row
-	for (const row of Array.isArray(body.sizes) ? body.sizes : []) if (row?.id) sizes[row.id] = row.bytes
+	for (const row of Array.isArray(body.sizes) ? body.sizes : []) {
+		if (!row?.id) continue
+		sizes[row.id] = row.bytes
+		if (row.readable === true || row.readable === false) reads[row.id] = row.readable
+	}
 	for (const row of Array.isArray(body.devices) ? body.devices : []) if (row?.id) devices[row.id] = row
-	return {places, sizes, devices}
+	return {places, sizes, devices, reads}
 }
 
 /** This computer's own answer. A joined computer is asked with app-storage-check instead. */
@@ -280,13 +296,8 @@ export async function localStorageBody(query, refused) {
 	for (const item of query?.destPlaces ?? []) places.push({id: item.id, ...(await probePlace(item.path, refused))})
 	const sizes = []
 	for (const item of query?.source ?? []) {
-		let bytes = null
-		try {
-			if ((await stat(item.path)).isDirectory()) bytes = await folderBytes(item.path)
-		} catch {
-			bytes = null
-		}
-		sizes.push({id: item.id, bytes})
+		const read = await folderRead(item.path)
+		sizes.push({id: item.id, bytes: read.bytes, readable: read.readable})
 	}
 	const devices = []
 	if ((query?.destDevices ?? []).length) {
@@ -321,7 +332,7 @@ export async function reportCheckedStorage({choice, items = [], destinations = {
 	const query = storageQueries(choice, items, typed)
 	const source = readStorageBody(typeof ask === 'function' ? await ask('source', {source: query.source, destPlaces: [], destDevices: []}) : null)
 	const dest = readStorageBody(typeof ask === 'function' ? await ask('dest', {source: [], destPlaces: query.destPlaces, destDevices: query.destDevices}) : null)
-	return storagePlan({choice, items, destinations: typed, places: dest.places, sizes: source.sizes, devices: dest.devices})
+	return storagePlan({choice, items, destinations: typed, places: dest.places, sizes: source.sizes, devices: dest.devices, reads: source.reads})
 }
 
 async function there(path) {
@@ -375,7 +386,14 @@ export async function probePlace(path, refused) {
 	} catch {
 		freeBytes = null
 	}
-	return {exists: true, directory: true, refused: false, resolved, freeBytes}
+	let writable = false
+	try {
+		await access(resolved, constants.W_OK | constants.X_OK)
+		writable = true
+	} catch {
+		writable = false
+	}
+	return {exists: true, directory: true, refused: false, resolved, freeBytes, writable}
 }
 
 /** Pack a folder's contents. The source folder is not changed. */
@@ -541,14 +559,20 @@ export async function copyFolderInto(src, dest) {
 	}
 }
 
-/** Bytes in a folder, not following links out of it. */
-export async function folderBytes(path) {
+function accessDenied(error) {
+	return error?.code === 'EACCES' || error?.code === 'EPERM'
+}
+
+/** Bytes in a folder, and whether this user can read every file the copy would take. Links are not followed. */
+export async function folderRead(path) {
 	let total = 0
+	let readable = true
 	const walk = async (dir) => {
 		let names
 		try {
 			names = await readdir(dir, {withFileTypes: true})
-		} catch {
+		} catch (error) {
+			if (accessDenied(error)) readable = false
 			return
 		}
 		for (const name of names) {
@@ -557,22 +581,34 @@ export async function folderBytes(path) {
 			if (name.isDirectory()) await walk(child)
 			else if (name.isFile()) {
 				try {
+					await access(child, constants.R_OK)
 					total += (await stat(child)).size
-				} catch {
-					/* a file that vanished is not part of the size */
+				} catch (error) {
+					if (accessDenied(error)) readable = false
 				}
 			}
 		}
 	}
-	let link = false
+	let info
 	try {
-		link = (await lstat(path)).isSymbolicLink()
+		info = await lstat(path)
 	} catch {
-		return 0
+		return {bytes: null, readable: false}
 	}
-	if (link) return 0
+	if (info.isSymbolicLink() || !info.isDirectory()) return {bytes: null, readable: false}
+	try {
+		await access(path, constants.R_OK | constants.X_OK)
+	} catch {
+		return {bytes: null, readable: false}
+	}
 	await walk(path)
-	return total
+	return {bytes: total, readable}
+}
+
+/** Bytes in a folder, not following links out of it. */
+export async function folderBytes(path) {
+	const read = await folderRead(path)
+	return read.bytes ?? 0
 }
 
 /** Compose variable names whose value is a lent folder, or the folder that contains it. The longest value wins, so Home does not replace Videos. */
