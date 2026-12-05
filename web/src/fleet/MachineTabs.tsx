@@ -1,5 +1,6 @@
 import {useEffect, useRef, type ReactNode} from 'react'
 
+import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from '../roving'
 import {Sheet} from '../ui'
 
 /** Phone uses a sheet. The desktop Machines window embeds the same page beside the list. */
@@ -28,14 +29,6 @@ export function MachineTabs({label, tabs, tab, onTab, list = true}: {label: stri
 		el?.scrollIntoView({block: 'nearest', inline: 'nearest', container: 'nearest'} as ScrollIntoViewOptions)
 	}, [selected])
 	if (!current) return null
-	const move = (key: string) => {
-		const buttons = [...(listRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [])]
-		const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
-		if (index < 0) return
-		const next = key === 'ArrowRight' ? (index + 1) % buttons.length : key === 'ArrowLeft' ? (index - 1 + buttons.length) % buttons.length : key === 'Home' ? 0 : key === 'End' ? buttons.length - 1 : -1
-		if (next < 0) return
-		buttons[next]?.focus()
-	}
 	const panel = (
 		<div role="tabpanel" aria-labelledby={list ? `mtab-${current.id}` : undefined} tabIndex={-1} className="machine-tab-panel">
 			<div className="machine-tab-body">{current.body}</div>
@@ -49,16 +42,12 @@ export function MachineTabs({label, tabs, tab, onTab, list = true}: {label: stri
 				className="machine-tabs-list"
 				role="tablist"
 				aria-label={label}
-				onKeyDown={(e) => {
-					if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft' && e.key !== 'Home' && e.key !== 'End') return
-					e.preventDefault()
-					move(e.key)
-				}}
+				onKeyDown={(e) => rovingKeyDown(e, TAB_SELECTOR, 'horizontal')}
 			>
-				{tabs.map((item) => {
+				{tabs.map((item, index) => {
 					const on = item.id === selected
 					return (
-						<button key={item.id} type="button" role="tab" id={`mtab-${item.id}`} aria-selected={on} tabIndex={on ? 0 : -1} onClick={() => onTab(item.id)}>
+						<button key={item.id} type="button" role="tab" id={`mtab-${item.id}`} aria-selected={on} tabIndex={rovingTabIndex(on, index, true)} onClick={() => onTab(item.id)}>
 							{item.label}
 						</button>
 					)

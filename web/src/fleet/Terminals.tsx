@@ -13,6 +13,7 @@ import {containerAgent, guestAgent, isContainerAgent, isGuestAgent, linuxConnect
 import {swarmGaugeItems, type SwarmMetrics} from '../swarm/gauges'
 import {agentMay, useSwarm, type Agent} from '../swarm/Swarm'
 import {FilterBar} from '../FilterBar'
+import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from '../roving'
 import {StatusPill, haptic} from '../ui'
 import {SERVER_FLEET_ID, containerFleetId} from './list'
 import {ORCHESTRATOR_TABS, onOrchestratorTab, type OrchFacts, type OrchTab} from './orchestratorLogic'
@@ -231,9 +232,9 @@ export function Terminals() {
 					)}
 				</div>
 			</div>
-			<div className="orch-tabs segmented" role="tablist" aria-label="Orchestrator">
-				{ORCHESTRATOR_TABS.map((item) => (
-					<button key={item.id} type="button" role="tab" aria-selected={tab === item.id} onClick={() => choose(item.id)}>
+			<div className="orch-tabs segmented" role="tablist" aria-label="Orchestrator" onKeyDown={(e) => rovingKeyDown(e, TAB_SELECTOR, 'horizontal')}>
+				{ORCHESTRATOR_TABS.map((item, index) => (
+					<button key={item.id} type="button" role="tab" aria-selected={tab === item.id} tabIndex={rovingTabIndex(tab === item.id, index, true)} onClick={() => choose(item.id)}>
 						{item.label}
 					</button>
 				))}

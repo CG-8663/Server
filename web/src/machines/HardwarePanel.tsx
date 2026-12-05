@@ -3,6 +3,7 @@ import {useQuery} from '@tanstack/react-query'
 
 import {query, type OsImage} from '../api'
 import {Icon} from '../icons'
+import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from '../roving'
 import {haptic, useConfirm} from '../ui'
 import {BUS_LABEL, CACHE_LABEL, CPU_LABEL, NIC_LABEL, VIDEO_LABEL, driveName, mib, useMachineAction, useNode, type Drive, type MachineDetails} from './api'
 import {formatServerDiskGb} from './formatServerDisk'
@@ -182,9 +183,9 @@ function ChoiceEdit({value, options, warning, onCancel, onSave, saving}: {value:
 	const [v, setV] = useState(value)
 	return (
 		<>
-			<div className="mx-choices" role="radiogroup">
-				{options.map((o) => (
-					<button type="button" key={o.id} role="radio" aria-checked={v === o.id} className={`mx-choice${v === o.id ? ' on' : ''}`} onClick={() => setV(o.id)}>
+			<div className="mx-choices" role="radiogroup" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR)}>
+				{options.map((o, index) => (
+					<button type="button" key={o.id} role="radio" aria-checked={v === o.id} tabIndex={rovingTabIndex(v === o.id, index, options.some((x) => x.id === v))} className={`mx-choice${v === o.id ? ' on' : ''}`} onClick={() => setV(o.id)}>
 						<i />
 						{o.label}
 					</button>

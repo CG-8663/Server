@@ -1,4 +1,5 @@
 import {Icon} from '../../icons'
+import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from '../../roving'
 
 export function WorkspacePills({
 	current,
@@ -18,7 +19,7 @@ export function WorkspacePills({
 			<button type="button" className="hypr-menu" aria-label="Launcher" title="Launcher" onClick={onMenu}>
 				<Icon name="show-apps" size={16} />
 			</button>
-			<div className="hypr-pills" role="tablist" aria-label="Workspaces">
+			<div className="hypr-pills" role="tablist" aria-label="Workspaces" onKeyDown={(e) => rovingKeyDown(e, TAB_SELECTOR, 'horizontal')}>
 			{Array.from({length: 9}, (_, i) => i + 1).map((n) => {
 				const on = n === current
 				const has = occupied.has(n)
@@ -29,6 +30,7 @@ export function WorkspacePills({
 						role="tab"
 						aria-selected={on}
 						aria-label={`Workspace ${n}`}
+						tabIndex={rovingTabIndex(on, n - 1, current >= 1 && current <= 9)}
 						className={`hypr-pill${on ? ' on' : ''}${has ? ' occ' : ''}${min && !has ? ' min' : ''}`}
 						onClick={() => onSwitch(n)}
 					>

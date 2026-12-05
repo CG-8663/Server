@@ -24,6 +24,7 @@ import {osLook} from '../osLook'
 import {closeAssistantView, keepAssistantWindow, openAssistantView, resetAssistantTurn} from '../assistantTurn'
 import {AssistantCharacterWidget} from '../character/widgets'
 import {hasOpenDialog, pickFocusTarget, useDialogFocus, useInert, useMenuFocus} from '../focus'
+import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from '../roving'
 import {ScreenErrorBoundary} from '../screenBoundary'
 import {queryClearsOnSignOut} from '../signOutQueries'
 import {ThemeModeButton} from '../theme/ThemeModeButton'
@@ -2784,14 +2785,14 @@ function Overview({
 				</div>
 				{showApps && railReady && (
 					<>
-						<div className="ov-tabs" role="tablist" aria-label="App category">
-							<button type="button" role="tab" aria-selected={tab === 'all'} className={`ov-tab${tab === 'all' ? ' on' : ''}`} onClick={() => setTab('all')}>
+						<div className="ov-tabs" role="tablist" aria-label="App category" onKeyDown={(e) => rovingKeyDown(e, TAB_SELECTOR, 'horizontal')}>
+							<button type="button" role="tab" aria-selected={tab === 'all'} tabIndex={rovingTabIndex(tab === 'all', 0, true)} className={`ov-tab${tab === 'all' ? ' on' : ''}`} onClick={() => setTab('all')}>
 								All ({webKeys.length + linuxKeys.length})
 							</button>
-							<button type="button" role="tab" aria-selected={tab === 'linux'} className={`ov-tab${tab === 'linux' ? ' on' : ''}`} onClick={() => setTab('linux')}>
+							<button type="button" role="tab" aria-selected={tab === 'linux'} tabIndex={rovingTabIndex(tab === 'linux', 1, true)} className={`ov-tab${tab === 'linux' ? ' on' : ''}`} onClick={() => setTab('linux')}>
 								Linux Apps (60 FPS GPU · {linuxKeys.length})
 							</button>
-							<button type="button" role="tab" aria-selected={tab === 'web'} className={`ov-tab${tab === 'web' ? ' on' : ''}`} onClick={() => setTab('web')}>
+							<button type="button" role="tab" aria-selected={tab === 'web'} tabIndex={rovingTabIndex(tab === 'web', 2, true)} className={`ov-tab${tab === 'web' ? ' on' : ''}`} onClick={() => setTab('web')}>
 								Server & Web ({webKeys.length})
 							</button>
 						</div>

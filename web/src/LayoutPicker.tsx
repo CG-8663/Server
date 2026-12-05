@@ -3,6 +3,7 @@
 // so they're shown bigger than themes.
 import type {ReactNode} from 'react'
 
+import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from './roving'
 import type {LayoutPref} from './ui'
 import {haptic} from './ui'
 
@@ -44,7 +45,7 @@ function ArtHyprland() {
 	)
 }
 
-function Card({on, suits, art, title, body, onClick, readme}: {on: boolean; suits?: boolean; art: ReactNode; title: string; body: string; onClick: () => void; readme?: () => void}) {
+function Card({on, suits, art, title, body, onClick, readme, tabIndex}: {on: boolean; suits?: boolean; art: ReactNode; title: string; body: string; onClick: () => void; readme?: () => void; tabIndex: 0 | -1}) {
 	const picture = (
 		<>
 			{art}
@@ -59,7 +60,7 @@ function Card({on, suits, art, title, body, onClick, readme}: {on: boolean; suit
 	)
 	if (!readme) {
 		return (
-			<button type="button" role="radio" aria-checked={on} className={`lp-card${on ? ' on' : ''}`} onClick={onClick}>
+			<button type="button" role="radio" aria-checked={on} tabIndex={tabIndex} className={`lp-card${on ? ' on' : ''}`} onClick={onClick}>
 				{picture}
 			</button>
 		)
@@ -67,7 +68,7 @@ function Card({on, suits, art, title, body, onClick, readme}: {on: boolean; suit
 	// The README control sits on the card, beside the choice, so it is not a second press of the radio.
 	return (
 		<div className={`lp-card has-readme${on ? ' on' : ''}`}>
-			<button type="button" role="radio" aria-checked={on} className="lp-card-hit" onClick={onClick}>
+			<button type="button" role="radio" aria-checked={on} tabIndex={tabIndex} className="lp-card-hit" onClick={onClick}>
 				{picture}
 			</button>
 			<button
@@ -102,10 +103,12 @@ export function ScreenLayoutCards({
 		haptic(6)
 		onPick(p)
 	}
+	const layoutChosen = value === 'desktop' || value === 'phone' || value === 'auto'
 	return (
-		<div className={`lp-cards${compact ? ' lp-compact' : ''}`} role="radiogroup" aria-label={label}>
+		<div className={`lp-cards${compact ? ' lp-compact' : ''}`} role="radiogroup" aria-label={label} onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR)}>
 			<Card
 				on={value === 'desktop'}
+				tabIndex={rovingTabIndex(value === 'desktop', 0, layoutChosen)}
 				suits={detected}
 				art={<ArtDesktop />}
 				title="Desktop"
@@ -114,6 +117,7 @@ export function ScreenLayoutCards({
 			/>
 			<Card
 				on={value === 'phone'}
+				tabIndex={rovingTabIndex(value === 'phone', 1, layoutChosen)}
 				suits={!detected}
 				art={<ArtPhone />}
 				title="Phone & tablet"
@@ -122,6 +126,7 @@ export function ScreenLayoutCards({
 			/>
 			<Card
 				on={value === 'auto'}
+				tabIndex={rovingTabIndex(value === 'auto', 2, layoutChosen)}
 				art={<ArtAuto />}
 				title="Automatic"
 				body={
@@ -155,10 +160,12 @@ export function DesktopStyleCards<T extends string>({
 		haptic(6)
 		onPick(v)
 	}
+	const shapeChosen = value === floating || value === tiling
 	return (
-		<div className={`lp-cards lp-cards-2${compact ? ' lp-compact' : ''}`} role="radiogroup" aria-label="Shape">
+		<div className={`lp-cards lp-cards-2${compact ? ' lp-compact' : ''}`} role="radiogroup" aria-label="Shape" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR)}>
 			<Card
 				on={value === floating}
+				tabIndex={rovingTabIndex(value === floating, 0, shapeChosen)}
 				art={<ArtDesktop stayRound />}
 				title="Round"
 				body={compact ? 'Rounded. Windows float.' : 'Rounded corners. Floating windows, a dock, and Activities.'}
@@ -166,6 +173,7 @@ export function DesktopStyleCards<T extends string>({
 			/>
 			<Card
 				on={value === tiling}
+				tabIndex={rovingTabIndex(value === tiling, 1, shapeChosen)}
 				art={<ArtHyprland />}
 				title="Square"
 				body={compact ? 'Square. Windows tile.' : 'Square corners. Tiled windows over a dock, and workspaces 1–9.'}

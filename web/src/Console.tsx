@@ -21,6 +21,7 @@ import {consoleShouldTakeFocus} from './consoleFocus'
 import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SuperKey} from './consoleHelpers'
 import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
 import {Icon} from './icons'
+import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from './roving'
 import {keysymFromEvent, setConsoleKeyHandler} from './desktop/hyprland/consoleBridge'
 import {useMenuFocus} from './focus'
 import {haptic, settleViewport, usePortalRoot, useScreenLock, useToast} from './ui'
@@ -1582,17 +1583,18 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 						<b>{fullscreen ? machine.name : live ? 'Connected' : state === 'connecting' ? 'Connecting…' : state === 'lost' ? 'Reconnecting…' : state === 'superseded' ? 'Opened elsewhere' : 'Unavailable'}</b>
 						{res && <span className="ct-res">{res.w} × {res.h}</span>}
 					</span>
-					<div className="ct-scale" role="radiogroup" aria-label="Display">
-						<button role="radio" aria-checked={shownScale === 'fit'} className={shownScale === 'fit' ? 'on' : ''} onClick={() => setScale('fit')} title="Scale the picture to fit the window">
+					<div className="ct-scale" role="radiogroup" aria-label="Display" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR, 'horizontal')}>
+						<button role="radio" aria-checked={shownScale === 'fit'} tabIndex={rovingTabIndex(shownScale === 'fit', 0, true)} className={shownScale === 'fit' ? 'on' : ''} onClick={() => setScale('fit')} title="Scale the picture to fit the window">
 							<Icon name="win-max" size={14} />
 							Fit
 						</button>
-						<button role="radio" aria-checked={shownScale === 'actual'} className={shownScale === 'actual' ? 'on' : ''} onClick={() => setScale('actual')} title="Show every pixel at 100%, with scrollbars">
+						<button role="radio" aria-checked={shownScale === 'actual'} tabIndex={rovingTabIndex(shownScale === 'actual', 1, true)} className={shownScale === 'actual' ? 'on' : ''} onClick={() => setScale('actual')} title="Show every pixel at 100%, with scrollbars">
 							100%
 						</button>
 						<button
 							role="radio"
 							aria-checked={shownScale === 'remote'}
+							tabIndex={rovingTabIndex(shownScale === 'remote', 2, true)}
 							className={shownScale === 'remote' ? 'on' : ''}
 							onClick={() => setScale('remote')}
 							disabled={live && !canResize}
@@ -1732,12 +1734,12 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 						{live ? 'Connected' : state === 'connecting' ? 'Connecting…' : state === 'lost' ? 'Reconnecting…' : state === 'superseded' ? 'Opened elsewhere' : 'Unavailable'}
 					</span>
 				</div>
-				<div className="mode-switch" role="radiogroup" aria-label="Input mode">
+				<div className="mode-switch" role="radiogroup" aria-label="Input mode" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR, 'horizontal')}>
 					<span className="mode-thumb" style={{transform: `translateX(${mode === 'mouse' ? 100 : 0}%)`}} />
-					<button role="radio" aria-checked={mode === 'touch'} aria-label="Touch mode: tap where you want to click" onClick={() => setMode('touch')}>
+					<button role="radio" aria-checked={mode === 'touch'} tabIndex={rovingTabIndex(mode === 'touch', 0, true)} aria-label="Touch mode: tap where you want to click" onClick={() => setMode('touch')}>
 						<Icon name="finger" size={19} />
 					</button>
-					<button role="radio" aria-checked={mode === 'mouse'} aria-label="Mouse mode: use the screen as a trackpad" onClick={() => setMode('mouse')}>
+					<button role="radio" aria-checked={mode === 'mouse'} tabIndex={rovingTabIndex(mode === 'mouse', 1, true)} aria-label="Mouse mode: use the screen as a trackpad" onClick={() => setMode('mouse')}>
 						<Icon name="mouse" size={19} />
 					</button>
 				</div>
