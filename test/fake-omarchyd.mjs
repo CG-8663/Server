@@ -4,8 +4,10 @@
 // server. It is never shipped or used by the app itself.
 
 import http from 'node:http'
+import {realpathSync} from 'node:fs'
 import {readFile, readdir} from 'node:fs/promises'
 import {randomBytes} from 'node:crypto'
+import {fileURLToPath} from 'node:url'
 import {WebSocketServer} from 'ws'
 
 export async function startFakeserverd({
@@ -1172,7 +1174,17 @@ function rfbServer(ws, keys) {
 }
 
 // `node test/fake-omarchyd.mjs 7781` runs it standalone for UI development.
-if (import.meta.url === `file://${process.argv[1]}`) {
+// import.meta.url is the real path, percent-encoded. argv is the path as typed, so a
+// space or a symlink used to make this comparison fail and the process exit 0.
+function ranAsMain() {
+	if (typeof import.meta.main === 'boolean') return import.meta.main
+	try {
+		return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+	} catch {
+		return false
+	}
+}
+if (ranAsMain()) {
 	const fake = await startFakeserverd({port: Number(process.argv[2] ?? 7781)})
 	console.log(`fake omarchyd (TEST ONLY) at ${fake.url}, password "correct horse"`)
 	// Lets a browser test read which keys reached the fake VM.
