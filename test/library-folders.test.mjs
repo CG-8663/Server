@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
-import {mkdir, mkdtemp, readFile, rm, stat, symlink} from 'node:fs/promises'
+import {mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -68,6 +68,10 @@ test('a library folder in home is created, and a missing folder through a home l
 	await mkdir(join(store, 'jellyfin'), {recursive: true})
 	await symlink(movies, join(home, 'out'))
 	await writeListing(store, 8097)
+	const sock = join(root, 'podman.sock')
+	const prevDocker = process.env.DOCKER_HOST
+	process.env.DOCKER_HOST = `unix://${sock}`
+	await writeFile(sock, '')
 	const apps = createApps({dataDir: join(root, 'data'), home, allowFileStores: true, gatewayHost: '127.0.0.1', defaultStores: [{url: `file://${store}`}], run: fakeRun, systemApps: null})
 	try {
 		await assert.rejects(
@@ -80,6 +84,8 @@ test('a library folder in home is created, and a missing folder through a home l
 		assert.equal(saved.libraries.VIDEOS_DIR, media)
 		assert.equal((await stat(media)).isDirectory(), true)
 	} finally {
+		if (prevDocker === undefined) delete process.env.DOCKER_HOST
+		else process.env.DOCKER_HOST = prevDocker
 		apps.close()
 		await rm(root, {recursive: true, force: true})
 	}
@@ -94,6 +100,10 @@ test('install review offers a used library folder, and install keeps the path it
 	await mkdir(movies, {recursive: true})
 	await mkdir(join(store, 'jellyfin'), {recursive: true})
 	await writeListing(store)
+	const sock = join(root, 'podman.sock')
+	const prevDocker = process.env.DOCKER_HOST
+	process.env.DOCKER_HOST = `unix://${sock}`
+	await writeFile(sock, '')
 	const apps = createApps({dataDir: join(root, 'data'), home, allowFileStores: true, gatewayHost: '127.0.0.1', defaultStores: [{url: `file://${store}`}], run: fakeRun, systemApps: null})
 	try {
 		const review = await apps.procedures['apps.installReview'].run({appId: 'jellyfin'})
@@ -113,6 +123,8 @@ test('install review offers a used library folder, and install keeps the path it
 		assert.equal(saved.libraries.VIDEOS_DIR, movies)
 		await assert.rejects(stat(join(root, 'mnt', 'missing')))
 	} finally {
+		if (prevDocker === undefined) delete process.env.DOCKER_HOST
+		else process.env.DOCKER_HOST = prevDocker
 		apps.close()
 		await rm(root, {recursive: true, force: true})
 	}

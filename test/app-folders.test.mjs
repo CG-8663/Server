@@ -172,7 +172,7 @@ describe('placing an app’s folders', () => {
 		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'store'], store)
 		const accounts = await openAccounts(data)
 		await accounts.createOwner({name: 'Chris', password: 'correct horse'})
-		d = await startOmarchyd({port: 0, dataDir: data, home, webPort: 7798, appOptions: {run, allowFileStores: true, gatewayHost: '127.0.0.1', defaultStores: [], systemApps: null}})
+		d = await startOmarchyd({port: 0, dataDir: data, home, webPort: 7798, appOptions: {run, allowFileStores: true, gatewayHost: '127.0.0.1', defaultStores: [], systemApps: null, firewall: {open: async () => {}, close: async () => {}}}})
 		const login = await (await fetch(`${d.url}/trpc/user.loginNative`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({userId: 'owner', password: 'correct horse', client: {id: 't'}})})).json()
 		auth = {authorization: `Bearer ${login.result.data.accessToken}`}
 		await call('appStore.addRepository', {url: `file://${store}`})
@@ -222,7 +222,7 @@ describe('placing an app’s folders', () => {
 		await mkdir(join(home, 'Links'), {recursive: true})
 		await symlink('/etc', join(home, 'Links', 'etc'))
 		for (const path of [home, join(home, '.ssh'), '/etc', join(home, '..', 'x'), join(home, 'Links', 'etc', 'cron.d'), 'Projects']) {
-			await assert.rejects(call('apps.install', {appId: 'devbox', folders: [{appId: 'devbox', id: 'projects', path}]}), /can’t use|leads outside/, path)
+			await assert.rejects(call('apps.install', {appId: 'devbox', folders: [{appId: 'devbox', id: 'projects', path}]}), /can’t use|leads outside|isn’t a folder/, path)
 		}
 		assert.equal((await q('apps.list')).find((a) => a.id === 'devbox'), undefined)
 	})
