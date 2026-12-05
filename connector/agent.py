@@ -802,6 +802,43 @@ def host_posture(read_file=read, list_dir=os.listdir, exists=os.path.exists, ker
     }
 
 
+# Same virtual bridges as omarchyd virtualInterface. Tailscale stays: it is a way to reach this computer.
+_HOST_ADDR_SKIP = re.compile(r"^(?:lo|docker|podman|veth|virbr|br-|cni|incusbr|lxcbr|lxdbr)", re.I)
+
+
+def host_addresses(ip_json=None):
+    """IPv4 addresses on this computer, including Tailscale. Bridges and loopback are left out."""
+    if ip_json is None:
+        try:
+            ip_json = subprocess.run(["ip", "-4", "-json", "addr"], capture_output=True, text=True, timeout=3).stdout or "[]"
+        except (OSError, subprocess.SubprocessError):
+            return []
+    try:
+        parsed = json.loads(ip_json or "[]")
+    except ValueError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    out = []
+    for iface in parsed:
+        if not isinstance(iface, dict):
+            continue
+        name = str(iface.get("ifname") or "")
+        if not name or _HOST_ADDR_SKIP.match(name):
+            continue
+        for item in iface.get("addr_info") or []:
+            if not isinstance(item, dict) or item.get("family") != "inet":
+                continue
+            text = _dial_ip(item.get("local"))
+            if not text or text == "0.0.0.0" or text.startswith("127."):
+                continue
+            if text not in out:
+                out.append(text)
+            if len(out) >= 16:
+                return out
+    return out
+
+
 def info(abilities=None, environment=None):
     rel = os_release()
     pkg = package_manager()
@@ -821,6 +858,7 @@ def info(abilities=None, environment=None):
         "lxcHelperSha": _file_sha256(LXC_HELPER),
         "macs": lan_macs(),
         "nics": [n["mac"] for n in collect_nics()],
+        "addresses": host_addresses(),
         "posture": host_posture(),
         "pkg": pkg,
         "updateCommand": update_command(pkg, om.get("omarchy")),

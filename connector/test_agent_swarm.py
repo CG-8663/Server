@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import tempfile
 import threading
@@ -162,6 +163,21 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertIn("lxcHelperSha", facts)
         self.assertRegex(facts["vmHelperSha"], r"^$|^[0-9a-f]{64}$")
         self.assertRegex(facts["lxcHelperSha"], r"^$|^[0-9a-f]{64}$")
+
+    def test_host_addresses_skips_bridges_and_loopback(self):
+        raw = json.dumps([
+            {"ifname": "lo", "addr_info": [{"family": "inet", "local": "127.0.0.1"}]},
+            {"ifname": "docker0", "addr_info": [{"family": "inet", "local": "172.17.0.1"}]},
+            {"ifname": "br-abc", "addr_info": [{"family": "inet", "local": "172.18.0.1"}]},
+            {"ifname": "incusbr0", "addr_info": [{"family": "inet", "local": "10.140.0.1"}]},
+            {"ifname": "lxcbr0", "addr_info": [{"family": "inet", "local": "10.0.3.1"}]},
+            {"ifname": "podman0", "addr_info": [{"family": "inet", "local": "10.88.0.1"}]},
+            {"ifname": "enp3s0", "addr_info": [{"family": "inet", "local": "192.168.1.20"}, {"family": "inet6", "local": "fe80::1"}]},
+            {"ifname": "tailscale0", "addr_info": [{"family": "inet", "local": "100.64.1.8"}]},
+            {"ifname": "enp3s0", "addr_info": [{"family": "inet", "local": "not-an-ip"}]},
+        ])
+        self.assertEqual(agent.host_addresses(raw), ["192.168.1.20", "100.64.1.8"])
+        self.assertIsInstance(agent.info()["addresses"], list)
 
     def test_update_self_requires_manage_ability(self):
         conn = agent.Connection.__new__(agent.Connection)

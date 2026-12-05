@@ -19,6 +19,7 @@ import express from 'express'
 import WebSocket, {WebSocketServer} from 'ws'
 
 import {connectorScriptName} from '../omarchyd/connector.mjs'
+import {virtualInterface} from '../omarchyd/system.mjs'
 import {dualProtocolServer, fromLocalProxy, wantsUpgrade} from '../omarchyd/tls.mjs'
 import {linkProxy} from '../omarchyd/proxy-link.mjs'
 import {viewerBackpressure} from '../omarchyd/backpressure.mjs'
@@ -628,8 +629,9 @@ export function startupUrls(host, port, interfaces = networkInterfaces()) {
 		const shown = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
 		return pair(shown)
 	}
-	const lan = Object.values(interfaces ?? {})
-		.flat()
+	const lan = Object.entries(interfaces ?? {})
+		.filter(([name]) => !virtualInterface.test(name))
+		.flatMap(([, list]) => list ?? [])
 		.filter((i) => i && i.family === 'IPv4' && !i.internal)
 		.flatMap((i) => pair(i.address))
 	return lan.length ? lan : [`http://localhost:${port}`]
