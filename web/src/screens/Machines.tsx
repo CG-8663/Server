@@ -3,6 +3,8 @@ import {lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode} fr
 import {SERVER_DESKTOP, type UserApp} from '../api'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {useDesktop} from '../desktop/Desktop'
+import {MachineScreen} from '../desktop/MachineScreen'
+import {agentIdFromScreen, joinedComputerScreen, openHostScreen} from '../desktop/openScreen'
 import {useBootstrap, useMachines, useUser} from '../data'
 import {isOwner} from '../isOwner'
 import {ComputerMachinePage} from '../machines/page/ComputerMachinePage'
@@ -127,7 +129,6 @@ function MachinesSplit({list, detail, preferred, onPreferred}: {list: ReactNode;
 	)
 }
 
-const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
 const CreateMachine = lazy(() => import('../CreateMachine').then((m) => ({default: m.CreateMachine})))
 
 export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat = false}: {onOpenApp?: (app: UserApp) => void; onTerminal?: () => void; windowId?: string; prefs?: Prefs; setPrefs?: (next: Prefs) => void; flat?: boolean} = {}) {
@@ -182,9 +183,9 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	)
 	const selected = list.find((m) => m.id === selectedId) ?? null
 	const selectedContainer = containerRows.find((c) => containerFleetId(c) === containerId) ?? null
-	const consoleAgent = consoleId?.startsWith('agent-') ? agents.find((a) => `agent-${a.id}` === consoleId) : undefined
-	const consoleMachine =
-		consoleId === 'desktop' ? SERVER_DESKTOP : consoleAgent ? {id: `agent-${consoleAgent.id}`, name: consoleAgent.name, state: 'running' as const} : (list.find((m) => m.id === consoleId) ?? null)
+	const consoleAgentId = consoleId ? agentIdFromScreen(consoleId) : null
+	const consoleAgent = consoleAgentId ? agents.find((a) => a.id === consoleAgentId) : undefined
+	const consoleMachine = consoleId === 'desktop' ? SERVER_DESKTOP : consoleAgent ? joinedComputerScreen(consoleAgent.id, consoleAgent.name) : (list.find((m) => m.id === consoleId) ?? null)
 	const online = members.filter((m) => m.online).length
 	useEffect(() => {
 		const apply = (member: FleetOpen | null | undefined) => {
@@ -215,8 +216,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	const openDesktop = () => {
 		haptic(8)
 		if (!desk) setServerOpen(false)
-		if (desk) desk.openConsole('desktop')
-		else setConsoleId('desktop')
+		openHostScreen(desk, 'desktop', setConsoleId)
 	}
 	// The machine page is a sheet on the phone and a pane in the Machines window on the desktop.
 	// Leave it open and the terminal paints behind it. Close it, then open the terminal.
@@ -264,8 +264,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	}
 	const openGuestConsole = (id: string) => {
 		haptic(8)
-		if (desk) desk.openConsole(id)
-		else setConsoleId(id)
+		openHostScreen(desk, id, setConsoleId)
 	}
 	const openMachine = (shell: 'phone' | 'desktop') => {
 		if (shell === 'phone') {
@@ -361,11 +360,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				onManage={onManage}
 				onServerTerminal={openServerTerminal}
 				onServerDesktop={openDesktop}
-				onGuestDesktop={(id) => {
-					haptic(8)
-					if (desk) desk.openConsole(id)
-					else setConsoleId(id)
-				}}
+				onGuestDesktop={openGuestConsole}
 				onAddComputer={() => setAdding(true)}
 				onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
 				dismissedTutorials={prefs?.dismissedTutorials}
@@ -491,15 +486,15 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				</Suspense>
 			)}
 			{consoleMachine && (
-				<Suspense
+				<MachineScreen
+					machine={consoleMachine}
+					onClose={() => setConsoleId(null)}
 					fallback={
 						<main className="screen center">
 							<span className="spinner" role="status" aria-label="Loading" />
 						</main>
 					}
-				>
-					<Console machine={consoleMachine} onClose={() => setConsoleId(null)} />
-				</Suspense>
+				/>
 			)}
 		</div>
 	)

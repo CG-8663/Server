@@ -8,6 +8,8 @@ import {useStats} from '../machines/api'
 import {usePowerActions} from '../machines/panels'
 import {containerAgent, guestAgent, hostGuestMetrics, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
 import {swarmGaugeItems, type SwarmMetrics} from '../swarm/gauges'
+import {MachineScreen} from '../desktop/MachineScreen'
+import {joinedComputerScreen} from '../desktop/openScreen'
 import {agentMay, useSwarmAction, type Agent} from '../swarm/Swarm'
 import {FilterBar} from '../FilterBar'
 import {StatusPill, haptic, useConfirm} from '../ui'
@@ -41,7 +43,6 @@ import {
 } from './machineManagerLogic'
 import {LiveStats} from './StatRegion'
 import {useServerGaugeMetrics} from './serverGauges'
-const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
 const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 type Alert = {agentId: string; severity: 'info' | 'warning' | 'critical'}
@@ -946,11 +947,7 @@ export function MachineManager({
 					<TerminalTabs agent={term} onClose={() => setTerm(null)} />
 				</Suspense>
 			)}
-			{screen && (
-				<Suspense fallback={null}>
-					<Console machine={{id: `agent-${screen.id}`, name: screen.name, state: 'running'}} onClose={() => setScreen(null)} />
-				</Suspense>
-			)}
+			{screen && <MachineScreen machine={joinedComputerScreen(screen.id, screen.name)} onClose={() => setScreen(null)} />}
 		</div>
 	)
 }

@@ -9,11 +9,12 @@ import {AddComputer, ConnectorControls, agentMay, useSwarm} from '../swarm/Swarm
 import {Field, Row, Sheet, SheetHeader, haptic, useToast} from '../ui'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
 import {StoragePage} from '../screens/Storage'
+import {MachineScreen} from '../desktop/MachineScreen'
+import {joinedComputerScreen} from '../desktop/openScreen'
 import {MachineActions} from './machineActions'
 import {MachineApps} from './MachineApps'
 import {openStore} from './openStore'
 
-const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
 const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const MachineFiles = lazy(() => import('../screens/Files').then((m) => ({default: m.Files})))
 const ComputerBackups = lazy(() => import('../backups').then((m) => ({default: m.ComputerBackups})))
@@ -207,11 +208,7 @@ export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpe
 					<TerminalTabs agent={{id: agent.id, name: machine.name}} input={terminal.input} onClose={() => setTerminal(null)} />
 				</Suspense>
 			)}
-			{desktop && agent && (
-				<Suspense fallback={null}>
-					<Console machine={{id: `agent-${agent.id}`, name: machine.name, state: 'running'}} onClose={() => setDesktop(false)} />
-				</Suspense>
-			)}
+			{desktop && agent && <MachineScreen machine={joinedComputerScreen(agent.id, machine.name)} onClose={() => setDesktop(false)} />}
 		</>
 	)
 	if (inlineLead) {

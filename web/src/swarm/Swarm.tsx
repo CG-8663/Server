@@ -46,11 +46,12 @@ import {AddressList, AgentHourly} from '../machines/page/HourlyCharts'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
 import {usePhoneStack} from '../machines/page/PhoneStack'
 import {useSectionPlace} from '../machines/page/sectionPlace'
+import {MachineScreen} from '../desktop/MachineScreen'
+import {joinedComputerScreen} from '../desktop/openScreen'
 import {AgentServices} from './AgentServices'
 import {ComputerBackups} from '../backups'
 import {Row, Sheet, SheetHeader, StatChip, StatusPill, Switch, bytes, duration, haptic, useConfirm, useToast} from '../ui'
 
-const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
 const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const HostContainers = lazy(() => import('../containers/Containers').then((m) => ({default: m.HostContainers})))
 
@@ -539,7 +540,7 @@ export function ComputerMachinePage({
 	const wake = wakeOffer(a)
 	const onTerminal = (input?: string) => setTerm({input})
 	const onDesktop = () => {
-		// This computer's screen, the same remote desktop the machines list opens.
+		// This computer's screen, the same one the machines list opens.
 		setScreenOn(true)
 	}
 	const openServices = () => {
@@ -554,11 +555,7 @@ export function ComputerMachinePage({
 		)
 	}
 	if (screenOn) {
-		return (
-			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-				<Console machine={{id: `agent-${a.id}`, name: a.name, state: 'running'}} onClose={() => setScreenOn(false)} />
-			</Suspense>
-		)
+		return <MachineScreen machine={joinedComputerScreen(a.id, a.name)} onClose={() => setScreenOn(false)} fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />} />
 	}
 	const tabs: MachineTab[] = [
 		...(may(a, 'files')
