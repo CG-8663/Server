@@ -3,6 +3,7 @@ import {useContext, useEffect, useRef, useState, type CSSProperties, type FormEv
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query, type ActiveSession, type AssistantApi, type AssistantCheck, type AssistantEffort, type AssistantKey, type AssistantModel, type AssistantProvider, type AssistantVerify} from '../api'
+import {copyText} from '../clipboard'
 import {patchDeskConfig} from '../desktop/config'
 import {useBootstrap, useUser} from '../data'
 import {checkLiveText} from '../focus'
@@ -752,7 +753,10 @@ function HermesSetup({onClose}: {onClose: () => void}) {
 	const t = info.data
 	const yaml = t ? `mcp_servers:\n  ${t.name}:\n    url: "${origin}${t.path}"\n    headers:\n      Authorization: "Bearer \${MODC_MCP_TOKEN}"\n    timeout: 120` : ''
 	const envLine = t ? `MODC_MCP_TOKEN=${t.token}` : ''
-	const copy = (text: string, what: string) => navigator.clipboard?.writeText(text).then(() => toast(`${what} copied`), () => toast('Select and copy it from the box', true))
+	const copy = async (text: string, what: string) => {
+		if (await copyText(text)) toast(`${what} copied`)
+		else toast('Select and copy it from the box', true)
+	}
 	return (
 		<Sheet open onClose={onClose} label="Let Hermes use this server">
 			<SheetHeader title="Let Hermes use this server" subtitle="Add these on the computer Hermes runs on, then restart its gateway" onClose={onClose} />
@@ -1579,7 +1583,10 @@ function TwoFactorSheet({open, enabled, onClose}: {open: boolean; enabled: boole
 							<button
 								type="button"
 								className="btn"
-								onClick={() => navigator.clipboard?.writeText(secret).then(() => toast('Setup key copied'), () => toast(secret))}
+								onClick={async () => {
+									if (await copyText(secret)) toast('Setup key copied')
+									else toast(secret)
+								}}
 							>
 								<span className="mono" style={{fontSize: 13, letterSpacing: '.08em'}}>
 									{secret.match(/.{1,4}/g)?.join(' ')}

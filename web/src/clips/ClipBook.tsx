@@ -4,6 +4,7 @@ import {createPortal} from 'react-dom'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query, type Machine} from '../api'
+import {copyText} from '../clipboard'
 import {clipItemUrl} from '../clips'
 import {useBootstrap, useUser} from '../data'
 import {Icon, type IconName} from '../icons'
@@ -234,7 +235,7 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 			if (plan === 'text') {
 				const result = await mutate<{text?: string}>('clips.paste', {id: clip.id, dest: 'text'})
 				const value = result.text ?? ''
-				if (value && navigator.clipboard?.writeText) await navigator.clipboard.writeText(value).catch(() => {})
+				if (value && !(await copyText(value))) throw new Error('Couldn’t copy')
 				toast('Copied')
 				return
 			}
@@ -249,7 +250,7 @@ export function ClipBook({onBack, here, readings}: {onBack?: () => void; here?: 
 				return
 			}
 			const path = clipPaths(clip)
-			if (path && navigator.clipboard?.writeText) await navigator.clipboard.writeText(path).catch(() => {})
+			if (path && !(await copyText(path))) throw new Error('Couldn’t copy')
 			toast('Copied')
 		})
 

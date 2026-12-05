@@ -1,5 +1,6 @@
 import {useEffect, useState, type CSSProperties} from 'react'
 
+import {copyText} from './clipboard'
 import {useInstallReview} from './data'
 import {Icon} from './icons'
 import {AppIcon, Field, Switch, bytes, haptic, useConfirm, useToast} from './ui'
@@ -58,11 +59,10 @@ export function BeforeInstall({
 	const folders = data?.folders ?? []
 	const home = data?.home ?? ''
 	const choice = data ? reviewInstallInput(data, allowed, placed, enableOidc) : null
-	const copy = (text: string) =>
-		navigator.clipboard?.writeText(text).then(
-			() => toast('Copied'),
-			() => toast('Couldn’t copy here: select the command and copy it', true),
-		)
+	const copy = async (text: string) => {
+		if (await copyText(text)) toast('Copied')
+		else toast('Couldn’t copy here: select the command and copy it', true)
+	}
 	const install = () => {
 		if (!choice) return
 		haptic(12)
