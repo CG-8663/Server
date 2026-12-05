@@ -762,7 +762,8 @@ function domainXml(m, kvm, uuid = '') {
 				name: windowsAuto ? 'Windows' : basename(real).replace(/\.iso$/i, ''),
 				version: windowsAuto ? basename(real) : label || 'ISO',
 				sizeMb: Math.round(size / 1e6),
-				arch: 'amd64',
+				// Home is this computer's files, so the ISO is offered for this computer's architecture.
+				arch,
 				platform: windows ? 'windows' : 'linux',
 				requiresCredentials: windowsAuto,
 				manualSetup: !windowsAuto,

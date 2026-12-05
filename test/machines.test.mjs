@@ -1605,11 +1605,13 @@ test('a Windows Server ISO you install by hand gets the SATA disk and e1000e net
 			}
 			return ''
 		}
-		const machines = createMachines({dataDir, run, kvmDevice, files: {resolve: async (p) => ({real: p.replace('/Home', join(root, 'home')), top: 'Home'})}})
+		const machines = createMachines({dataDir, run, kvmDevice, arch: 'amd64', files: {resolve: async (p) => ({real: p.replace('/Home', join(root, 'home')), top: 'Home'})}})
 		await machines.ready
 		const isos = await machines.procedures['machines.localIsos'].run()
 		const server = isos.find((i) => /Win_Server/.test(i.id))
 		const arch = isos.find((i) => /archlinux/.test(i.id))
+		assert.equal(server.arch, 'amd64')
+		assert.equal(arch.arch, 'amd64')
 		assert.deepEqual([server.platform, server.requiresCredentials, server.manualSetup], ['windows', false, true])
 		const spec = {cores: 1, memoryGb: 1, diskSizeGb: 10}
 		const {id} = await machines.procedures['machines.create'].run({...spec, name: 'Server', osId: server.id})
@@ -1676,8 +1678,11 @@ test('on an ARM server (Omarchy on Apple Silicon) a machine is an aarch64 "virt"
 			}
 			return ''
 		}
-		const machines = createMachines({dataDir, run, kvmDevice, arch: 'arm64', catalogUrl: 'https://example.invalid/catalog.json', fetchImpl: async () => new Response('', {status: 503})})
+		await mkdir(join(root, 'home'), {recursive: true})
+		await writeFile(join(root, 'home', 'alpine.iso'), 'iso')
+		const machines = createMachines({dataDir, run, kvmDevice, arch: 'arm64', files: {resolve: async (p) => ({real: p.replace('/Home', join(root, 'home')), top: 'Home'})}, catalogUrl: 'https://example.invalid/catalog.json', fetchImpl: async () => new Response('', {status: 503})})
 		await machines.ready
+		assert.equal((await machines.procedures['machines.localIsos'].run()).find((i) => /alpine/.test(i.id)).arch, 'arm64')
 		await machines.procedures['machines.start'].run({id})
 		const xml = defined[0]
 		assert.match(xml, /<os firmware='efi'><type arch='aarch64' machine='virt'>hvm<\/type>/)

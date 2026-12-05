@@ -14,7 +14,7 @@ if os.path.exists(_helper_path):
     sys.modules["vm_helper"] = _module
     _spec.loader.exec_module(_module)
 
-from vm_helper import HelperError, handle
+from vm_helper import HelperError, domain_xml, handle
 
 
 class Status(unittest.TestCase):
@@ -114,6 +114,7 @@ class Lifecycle(unittest.TestCase):
             with open(os.path.join(d, "vms", "abcd1234", "domain.xml"), encoding="utf-8") as xml_file:
                 xml = xml_file.read()
             self.assertIn("<backend type='passt'/>", xml)
+            self.assertNotIn("qemu-xhci", xml)
             self.assertIn("vnc.sock", xml)
             self.assertNotIn("port=", xml.split("<graphics")[1].split("/>")[0])
             self.assertIn("org.qemu.guest_agent.0", xml)
@@ -544,6 +545,32 @@ class MigrateProbe(unittest.TestCase):
     def test_migrate_probe_allows_a_paused_copy(self):
         report = json.loads(handle("migrate-probe", [], uid=1000))
         self.assertIs(report["ok"], True)
+
+
+def _domain_spec(arch, **extra):
+    spec = {
+        "id": "abcd1234", "name": "Box", "memoryMb": 512, "sockets": 1, "cores": 1,
+        "cpuType": "host", "mac": "52:54:00:11:22:33", "firmware": "efi", "arch": arch,
+        "machineType": "virt" if arch == "arm64" else "q35", "nic": "virtio", "video": "virtio",
+        "kvm": False, "tablet": True, "acpi": True, "agent": False, "bootMenu": False,
+        "notes": "", "linkDown": False, "boot": ["disk0"],
+        "disks": [{"id": "disk0", "device": "disk", "bus": "virtio", "format": "qcow2"}],
+    }
+    spec.update(extra)
+    return spec
+
+
+class ArmUsbController(unittest.TestCase):
+    def test_an_arm_tablet_gets_a_usb_controller_and_an_x86_machine_does_not(self):
+        arm = domain_xml(_domain_spec("arm64"), "/tmp/guest", False, "", {})
+        self.assertIn("<controller type='usb' model='qemu-xhci'/>", arm)
+        self.assertLess(arm.index("qemu-xhci"), arm.index("<input type='tablet'"))
+        passed = domain_xml(_domain_spec("arm64", tablet=False, usbDevices=[{"vendorId": "1234", "productId": "5678"}]), "/tmp/guest", False, "", {})
+        self.assertIn("qemu-xhci", passed)
+        self.assertNotIn("<input type='tablet'", passed)
+        x86 = domain_xml(_domain_spec("amd64", usbDevices=[{"vendorId": "1234", "productId": "5678"}]), "/tmp/guest", False, "", {})
+        self.assertNotIn("qemu-xhci", x86)
+        self.assertIn("<input type='tablet'", x86)
 
 
 if __name__ == "__main__":
