@@ -38,6 +38,9 @@ import {nixCacheConfText, readNixCache} from './nix-cache.mjs'
 import {configDir, ensureConfigDir, readConfiguration, validateNixosConfig, writeCacheFragment, writeConfiguration} from './nixos-config.mjs'
 import {handOff, startGate} from './guest-handoff.mjs'
 import {buildMovePreview, combineLiveCapabilities, connectorEndsCurrent, estimateVmBackupBytes, sessionLiveCapability} from './guest-move.mjs'
+import {previewStorage} from './moveWalk.mjs'
+import {askRecordedStorage, clearCopiedFolders, copyLentFolders, localStorageBody, reportCheckedStorage, usbFields} from './moveReady.mjs'
+import {refusedMount} from './apps.mjs'
 
 export const CATALOG_URL = 'https://raw.githubusercontent.com/MyOwnDataCenter/app-store/main/machines/catalog.json'
 const BUNDLED_CATALOG = fileURLToPath(new URL('./machine-catalog.json', import.meta.url))
@@ -489,7 +492,10 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		return {}
 	}
 	const LONG_VM = new Set(['vm-fetch', 'vm-disk-create', 'vm-disk-add', 'vm-disk-resize', 'vm-backup', 'vm-guest-copy', 'vm-backup-import', 'vm-snap-create', 'vm-snap-apply', 'vm-snap-delete'])
-	const vmTimeout = (name) => (LONG_VM.has(name) ? 6 * 60 * 60_000 : name === 'vm-status' ? 30_000 : 120_000)
+	const vmTimeout = (name) => {
+		if (name === 'app-folder-pack' || name === 'app-folder-unpack') return 60 * 60_000
+		return LONG_VM.has(name) ? 6 * 60 * 60_000 : name === 'vm-status' ? 30_000 : 120_000
+	}
 	const GUEST_FILE = /^[A-Za-z0-9._-]{1,64}$/
 	const guestFile = (file) => {
 		const name = basename(String(file ?? ''))
@@ -3605,7 +3611,18 @@ function domainXml(m, kvm, uuid = '') {
 		if (destInfo.destOnline && destInfo.grantOk && destInfo.runtimeOk && ends.ok) {
 			liveCapable = combineLiveCapabilities(await Promise.all([liveProbeVm(hostOf(m)), liveProbeVm(dest)]))
 		}
-		return buildMovePreview({
+		const shares = [
+			...(Array.isArray(m.filesystems) ? m.filesystems : []),
+			...(Array.isArray(m.layout?.filesystems) ? m.layout.filesystems : []),
+		]
+		const storage = previewStorage({
+			kind: 'vm',
+			guestDir: join(vmsDir, m.id),
+			disks: m.layout?.disks ?? [],
+			filesystems: shares,
+			usbDevices: m.usbDevices ?? [],
+		})
+		const preview = buildMovePreview({
 			destOnline: destInfo.destOnline,
 			grantOk: destInfo.grantOk,
 			runtimeOk: destInfo.runtimeOk,
@@ -3615,6 +3632,21 @@ function domainXml(m, kvm, uuid = '') {
 			freeBytes: destInfo.freeBytes,
 			liveCapable,
 		})
+		const choice = input?.choice
+		let checked = null
+		if ((choice === 'start' || choice === 'copy' || choice === 'relocate') && storage.lent.length) {
+			const deny = (path) => refusedMount(path, os.homedir())
+			checked = await reportCheckedStorage({
+				choice,
+				items: storage.lent,
+				destinations: input?.destinations,
+				ask: (role, query) => askRecordedStorage(role === 'source' ? hostOf(m) : dest, query, {
+					local: (body) => localStorageBody(body, deny),
+					call: (...args) => connector?.call?.(...args),
+				}),
+			})
+		}
+		return {...preview, ...(storage.lent.length ? {lent: storage.lent} : {}), ...(checked ? {storage: checked} : {})}
 	}
 
 	const MOVE_CHUNK = 256 * 1024
@@ -3745,6 +3777,44 @@ function domainXml(m, kvm, uuid = '') {
 			d.file = join(dir, file)
 		}
 	}
+	function applyMovedGuest(m, preview, choice) {
+		// The qcow2 disks stay in the copy. Lent disks are not turned into another qcow2.
+		// Start now leaves them on the old computer. Move the disk yourself records the path or device the new computer confirmed.
+		if ((choice !== 'start' && choice !== 'copy' && choice !== 'relocate') || !preview?.lent?.length) return
+		const path = (value) => String(value ?? '').replace(/\/+$/, '')
+		const lent = preview.lent
+		const disks = new Set(lent.filter((item) => item.kind === 'disk').map((item) => path(item.path)))
+		const folders = new Set(lent.filter((item) => item.kind === 'folder').map((item) => path(item.path)))
+		const attached = new Map((preview.storage?.attachments ?? []).map((item) => [item.id, item]))
+		if (m.layout?.disks) m.layout.disks = m.layout.disks.filter((disk) => !disks.has(path(disk.file)))
+		if (choice === 'start') {
+			m.usbDevices = []
+			if (Array.isArray(m.filesystems)) m.filesystems = m.filesystems.filter((share) => !folders.has(path(share?.source)))
+			if (Array.isArray(m.layout?.filesystems)) m.layout.filesystems = m.layout.filesystems.filter((share) => !folders.has(path(share?.source)))
+			return
+		}
+		const usbIds = new Set(lent.filter((item) => item.kind === 'usb').map((item) => item.id))
+		m.usbDevices = (m.usbDevices ?? []).filter((device) => !usbIds.has(`usb:${device.id}`))
+		for (const item of lent) {
+			if (item.kind !== 'usb') continue
+			const saved = attached.get(item.id)
+			const device = saved?.device
+			if (device) m.usbDevices.push({id: device, ...usbFields(saved)})
+		}
+		const rewrite = (list) => list.map((share) => {
+			const match = lent.find((item) => item.kind === 'folder' && path(item.path) === path(share?.source))
+			const next = match ? attached.get(match.id)?.path : ''
+			return next ? {...share, source: next} : share
+		})
+		if (Array.isArray(m.filesystems)) m.filesystems = rewrite(m.filesystems)
+		if (Array.isArray(m.layout?.filesystems)) m.layout.filesystems = rewrite(m.layout.filesystems)
+		if (!Array.isArray(m.filesystems)) m.filesystems = []
+		for (const item of lent) {
+			if (item.kind !== 'disk') continue
+			const next = attached.get(item.id)?.path
+			if (next) m.filesystems.push({source: next})
+		}
+	}
 	function retargetLayout(m, dest) {
 		m.layout.disks = remoteCopyLayout(m, {cloneFrom: m})
 		// hostId still names the source here. The destination is what decides the path.
@@ -3769,7 +3839,12 @@ function domainXml(m, kvm, uuid = '') {
 		const mode = String(input.mode ?? '')
 		if (mode !== 'offline' && mode !== 'live') throw new RpcError('BAD_REQUEST', 'Choose Offline or Live')
 		const dest = String(input.hostId ?? '').trim()
-		const preview = await movePreview({id: m.id, hostId: dest, mode}, ctx)
+		const choice = input?.choice
+		const preview = await movePreview({id: m.id, hostId: dest, mode, choice, destinations: input?.destinations}, ctx)
+		if ((choice === 'start' || choice === 'copy' || choice === 'relocate') && preview.lent?.length && preview.storage?.ready !== true) {
+			const reason = preview.storage?.rows?.find((row) => row.reason)?.reason
+			throw new RpcError('PRECONDITION_FAILED', reason || 'The new computer isn’t ready for that yet.')
+		}
 		if (mode === 'live' && !preview.live.ok) throw new RpcError('PRECONDITION_FAILED', preview.live.reason || 'That computer can’t take this machine while it is running')
 		if (mode === 'offline' && !preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this machine')
 		writable(m)
@@ -3781,6 +3856,8 @@ function domainXml(m, kvm, uuid = '') {
 		const savedHost = m.hostId
 		const savedLayout = JSON.parse(JSON.stringify(m.layout))
 		const savedBoot = [...(m.boot ?? [])]
+		const savedUsb = JSON.parse(JSON.stringify(m.usbDevices ?? []))
+		const savedShares = JSON.parse(JSON.stringify(m.filesystems ?? []))
 		const guestPower = async (host, verb) => {
 			if (host === 'server') await virsh(verb, domain(m.id))
 			else await remoteCall(host, `vm-${verb}`, {guestId: m.id})
@@ -3791,6 +3868,7 @@ function domainXml(m, kvm, uuid = '') {
 		let relayed = false
 		let suspended = false
 		let jobId = null
+		const copied = []
 		const note = async (step, done = 0, total = 0) => {
 			if (!jobId || !transferJobs?.progress) return
 			await transferJobs.progress(ctx.auth, jobId, done, total, step).catch(() => {})
@@ -3820,6 +3898,20 @@ function domainXml(m, kvm, uuid = '') {
 			relayed = true
 			await note('Opening it there')
 			await importMoveBackup(m, dest, backupId)
+			if (choice === 'copy') {
+				await note('Copying the folders')
+				await copyLentFolders({
+					choice,
+					lent: preview.lent,
+					attachments: preview.storage?.attachments,
+					sourceHost: source,
+					destHost: dest,
+					call: (host, verb, args) => remoteCall(host, verb, args),
+					onBytes: (done, total) => note('Copying the folders', done, total),
+					copied,
+				})
+			}
+			applyMovedGuest(m, preview, choice)
 			retargetLayout(m, dest)
 			m.hostId = dest
 			try {
@@ -3835,6 +3927,8 @@ function domainXml(m, kvm, uuid = '') {
 				m.hostId = savedHost
 				m.layout = savedLayout
 				m.boot = savedBoot
+				m.usbDevices = savedUsb
+				m.filesystems = savedShares
 				throw error
 			}
 			if (source === 'server') {
@@ -3847,7 +3941,10 @@ function domainXml(m, kvm, uuid = '') {
 			await settle(true)
 			return {id: m.id, hostId: dest}
 		} catch (error) {
+			const chosen = choice === 'start' || choice === 'copy' || choice === 'relocate'
+			if (choice === 'copy') await clearCopiedFolders(dest, copied, (host, verb, args) => remoteCall(host, verb, args))
 			if (suspended) await guestPower(source, 'resume').catch(() => {})
+			else if (chosen && (copied.length || relayed)) await guestPower(source, 'start').catch(() => {})
 			if (relayed) {
 				if (dest === 'server') {
 					await undefineDomain(m).catch(() => {})
@@ -3867,6 +3964,51 @@ function domainXml(m, kvm, uuid = '') {
 		})()
 		work.catch((error) => gate.fail(error))
 		return handOff(ctx, work, gate.ready)
+	}
+
+	function sameList(have, want) {
+		return have.length === want.length && have.every((item, index) => item === want[index])
+	}
+	function expectedList(value) {
+		return (Array.isArray(value) ? value : []).map((item) => String(item ?? '').replace(/\/+$/, '')).filter(Boolean).sort()
+	}
+	// Cancel before the copy: start the original machine and confirm its saved attachments. Never delete them.
+	async function moveCancel(input = {}, ctx) {
+		assertOwner(ctx)
+		const m = find(input.id)
+		const host = hostOf(m)
+		const expected = input?.expected && typeof input.expected === 'object' ? input.expected : {}
+		try {
+			if (host === 'server') await virsh('start', domain(m.id))
+			else await remoteCall(host, 'vm-start', {guestId: m.id})
+		} catch (error) {
+			if (!alreadyActive(error)) return {ok: false}
+		}
+		let running = false
+		try {
+			if (host === 'server') running = (await liveState(m)) !== 'stopped'
+			else {
+				const word = parseVmState(await remoteCall(host, 'vm-state', {}))[domain(m.id)]
+				running = !!word && word !== 'shut off'
+			}
+		} catch {
+			return {ok: false}
+		}
+		const shares = [
+			...(Array.isArray(m.filesystems) ? m.filesystems : []),
+			...(Array.isArray(m.layout?.filesystems) ? m.layout.filesystems : []),
+		]
+		const lent = previewStorage({
+			kind: 'vm',
+			guestDir: join(vmsDir, m.id),
+			disks: m.layout?.disks ?? [],
+			filesystems: shares,
+			usbDevices: m.usbDevices ?? [],
+		}).lent
+		const havePaths = lent.filter((item) => item.kind !== 'usb').map((item) => item.path).sort()
+		const haveDevices = lent.filter((item) => item.kind === 'usb').map((item) => item.id).sort()
+		const hostOk = !expected.hostId || expected.hostId === host
+		return {ok: running && hostOk && sameList(havePaths, expectedList(expected.paths)) && sameList(haveDevices, expectedList(expected.devices))}
 	}
 
 	return {
@@ -3941,6 +4083,7 @@ function domainXml(m, kvm, uuid = '') {
 			'machines.clone': {kind: 'mutation', run: clone},
 			'machines.movePreview': {kind: 'query', run: movePreview},
 			'machines.move': {kind: 'mutation', run: move},
+			'machines.moveCancel': {kind: 'mutation', run: moveCancel},
 			'machines.monitor': {kind: 'mutation', run: monitor},
 			'machines.hostUsb': {kind: 'query', run: hostUsb},
 			'machines.attachUsb': {kind: 'mutation', run: attachUsb},

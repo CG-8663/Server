@@ -769,5 +769,27 @@ class LxcMigrateProbe(unittest.TestCase):
         self.assertIs(report["ok"], True)
 
 
+class LxcDiskAdd(unittest.TestCase):
+    def test_add_disk_mounts_the_confirmed_folder(self):
+        calls = []
+
+        def fake_run(cmd, args, input=None, timeout=120):
+            calls.append(list(args))
+            return ""
+
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            out = json.loads(lxc_helper.add_disk(run=fake_run, body={"name": "web", "device": "media", "source": "/mnt/new/movies", "path": "/media"}))
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual(calls, [["config", "device", "add", "web", "media", "disk", "source=/mnt/new/movies", "path=/media"]])
+
+    def test_add_disk_refuses_a_system_path(self):
+        def fake_run(cmd, args, input=None, timeout=120):
+            raise AssertionError(args)
+
+        with patch.object(lxc_helper, "incus_path", return_value="/usr/bin/incus"):
+            with self.assertRaises(lxc_helper.HelperError):
+                lxc_helper.add_disk(run=fake_run, body={"name": "web", "device": "media", "source": "/etc/passwd", "path": "/media"})
+
+
 if __name__ == "__main__":
     unittest.main()

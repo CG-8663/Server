@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
-import {folderAllowed} from '../omarchyd/apps.mjs'
+import {appPermissions, folderAllowed} from '../omarchyd/apps.mjs'
 import {cardAction} from '../web/src/assistant.ts'
-import {folderPathOk, installNeedsReview, installReviewNext, reviewInstallInput} from '../web/src/installReview.ts'
+import {folderFieldError, folderPathOk, folderPlaceMode, installNeedsReview, installReviewNext, libraryLines, reviewInstallInput} from '../web/src/installReview.ts'
 
 const home = '/home/chris'
 const perm = (id) => ({id, label: id, detail: '', what: [], appId: 'jellyfin', appName: 'Jellyfin'})
@@ -97,6 +97,28 @@ test('a failed install review stays pending and does not approve', async () => {
 	assert.doesNotMatch(fn, /decide\(action\.id, 'assistant\.approve',/)
 })
 
+test('a folder on another disk is a valid choice, and it asks to read that folder', () => {
+	assert.equal(folderPathOk('/mnt/media/movies', home), true)
+	assert.equal(folderPathOk('/mnt/media/movies/', home), true)
+	assert.equal(folderAllowed('/mnt/media/movies', home), true)
+	for (const blocked of ['/etc/cron.d', '/var/lib/docker', '/usr/share', '/root/x', '/home/eve/movies', '/mnt/media/../etc', '/mnt/media//movies']) {
+		assert.equal(folderPathOk(blocked, home), false, blocked)
+	}
+	const text = 'services:\n  web:\n    image: x\n    volumes:\n      - /mnt/media/movies:/movies\n'
+	const perms = appPermissions(text, {
+		home,
+		cwd: '/tmp/app',
+		allowed: ['/tmp/app', '/mnt/media/movies'],
+		ask: ['/mnt/media/movies'],
+		expand: (v) => v,
+	})
+	const hostFiles = perms.find((p) => p.id === 'host-files')
+	assert.ok(hostFiles, 'an outside folder is named in the folder grant')
+	assert.ok(hostFiles.what.includes('/mnt/media/movies'))
+	const own = appPermissions(text, {home, cwd: '/tmp/app', allowed: ['/tmp/app', '/mnt/media/movies'], expand: (v) => v})
+	assert.equal(own.some((p) => p.id === 'host-files'), false)
+})
+
 test('folderPathOk rejects home itself, double slashes, and dot segments while allowing dots inside names', () => {
 	assert.equal(folderPathOk(null, home), true)
 	assert.equal(folderPathOk(undefined, home), true)
@@ -125,6 +147,45 @@ test('folderPathOk rejects home itself, double slashes, and dot segments while a
 	assert.equal(reviewInstallInput(review, true, {'jellyfin/media': '/home/chris/'}), null)
 	assert.equal(reviewInstallInput(review, true, {'jellyfin/media': '/home/chris//media'}), null)
 	assert.deepEqual(reviewInstallInput(review, true, {'jellyfin/media': '/home/chris/my..folder'}), {folders: [{appId: 'jellyfin', id: 'media', path: '/home/chris/my..folder'}]})
+})
+
+test('each folder offers On another disk, and that path is sent with the install', async () => {
+	assert.equal(folderPlaceMode(null, home), 'inside')
+	assert.equal(folderPlaceMode(undefined, home), 'inside')
+	assert.equal(folderPlaceMode(`${home}/Videos`, home), 'home')
+	assert.equal(folderPlaceMode(`${home}/Videos/`, home), 'home')
+	assert.equal(folderPlaceMode('', home), 'disk')
+	assert.equal(folderPlaceMode('/mnt/media/movies', home), 'disk')
+	assert.equal(folderFieldError('home', `${home}/.ssh`, home), `Pick a folder inside ${home} (not a hidden one).`)
+	assert.equal(folderFieldError('disk', '/etc/cron.d', home), 'Type a folder that already exists. System folders are not allowed.')
+	assert.equal(folderFieldError('disk', '/mnt/media/movies', home), undefined)
+	assert.equal(folderFieldError('inside', null, home), undefined)
+	const folder = {appId: 'jellyfin', appName: 'Jellyfin', id: 'media', label: 'Media', detail: '', suggest: `${home}/Videos`}
+	const review = {requiredFolders: [], gpuAccess: false, folders: [folder], home}
+	assert.deepEqual(reviewInstallInput(review, true, {'jellyfin/media': '/mnt/media/movies'}), {folders: [{appId: 'jellyfin', id: 'media', path: '/mnt/media/movies'}]})
+	assert.equal(reviewInstallInput(review, true, {'jellyfin/media': ''}), null)
+	const sheet = await readFile(new URL('../web/src/beforeInstall.tsx', import.meta.url), 'utf8')
+	assert.match(sheet, /On another disk/)
+	assert.match(sheet, /folderPlaceMode\(/)
+	assert.match(sheet, /folderFieldError\(/)
+	assert.doesNotMatch(sheet, /checked=\{value != null\}/)
+})
+
+test('a library folder starts in your home, and inside or another disk is an explicit choice', async () => {
+	const folder = {appId: 'jellyfin', appName: 'Jellyfin', id: 'videos_dir', label: 'Videos', detail: '', suggest: `${home}/Videos`, initial: 'home'}
+	const review = {requiredFolders: [], gpuAccess: false, folders: [folder], home}
+	assert.deepEqual(reviewInstallInput(review, true, {}), {folders: [{appId: 'jellyfin', id: 'videos_dir', path: `${home}/Videos`}]})
+	assert.deepEqual(reviewInstallInput(review, true, {'jellyfin/videos_dir': null}), {folders: [{appId: 'jellyfin', id: 'videos_dir', inside: true}]})
+	assert.deepEqual(reviewInstallInput(review, true, {'jellyfin/videos_dir': '/mnt/media/movies'}), {folders: [{appId: 'jellyfin', id: 'videos_dir', path: '/mnt/media/movies'}]})
+	assert.deepEqual(libraryLines({VIDEOS_DIR: '/mnt/media/movies/', MUSIC_DIR: `${home}/Music`}), [
+		['Videos', '/mnt/media/movies'],
+		['Music', `${home}/Music`],
+	])
+	const sheet = await readFile(new URL('../web/src/beforeInstall.tsx', import.meta.url), 'utf8')
+	const page = await readFile(new URL('../web/src/AppSheet.tsx', import.meta.url), 'utf8')
+	assert.match(sheet, /initial === 'home'/)
+	assert.match(sheet, /useInstallReview\(appId,/)
+	assert.match(page, /libraryLines\(/)
 })
 
 test('a bound store names its machine, and the confirmation waits for a choice', async () => {

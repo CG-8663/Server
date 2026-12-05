@@ -13,6 +13,7 @@ import {AppIcon, Group, KV, Row, Sheet, SheetHeader, StatusPill, Switch, appStat
 import {nearBottom} from './logFollow'
 import {DevicesPanel} from './usb'
 import {MoveAppSheet} from './fleet/MoveAppSheet'
+import {libraryLines} from './installReview'
 
 type AppOidcStatus = {
 	supported: boolean
@@ -183,6 +184,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 	if (creds?.defaultPassword) rows.push([creds.label || 'Password', creds.defaultPassword])
 	if (app.apiPort) rows.push(['Job API', `${boot.server!.host}:${app.apiPort}`])
 	rows.push(['Version', update ? `${app.version} → ${update.version}` : (app.version ?? '–')])
+	for (const [label, path] of libraryLines(app.libraries)) rows.push([label, path])
 	const webNow = app.state === 'running' ? webStatus(web.data) : null
 	if (webNow) rows.push(['Web page', <span key="web" style={{color: webNow.tone === 'bad' ? 'var(--red-text)' : webNow.tone === 'wait' ? 'var(--yellow-text)' : undefined}}>{webNow.label}</span>])
 	if (url) rows.push(['Address', <a key="addr" href={url} style={{color: 'var(--accent-text)'}}>{new URL(url).host}</a>])

@@ -73,8 +73,11 @@ const SLOW_RPC = new Set([
 	'machines.restoreBackup',
 	'machines.clone',
 	'machines.move',
+	'machines.moveCancel',
 	'containers.move',
+	'containers.moveCancel',
 	'apps.move',
+	'apps.moveCancel',
 	'machines.installConnector',
 	'containers.installConnector',
 	'wifi.connect',
@@ -302,6 +305,8 @@ export type UserApp = {
 	oidc?: {enabled: boolean; mode: 'auto' | 'assisted'}
 	/** Who can open this app's ports. Absent means this network. */
 	expose?: 'local' | 'open'
+	/** Library folders this app was given, as resolved paths. */
+	libraries?: Record<string, string>
 }
 
 export type UsageItem = {id: string; used: number; name?: string}
@@ -434,8 +439,8 @@ export type InstallReview = {
 	permissions?: {id: string; label: string; detail: string; what: string[]; appId: string; appName: string}[]
 	/** Apps installed on the server itself that need a one-time command from you first. */
 	setup?: {appId: string; appName: string; command: string}[]
-	/** Folders you choose a place for: inside the app, or a folder of yours (suggested under your home). */
-	folders?: {appId: string; appName: string; id: string; label: string; detail: string; suggest: string | null}[]
+	/** Folders you choose a place for: inside the app, a folder in your home, or another disk. */
+	folders?: {appId: string; appName: string; id: string; label: string; detail: string; suggest: string | null; initial?: 'home'}[]
 	home?: string
 	oidc?: {supported: boolean; mode: 'auto' | 'assisted'; note?: string; issuerUrl: string; defaultOn: boolean}
 }

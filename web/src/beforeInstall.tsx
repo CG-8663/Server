@@ -4,7 +4,7 @@ import {copyText} from './clipboard'
 import {useInstallReview} from './data'
 import {Icon} from './icons'
 import {AppIcon, Field, Switch, bytes, haptic, useConfirm, useToast} from './ui'
-import {folderKey, folderPathOk, reviewInstallInput, type ReviewInstallInput} from './installReview'
+import {folderFieldError, folderKey, folderPathOk, folderPlaceMode, reviewInstallInput, type ReviewInstallInput} from './installReview'
 
 // The store's "Before you install" body. The store sheet and the assistant both use this,
 // so an install from chat asks for the same access, folders, and one-time setup.
@@ -30,11 +30,19 @@ export function BeforeInstall({
 	onCancel: () => void
 	openTerminal?: (command: string) => void
 }) {
-	const review = useInstallReview(appId)
 	const toast = useToast()
 	const confirm = useConfirm()
 	const [allowed, setAllowed] = useState(false)
 	const [placed, setPlaced] = useState<Record<string, string | null>>({})
+	const [homeHint, setHomeHint] = useState('')
+	const proposed = Object.entries(placed).flatMap(([key, value]) => {
+		if (typeof value !== 'string' || !folderPathOk(value, homeHint)) return []
+		const slash = key.indexOf('/')
+		if (slash <= 0) return []
+		const path = value.trim().replace(/\/+$/, '')
+		return path ? [{appId: key.slice(0, slash), id: key.slice(slash + 1), path}] : []
+	})
+	const review = useInstallReview(appId, proposed)
 	const [enableOidc, setEnableOidc] = useState(false)
 	const setOidcWithConfirm = async (on: boolean) => {
 		if (on) {
@@ -51,6 +59,10 @@ export function BeforeInstall({
 	}
 	useEffect(() => setAllowed(false), [appId])
 	useEffect(() => setPlaced({}), [appId])
+	useEffect(() => setHomeHint(''), [appId])
+	useEffect(() => {
+		if (review.data?.home) setHomeHint(review.data.home)
+	}, [review.data?.home])
 	// Never auto-enable OIDC from defaultOn — sharing accounts needs the same confirm as flipping the switch.
 	useEffect(() => setEnableOidc(false), [appId])
 	const data = review.data
@@ -161,7 +173,8 @@ export function BeforeInstall({
 			)}
 			{folders.map((f) => {
 				const k = folderKey(f)
-				const value = placed[k]
+				const value = k in placed ? placed[k] : f.initial === 'home' ? (f.suggest ?? `${home}/`) : undefined
+				const mode = folderPlaceMode(value, home)
 				return (
 					<div key={k} className="glass card" style={{marginBottom: 16, borderRadius: 18}}>
 						<div style={{display: 'flex', gap: 12, alignItems: 'center', marginBottom: 6}}>
@@ -172,30 +185,37 @@ export function BeforeInstall({
 						</div>
 						{f.detail && <p className="prose" style={{margin: '0 0 10px', fontSize: 14}}>{f.detail}</p>}
 						<label style={{display: 'flex', gap: 10, alignItems: 'flex-start', padding: '6px 0', fontSize: 14.5}}>
-							<input type="radio" name={`folder-${k}`} checked={value == null} onChange={() => setPlaced((p) => ({...p, [k]: null}))} />
+							<input type="radio" name={`folder-${k}`} checked={mode === 'inside'} onChange={() => setPlaced((p) => ({...p, [k]: null}))} />
 							<span>
 								Inside {f.appName}
 								<small className="muted" style={{display: 'block'}}>Only {f.appName} sees them. Uninstalling with its data deletes them.</small>
 							</span>
 						</label>
 						<label style={{display: 'flex', gap: 10, alignItems: 'flex-start', padding: '6px 0', fontSize: 14.5}}>
-							<input type="radio" name={`folder-${k}`} checked={value != null} onChange={() => setPlaced((p) => ({...p, [k]: f.suggest ?? `${home}/`}))} />
+							<input type="radio" name={`folder-${k}`} checked={mode === 'home'} onChange={() => setPlaced((p) => ({...p, [k]: folderPlaceMode(p[k], home) === 'home' ? p[k] : (f.suggest ?? `${home}/`)}))} />
 							<span>
 								A folder in your home
 								<small className="muted" style={{display: 'block'}}>You can open them from Files and the desktop too, and they stay if you uninstall.</small>
 							</span>
 						</label>
-						{value != null && (
+						<label style={{display: 'flex', gap: 10, alignItems: 'flex-start', padding: '6px 0', fontSize: 14.5}}>
+							<input type="radio" name={`folder-${k}`} checked={mode === 'disk'} onChange={() => setPlaced((p) => ({...p, [k]: folderPlaceMode(p[k], home) === 'disk' ? p[k] : ''}))} />
+							<span>
+								On another disk
+								<small className="muted" style={{display: 'block'}}>Use a folder that already exists. Nothing is created outside your home.</small>
+							</span>
+						</label>
+						{mode !== 'inside' && (
 							<div style={{marginTop: 6}}>
 								<Field
 									label={`Folder for ${f.label}`}
 									labelHidden
-									value={value}
+									value={value ?? ''}
 									spellCheck={false}
 									autoCapitalize="off"
 									autoCorrect="off"
 									onChange={(e) => setPlaced((p) => ({...p, [k]: e.target.value}))}
-									error={!folderPathOk(value, home) ? `Pick a folder inside ${home} (not a hidden one).` : undefined}
+									error={folderFieldError(mode, value, home)}
 								/>
 							</div>
 						)}

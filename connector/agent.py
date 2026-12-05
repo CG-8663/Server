@@ -3540,6 +3540,90 @@ def reboot(_args):
 APP_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,64}$")
 
 
+_LIBRARY_KEY = re.compile(r"^[A-Z][A-Z0-9_]{0,40}$")
+_CLOCK_FILES = {"/etc/localtime", "/etc/timezone"}
+_REFUSED_ROOTS = ("/root", "/boot", "/proc", "/run/user", "/var/lib", "/usr", "/bin", "/sbin")
+
+
+def _library_home(home):
+    base = os.path.expanduser("~") if not home else str(home)
+    base = os.path.abspath(base).rstrip("/") or "/"
+    bases = [base]
+    if os.path.exists(base):
+        real = os.path.realpath(base)
+        if real not in bases:
+            bases.append(real)
+    return bases
+
+
+def _refused_library_path(path, bases):
+    """Same places the server refuses, judged after the destination has resolved links."""
+    if path in _CLOCK_FILES:
+        return False
+    if path in ("/", "/home") or path in bases:
+        return True
+    if any(path == root or path.startswith(root + "/") for root in _REFUSED_ROOTS):
+        return True
+    if path == "/etc" or path.startswith("/etc/"):
+        return True
+    for base in bases:
+        if path == base or path.startswith(base + "/"):
+            return any(part.startswith(".") for part in path[len(base):].split("/") if part)
+    return path.startswith("/home/")
+
+
+def _checked_library_path(path, home):
+    """The folder this computer will lend, or None when the value is not a path. Refused links raise."""
+    path = str(path or "").rstrip("/")
+    if not path.startswith("/") or "\0" in path or "\n" in path or "\r" in path:
+        return None
+    bases = _library_home(home)
+    probe = path
+    while not os.path.lexists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    if not os.path.lexists(probe):
+        raise RuntimeError(f"{path} isn’t a folder.")
+    real_probe = os.path.realpath(probe)
+    target = real_probe if probe == path else real_probe + path[len(probe):]
+    if path not in _CLOCK_FILES and (_refused_library_path(path, bases) or _refused_library_path(target, bases)):
+        raise RuntimeError(f"{path} leads outside the folders an app can use.")
+    if not os.path.isdir(path):
+        raise RuntimeError(f"{path} isn’t a folder.")
+    return path if path in _CLOCK_FILES else os.path.realpath(path)
+
+
+def library_paths(libraries, home=None):
+    """Absolute library folders must already exist on this computer. `inside` is created with the app."""
+    if not isinstance(libraries, dict):
+        return
+    for key, value in libraries.items():
+        if not _LIBRARY_KEY.fullmatch(str(key)) or value == "inside":
+            continue
+        _checked_library_path(value, home)
+
+
+def library_env(libraries, dest, home=None):
+    if not isinstance(libraries, dict):
+        return ""
+    lines = []
+    for key, value in libraries.items():
+        if not _LIBRARY_KEY.fullmatch(str(key)):
+            continue
+        if value == "inside":
+            folder = os.path.join(dest, "library", str(key).lower())
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            lines.append(f"{key}={folder}")
+            continue
+        checked = _checked_library_path(value, home)
+        if checked is None:
+            continue
+        lines.append(f"{key}={checked}")
+    return ("\n".join(lines) + "\n") if lines else ""
+
+
 def app_install(args):
     apps = (args or {}).get("apps")
     if not isinstance(apps, list) or not apps:
@@ -3551,7 +3635,9 @@ def app_install(args):
         compose = (app or {}).get("compose")
         if not APP_ID.match(app_id) or ".." in app_id or not isinstance(compose, str) or not compose or len(compose) > 200_000 or "\0" in compose:
             raise RuntimeError("That app can’t be installed here")
-        checked.append((app_id, compose))
+        libraries = (app or {}).get("libraries") if isinstance((app or {}).get("libraries"), dict) else {}
+        library_paths(libraries)
+        checked.append((app_id, compose, libraries))
     if shutil.which("podman"):
         engine = ["podman", "compose"]
     elif shutil.which("docker"):
@@ -3560,9 +3646,17 @@ def app_install(args):
         raise RuntimeError("Podman isn’t on this computer, so this app can’t be installed here.")
     root = os.path.expanduser("~/.local/share/omarchy-connector/apps")
     os.makedirs(root, mode=0o700, exist_ok=True)
-    for app_id, compose in checked:
+    for app_id, compose, libraries in checked:
         dest = os.path.join(root, app_id)
         os.makedirs(dest, mode=0o700, exist_ok=True)
+        env_text = library_env(libraries, dest)
+        if env_text:
+            env_path = os.path.join(dest, ".env")
+            env_fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.write(env_fd, env_text.encode())
+            finally:
+                os.close(env_fd)
         path = os.path.join(dest, "compose.yml")
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         try:
@@ -4242,6 +4336,18 @@ def app_import_finish(args):
         if not os.path.isdir(src):
             raise RuntimeError("That archive has no app")
         os.rename(src, dest)
+        plan = (args or {}).get("moveStorage")
+        if not isinstance(plan, dict):
+            record_path = os.path.join(stage, "record.json")
+            if os.path.isfile(record_path):
+                try:
+                    with open(record_path, encoding="utf-8") as fh:
+                        loaded = json.load(fh)
+                    if isinstance(loaded, dict) and isinstance(loaded.get("moveStorage"), dict):
+                        plan = loaded["moveStorage"]
+                except (OSError, ValueError):
+                    plan = None
+        apply_move_storage(dest, plan)
         raw_env = {}
         env_path = os.path.join(stage, "env.json")
         if os.path.isfile(env_path):
@@ -4599,6 +4705,381 @@ def app_usb(args, sysfs=None, by_id=None):
     return {"applied": [d["id"] for d in chosen], "running": running}
 
 
+def _folder_bytes(path):
+    """Bytes in a folder. Links are not followed, and a missing folder has no size."""
+    if not os.path.isdir(path) or os.path.islink(path):
+        return None
+    total = 0
+    for root, dirs, files in os.walk(path, followlinks=False):
+        dirs[:] = [name for name in dirs if not os.path.islink(os.path.join(root, name))]
+        for name in files:
+            child = os.path.join(root, name)
+            if os.path.islink(child):
+                continue
+            try:
+                total += os.lstat(child).st_size
+            except OSError:
+                pass
+    return total
+
+
+def _place_report(ident, path, home):
+    """One typed folder, judged on this computer after links are resolved."""
+    empty = {"id": ident, "exists": False, "directory": False, "refused": False, "resolved": "", "freeBytes": None}
+    path = str(path or "").rstrip("/")
+    if not path.startswith("/") or "\0" in path or "\n" in path or "\r" in path:
+        return {**empty, "refused": True}
+    bases = _library_home(home)
+    if path not in _CLOCK_FILES and _refused_library_path(path, bases):
+        return {**empty, "refused": True}
+    probe = path
+    while not os.path.lexists(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            break
+        probe = parent
+    if not os.path.lexists(probe):
+        return empty
+    real_probe = os.path.realpath(probe)
+    target = real_probe if probe == path else real_probe + path[len(probe):]
+    if path not in _CLOCK_FILES and _refused_library_path(target, bases):
+        return {**empty, "refused": True, "resolved": target}
+    if not os.path.isdir(path):
+        return {**empty, "exists": os.path.lexists(path), "resolved": target}
+    resolved = os.path.realpath(path)
+    if _refused_library_path(resolved, bases):
+        return {**empty, "refused": True, "resolved": resolved}
+    try:
+        free = shutil.disk_usage(resolved).free
+    except OSError:
+        free = None
+    return {"id": ident, "exists": True, "directory": True, "refused": False, "resolved": resolved, "freeBytes": free}
+
+
+def app_move_sources(args, home=None):
+    """The compose file and folder paths of an app on this computer. Passwords stay here."""
+    app_id = _app_id((args or {}).get("appId"))
+    dest = os.path.join(_apps_root(), app_id)
+    if not os.path.isdir(dest):
+        raise RuntimeError("That app isn’t on this computer.")
+    env = {}
+    env_path = os.path.join(dest, ".env")
+    if os.path.isfile(env_path):
+        with open(env_path, encoding="utf-8", errors="replace") as fh:
+            for line in fh.read(200_000).splitlines():
+                if "=" not in line or line.startswith("#"):
+                    continue
+                key, value = line.split("=", 1)
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+                    continue
+                text = value.strip().strip("'\"").rstrip("/")
+                if text.startswith("/") and "\n" not in text and "\0" not in text:
+                    env[key] = text
+    return {
+        "appDir": os.path.realpath(dest),
+        "home": _library_home(home)[0],
+        "compose": _read_app_text(dest, ("compose.omarchy.yml", "compose.yml")),
+        "env": env,
+    }
+
+
+def app_storage_check(args, home=None, sysfs=None, by_id=None):
+    """Report folders and devices for a move. A missing folder is not an error; the sheet stays off."""
+    args = args or {}
+    places = []
+    for item in (args.get("places") or [])[:16]:
+        if isinstance(item, dict):
+            places.append(_place_report(str(item.get("id") or ""), item.get("path"), home))
+    sizes = []
+    for item in (args.get("sizes") or [])[:16]:
+        if not isinstance(item, dict):
+            continue
+        path = str(item.get("path") or "")
+        sizes.append({"id": str(item.get("id") or ""), "bytes": _folder_bytes(path)})
+    by_device = {}
+    for row in app_usb_list(sysfs, by_id):
+        if isinstance(row, dict) and row.get("id"):
+            by_device[row.get("id")] = row
+    devices = []
+    for item in (args.get("devices") or [])[:16]:
+        if not isinstance(item, dict):
+            continue
+        device = str(item.get("device") or "")
+        found = by_device.get(device) if device else None
+        entry = {"id": str(item.get("id") or ""), "present": bool(found)}
+        if found:
+            vendor = found.get("vendorId")
+            product = found.get("productId")
+            if (
+                isinstance(vendor, str)
+                and re.fullmatch(r"[0-9a-fA-F]{4}", vendor)
+                and isinstance(product, str)
+                and re.fullmatch(r"[0-9a-fA-F]{4}", product)
+            ):
+                entry["vendorId"] = vendor
+                entry["productId"] = product
+                serial = found.get("serial")
+                if isinstance(serial, str) and serial and "\0" not in serial and "\n" not in serial:
+                    entry["serial"] = serial
+        devices.append(entry)
+    return {"places": places, "sizes": sizes, "devices": devices, "home": _library_home(home)[0]}
+
+
+def _lent_paths(plan):
+    paths = {}
+    for item in plan.get("lent") or []:
+        if not isinstance(item, dict) or item.get("kind") == "usb":
+            continue
+        path = str(item.get("path") or "").rstrip("/")
+        if path.startswith("/"):
+            paths[path] = item.get("id")
+    return paths
+
+
+def _longest_covering(paths, pairs):
+    """The closest saved folder that contains each lent path. /mnt/media does not contain /mnt/media-other."""
+    names = []
+    for path in paths:
+        best = None
+        best_len = -1
+        for key, value in pairs:
+            if not value or value == "/" or not path:
+                continue
+            if path == value or path.startswith(value + "/"):
+                if len(value) > best_len:
+                    best = key
+                    best_len = len(value)
+        if best and best not in names:
+            names.append(best)
+    return names
+
+
+def rewrite_env_text(text, plan):
+    """Drop a lent path on start. Otherwise write only the path the new computer confirmed."""
+    paths = _lent_paths(plan)
+    attached = {}
+    for item in plan.get("attachments") or []:
+        if isinstance(item, dict) and item.get("id") and isinstance(item.get("path"), str):
+            attached[item["id"]] = item["path"]
+    parsed = []
+    pairs = []
+    for line in str(text or "").split("\n"):
+        if "=" not in line or line.startswith("#"):
+            parsed.append((line, None, None))
+            continue
+        key, value = line.split("=", 1)
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", key):
+            parsed.append((line, None, None))
+            continue
+        clean = value.strip().strip("'\"").rstrip("/")
+        parsed.append((line, key, clean))
+        pairs.append((key, clean))
+    covering = set(_longest_covering(list(paths), pairs)) if plan.get("choice") == "start" else set()
+    variables = []
+    lines = []
+    for line, key, clean in parsed:
+        if key is None:
+            lines.append(line)
+            continue
+        if key in covering:
+            if key not in variables:
+                variables.append(key)
+            continue
+        ident = paths.get(clean)
+        if not ident:
+            lines.append(line)
+            continue
+        if key not in variables:
+            variables.append(key)
+        if plan.get("choice") == "start":
+            continue
+        dest = attached.get(ident)
+        if not dest:
+            continue
+        lines.append("%s=%s" % (key, dest))
+    body = "\n".join(lines)
+    if text.endswith("\n") or body:
+        if not body.endswith("\n"):
+            body += "\n"
+    return body, variables
+
+
+def _volume_source(line):
+    text = line.strip()
+    if text.startswith("- "):
+        text = text[2:].strip().strip("'\"")
+        return text.split(":")[0].strip().strip("'\"")
+    if text.startswith("source:"):
+        return text.split(":", 1)[1].strip().strip("'\"")
+    return ""
+
+
+def rewrite_compose_text(text, paths, variables):
+    """Remove volume lines that would attach a folder this move left behind."""
+    path_set = {str(path).rstrip("/") for path in paths}
+    names = set(variables)
+    lines = str(text or "").splitlines(keepends=True)
+    out = []
+    skip_indent = None
+    for line in lines:
+        if skip_indent is not None:
+            if line.strip() and (len(line) - len(line.lstrip(" "))) > skip_indent:
+                continue
+            skip_indent = None
+        src = _volume_source(line).rstrip("/")
+        drop = src in path_set or any(src == "${%s}" % name or src.startswith("${%s}/" % name) for name in names)
+        if drop:
+            if line.strip().startswith("- source:"):
+                skip_indent = len(line) - len(line.lstrip(" "))
+            continue
+        out.append(line)
+    return "".join(out)
+
+
+def _folder_archive_name():
+    # Microseconds stay inside the 16-digit archive name. A bump avoids two folders in the same tick.
+    base = int(time.time() * 1000000)
+    for bump in range(1000):
+        file = "folder--%d.tar.gz" % (base + bump)
+        if not os.path.exists(os.path.join(_moves_dir(), file)):
+            return file
+    raise RuntimeError("That folder can’t be copied right now.")
+
+
+def app_folder_begin(args, home=None):
+    """Open an empty archive for a folder that is already on this computer."""
+    path = _checked_library_path((args or {}).get("path"), home)
+    if not path:
+        raise RuntimeError("That folder isn’t on this computer.")
+    file = _folder_archive_name()
+    out = _move_path(file)
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.close(fd)
+    return {"file": file}
+
+
+def _clear_copied_names(path, names):
+    """Remove only names a copy wrote. An empty directory goes. A directory that still has other files stays."""
+    ordered = sorted((_folder_copy_name(name) for name in names), key=len, reverse=True)
+    for name in ordered:
+        if not name:
+            continue
+        full = os.path.normpath(os.path.join(path, name))
+        if full == path or not full.startswith(path + os.sep):
+            continue
+        try:
+            if os.path.islink(full) or os.path.isfile(full):
+                os.unlink(full)
+            elif os.path.isdir(full):
+                os.rmdir(full)
+        except OSError:
+            pass
+
+
+def app_folder_unpack(args, home=None):
+    """Extract a folder archive into a folder this computer already has. The archive is then removed."""
+    path = _checked_library_path((args or {}).get("path"), home)
+    if not path:
+        raise RuntimeError("That folder isn’t on this computer.")
+    archive = _move_path((args or {}).get("file"))
+    names = []
+    refused = False
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            for member in tar.getmembers():
+                name = str(member.name or "")
+                if name.startswith("/") or name.startswith("\\") or ".." in name.split("/"):
+                    refused = True
+                    raise RuntimeError("That archive isn’t safe")
+                cleaned = _folder_copy_name(name[2:] if name.startswith("./") else name)
+                if cleaned:
+                    names.append(cleaned)
+            kwargs = {}
+            if hasattr(tarfile, "data_filter"):
+                kwargs["filter"] = "data"
+            tar.extractall(path, **kwargs)
+    except Exception:
+        # A member that was refused never got written. A failed extract removes what it did write.
+        if not refused:
+            _clear_copied_names(path, names)
+        raise
+    try:
+        os.unlink(archive)
+    except OSError:
+        pass
+    return {"ok": True, "files": names}
+
+
+def _folder_copy_name(name):
+    text = str(name or "").strip()
+    if not text or text in (".", "./") or text.startswith("/") or text.startswith("\\") or ".." in text.split("/"):
+        return ""
+    return text
+
+
+def app_folder_clear(args, home=None):
+    """Remove only the files a failed copy wrote. The folder the person prepared stays."""
+    path = _checked_library_path((args or {}).get("path"), home)
+    if not path:
+        raise RuntimeError("That folder isn’t on this computer.")
+    names = (args or {}).get("files")
+    if not isinstance(names, list):
+        return True
+    _clear_copied_names(path, names)
+    return True
+
+
+def app_folder_pack(args, home=None):
+    """Pack a folder's contents so another computer can copy them. The folder stays here."""
+    path = _checked_library_path((args or {}).get("path"), home)
+    if not path:
+        raise RuntimeError("That folder isn’t on this computer.")
+    file = _folder_archive_name()
+    out = _move_path(file)
+    run(["tar", "-C", path, "-czf", out, "."], timeout=60 * 60)
+    return {"file": file, "size": os.path.getsize(out)}
+
+
+def apply_move_storage(dest, plan):
+    """Rewrite the installed app so the old absolute path is not what it starts with."""
+    if not isinstance(plan, dict) or plan.get("choice") not in ("start", "copy", "relocate"):
+        return
+    env_path = os.path.join(dest, ".env")
+    variables = []
+    for name in plan.get("variables") or []:
+        if isinstance(name, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) and name not in variables:
+            variables.append(name)
+    if os.path.isfile(env_path):
+        with open(env_path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        rewritten, learned = rewrite_env_text(text, plan)
+        for name in learned:
+            if name not in variables:
+                variables.append(name)
+        fd = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, rewritten.encode())
+        finally:
+            os.close(fd)
+    if plan.get("choice") != "start":
+        return
+    paths = list(_lent_paths(plan))
+    for name in ("compose.omarchy.yml", "compose.yml"):
+        path = os.path.join(dest, name)
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        updated = rewrite_compose_text(text, paths, variables)
+        if updated == text:
+            continue
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, updated.encode())
+        finally:
+            os.close(fd)
+
+
 APP_MOVE_ACTIONS = {
     "app-export-begin": app_export_begin,
     "app-export-chunk": app_export_chunk,
@@ -4611,6 +5092,12 @@ APP_MOVE_ACTIONS = {
     "app-runtime": app_runtime,
     "app-control": app_control,
     "app-usb": app_usb,
+    "app-storage-check": app_storage_check,
+    "app-move-sources": app_move_sources,
+    "app-folder-begin": app_folder_begin,
+    "app-folder-unpack": app_folder_unpack,
+    "app-folder-pack": app_folder_pack,
+    "app-folder-clear": app_folder_clear,
 }
 
 
@@ -5720,6 +6207,7 @@ LXC_ACTIONS = {
     "lxc-publish": "publish",
     "lxc-delete-template": "delete-template",
     "lxc-templates": "templates",
+    "lxc-disk-add": "add-disk",
 }
 _LXC_POSITIONALS = {
     "status": (),
@@ -5759,6 +6247,7 @@ _LXC_POSITIONALS = {
     "publish": (),
     "delete-template": (),
     "templates": (),
+    "add-disk": (),
 }
 _LXC_JSON = frozenset((
     "launch",
@@ -5787,6 +6276,7 @@ _LXC_JSON = frozenset((
     "publish",
     "delete-template",
     "templates",
+    "add-disk",
 ))
 # Export, import, copy, publish and a file push can run as long as a launch.
 _LXC_LONG = frozenset(("launch", "ensure-nixos-image", "guest-exec", "backup", "restore-backup", "copy", "publish", "push-file", "file-tool", "file-stage"))

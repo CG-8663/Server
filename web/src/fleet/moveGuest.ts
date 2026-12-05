@@ -6,11 +6,31 @@ export type MoveHost = {
 	guest?: boolean
 }
 
+export type MoveLent = {
+	id: string
+	kind: 'folder' | 'usb' | 'disk'
+	label: string
+	path: string
+	copyable: boolean
+}
+
 export type MovePreview = {
 	live: {ok: boolean; reason?: string}
 	offline: {ok: boolean; warnings: string[]}
 	/** Set when the destination needs a connector update or Podman before the move can start. */
 	setup?: {hostId: string; name: string; kind: 'connector' | 'runtime'; missing?: string[]} | null
+	/** Storage this computer is lending the guest. Empty keeps today's move sheet. */
+	lent?: MoveLent[]
+	/** Saved folder paths on a joined computer, so cancel can confirm they are unchanged. */
+	libraries?: Record<string, string>
+	/** Set when the sheet has chosen what to do with lent storage. Ready comes from both computers. */
+	storage?: {
+		ready: boolean
+		rows: {id: string; ready: boolean; bytes: number | null; freeBytes: number | null; reason: string}[]
+		attachments: {id: string; path?: string; device?: string}[]
+	}
+	/** A new approval on the destination. The old grant does not count. */
+	grants?: {id: string; label: string; detail?: string; what?: string[]}[]
 }
 
 /** Computers that can take this guest. The one it is already on is left out. */

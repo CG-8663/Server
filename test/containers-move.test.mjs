@@ -50,6 +50,56 @@ test('movePreview asks which computer when the same container name exists twice'
 	)
 })
 
+test('a container move preview lists a host folder and leaves the root disk out', async () => {
+	const web = {
+		...WEB,
+		devices: {
+			root: {type: 'disk', path: '/', source: '/var/lib/incus/containers/web'},
+			media: {type: 'disk', path: '/media', source: '/mnt/media/movies'},
+		},
+		expanded_devices: {root: {type: 'disk', path: '/', source: '/var/lib/incus/containers/web', size: '8GiB'}},
+	}
+	const containers = mod([ready(A), ready(B)], {[A]: [web]})
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.deepEqual((preview.lent ?? []).map((item) => item.id), ['folder:/mnt/media/movies'])
+})
+
+test('a container move preview is ready when the new computer has the folder', async () => {
+	const web = {
+		...WEB,
+		devices: {
+			root: {type: 'disk', path: '/', source: '/var/lib/incus/containers/web'},
+			media: {type: 'disk', path: '/media', source: '/mnt/media/movies'},
+		},
+		expanded_devices: {root: {type: 'disk', path: '/', source: '/var/lib/incus/containers/web', size: '8GiB'}},
+	}
+	const calls = []
+	const containers = createContainers({
+		run: async (args) => (args[0] === 'list' ? '[]' : args[0] === 'info' ? JSON.stringify({environment: {server_version: '6.8'}}) : ''),
+		connector: {
+			list: async () => [ready(A), ready(B)],
+			call: async (id, verb, args) => {
+				calls.push({id, verb, args})
+				if (verb === 'lxc-list') return JSON.stringify(id === A ? [web] : [])
+				if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
+				if (verb === 'app-storage-check') return JSON.stringify({places: [{id: 'folder:/mnt/media/movies', exists: true, directory: true, refused: false, resolved: '/mnt/new/movies', freeBytes: 10}], sizes: [], devices: []})
+				return ''
+			},
+		},
+	})
+	const preview = await containers.procedures['containers.movePreview'].run({
+		name: 'web',
+		hostId: A,
+		toHostId: B,
+		mode: 'offline',
+		choice: 'relocate',
+		destinations: {'folder:/mnt/media/movies': '/mnt/new/movies'},
+	})
+	assert.equal(preview.storage?.ready, true)
+	assert.equal(preview.storage?.attachments?.[0]?.path, '/mnt/new/movies')
+	assert.equal(calls.filter((call) => call.verb === 'app-storage-check').every((call) => call.id === B), true)
+})
+
 test('movePreview blocks a computer that cannot run containers', async () => {
 	const containers = mod([ready(A), {id: B, name: 'PC', online: true, allowed: {containers: false}, on: {containers: false}}], {[A]: [WEB]})
 	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
@@ -523,4 +573,192 @@ test('a container move answers once its transfer exists and keeps copying', asyn
 	}
 	assert.deepEqual(events.find((event) => event[0] === 'finish'), ['finish', '0123456789abcdef', true])
 	assert.equal(events.some((event) => event[0] === 'call' && event[1] === 'lxc-delete'), true)
+})
+
+const MEDIA = {
+	name: 'web',
+	type: 'container',
+	status: 'Stopped',
+	config: {},
+	devices: {
+		root: {type: 'disk', path: '/', source: '/var/lib/incus/containers/web'},
+		media: {type: 'disk', path: '/media', source: '/mnt/media/movies'},
+	},
+	expanded_devices: {root: {type: 'disk', path: '/', source: '/var/lib/incus/containers/web', size: '8GiB'}},
+}
+
+function mediaContainers(onCall) {
+	const calls = []
+	const containers = createContainers({
+		run: async (args) => (args[0] === 'list' ? '[]' : args[0] === 'info' ? JSON.stringify({environment: {server_version: '6.8'}}) : ''),
+		connector: {
+			list: async () => [ready(A), ready(B)],
+			call: async (id, verb, args) => {
+				calls.push({id, verb, args})
+				const answered = onCall?.(id, verb, args)
+				if (answered !== undefined) return answered
+				if (verb === 'lxc-list') return JSON.stringify(id === A ? [MEDIA] : [])
+				if (verb === 'lxc-status') return JSON.stringify({available: true, version: '6.8'})
+				if (verb === 'lxc-migrate-probe') return JSON.stringify({ok: true})
+				if (verb === 'lxc-allow-backups') return JSON.stringify({ok: true})
+				if (verb === 'lxc-backup') return JSON.stringify({file: args.file})
+				if (verb === 'lxc-backup-stat') return JSON.stringify({size: 4})
+				if (verb === 'lxc-backup-chunk') return JSON.stringify({data: Buffer.from('data').toString('base64'), bytes: 4})
+				if (verb === 'lxc-backup-put' || verb === 'lxc-restore-backup' || verb === 'lxc-delete' || verb === 'lxc-delete-backup' || verb === 'lxc-disk-add') return JSON.stringify({ok: true})
+				throw new Error(`unexpected ${verb}`)
+			},
+		},
+	})
+	return {calls, containers}
+}
+
+test('a container move preview keeps the guest folder and the device name', async () => {
+	const {containers} = mediaContainers()
+	const preview = await containers.procedures['containers.movePreview'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline'})
+	assert.equal(preview.lent?.[0]?.device, 'media')
+	assert.equal(preview.lent?.[0]?.guestPath, '/media')
+})
+
+test('move the disk yourself mounts the folder the new computer confirmed', async () => {
+	const {calls, containers} = mediaContainers((id, verb) => {
+		if (verb === 'app-storage-check' && id === B) {
+			return JSON.stringify({places: [{id: 'folder:/mnt/media/movies', exists: true, directory: true, refused: false, resolved: '/mnt/new/movies', freeBytes: 10}], sizes: [], devices: []})
+		}
+	})
+	const result = await containers.procedures['containers.move'].run({
+		name: 'web',
+		hostId: A,
+		toHostId: B,
+		mode: 'offline',
+		choice: 'relocate',
+		destinations: {'folder:/mnt/media/movies': '/mnt/new/movies'},
+	})
+	assert.deepEqual(result, {name: 'web', hostId: B})
+	const restore = calls.findIndex((call) => call.verb === 'lxc-restore-backup' && call.id === B)
+	const added = calls.find((call) => call.verb === 'lxc-disk-add' && call.id === B)
+	assert.equal(restore >= 0 && calls.indexOf(added) > restore, true)
+	assert.equal(added.args.source, '/mnt/new/movies')
+	assert.equal(added.args.path, '/media')
+	assert.equal(added.args.device, 'media')
+	assert.equal(added.args.name, 'web')
+})
+
+test('start now leaves the container host folder off the new computer', async () => {
+	const {calls, containers} = mediaContainers()
+	await containers.procedures['containers.move'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline', choice: 'start'})
+	assert.equal(calls.some((call) => call.verb === 'lxc-disk-add'), false)
+	assert.equal(calls.some((call) => call.verb === 'lxc-restore-backup'), true)
+})
+
+test('copy the files sends the container folder before the container starts', async () => {
+	const {calls, containers} = mediaContainers((id, verb, args) => {
+		if (verb === 'app-storage-check') {
+			if (args?.sizes?.length) return JSON.stringify({places: [], sizes: args.sizes.map((item) => ({id: item.id, bytes: 4})), devices: []})
+			if (args?.places?.length) return JSON.stringify({places: args.places.map((item) => ({id: item.id, exists: true, directory: true, refused: false, resolved: item.path, freeBytes: 1000})), sizes: [], devices: []})
+		}
+		if (verb === 'app-folder-pack' && id === A) return JSON.stringify({file: 'folder--1.tar.gz', size: 4})
+		if (verb === 'app-export-chunk') return JSON.stringify({data: Buffer.from('clip').toString('base64'), bytes: 4})
+		if (verb === 'app-folder-begin' && id === B) return JSON.stringify({file: 'folder--2.tar.gz'})
+		if (verb === 'app-import-chunk' || verb === 'app-export-delete') return JSON.stringify({ok: true})
+		if (verb === 'app-folder-unpack') return JSON.stringify({ok: true, files: ['clip.bin']})
+	})
+	await containers.procedures['containers.move'].run({
+		name: 'web',
+		hostId: A,
+		toHostId: B,
+		mode: 'offline',
+		choice: 'copy',
+		destinations: {'folder:/mnt/media/movies': '/mnt/new/movies'},
+	})
+	const pack = calls.find((call) => call.verb === 'app-folder-pack')
+	const unpack = calls.find((call) => call.verb === 'app-folder-unpack')
+	const added = calls.find((call) => call.verb === 'lxc-disk-add')
+	assert.equal(pack?.id, A)
+	assert.equal(pack?.args?.path, '/mnt/media/movies')
+	assert.equal(unpack?.id, B)
+	assert.equal(unpack?.args?.path, '/mnt/new/movies')
+	assert.equal(calls.indexOf(unpack) < calls.indexOf(added), true)
+	assert.equal(added?.args?.source, '/mnt/new/movies')
+	assert.equal(calls.some((call) => call.verb === 'lxc-start' && calls.indexOf(call) < calls.indexOf(unpack)), false)
+	assert.equal(calls.some((call) => call.verb === 'lxc-delete' && call.id === A), true)
+})
+
+test('a failed folder copy removes the partial container and the files it wrote', async () => {
+	const {calls, containers} = mediaContainers((id, verb, args) => {
+		if (verb === 'app-storage-check') {
+			if (args?.sizes?.length) return JSON.stringify({places: [], sizes: args.sizes.map((item) => ({id: item.id, bytes: 4})), devices: []})
+			if (args?.places?.length) return JSON.stringify({places: args.places.map((item) => ({id: item.id, exists: true, directory: true, refused: false, resolved: item.path, freeBytes: 1000})), sizes: [], devices: []})
+		}
+		if (verb === 'app-folder-pack' && id === A) return JSON.stringify({file: 'folder--1.tar.gz', size: 4})
+		if (verb === 'app-export-chunk') return JSON.stringify({data: Buffer.from('clip').toString('base64'), bytes: 4})
+		if (verb === 'app-folder-begin' && id === B) return JSON.stringify({file: 'folder--2.tar.gz'})
+		if (verb === 'app-import-chunk' || verb === 'app-export-delete' || verb === 'app-folder-clear') return JSON.stringify({ok: true})
+		if (verb === 'app-folder-unpack') return JSON.stringify({ok: true, files: ['clip.bin']})
+		if (verb === 'lxc-disk-add') throw new Error('mount failed')
+	})
+	await assert.rejects(
+		() => containers.procedures['containers.move'].run({
+			name: 'web',
+			hostId: A,
+			toHostId: B,
+			mode: 'offline',
+			choice: 'copy',
+			destinations: {'folder:/mnt/media/movies': '/mnt/new/movies'},
+		}),
+		/mount failed/,
+	)
+	const cleared = calls.find((call) => call.verb === 'app-folder-clear')
+	assert.equal(cleared?.id, B)
+	assert.equal(cleared?.args?.path, '/mnt/new/movies')
+	assert.deepEqual(cleared?.args?.files, ['clip.bin'])
+	assert.equal(calls.some((call) => call.verb === 'lxc-delete' && call.id === B), true)
+	assert.equal(calls.some((call) => call.verb === 'lxc-delete' && call.id === A), false)
+	assert.equal(calls.some((call) => call.verb === 'lxc-start' && call.id === A), true)
+})
+
+test('cancel starts the container and checks the host folder is still attached', async () => {
+	const {calls, containers} = mediaContainers((_id, verb) => {
+		if (verb === 'lxc-start') return JSON.stringify({ok: true})
+	})
+	const back = await containers.procedures['containers.moveCancel'].run({
+		name: 'web',
+		hostId: A,
+		expected: {hostId: A, paths: ['/mnt/media/movies'], devices: []},
+	})
+	assert.equal(back.ok, true)
+	assert.equal(calls.some((call) => call.verb === 'lxc-start' && call.id === A), true)
+	assert.equal(calls.some((call) => call.verb === 'lxc-list' && call.id === A), true)
+	assert.equal(calls.some((call) => call.verb === 'lxc-delete'), false)
+	const changed = await containers.procedures['containers.moveCancel'].run({
+		name: 'web',
+		hostId: A,
+		expected: {hostId: A, paths: [], devices: []},
+	})
+	assert.equal(changed.ok, false)
+})
+
+test('a failed move of the disk starts the container on the old computer', async () => {
+	const {calls, containers} = mediaContainers((_id, verb) => {
+		if (verb === 'app-storage-check') return JSON.stringify({places: [{id: 'folder:/mnt/media/movies', exists: true, directory: true, refused: false, resolved: '/mnt/new/movies', freeBytes: 100}], sizes: [], devices: []})
+		if (verb === 'lxc-restore-backup') throw new Error('import failed')
+	})
+	await assert.rejects(
+		() => containers.procedures['containers.move'].run({
+			name: 'web', hostId: A, toHostId: B, mode: 'offline', choice: 'relocate',
+			destinations: {'folder:/mnt/media/movies': '/mnt/new/movies'},
+		}),
+		/import failed/,
+	)
+	assert.equal(calls.some((call) => call.verb === 'lxc-start' && call.id === A), true)
+	assert.equal(calls.some((call) => call.verb === 'lxc-delete' && call.id === A), false)
+})
+
+test('a container move waits until the new folder is confirmed', async () => {
+	const {calls, containers} = mediaContainers()
+	await assert.rejects(
+		() => containers.procedures['containers.move'].run({name: 'web', hostId: A, toHostId: B, mode: 'offline', choice: 'relocate', destinations: {}}),
+		/isn’t ready/,
+	)
+	assert.equal(calls.some((call) => call.verb === 'lxc-backup'), false)
+	assert.equal(calls.some((call) => call.verb === 'lxc-disk-add'), false)
 })

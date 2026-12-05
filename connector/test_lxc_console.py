@@ -79,6 +79,7 @@ class LxcParityVerbs(unittest.TestCase):
             "lxc-publish",
             "lxc-delete-template",
             "lxc-templates",
+            "lxc-disk-add",
         )
         for name in names:
             self.assertIn(name, agent.LXC_ACTIONS)
