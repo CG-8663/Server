@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {connectorCloudInit, connectorInstallCommand, connectorKind, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from '../omarchyd/guest-install.mjs'
+import {connectorCloudInit, connectorInstallCommand, connectorKind, containerConnectorExec, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand} from '../omarchyd/guest-install.mjs'
 
 test('a guest on another computer clears the saved passt dial', async () => {
 	const {guestConnectorDialRefresh} = await import('../omarchyd/guest-install.mjs')
@@ -404,6 +404,36 @@ test('guest-exec checks this server’s certificate and does not run on Windows'
 	assert.equal(local.input, pem)
 	assert.throws(() => connectorInstallCommand({source: '/home/x/omarchy-server', server: 'https://10.1.2.3:7780', ca, token: 't', allow: 'terminal'}))
 	assert.throws(() => guestConnectorExec({os: 'windows', username: 'chris', source: 'https://example.test', server: 'https://192.168.84.81:7780', ca, token: 'tok', allow: 'terminal'}))
+	assert.throws(() => guestConnectorExec({os: 'linux', username: 'root', source: 'https://example.test', server: 'https://192.168.84.81:7780', ca, token: 'tok', allow: 'terminal'}))
+})
+
+test('a container connector runs as root and does not call runuser', () => {
+	const ca = 'a'.repeat(64)
+	const exec = containerConnectorExec({
+		os: 'linux',
+		osId: 'debian',
+		source: 'https://example.test',
+		server: 'https://192.168.84.81:7780',
+		ca,
+		token: 'tok',
+		allow: 'terminal,files,manage',
+	})
+	assert.equal(exec.path, 'bash')
+	assert.equal(exec.args[1].includes('runuser'), false)
+	assert.equal(exec.args[1].includes('export HOME=/root'), true)
+	assert.equal(exec.args[1].includes('--user-enroll-only'), true)
+	const alpine = containerConnectorExec({
+		os: 'linux',
+		osId: 'alpine',
+		source: 'https://example.test',
+		server: 'https://192.168.84.81:7780',
+		ca,
+		token: 'tok',
+		allow: 'terminal',
+	})
+	assert.match(alpine.args[1], /\/root\/\.local\/share\/omarchy-connector/)
+	assert.equal(alpine.args[1].includes('/home/root/'), false)
+	assert.equal(alpine.args[1].includes('runuser'), false)
 })
 
 test('Alpine guest-exec enrolls as the user then starts an OpenRC system service', () => {

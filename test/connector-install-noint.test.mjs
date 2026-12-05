@@ -79,6 +79,17 @@ function install(home, bin, args, extra = {}) {
 	return {status: r.status, out: `${r.stdout}${r.stderr}`, log, error: r.error}
 }
 
+test('root is refused when this computer is not a container', {skip}, async () => {
+	const home = join(root, 'root-refuse')
+	await mkdir(home)
+	const bin = await stubs()
+	await writeFile(join(bin, 'id'), '#!/bin/bash\nif [ "$1" = -u ]; then echo 0; exit 0; fi\necho root\n')
+	await chmod(join(bin, 'id'), 0o755)
+	const r = install(home, bin, ARGS, {USER: 'root'})
+	assert.notEqual(r.status, 0, r.out)
+	assert.match(r.out, /Run this as your normal user/)
+})
+
 test('--user-enroll-only enrolls without sudo and enables the user unit', {skip}, async () => {
 	const home = join(root, 'enroll-only')
 	await mkdir(home)

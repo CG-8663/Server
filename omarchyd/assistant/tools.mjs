@@ -153,8 +153,7 @@ export const WRITE_TOOLS = [
 		autostart: {type: 'boolean'},
 		sshKey: {type: 'string', description: 'SSH public key for root (ssh-ed25519, ssh-rsa, or ecdsa). Never a private key.'},
 		hostId: {type: 'string', description: 'Computer to create it on: server, or an id from swarm_list. Omit for this server'},
-		connector: {type: 'boolean', description: 'Install the connector in the new container'},
-		connectorUsername: {type: 'string', description: 'Account inside the container for the connector'},
+		connector: {type: 'boolean', description: 'Install the connector in the new container. It runs as that container’s root.'},
 	}, true, ['name', 'image']),
 	mutation('containers_delete', 'containers.delete', 'Delete a system container (LXC)', {name: {type: 'string', description: 'Container name'}}, true, ['name']),
 	mutation('containers_move', 'containers.move', 'Move a system container onto this server or another Local swarm computer. Call containers_movePreview first. Offline leaves it shut down. Live moves it while it is running, only when the preview allows that.', {
@@ -163,10 +162,9 @@ export const WRITE_TOOLS = [
 		toHostId: {type: 'string', description: 'Destination computer id, or server'},
 		mode: {type: 'string', enum: ['offline', 'live']},
 	}, true, ['name', 'toHostId', 'mode']),
-	mutation('containers_installConnector', 'containers.installConnector', 'Install the connector inside a system container so Files and Terminal can use it', {
+	mutation('containers_installConnector', 'containers.installConnector', 'Install the connector inside a system container so Files and Terminal can use it. The connector runs as that container’s root.', {
 		name: {type: 'string', description: 'Container name'},
-		username: {type: 'string', description: 'Lower-case Linux account inside the container'},
-	}, true, ['name', 'username']),
+	}, true, ['name']),
 	mutation('transfers_resume', 'transfers.resume', 'Resume a paused file or clip transfer', {id: {type: 'string', description: 'Transfer id from transfers_list'}}, false, ['id']),
 	mutation('clips_paste', 'clips.paste', 'Paste a clip onto this server, a swarm computer, or into a system container. A folder bigger than a container disk is refused before the copy starts.', {
 		id: {type: 'string', description: 'Clip id from clips_list'},

@@ -73,7 +73,8 @@ test('lxc install retries prep while the container is still booting', async () =
 	})
 	assert.equal(out.status, 'ok')
 	assert.equal(linger, 2)
-	assert.ok(paths.includes('runuser'))
+	assert.equal(paths.includes('runuser'), false)
+	assert.ok(paths.includes('bash'))
 })
 
 test('an Alpine container is prepared with sh and apk before any bash command', async () => {
@@ -99,9 +100,8 @@ test('an Alpine container is prepared with sh and apk before any bash command', 
 	})
 	assert.equal(out.status, 'ok')
 	assert.equal(paths[0], '/bin/sh')
-	assert.match(scripts[0], /adduser/)
-	assert.match(scripts[0], /joseph/)
-	const apkAt = scripts.findIndex((line) => /apk add/.test(line) && /bash/.test(line) && /python3/.test(line) && /curl/.test(line) && /runuser/.test(line))
+	assert.doesNotMatch(scripts[0], /adduser|useradd/)
+	const apkAt = scripts.findIndex((line) => /apk add/.test(line) && /bash/.test(line) && /python3/.test(line) && /curl/.test(line))
 	const bashAt = paths.findIndex((path) => path === 'bash')
 	assert.ok(apkAt >= 0 && bashAt > apkAt)
 })
@@ -129,20 +129,15 @@ test('a NixOS container installs Python from the root channel before enroll', as
 	const enrollAt = calls.findIndex((c) => /--user-enroll-only/.test(c.text))
 	assert.ok(pyAt >= 0 && enrollAt > pyAt)
 	const py = calls[pyAt]
-	assert.match(py.text, /\/nix\/var\/nix\/profiles\/per-user\/joseph\/profile/)
 	assert.match(py.text, /\/nix\/var\/nix\/profiles\/per-user\/root\/channels\/nixos/)
-	const mkdirAt = py.text.indexOf('mkdir -p /nix/var/nix/profiles/per-user/joseph')
-	const nixenvAt = py.text.indexOf('nix-env')
-	assert.ok(mkdirAt >= 0 && mkdirAt < nixenvAt)
-	const confAt = py.text.indexOf('99-modc-path.conf')
-	const restartAt = py.text.indexOf('systemctl restart')
-	assert.ok(confAt > nixenvAt && restartAt > confAt)
-	assert.match(py.text, /PATH=\$home\/\.nix-profile\/bin:\/run\/current-system\/sw\/bin:\/usr\/bin:\/bin/)
-	assert.equal(/runuser\s+-u\s+\S+\s+--[^\n]*nix-env/.test(py.text), false)
+	assert.equal(/runuser/.test(py.text), false)
+	assert.equal(/joseph/.test(py.text), false)
 	assert.ok(py.timeout >= 10 * 60_000)
 	assert.equal(calls.some((c) => /apt-get install/.test(c.text)), false)
 	const busAt = calls.findIndex((c) => /systemctl start "user@\$\{uid\}\.service"/.test(c.text))
 	assert.ok(busAt >= 0 && enrollAt > busAt)
+	assert.equal(calls.some((c) => c.text.includes('enable-linger') && c.text.includes('root')), true)
+	assert.equal(calls.some((c) => c.text.includes('runuser')), false)
 })
 
 test('a template install prepares that system’s packages and opens the user session before enroll', async () => {
@@ -151,9 +146,10 @@ test('a template install prepares that system’s packages and opens the user se
 	assert.match(packages, /dnf install -y python3 curl ca-certificates/)
 	assert.match(packages, /pacman -Sy --needed --noconfirm python curl ca-certificates/)
 	assert.match(packages, /zypper --non-interactive install python3 curl ca-certificates/)
-	assert.match(packages, /apk add --no-cache bash python3 curl runuser ca-certificates/)
+	assert.match(packages, /apk add --no-cache bash python3 curl ca-certificates/)
 	assert.match(packages, /xbps-install -Sy python3 curl ca-certificates bash/)
-	assert.match(lxcUserBusCommand('joseph').args.at(-1), /systemctl start "user@\$\{uid\}\.service"/)
+	assert.match(lxcUserBusCommand().args.at(-1), /id -u/)
+	assert.match(lxcUserBusCommand().args.at(-1), /systemctl start "user@\$\{uid\}\.service"/)
 	const steps = []
 	const run = async (args) => {
 		steps.push(`${args[3]}\n${args.slice(4).join('\n')}`)
@@ -200,7 +196,7 @@ test('a template install prepares that system’s packages and opens the user se
 	})
 	assert.equal(joined.status, 'ok')
 	const pkgAt = steps.findIndex((line) => /pacman -Sy --needed --noconfirm python curl ca-certificates/.test(line))
-	const lingerAt = steps.findIndex((line) => line.startsWith('loginctl'))
+	const lingerAt = steps.findIndex((line) => line.startsWith('loginctl') && line.includes('root'))
 	const busAt = steps.findIndex((line) => /systemctl start "user@\$\{uid\}\.service"/.test(line))
 	const enrollAt = steps.findIndex((line) => /--user-enroll-only/.test(line))
 	assert.ok(pkgAt >= 0 && lingerAt > pkgAt && busAt > lingerAt && enrollAt > busAt)
@@ -223,20 +219,20 @@ test('the container page offers Install connector for the owner', async () => {
 		await readFile(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8'),
 	].join('\n')
 	assert.match(ui, /containers\.installConnector/)
-	assert.match(ui, /mutate<\{status: string; message\?: string\}>\('containers\.installConnector', \{name: c\.name, \.\.\.hostInput, username\}\)/)
+	assert.match(ui, /mutate<\{status: string; message\?: string\}>\('containers\.installConnector', \{name: c\.name, \.\.\.hostInput\}\)/)
 	assert.match(ui, /Install connector/)
 	assert.match(ui, /const \[installConnector, setInstallConnector\] = useState\(true\)/)
 	assert.match(ui, /canInstallConnector && installConnector/)
 	assert.match(ui, /linuxConnectorOs\(image\.os\)/)
-	assert.match(ui, /connectorUsername/)
-	assert.match(ui, /Account inside the container/)
+	assert.equal(ui.includes('Account inside the container'), false)
+	assert.equal(ui.includes('connectorUsername'), false)
 	assert.match(ui, /<SwitchRow[\s\S]*label="Install connector"/)
 	assert.match(ui, /containerAgent/)
 	assert.match(ui, /linuxConnectorOs/)
 	assert.match(ui, /<ConnectorControls/)
 })
 
-test('containers.installConnector requires a running container and a username', async () => {
+test('containers.installConnector requires a running container and does not ask for an account', async () => {
 	const rows = [{name: 'web', type: 'container', status: 'Stopped', config: {'image.os': 'Debian'}, devices: {}, expanded_devices: {}, state: {}}]
 	const run = async (args) => {
 		if (args[0] === 'list') return JSON.stringify(rows)
@@ -246,6 +242,7 @@ test('containers.installConnector requires a running container and a username', 
 	const pairCalls = []
 	const ct = createContainers({
 		run,
+		connectorEnrollTimeoutMs: 40,
 		connector: {
 			pair: async (input) => {
 				pairCalls.push(input)
@@ -257,8 +254,9 @@ test('containers.installConnector requires a running container and a username', 
 	})
 	await assert.rejects(() => ct.procedures['containers.installConnector'].run({name: 'web'}), (e) => e instanceof RpcError && e.code === 'PRECONDITION_FAILED')
 	rows[0].status = 'Running'
-	await assert.rejects(() => ct.procedures['containers.installConnector'].run({name: 'web'}), (e) => e instanceof RpcError && /account|username/i.test(e.message))
-	assert.deepEqual(pairCalls, [])
+	const started = await ct.procedures['containers.installConnector'].run({name: 'web'})
+	assert.equal(started.status, 'started')
+	assert.equal(pairCalls.length, 1)
 })
 
 test('installConnector on another computer runs inside that container', async () => {
@@ -305,15 +303,15 @@ test('installConnector on another computer runs inside that container', async ()
 	let guest = []
 	while (Date.now() < end) {
 		guest = calls.filter((c) => c.action === 'lxc-guest-exec')
-		if (guest.some((c) => c.args?.path === 'runuser')) break
+		if (guest.some((c) => c.args?.args?.join(' ').includes('--user-enroll-only'))) break
 		await new Promise((r) => setTimeout(r, 20))
 	}
 	assert.equal(guest[0].id, host)
 	assert.equal(guest[0].args.name, 'debian-forky-1')
 	assert.equal(guest[0].args.path, '/bin/sh')
-	assert.match(guest[0].args.args.join(' '), /useradd|id /)
-	assert.equal(guest.some((c) => c.args.path === 'loginctl'), true)
-	assert.equal(guest.some((c) => c.args.path === 'runuser'), true)
+	assert.doesNotMatch(guest.map((c) => c.args.args.join(' ')).join('\n'), /useradd|runuser/)
+	assert.equal(guest.some((c) => c.args.path === 'loginctl' && c.args.args.includes('root')), true)
+	assert.equal(guest.some((c) => (c.args.args ?? []).join(' ').includes('--user-enroll-only')), true)
 	assert.equal(local.some((args) => args[0] === 'exec' || args[0] === 'console'), false)
 	assert.equal(calls.some((c) => c.action === 'pair' && c.input.containerOf === 'debian-forky-1'), true)
 	const rows = await ct.procedures['containers.list'].run()

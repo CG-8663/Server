@@ -387,9 +387,13 @@ export function connectorInstallCommand({source, server, ca, token, allow, caPem
 	return {command, input: caPem}
 }
 
+function connectorDataDir(username) {
+	return username === 'root' ? '/root/.local/share/omarchy-connector' : `/home/${username}/.local/share/omarchy-connector`
+}
+
 function devuanSysvFollowup(username) {
 	const user = String(username)
-	const dir = `/home/${user}/.local/share/omarchy-connector`
+	const dir = connectorDataDir(user)
 	const script = [
 		'#!/bin/sh',
 		'### BEGIN INIT INFO',
@@ -430,7 +434,7 @@ function devuanSysvFollowup(username) {
 
 function alpineOpenrcFollowup(username) {
 	const user = String(username)
-	const dir = `/home/${user}/.local/share/omarchy-connector`
+	const dir = connectorDataDir(user)
 	const unit = [
 		'#!/sbin/openrc-run',
 		'name="omarchy-connector"',
@@ -472,6 +476,24 @@ export function guestConnectorExec({os, osId, username, source, server, ca, toke
 	const session = 'export XDG_RUNTIME_DIR=/run/user/$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path="$XDG_RUNTIME_DIR/bus"'
 	const profile = isNixosGuest(osId) ? 'export PATH="$HOME/.nix-profile/bin:/run/current-system/sw/bin:$PATH"; ' : ''
 	const exec = {path: 'runuser', args: ['-u', username, '--', 'bash', '-lc', `${profile}${session}; ${built.command} --user-enroll-only`]}
+	if (built.input) exec.input = built.input
+	return exec
+}
+
+// An Incus container has no separate login. incus exec is already root, and the connector stays that user.
+export function containerConnectorExec({os, osId, source, server, ca, token, allow, caPem, dial}) {
+	if (os !== 'linux') throw new Error('This operating system can’t run the connector.')
+	const built = connectorInstallCommand({source, server, ca, token, allow, caPem, dial})
+	const enroll = `${built.command} --user-enroll-only`
+	if (isAlpine(osId) || isDevuan(osId)) {
+		const followup = isDevuan(osId) ? devuanSysvFollowup('root') : alpineOpenrcFollowup('root')
+		const exec = {path: 'bash', args: ['-lc', `export HOME=/root; ${enroll} && ${followup}`]}
+		if (built.input) exec.input = built.input
+		return exec
+	}
+	const session = 'export HOME=/root; export XDG_RUNTIME_DIR=/run/user/$(id -u); export DBUS_SESSION_BUS_ADDRESS=unix:path="$XDG_RUNTIME_DIR/bus"'
+	const profile = isNixosGuest(osId) ? 'export PATH="$HOME/.nix-profile/bin:/run/current-system/sw/bin:$PATH"; ' : ''
+	const exec = {path: 'bash', args: ['-lc', `${profile}${session}; ${enroll}`]}
 	if (built.input) exec.input = built.input
 	return exec
 }

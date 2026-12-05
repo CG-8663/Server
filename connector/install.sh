@@ -6,7 +6,8 @@
 #   curl -fsSL <source>/main/connector/install.sh | bash -s -- --server https://<server>:7780 --ca <fingerprint> --token <code> --allow terminal,desktop,manage,backup
 #
 # Run it as your normal user (it asks for sudo only to install packages and to keep the connector
-# running while you're signed out). Works on Linux with systemd (Debian, Ubuntu, Fedora, Arch,
+# running while you're signed out). Inside an Incus container it runs as that container's root.
+# Works on Linux with systemd (Debian, Ubuntu, Fedora, Arch,
 # Omarchy, openSUSE and their relatives) and on Alpine with OpenRC. It finds the distribution's
 # package manager itself. On Alpine the connector is an OpenRC system service that runs as you.
 # On a Mac (macOS 12 or later) it needs no sudo: it runs as a LaunchAgent while you're signed in.
@@ -101,7 +102,23 @@ case "$(uname -s)" in
 	Darwin) MAC=1 ;;
 	*) die "The connector is for Linux and macOS (Windows has its own command)." ;;
 esac
-[ "$(id -u)" -ne 0 ] || die "Run this as your normal user, not with sudo (the connector works as you)."
+# A container's own root is not root on the computer that hosts it. Incus marks the guest with
+# its socket or with container=lxc on pid 1. Anywhere else, root is refused.
+in_lxc() {
+	if [ -S /dev/incus/sock ] || [ -S /dev/lxd/sock ]; then
+		return 0
+	fi
+	if [ -r /proc/1/environ ] && tr '\0' '\n' < /proc/1/environ | grep -qx 'container=lxc'; then
+		return 0
+	fi
+	return 1
+}
+if [ "$(id -u)" -eq 0 ]; then
+	in_lxc || die "Run this as your normal user, not with sudo (the connector works as you)."
+	USER=root
+	HOME="${HOME:-/root}"
+	export USER HOME
+fi
 OPENRC=0
 SYSV=0
 if [ "$MAC" != 1 ]; then

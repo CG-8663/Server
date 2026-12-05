@@ -33,6 +33,16 @@ class NamedTaskScripts(unittest.TestCase):
         self.assertNotIn(b"evil", omarchy["body"])
         self.assertNotIn(b"pacman", omarchy["body"])
 
+    def test_update_as_root_does_not_call_sudo(self):
+        with mock.patch.object(agent.os, "geteuid", return_value=0):
+            got = agent.build_named_task("update", {"server": "https://example.test"}, {"command": "sudo rm -rf /"}, pkg="apt", omarchy=False)
+        self.assertIn(b"DEBIAN_FRONTEND=noninteractive apt-get update", got["body"])
+        self.assertIn(b"apt-get upgrade -y", got["body"])
+        self.assertNotIn(b"sudo", got["body"])
+        self.assertNotIn(b"rm -rf", got["body"])
+        plain = agent.task_update_command("apt", False)
+        self.assertTrue(plain.startswith("sudo "))
+
     def test_update_refuses_when_this_computer_has_no_command(self):
         with self.assertRaisesRegex(RuntimeError, "update command"):
             agent.build_named_task("update", {"server": "https://example.test"}, {}, pkg="", omarchy=False)

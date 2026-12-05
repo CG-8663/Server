@@ -314,10 +314,20 @@ def package_manager():
     return ""
 
 
+def without_sudo(command, root=None):
+    """Drop sudo when this process is already root. A container image often has no sudo binary."""
+    if root is None:
+        root = hasattr(os, "geteuid") and os.geteuid() == 0
+    if not root or not isinstance(command, str) or not command:
+        return command
+    return " && ".join(part[5:].lstrip() if part.startswith("sudo ") else part for part in (piece.strip() for piece in command.split(" && ")))
+
+
 def update_command(pkg, omarchy):
     if omarchy:
         return "omarchy update"
-    return {"apt": "sudo apt update && sudo apt upgrade", "dnf": "sudo dnf upgrade --refresh", "pacman": "sudo pacman -Syu", "zypper": "sudo zypper update", "winget": "winget upgrade --all", "brew": "softwareupdate -l && brew upgrade", "softwareupdate": "softwareupdate -l"}.get(pkg, "")
+    command = {"apt": "sudo apt update && sudo apt upgrade", "dnf": "sudo dnf upgrade --refresh", "pacman": "sudo pacman -Syu", "zypper": "sudo zypper update", "winget": "winget upgrade --all", "brew": "softwareupdate -l && brew upgrade", "softwareupdate": "softwareupdate -l"}.get(pkg, "")
+    return without_sudo(command)
 
 
 def omarchy_facts():
@@ -5015,7 +5025,7 @@ def task_update_command(pkg, omarchy):
     """The update this computer runs for itself. Non-interactive, so the only prompt is sudo."""
     if omarchy:
         return "omarchy update -y"
-    return {
+    command = {
         "apt": "sudo DEBIAN_FRONTEND=noninteractive apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y",
         "dnf": "sudo dnf upgrade --refresh -y",
         "pacman": "sudo pacman -Syu --noconfirm",
@@ -5024,6 +5034,7 @@ def task_update_command(pkg, omarchy):
         "brew": "brew upgrade",
         "softwareupdate": "sudo softwareupdate -i -a",
     }.get(pkg or "", "")
+    return without_sudo(command)
 
 
 def task_app_runtime_command(pkg):
@@ -5037,7 +5048,7 @@ def task_app_runtime_command(pkg):
     command = commands.get(pkg or "")
     if not command:
         raise RuntimeError("This computer’s package manager can’t install Podman from here.")
-    return command
+    return without_sudo(command)
 
 
 def task_screen_share_command(pkg, desktop):
@@ -5055,7 +5066,7 @@ def task_screen_share_command(pkg, desktop):
     command = commands.get(pkg or "")
     if not command:
         raise RuntimeError("This computer’s package manager can’t install screen sharing from here.")
-    return command
+    return without_sudo(command)
 
 
 def _bash_task(command):
@@ -5150,8 +5161,12 @@ def _connector_bash(staged, dest, notes):
         stage = shlex.quote(staged)
         lines.append("stage=" + stage)
         lines.append("trap 'rm -f \"$stage\"' EXIT")
-        lines.append("printf '%s\\n' " + shlex.quote("Installing the storage helper. If sudo asks, type your password."))
-        lines.append("sudo install -D -m 755 \"$stage\" " + shlex.quote(dest))
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            lines.append("printf '%s\\n' " + shlex.quote("Installing the storage helper."))
+            lines.append("install -D -m 755 \"$stage\" " + shlex.quote(dest))
+        else:
+            lines.append("printf '%s\\n' " + shlex.quote("Installing the storage helper. If sudo asks, type your password."))
+            lines.append("sudo install -D -m 755 \"$stage\" " + shlex.quote(dest))
         lines.append("printf '%s\\n' " + shlex.quote("Storage helper updated."))
     return ("\n".join(lines) + "\n").encode()
 

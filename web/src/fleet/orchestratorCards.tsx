@@ -119,15 +119,11 @@ function GuestInstall({machine}: {machine: Machine}) {
 
 function ContainerInstall({container}: {container: Container}) {
 	const toast = useToast()
-	const [username, setUsername] = useState('')
 	const [busy, setBusy] = useState(false)
-	const ok = /^[a-z_][a-z0-9_-]{0,31}$/.test(username.trim()) && username.trim() !== 'root'
 	const run = () => {
-		const name = username.trim()
-		if (!ok) return
 		haptic(6)
 		setBusy(true)
-		void mutate<{status: string; message?: string}>('containers.installConnector', {name: container.name, ...hostOf(container.hostId), username: name})
+		void mutate<{status: string; message?: string}>('containers.installConnector', {name: container.name, ...hostOf(container.hostId)})
 			.then((out) => {
 				if (out.status === 'unsupported') toast(out.message ?? 'This operating system can’t run the connector.', true)
 				setBusy(false)
@@ -142,18 +138,9 @@ function ContainerInstall({container}: {container: Container}) {
 	}, [container.error, container.job])
 	if (!linuxConnectorOs(container.os)) return <p className="quiet">This operating system can’t run the connector. It runs on Linux with systemd or Alpine OpenRC.</p>
 	return (
-		<form
-			onSubmit={(e) => {
-				e.preventDefault()
-				run()
-			}}
-			style={{display: 'grid', gap: 8}}
-		>
-			<TextField id={`orch-user-${container.name}`} label="Account inside the container" value={username} onChange={(v) => setUsername(v.toLowerCase())} hint="A lower-case Linux username. Created if it isn’t there yet. Not root." placeholder="joseph" />
-			<button type="submit" className="btn primary" disabled={busy || container.job === 'installing connector' || !ok}>
-				{busy || container.job === 'installing connector' ? <span className="spinner" /> : 'Install connector'}
-			</button>
-		</form>
+		<button type="button" className="btn primary" disabled={busy || container.job === 'installing connector'} onClick={run}>
+			{busy || container.job === 'installing connector' ? <span className="spinner" /> : 'Install connector'}
+		</button>
 	)
 }
 

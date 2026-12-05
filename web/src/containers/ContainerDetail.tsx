@@ -31,7 +31,7 @@ import {containerAgent, linuxConnectorOs} from '../swarm/guestLink'
 import {AgentServices} from '../swarm/AgentServices'
 import {agentMay, ConnectorControls, useSwarm, type Agent} from '../swarm/Swarm'
 import type {SwarmMetrics} from '../swarm/gauges'
-import {Group, PortalRoot, Row, Sheet, SheetHeader, StatusPill, haptic, useConfirm, useToast} from '../ui'
+import {Group, PortalRoot, Row, SheetHeader, StatusPill, haptic, useConfirm, useToast} from '../ui'
 import {nameProblemOf, SwitchRow, TextField} from './CreateContainerSheet'
 import {bytes, containerPill, osColor, osLabel, useContainerAction, type Backup, type Container, type Stats} from './containerModel'
 import {showEmbeddedContainerTerminal} from './startupTerminal'
@@ -236,8 +236,6 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	const [copy, setCopy] = useState<null | 'clone' | 'template'>(null)
 	const [moving, setMoving] = useState(false)
 	const [copyName, setCopyName] = useState('')
-	const [askUser, setAskUser] = useState(false)
-	const [installUser, setInstallUser] = useState('')
 	const [installing, setInstalling] = useState(false)
 	const [agentTerm, setAgentTerm] = useState<string | null>(null)
 	const shell = useDesktop()
@@ -271,11 +269,10 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	useEffect(() => {
 		if (c.error) setTerm(null)
 	}, [c.error])
-	const runInstall = (username: string) => {
+	const runInstall = () => {
 		haptic(6)
 		setInstalling(true)
-		setAskUser(false)
-		void mutate<{status: string; message?: string}>('containers.installConnector', {name: c.name, ...hostInput, username})
+		void mutate<{status: string; message?: string}>('containers.installConnector', {name: c.name, ...hostInput})
 			.then((out) => {
 				if (out.status === 'unsupported') {
 					toast(out.message ?? 'This operating system can’t run the connector.', true)
@@ -389,7 +386,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 				<>
 					{!page && canInstall && (
 						<div className="primary-row">
-							<button type="button" className="btn primary" disabled={busy} onClick={() => setAskUser(true)}>
+							<button type="button" className="btn primary" disabled={busy} onClick={() => runInstall()}>
 								{busy ? <span className="spinner" /> : <Icon name="plus" size={20} />} Install connector
 							</button>
 						</div>
@@ -423,24 +420,6 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 						<Suspense fallback={null}>
 							<TerminalTabs agent={{id: agent.id, name: c.name}} overSheet input={agentTerm || undefined} onClose={() => setAgentTerm(null)} />
 						</Suspense>
-					)}
-					{askUser && (
-						<Sheet open onClose={() => setAskUser(false)} label="Install connector">
-							<SheetHeader title="Install connector" subtitle={c.name} onClose={() => setAskUser(false)} />
-							<form
-								onSubmit={(e) => {
-									e.preventDefault()
-									const username = installUser.trim()
-									if (!username) return
-									runInstall(username)
-								}}
-							>
-								<TextField id="ct-install-user" label="Account inside the container" value={installUser} onChange={(v) => setInstallUser(v.toLowerCase())} hint="A lower-case Linux username. Created if it isn’t there yet. Not root." placeholder="joseph" />
-								<button type="submit" className="btn primary" disabled={busy || !/^[a-z_][a-z0-9_-]{0,31}$/.test(installUser.trim()) || installUser.trim() === 'root'} style={{width: '100%', marginTop: 12}}>
-									{busy ? <><span className="spinner" /><span className="sr-only">Install connector</span></> : 'Install connector'}
-								</button>
-							</form>
-						</Sheet>
 					)}
 					<MachineTabs
 						list={false}
@@ -665,7 +644,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 				install={
 					canInstall ? (
 						<div className="primary-row">
-							<button type="button" className="btn primary" disabled={busy} onClick={() => setAskUser(true)}>
+							<button type="button" className="btn primary" disabled={busy} onClick={() => runInstall()}>
 								{busy ? <span className="spinner" /> : <Icon name="plus" size={20} />} Install connector
 							</button>
 						</div>
