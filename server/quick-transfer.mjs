@@ -56,7 +56,8 @@ export function cleanUploadName(name) {
 // the link names the file, and this server reads it from the machine that holds it.
 export function transferPlace(path) {
 	if (typeof path !== 'string' || path.length > 4096 || path.includes('\0')) return null
-	if (/(^|\/)\.\.?(\/|$)/.test(path)) return null
+	// A dot segment is a hidden name (.ssh) or a climb (. / ..). Not a place a link can name.
+	if (path.split('/').some((part) => part.startsWith('.'))) return null
 	if (/^\/(Home|External)(\/|$)/.test(path)) return {where: 'server', path}
 	const m = /^::computer\/([^/]+)(?:\/(.*))?$/.exec(path)
 	if (!m) return null

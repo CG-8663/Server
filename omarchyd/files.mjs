@@ -182,10 +182,12 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 	}
 
 	// Virtual path -> real path, refusing anything outside /Home or /Trash.
-	async function resolve(virtual, {mustExist = true} = {}) {
+	async function resolve(virtual, {mustExist = true, allowHidden = false} = {}) {
 		if (typeof virtual !== 'string' || !virtual.startsWith('/') || virtual.includes('\0')) throw new RpcError('BAD_REQUEST', '[invalid-path]')
 		const parts = virtual.split('/').filter(Boolean)
-		if (parts.some((p) => p === '..' || p === '.')) throw new RpcError('BAD_REQUEST', '[invalid-path]')
+		// A person cannot open a hidden name. A copy of a folder they can see may still carry
+		// the hidden files inside it (allowHidden). "." and ".." are never a name.
+		if (parts.some((p) => p === '.' || p === '..' || (!allowHidden && p.startsWith('.')))) throw new RpcError('BAD_REQUEST', '[invalid-path]')
 		const [top, ...rest] = parts
 		const base = top === 'Home' ? await roots() : top === 'Trash' ? trashFiles : top === 'External' ? drivesDir : null
 		if (!base) throw new RpcError('NOT_FOUND', '[does-not-exist]')
@@ -332,16 +334,20 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 	// Copy leaves the share on the original. `to` is null when the folder was trashed.
 	let follow = async () => {}
 
-	async function createDirectory(input) {
-		const path = input && typeof input === 'object' ? input.path : undefined
+	async function makeDirectory(path, opts = {}) {
 		if (typeof path !== 'string') throw new RpcError('BAD_REQUEST', 'Path must be a string')
-		assertVisibleName(basename(path))
-		const {real} = await resolve(path, {mustExist: false})
+		const problem = nameProblem(basename(path))
+		if (problem && !(opts.allowHidden && problem === '[hidden-name]')) throw new RpcError('BAD_REQUEST', problem)
+		const {real} = await resolve(path, {mustExist: false, allowHidden: opts.allowHidden === true})
 		await mkdirOp(real).catch((e) => {
 			if (e.code === 'EEXIST') throw new RpcError('CONFLICT', '[already-exists]')
 			throw e
 		})
 		return path
+	}
+	async function createDirectory(input) {
+		const path = input && typeof input === 'object' ? input.path : undefined
+		return makeDirectory(path)
 	}
 	async function renameItem({path, newName}) {
 		assertVisibleName(newName)
@@ -621,7 +627,7 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 					keep.push({path: row.path, directory: item.type === 'directory'})
 					rows.push(item)
 				} catch (error) {
-					if (!(error instanceof RpcError) || error.code !== 'NOT_FOUND') keep.push(row)
+					if (!(error instanceof RpcError) || (error.code !== 'NOT_FOUND' && error.code !== 'BAD_REQUEST')) keep.push(row)
 				}
 			}
 			if (keep.length !== list.length) await writeAtomic(openedFile, JSON.stringify(keep))
@@ -687,7 +693,10 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 					keep.push(p)
 				} catch (error) {
 					// A drive that is unplugged has no folders to find; its favorites wait for it.
-					if (!(error instanceof RpcError) || error.code !== 'NOT_FOUND' || p.startsWith('/External/')) keep.push(p)
+					// A hidden path cannot be opened or shown, so it is dropped and can be removed.
+					if (!(error instanceof RpcError)) keep.push(p)
+					else if (error.code === 'NOT_FOUND' && p.startsWith('/External/')) keep.push(p)
+					else if (error.code !== 'NOT_FOUND' && error.code !== 'BAD_REQUEST') keep.push(p)
 				}
 			}
 			if (keep.length !== list.length) await writeAtomic(favoritesFile, JSON.stringify(keep))
@@ -719,7 +728,15 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 	async function setFavorite(path, on) {
 		if (typeof path === 'string' && path.startsWith('::')) {
 			if (!computerFavoritePath(path)) throw new RpcError('BAD_REQUEST', 'Choose a file')
-		} else await resolve(path)
+		} else if (on) await resolve(path)
+		else {
+			try {
+				await resolve(path)
+			} catch (error) {
+				// Removing a favorite only deletes the saved line. A hidden path can no longer be opened.
+				if (!(error instanceof RpcError) || error.code !== 'BAD_REQUEST') throw error
+			}
+		}
 		return lock('favorites', async () => {
 			const {list, damaged} = await readFavoritesState()
 			if (damaged) throw new RpcError('PRECONDITION_FAILED', 'favorites.json is damaged and was left unchanged. Repair or remove it before saving.')
@@ -1012,8 +1029,8 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		}
 	}
 
-	async function describe(virtual) {
-		const {real} = await resolve(virtual)
+	async function describe(virtual, opts = {}) {
+		const {real} = await resolve(virtual, opts)
 		const st = await stat(real)
 		if (!st.isFile()) throw new RpcError('BAD_REQUEST', 'Choose a file')
 		return {name: basename(virtual), path: virtual, size: st.size, mtimeMs: Math.trunc(st.mtimeMs)}
@@ -1026,17 +1043,18 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 		if (!dir && !st.isFile()) throw new RpcError('BAD_REQUEST', 'Choose a file')
 		return {name: basename(virtual), path: virtual, size: dir ? 0 : st.size, mtimeMs: Math.trunc(st.mtimeMs), dir}
 	}
-	async function openRead(virtual) {
-		const info = await describe(virtual)
-		const {real} = await resolve(virtual)
+	async function openRead(virtual, opts = {}) {
+		const info = await describe(virtual, opts)
+		const {real} = await resolve(virtual, opts)
 		return {...info, stream: createReadStream(real)}
 	}
 	// A new file in a folder the person can already use. The bytes land in a temporary name, then
 	// the same claim an upload uses. keep-both is the default, so a paste does not replace a file.
-	async function saveNew(dirVirtual, name, source, collision = 'keep-both') {
-		assertVisibleName(name)
+	async function saveNew(dirVirtual, name, source, collision = 'keep-both', opts = {}) {
+		const problem = nameProblem(name)
+		if (problem && !(opts.allowHidden && problem === '[hidden-name]')) throw new RpcError('BAD_REQUEST', problem)
 		if (dirVirtual === '/External') throw new RpcError('BAD_REQUEST', '[cannot-create-here]')
-		const {real: dir} = await resolve(dirVirtual)
+		const {real: dir} = await resolve(dirVirtual, opts)
 		const st = await stat(dir)
 		if (!st.isDirectory()) throw new RpcError('BAD_REQUEST', '[not-a-directory]')
 		const tmp = join(dir, `.upload.${randomBytes(6).toString('hex')}`)
@@ -1054,6 +1072,7 @@ export function createFiles({home, dataDir, io, drivesDir = join('/run/media', o
 	return {
 		describe,
 		inspect,
+		makeDirectory,
 		forgetComputer,
 		openRead,
 		saveNew,
