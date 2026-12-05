@@ -7,7 +7,7 @@ import {test} from 'node:test'
 import {openAccounts} from '../omarchyd/accounts.mjs'
 import {createAssistant} from '../omarchyd/assistant.mjs'
 import {createConversations} from '../omarchyd/assistant/conversations.mjs'
-import {SYSTEM_PROMPT} from '../omarchyd/assistant/loop.mjs'
+import {SYSTEM_PROMPT, wrapUntrustedToolResult} from '../omarchyd/assistant/loop.mjs'
 import {describeReachFailure, streamChat, verifyKey} from '../omarchyd/assistant/providers.mjs'
 import {READ_TOOLS, WRITE_TOOLS, appearanceCatalog, coerceDeskShell, filterAppStore, toolsFor} from '../omarchyd/assistant/tools.mjs'
 import {startOmarchyd} from '../omarchyd/server.mjs'
@@ -232,6 +232,7 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'appStore_search',
 		'machines_list',
 		'machines_details',
+		'machines_addresses',
 		'machines_osImages',
 		'machines_capabilities',
 		'machines_movePreview',
@@ -284,6 +285,11 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.match(disks.description, /unmounted|mount state/i)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'appStore_app').parameters.properties.appId.type, 'string')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'machines_details').parameters.properties.id.type, 'string')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'machines_addresses').rpc, 'fleet.addresses')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'machines_addresses').ownerOnly, false)
+	assert.equal(toolsFor('member').some((t) => t.name === 'machines_addresses'), true)
+	assert.match(SYSTEM_PROMPT, /machines_addresses/)
+	assert.equal(wrapUntrustedToolResult('machines_addresses', {computers: []}).untrusted, true)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'containers_list').rpc, 'containers.list')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'containers_list').ownerOnly, false)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'containers_status').rpc, 'containers.status')

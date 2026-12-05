@@ -28,6 +28,7 @@ import {createKeyedLock} from './locks.mjs'
 import {updateNics} from './nics.mjs'
 import {RpcError} from './rpc.mjs'
 import {TAB_NAME, parseResize} from './terminal.mjs'
+import {cleanAddressList} from './fleet-addresses.mjs'
 import {fanoutWake} from './wol.mjs'
 
 // backup: the computer backs up folders you choose to this server (see backups.mjs). Its restic
@@ -324,6 +325,7 @@ function cleanInfo(i = {}) {
 		vmHelperSha: cleanSha(i.vmHelperSha),
 		lxcHelperSha: cleanSha(i.lxcHelperSha),
 		macs: Array.isArray(i.macs) ? i.macs.filter((m) => MAC_RE.test(String(m ?? ''))).map((m) => String(m).toLowerCase()).slice(0, 8) : [],
+		addresses: cleanAddressList(i.addresses),
 		posture: cleanPosture(i.posture),
 		pkg: clip(i.pkg, 16),
 		updateCommand: clip(i.updateCommand, 160),

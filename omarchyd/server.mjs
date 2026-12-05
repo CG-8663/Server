@@ -29,6 +29,7 @@ import {createClips} from './clips.mjs'
 import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, terminalUpgradePlan} from './connector.mjs'
+import {shapeFleetAddresses} from './fleet-addresses.mjs'
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
 import {TAB_NAME, createTerminalSessions, createTmux, terminalPlace} from './terminal.mjs'
@@ -1035,6 +1036,48 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		for (const label of labels) await transfers.forgetGuest?.(label).catch((error) => console.error('[omarchyd] container transfers', error?.message ?? error))
 		return {names: labels}
 	}
+	async function fleetAddresses(_input, {auth} = {}) {
+		const owner = auth?.role === 'owner'
+		const rows = await machines.procedures['machines.list'].run().catch(() => [])
+		const virtualMachines = []
+		for (const m of Array.isArray(rows) ? rows : []) {
+			let addresses = []
+			// Guest addresses come from this server's guest agent. A remote virtual machine
+			// reports through its guest connector, which only the owner can read.
+			const local = !m?.hostId || m.hostId === 'server'
+			if (m?.state === 'running' && local) {
+				const d = await machines.procedures['machines.details'].run({id: m.id}).catch(() => null)
+				addresses = Array.isArray(d?.guestIps) ? d.guestIps : []
+			}
+			virtualMachines.push({id: m.id, name: m.name, state: m.state, hostId: m.hostId || 'server', addresses})
+		}
+		const listed = await containers.procedures['containers.list'].run().catch(() => [])
+		const containerRows = (Array.isArray(listed) ? listed : []).map((c) => ({
+			name: c.name,
+			state: c.status,
+			hostId: c.hostId || 'server',
+			addresses: (c.addresses ?? []).map((a) => (typeof a === 'string' ? a : a?.address)),
+		}))
+		let computers = []
+		if (owner && connector) {
+			const swarm = await connector.procedures['swarm.list'].run().catch(() => [])
+			computers = (Array.isArray(swarm) ? swarm : []).map((a) => ({
+				id: a.id,
+				name: a.name,
+				online: !!a.online,
+				guestOf: a.guestOf || '',
+				containerOf: a.containerOf || '',
+				addresses: a.info?.addresses ?? a.addresses ?? [],
+			}))
+		}
+		return shapeFleetAddresses({
+			server: {name: os.hostname(), addresses: system.ipAddresses()},
+			virtualMachines,
+			containers: containerRows,
+			computers,
+			owner,
+		})
+	}
 	Object.assign(procedures, {
 		'files.transfer': {
 			kind: 'mutation',
@@ -1047,6 +1090,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			kind: 'query',
 			run: (_input, {auth}) => (ownerOnly(auth, 'read files on other computers'), transfer.fleetRecents()),
 		},
+		'fleet.addresses': {kind: 'query', run: fleetAddresses},
 	})
 	let signedInAt = 0
 	// After a sign-in or remote unlock from the web, lock the desktop again once nobody is viewing it (Settings ->

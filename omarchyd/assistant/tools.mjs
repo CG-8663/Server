@@ -34,7 +34,8 @@ export const READ_TOOLS = [
 		limit: {type: 'integer', description: 'Max results, 1–24'},
 	}),
 	tool('machines_list', 'machines.list', 'Virtual machines on this server and on joined computers, with the notes written on each one'),
-	tool('machines_details', 'machines.details', 'One virtual machine', {id: {type: 'string', description: 'Machine id'}}),
+	tool('machines_details', 'machines.details', 'One virtual machine. Includes guest IP addresses when the guest reports them', {id: {type: 'string', description: 'Machine id'}}),
+	tool('machines_addresses', 'fleet.addresses', 'IP addresses of this server, each virtual machine, and each system container. The owner also gets each joined computer. A virtual machine with no address shares this server’s network. A joined computer with no address has not reported one yet.'),
 	tool('machines_osImages', 'machines.osImages', 'Operating system images available for a new machine'),
 	tool('machines_capabilities', 'machines.capabilities', 'What this server can give a virtual machine'),
 	tool('machines_movePreview', 'machines.movePreview', 'Whether a virtual machine can move to a computer, and whether a live move is allowed. Call this before machines_move.', {
@@ -54,7 +55,7 @@ export const READ_TOOLS = [
 	tool('transfers_list', 'transfers.list', 'File, clip, and guest transfers, with state and how far along each one is'),
 	tool('clips_list', 'clips.list', 'Clips in the clip book'),
 	tool('containers_status', 'containers.status', 'Whether system containers (LXC/Incus) are set up on this server'),
-	tool('containers_list', 'containers.list', 'System containers (LXC) on this server — machines that share this server’s kernel, not App Store apps'),
+	tool('containers_list', 'containers.list', 'System containers (LXC) on this server — machines that share this server’s kernel, not App Store apps. Includes each container’s IP addresses'),
 	tool('usb_list', 'usb.list', 'USB serial and Zigbee sticks plugged into this server, and which app or virtual machine holds each one'),
 	tool('swarm_list', 'swarm.list', 'Computers in the Local swarm. Each one includes connectorUpdate: installed and available checksums for the connector and each helper that computer may run, including a helper that is missing', {}, true),
 	tool('swarm_alerts', 'swarm.alerts', 'Active health alerts across computers in the Local swarm (offline nodes, high disk usage, high temperature, waiting updates, outdated connectors)', {}, true),
