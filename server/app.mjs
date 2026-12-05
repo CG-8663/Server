@@ -174,6 +174,7 @@ export const ALLOWED = {
 	'terminal.closeTab': 'mutation',
 	'apps.ports': 'query',
 	'apps.setPorts': 'mutation',
+	'apps.setExpose': 'mutation',
 	'apps.install': 'mutation',
 	'appStore.addRepository': 'mutation',
 	'appStore.removeRepository': 'mutation',

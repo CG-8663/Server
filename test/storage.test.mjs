@@ -468,6 +468,28 @@ errors: No known data errors
 		assert.ok(log.some((l) => l.join(' ') === 'ufw allow from 10.0.0.0/8 to any port 445 proto tcp comment Omarchy Server app'))
 		assert.ok(!log.some((l) => /100\.64\.0\.0\/10/.test(l.join(' '))), 'Tailscale is a second network')
 	})
+	test('firewall: an app port can stay on this network', async () => {
+		const log = []
+		const h = createHelper({user, run: fakeRun(log), fs: fakeFs()})
+		assert.equal(await h.handle('firewall-open', ['38780', 'local']), 'ok')
+		const lines = log.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
+		assert.ok(lines.includes('delete allow 38780/tcp'), 'the world-open rule is removed')
+		assert.ok(lines.includes('allow from 10.0.0.0/8 to any port 38780 proto tcp comment Omarchy Server app'))
+		assert.ok(lines.includes('allow from 192.168.0.0/16 to any port 38780 proto udp comment Omarchy Server app'))
+		assert.ok(lines.includes('allow in on tailscale0 to any port 38780 proto tcp comment Omarchy Server app'))
+		assert.equal(lines.includes('allow 38780/tcp comment Omarchy Server app'), false)
+		const open = []
+		assert.equal(await createHelper({user, run: fakeRun(open), fs: fakeFs()}).handle('firewall-open', ['38780']), 'ok')
+		const world = open.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
+		assert.ok(world.includes('allow 38780/tcp comment Omarchy Server app'))
+		assert.equal(world.some((line) => line.startsWith('allow from ')), false)
+		const closed = []
+		assert.equal(await createHelper({user, run: fakeRun(closed), fs: fakeFs()}).handle('firewall-close', ['38780']), 'ok')
+		const gone = closed.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
+		assert.ok(gone.includes('delete allow 38780/tcp'))
+		assert.ok(gone.includes('delete allow from 10.0.0.0/8 to any port 38780 proto tcp'))
+		assert.ok(gone.includes('delete allow in on tailscale0 to any port 38780 proto tcp'))
+	})
 	test('pools never honour setuid programs or device files; older pools get hardened', async () => {
 		// New Btrfs pool line
 		const log = []

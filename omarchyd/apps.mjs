@@ -1670,24 +1670,27 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 		return null
 	}
+	// Absent means this network. An app is open to every address only when its record says so.
+	const exposeOf = (app) => (app?.expose === 'open' ? 'open' : 'local')
+	const openFirewall = (port, app) => firewall?.open(port, exposeOf(app))
 	// Open whichever gateway the app needs (after install, update and at start-up).
 	async function openGateways(app) {
 		// Extra ports the listing says must be reachable (sync, torrents, SSH…).
-		for (const p of app.openPorts ?? []) await firewall?.open(p)
+		for (const p of app.openPorts ?? []) await openFirewall(p, app)
 		if (!app.port) return
 		if (app.internalPort) {
 			delete app.viewPort
 			await openGateway(app)
-			await firewall?.open(app.port)
+			await openFirewall(app.port, app)
 			return
 		}
 		// The app holds its own port (host network, e.g. Home Assistant on 8123): Open goes straight
 		// there, so that port has to be let through the firewall too.
-		await firewall?.open(app.port)
+		await openFirewall(app.port, app)
 		app.viewPort = app.viewPort ?? (await viewPortFor(app))
 		if (!app.viewPort) return
 		await openGateway(app, {view: true})
-		await firewall?.open(app.viewPort)
+		await openFirewall(app.viewPort, app)
 	}
 	function closeGateway(id) {
 		for (const key of [id, gatewayKey(id, true)]) {
@@ -1743,7 +1746,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (!viewPort) viewPort = await viewPortFor({id, viewPort: 0}, [...others, ...localPorts, stored].filter(Boolean))
 				if (!viewPort) throw new Error('no free port for the page')
 				await openGateway({...app, viewPort}, {view: true, upstreamPort: relay.port, key: `remote:${id}`})
-				await firewall?.open(viewPort)
+				await openFirewall(viewPort, app)
 				remoteViews.set(id, {computerId: app.computerId, listen, viewPort, relay, openedAt: Date.now()})
 				app.viewPort = viewPort
 				if (viewPort !== stored) await noteRemoteView(app.computerId, id, viewPort).catch(() => {})
@@ -2601,6 +2604,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				...(a.portMoves && Object.keys(a.portMoves).length ? {movedPorts: Object.entries(a.portMoves).map(([from, to]) => ({from: Number(from), to}))} : {}),
 				computerId: 'server',
 				computerKind: 'server',
+				...(a.port || a.viewPort || a.openPorts?.length ? {expose: exposeOf(a)} : {}),
 				...(a.oidc?.enabled ? {oidc: {enabled: true, mode: a.oidc.mode}} : {}),
 			}
 		})
@@ -2840,6 +2844,23 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	}
 	// Change an installed app's ports. The web page's port moves its sign-in gateway; an extra port is
 	// rewritten in the app's compose file (and kept on updates). The app restarts if it was running.
+	// Who can open the app's ports. Missing or anything other than open stays on this network.
+	async function setExpose(input) {
+		await ready
+		const app = findInstalled(String(input?.appId ?? ''))
+		if (app.system) throw new RpcError('PRECONDITION_FAILED', `${app.name} doesn’t use this setting.`)
+		const want = input?.expose === 'open' ? 'open' : 'local'
+		if (exposeOf(app) === want) return {expose: want}
+		if (want === 'open') app.expose = 'open'
+		else delete app.expose
+		await save()
+		const ports = [...new Set([...(app.openPorts ?? []), app.port, app.viewPort].filter((p) => Number.isInteger(p)))]
+		for (const p of ports) {
+			await firewall?.close(p)
+			await openFirewall(p, app)
+		}
+		return {expose: want}
+	}
 	async function setPorts(input) {
 		await ready
 		const app = findInstalled(String(input?.appId ?? ''))
@@ -4771,6 +4792,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			'apps.update': {kind: 'mutation', run: update},
 			'apps.ports': {kind: 'query', run: async (input) => (await ready, portsOf(findInstalled(String(input?.appId ?? ''))))},
 			'apps.setPorts': {kind: 'mutation', run: setPorts},
+			'apps.setExpose': {kind: 'mutation', run: setExpose},
 			'apps.publish': {kind: 'mutation', run: publish},
 			'apps.importCompose': {kind: 'mutation', run: importCompose},
 			'apps.removeComposeImport': {kind: 'mutation', run: removeComposeImport},

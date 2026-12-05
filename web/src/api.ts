@@ -299,6 +299,8 @@ export type UserApp = {
 	/** Installed on another machine. Open uses a view gateway on this server that tunnels to that machine. */
 	remote?: boolean
 	oidc?: {enabled: boolean; mode: 'auto' | 'assisted'}
+	/** Who can open this app's ports. Absent means this network. */
+	expose?: 'local' | 'open'
 }
 
 export type UsageItem = {id: string; used: number; name?: string}

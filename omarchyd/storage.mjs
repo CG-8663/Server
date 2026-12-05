@@ -594,7 +594,8 @@ export function createStorage({dataDir, home = os.homedir(), files, run = execP,
 			})
 		},
 		firewall: {
-			open: (port) => helper('firewall-open', [String(port)]).catch(() => {}),
+			// scope `local` is this network and Tailscale. Omitted is every address that can reach the server.
+			open: (port, scope) => helper('firewall-open', scope === 'local' ? [String(port), 'local'] : [String(port)]).catch(() => {}),
 			close: (port) => helper('firewall-close', [String(port)]).catch(() => {}),
 			// Not caught: an app that needs system ports can't start without this.
 			lowPorts: (n) => helper('low-ports', [String(n)]),

@@ -448,6 +448,32 @@ type AppPorts = {web: {port: number; movable: boolean} | null; extra: {service: 
 function PortsGroup({app, busy}: {app: UserApp; busy: boolean}) {
 	const qc = useQueryClient()
 	const toast = useToast()
+	const confirm = useConfirm()
+	const [localOnly, setLocalOnly] = useState(app.expose !== 'open')
+	useEffect(() => setLocalOnly(app.expose !== 'open'), [app.id, app.expose])
+	const expose = useMutation({
+		mutationFn: (local: boolean) => mutate('apps.setExpose', {appId: app.id, expose: local ? 'local' : 'open'}),
+		onSuccess: async (_data, local) => {
+			setLocalOnly(local)
+			toast(local ? `${app.name} is on this network only` : `${app.name} is open to anyone who can reach this server`)
+			await qc.invalidateQueries({queryKey: ['apps.list']})
+		},
+		onError: (e) => toast((e as Error).message, true),
+	})
+	const chooseReach = async (local: boolean) => {
+		if (local === localOnly || expose.isPending) return
+		if (!local) {
+			const ok = await confirm({
+				title: `Let anyone reach ${app.name}?`,
+				body: 'Its ports will accept connections from any address that can reach this server.',
+				confirm: 'Open it',
+				danger: true,
+				icon: 'network',
+			})
+			if (!ok) return
+		}
+		expose.mutate(local)
+	}
 	const ports = useQuery({queryKey: ['apps.ports', app.id, app.port], queryFn: () => query<AppPorts>('apps.ports', {appId: app.id})})
 	const [draft, setDraft] = useState<Record<string, string>>({})
 	const save = useMutation({
@@ -481,6 +507,14 @@ function PortsGroup({app, busy}: {app: UserApp; busy: boolean}) {
 	)
 	return (
 		<Group title="Ports" footer="Ports from 1024 to 65535. Changing one restarts the app. Devices that look for a port by its number (DNS, discovery, game and VPN ports) need to be told the new one.">
+			{!app.remote && (
+				<Row
+					icon="network"
+					label="Only this network"
+					sub="Home network and Tailscale. Turn this off to let anyone who can reach this server connect."
+					trailing={<Switch label="Only this network" on={localOnly} disabled={busy || expose.isPending} onChange={(on) => void chooseReach(on)} />}
+				/>
+			)}
 			{data.web && (
 				<Row
 					icon="browser"
