@@ -700,9 +700,18 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 			assert.equal(byFetchSite.status, 200)
 			assert.equal(byFetchSite.body.ok, true)
 			assert.equal(shares(), before + 2)
+			// The app's own header (what the page sends): on a plain http:// address the browser sends
+			// neither Origin nor Sec-Fetch-Site on this GET. Another site can't add the header.
+			const byHeader = await raw('/api/console/check?machineId=desktop', {'x-omarchy-server': '1'})
+			assert.equal(byHeader.status, 200)
+			assert.equal(shares(), before + 3)
+			// The header doesn't excuse another site's Origin.
+			const headerOtherPort = await raw('/api/console/check?machineId=desktop', {'x-omarchy-server': '1', origin: `http://127.0.0.1:${Number(u.port) + 1}`})
+			assert.equal(headerOtherPort.status, 403)
+			assert.equal(shares(), before + 3)
 			const vmCheck = await raw('/api/console/check?machineId=ubuntu-1')
 			assert.equal(vmCheck.status, 200)
-			assert.equal(shares(), before + 2, 'a VM check does not start the desktop share')
+			assert.equal(shares(), before + 3, 'a VM check does not start the desktop share')
 			const desktopWs = await new Promise((resolve) => {
 				const ws = new WebSocket(`${owner.base.replace('http', 'ws')}/api/console?machineId=desktop`, {headers: {cookie: owner.getCookie(), origin: owner.base}})
 				ws.once('open', () => {

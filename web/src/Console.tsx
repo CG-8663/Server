@@ -239,7 +239,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 			setState((s) => (s === 'lost' ? s : 'connecting'))
 			setSignedOut(false)
 			// Ask first so a refusal comes back with a readable reason (sockets only give a code).
-			const check = await fetch(`/api/console/check?machineId=${encodeURIComponent(machine.id)}`, {credentials: 'same-origin'}).catch(() => null)
+			const check = await fetch(`/api/console/check?machineId=${encodeURIComponent(machine.id)}`, {credentials: 'same-origin', headers: {'x-omarchy-server': '1'}}).catch(() => null)
 			if (disposed) return
 			if (!check?.ok) {
 				const body = await check?.json().catch(() => null)

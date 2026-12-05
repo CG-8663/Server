@@ -520,6 +520,10 @@ function hostOf(origin) {
 function sameOriginRequest(req) {
 	const origin = typeof req.headers.origin === 'string' ? req.headers.origin : ''
 	if (origin && hostOf(origin) === req.headers.host) return true
+	// The app's own header, as on every state-changing call: another site can't add it (that needs a
+	// CORS preflight, which this server never allows). Browsers send neither Origin on a same-origin GET
+	// nor Sec-Fetch-Site on a plain http:// address, so without it a phone on http:// was refused.
+	if (!origin && req.headers['x-omarchy-server'] === '1') return true
 	return req.headers['sec-fetch-site'] === 'same-origin'
 }
 
