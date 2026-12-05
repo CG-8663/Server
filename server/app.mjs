@@ -102,6 +102,7 @@ export const ALLOWED = {
 	'system.cpuTemperature': 'query',
 	'system.stats': 'query',
 	'system.history': 'query',
+	'system.posture': 'query',
 	'system.bootStart': 'query',
 	'system.enableBootStart': 'mutation',
 	'system.cpuUsage': 'query',
