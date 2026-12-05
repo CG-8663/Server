@@ -224,7 +224,14 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 	async function ufwDelete(port, proto) {
 		if (!(await ufwActive())) return
 		await run('ufw', ['delete', 'allow', `${port}/${proto}`]).catch(() => {})
-		if (Number(port) === 445) for (const cidr of SMB_LAN) await run('ufw', ['delete', 'allow', 'from', cidr, 'to', 'any', 'port', '445', 'proto', proto]).catch(() => {})
+		if (Number(port) === 445) {
+			for (const cidr of SMB_LAN) await run('ufw', ['delete', 'allow', 'from', cidr, 'to', 'any', 'port', '445', 'proto', proto]).catch(() => {})
+			return
+		}
+		// An app port may have been opened to the home network or Tailscale. Close removes both,
+		// plus the older world-open rule, so a later choice does not leave the wider one in place.
+		for (const cidr of SMB_LAN) await run('ufw', ['delete', 'allow', 'from', cidr, 'to', 'any', 'port', String(port), 'proto', proto]).catch(() => {})
+		await run('ufw', ['delete', 'allow', 'in', 'on', 'tailscale0', 'to', 'any', 'port', String(port), 'proto', proto]).catch(() => {})
 	}
 	async function ufwAllow(port, proto, comment) {
 		if (!(await ufwActive())) return
@@ -234,6 +241,14 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 			return
 		}
 		await run('ufw', ['allow', `${port}/${proto}`, 'comment', comment])
+	}
+	// An app's port on this network only: the same home ranges as a share, plus Tailscale's interface.
+	// The world-open rule is removed first. A rule that allows every address would otherwise stay.
+	async function ufwAllowLocal(port, proto, comment) {
+		if (!(await ufwActive())) return
+		await ufwDelete(port, proto)
+		for (const cidr of SMB_LAN) await run('ufw', ['allow', 'from', cidr, 'to', 'any', 'port', String(port), 'proto', proto, 'comment', comment])
+		await run('ufw', ['allow', 'in', 'on', 'tailscale0', 'to', 'any', 'port', String(port), 'proto', proto, 'comment', comment])
 	}
 
 	// ---- ZFS --------------------------------------------------------------------------------------
@@ -844,10 +859,15 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 
 		// An app's port through the firewall (TCP and UDP). Ports below 1024 only for apps you allowed
 		// to use them (omarchyd asks you first); never SSH, omarchyd or the desktop share.
-		'firewall-open': async ([port]) => {
+		// The second argument `local` limits it to the home network and Tailscale. Anything else,
+		// including no argument, is the older rule that admits every address.
+		'firewall-open': async ([port, scope]) => {
 			const p = Number(port)
 			if (!Number.isInteger(p) || p < 1 || p > 65535 || [22, 2021, 5900].includes(p)) fail('Bad port')
-			for (const proto of ['tcp', 'udp']) await ufwAllow(p, proto, 'Omarchy Server app')
+			for (const proto of ['tcp', 'udp']) {
+				if (scope === 'local' && p !== 445) await ufwAllowLocal(p, proto, 'Omarchy Server app')
+				else await ufwAllow(p, proto, 'Omarchy Server app')
+			}
 			return 'ok'
 		},
 		// Let your (rootless) containers listen on ports from N up, for apps you allowed to use
