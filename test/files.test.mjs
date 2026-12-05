@@ -72,6 +72,47 @@ describe('files: paths', () => {
 		}
 	})
 
+	test('a stored hidden favorite or recent is dropped, and the favorite can be removed', async () => {
+		const data = join(root, 'data')
+		const favFile = join(data, 'favorites.json')
+		const openedFile = join(data, 'opened.json')
+		const favBefore = await readFile(favFile, 'utf8').catch(() => null)
+		const openedBefore = await readFile(openedFile, 'utf8').catch(() => null)
+		const hidden = '/Home/Documents/.cache/note.txt'
+		await mkdir(join(home, 'Documents', '.cache'), {recursive: true})
+		await writeFile(join(home, 'Documents', '.cache', 'note.txt'), 'hidden')
+		try {
+			await writeFile(favFile, JSON.stringify([hidden, '/Home/Documents']))
+			const listed = await call('files.favorites')
+			assert.equal(listed.some((row) => row.path === hidden), false)
+			assert.equal(listed.some((row) => row.path === '/Home/Documents'), true)
+			assert.deepEqual(JSON.parse(await readFile(favFile, 'utf8')), ['/Home/Documents'])
+
+			await writeFile(favFile, JSON.stringify([hidden, '/Home/Documents']))
+			await call('files.removeFavorite', {path: hidden})
+			assert.deepEqual(JSON.parse(await readFile(favFile, 'utf8')), ['/Home/Documents'])
+			await assert.rejects(call('files.addFavorite', {path: hidden}), (error) => error.code === 'BAD_REQUEST' && error.message === '[invalid-path]')
+			await assert.rejects(call('files.createDirectory', {path: '/Home/.ssh'}), (error) => error.code === 'BAD_REQUEST')
+
+			await writeFile(openedFile, JSON.stringify([
+				{path: hidden, directory: false},
+				{path: '/Home/Documents', directory: true},
+			]))
+			const recent = await call('files.recents')
+			assert.equal(recent.some((row) => row.path === hidden), false)
+			assert.equal(recent.some((row) => row.path === '/Home/Documents'), true)
+			const stored = JSON.parse(await readFile(openedFile, 'utf8'))
+			assert.equal(stored.some((row) => row.path === hidden), false)
+			assert.equal(stored.some((row) => row.path === '/Home/Documents'), true)
+		} finally {
+			if (favBefore == null) await rm(favFile, {force: true})
+			else await writeFile(favFile, favBefore)
+			if (openedBefore == null) await rm(openedFile, {force: true})
+			else await writeFile(openedFile, openedBefore)
+			await rm(join(home, 'Documents', '.cache'), {recursive: true, force: true})
+		}
+	})
+
 	test('symlinks can’t lead out of Home: not to list, read, write or make folders', async () => {
 		await assert.rejects(call('files.list', {path: '/Home/escape'}), (e) => e.code === 'FORBIDDEN')
 		await assert.rejects(files.resolve('/Home/secret-link.txt'), (e) => e.code === 'FORBIDDEN')
