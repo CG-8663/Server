@@ -2,6 +2,7 @@
 // without signing in. The link lasts 10 minutes and works only while you stay signed in here.
 import { useEffect, useState } from "react";
 
+import { copyText } from "../clipboard";
 import { useBootstrap } from "../data";
 import { Icon } from "../icons";
 import { Sheet, SheetHeader, useToast } from "../ui";
@@ -114,12 +115,11 @@ export function QuickTransferSheet({ target, onClose }: { target: TransferTarget
       await fetch(`/api/transfer/${encodeURIComponent(link.token)}`, { method: "DELETE", credentials: "same-origin", headers: { "x-omarchy-server": "1" } }).catch(() => {});
     onClose();
   };
-  const copy = () =>
-    link &&
-    navigator.clipboard?.writeText(link.url).then(
-      () => toast("Link copied"),
-      () => toast("Copy the link from the box", true),
-    );
+  const copy = async () => {
+    if (!link) return;
+    if (await copyText(link.url)) toast("Link copied");
+    else toast("Copy the link from the box", true);
+  };
 
   const upload = target.kind === "upload";
   const title = target.title ?? (upload ? `Upload to ${target.name}` : target.name);

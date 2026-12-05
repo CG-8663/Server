@@ -41,9 +41,10 @@ import { openTerminalWith } from "../terminalEvent";
 import { containerAgent, isFileComputer } from "../swarm/guestLink";
 import { safeSession } from "../safeStorage";
 import { FileRoots, PlaceList, TreeChildren, type FileRoot, type TreeActions, type TreeMachine, type TreeSource } from "../fleet/FileTree";
+import { copyText } from "../clipboard";
 import { clipImage, clipText } from "../clips";
 import { FileViewer } from "./viewer/FileViewer";
-import { actionsForItems, asFileSearch, batchToast, copyTextOrToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, pasteTransfer, readStoredFilesPath, searchMatchNote, selectionAfterQuery, showFileTransferList, type BatchKind, type PasteDest } from "./filesRules";
+import { actionsForItems, asFileSearch, batchToast, FILES_LIST_PAGE, filesListMoreLeft, filesPathToStore, nice, offersDownload, pasteTransfer, readStoredFilesPath, searchMatchNote, selectionAfterQuery, showFileTransferList, type BatchKind, type PasteDest } from "./filesRules";
 import { canSubmitNamePrompt, collectUploadDirs, type DirectoryHandleLike, emptyFolderUploadHint, type FavoriteItem, favoritePath, fileKindLabel, filesSearching, filterUnsyncedPhotos, photosAlreadyThere, folderPickerRoots, handleFileDragEnter, handleFileDragOver, handleFileDrop, isServedFilePlace, pickDirectoryFromWindow, readDirectoryHandle, readDroppedEntries, reduceUploadMkdir, sharePasswordAction, sharePasswordLabel, shouldActivateRowOnKey, showFolderEmpty, UPLOAD_REFRESH_KEYS, uploadRelBlocked, type UploadBatch, type UploadMkdirState } from "../filesHelpers";
 
 // ---- helpers --------------------------------------------------------------------
@@ -3350,13 +3351,10 @@ export function ShareSheet({
     },
     onError: (e) => toast((e as Error).message, true),
   });
-  const copy = (v: string, what: string) =>
-    copyTextOrToast(
-      navigator.clipboard?.writeText ? (text) => navigator.clipboard.writeText(text) : undefined,
-      v,
-      () => toast(`${what} copied`),
-      () => toast(v),
-    );
+  const copy = async (v: string, what: string) => {
+    if (await copyText(v)) toast(`${what} copied`);
+    else toast(v);
+  };
   const noPasswordOk = options.data?.noPassword === true;
   const passwordChoices = (current: boolean, pick: (v: boolean) => void) => (
     <div className="glass card" style={{ borderRadius: 18, marginBottom: 12 }}>
