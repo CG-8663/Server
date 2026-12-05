@@ -1,7 +1,7 @@
 // Wake-on-LAN: a magic packet on each physical IPv4 subnet this machine is on.
 // Limited broadcast (255.255.255.255) often leaves only the default-route NIC.
 
-const VIRTUAL = /^(lo|docker|podman|veth|virbr|br-|cni|tailscale|wg|tun|tap|dummy|flannel|cali|kube|zt)/
+const VIRTUAL = /^(lo|docker|podman|veth|virbr|br-|cni|incusbr|lxcbr|lxdbr|tailscale|wg|tun|tap|dummy|flannel|cali|kube|zt)/
 
 export function magicPacket(mac) {
 	const hex = String(mac ?? '').replace(/[^0-9a-fA-F]/g, '').toLowerCase()

@@ -1037,7 +1037,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		return {names: labels}
 	}
 	async function fleetAddresses(_input, {auth} = {}) {
-		const owner = auth?.role === 'owner'
+		const owner = accounts.getUser(auth?.userId)?.role === 'owner'
 		const rows = await machines.procedures['machines.list'].run().catch(() => [])
 		const virtualMachines = []
 		for (const m of Array.isArray(rows) ? rows : []) {

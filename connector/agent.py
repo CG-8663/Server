@@ -792,7 +792,8 @@ def host_posture(read_file=read, list_dir=os.listdir, exists=os.path.exists, ker
     }
 
 
-_HOST_ADDR_SKIP = re.compile(r"^(?:lo|docker|podman|veth|virbr|br-|cni)")
+# Same virtual bridges as omarchyd virtualInterface. Tailscale stays: it is a way to reach this computer.
+_HOST_ADDR_SKIP = re.compile(r"^(?:lo|docker|podman|veth|virbr|br-|cni|incusbr|lxcbr|lxdbr)", re.I)
 
 
 def host_addresses(ip_json=None):

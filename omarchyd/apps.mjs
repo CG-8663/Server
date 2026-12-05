@@ -15,6 +15,7 @@
 // (HMAC-signed, HttpOnly). It gets one at sign-in, or by a one-time hand-over from the web app when it
 // first opens an app. Cookies belong to a host, not a port, so one sign-in covers every app.
 import {writeAtomic} from './atomic.mjs'
+import {virtualInterface} from './system.mjs'
 import {movedGithubUrl} from './moved.mjs'
 import {execFile} from 'node:child_process'
 import {createHash, createHmac, randomBytes, timingSafeEqual} from 'node:crypto'
@@ -95,7 +96,6 @@ export const SHARED_NETWORK = 'omarchy_main_network'
 // Your folders an app may be given (read-write; an access entry lets the app's user in).
 const USER_DIRS = {DOWNLOADS_DIR: 'Downloads', VIDEOS_DIR: 'Videos', MUSIC_DIR: 'Music', PICTURES_DIR: 'Pictures', DOCUMENTS_DIR: 'Documents'}
 // Podman and Docker bridges only. A LAN address in 172.16.0.0/12 (other than Docker's 172.17.0.0/16) is the server.
-const BRIDGE_IFACE = /^(docker0|podman.*|cni.*|br-.*|veth.*)$/
 const BRIDGE_ADDR = /^(10\.88\.|10\.89\.|172\.17\.)/
 // A Docker Compose file someone pastes or uploads in the App Store ("Import Docker Compose"), turned into
 // a listing for the "Imported" store: the same two files every store app has. Relative bind folders
@@ -184,7 +184,7 @@ export function importComposePlan(text, {name, webService = null, webPort = null
 
 export function pickServerIp(ifaces) {
 	for (const [name, addrs] of Object.entries(ifaces ?? {})) {
-		if (BRIDGE_IFACE.test(name)) continue
+		if (virtualInterface.test(name)) continue
 		for (const i of addrs ?? []) {
 			if (!i || (i.family !== 'IPv4' && i.family !== 4) || i.internal) continue
 			if (BRIDGE_ADDR.test(i.address)) continue
@@ -2119,7 +2119,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	function lanIpv4s() {
 		const out = []
 		for (const [name, list] of Object.entries(os.networkInterfaces())) {
-			if (/^(docker|podman|veth|virbr|br-|cni|tailscale)/i.test(name)) continue
+			if (virtualInterface.test(name) || /^tailscale/i.test(name)) continue
 			for (const i of list ?? []) if (!i.internal && i.family === 'IPv4' && !out.includes(i.address)) out.push(i.address)
 		}
 		return out

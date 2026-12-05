@@ -29,6 +29,7 @@ import {updateNics} from './nics.mjs'
 import {RpcError} from './rpc.mjs'
 import {TAB_NAME, parseResize} from './terminal.mjs'
 import {cleanAddressList} from './fleet-addresses.mjs'
+import {virtualInterface} from './system.mjs'
 import {fanoutWake} from './wol.mjs'
 
 // backup: the computer backs up folders you choose to this server (see backups.mjs). Its restic
@@ -252,7 +253,7 @@ export function buildWolPacket(mac) {
 function subnetBroadcasts() {
 	const targets = new Set(['255.255.255.255'])
 	for (const [name, list] of Object.entries(os.networkInterfaces())) {
-		if (/^(docker|podman|veth|virbr|br-|cni|lo)/.test(name)) continue
+		if (virtualInterface.test(name)) continue
 		for (const i of list ?? []) {
 			if (i.internal || i.family !== 'IPv4' || !i.netmask) continue
 			const ip = i.address.split('.').map(Number)
@@ -343,7 +344,7 @@ function serverAddresses() {
 	const out = []
 	for (const [name, list] of Object.entries(os.networkInterfaces())) {
 		for (const i of list ?? []) {
-			if (i.internal || i.family !== 'IPv4' || /^(docker|podman|veth|virbr|br-|cni)/.test(name)) continue
+			if (i.internal || i.family !== 'IPv4' || virtualInterface.test(name)) continue
 			out.push({address: i.address, tailscale: /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(i.address) || name.startsWith('tailscale')})
 		}
 	}

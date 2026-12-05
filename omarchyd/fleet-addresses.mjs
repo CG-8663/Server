@@ -8,9 +8,20 @@ export function cleanAddress(raw) {
 		if (s === '0.0.0.0' || s.startsWith('127.')) return ''
 		return s
 	}
-	if (!s.includes(':') || s.length > 45 || !/^[0-9a-f:]+$/i.test(s)) return ''
-	const lower = s.toLowerCase()
-	if (lower === '::1' || lower.startsWith('fe80:')) return ''
+	return ipv6Address(s)
+}
+
+// A full IPv6 address. Unspecified, loopback, and link-local (fe80::/10) are left out.
+function ipv6Address(raw) {
+	const lower = raw.toLowerCase()
+	if (lower.length > 45 || !lower.includes(':') || lower.includes('%') || (lower.match(/::/g) ?? []).length > 1) return ''
+	const halves = lower.split('::')
+	const parts = halves.flatMap((half) => (half ? half.split(':') : []))
+	if (parts.some((group) => !/^[0-9a-f]{1,4}$/.test(group))) return ''
+	if (halves.length === 1 ? parts.length !== 8 : parts.length > 7) return ''
+	if (lower === '::' || lower === '::1') return ''
+	const first = lower.startsWith('::') ? 0 : Number.parseInt(parts[0], 16)
+	if (first >= 0xfe80 && first <= 0xfebf) return ''
 	return lower
 }
 
