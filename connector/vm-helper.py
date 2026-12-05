@@ -914,7 +914,13 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
     notes = spec.get("notes") or ""
     description = "\n  <description>%s</description>" % xml_escape(notes) if notes else ""
     uuid_el = "\n  <uuid>%s</uuid>" % uuid if uuid else ""
+    # virt has no USB controller of its own. The tablet and a passed-through device need one,
+    # or libvirt refuses with "USB is disabled for this domain". q35 already has one.
+    usb_controller = ""
+    if arm and (spec["tablet"] is not False or spec.get("usbDevices")):
+        usb_controller = "\n    <controller type='usb' model='qemu-xhci'/>"
     tablet = "" if spec["tablet"] is False else "\n    <input type='tablet' bus='usb'/>"
+    tablet = usb_controller + tablet
     agent = (
         "\n    <channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel>"
         if spec["agent"]
