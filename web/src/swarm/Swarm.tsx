@@ -269,9 +269,9 @@ export function LocalSwarm({
 			{alerts.length > 0 && (
 				<div className="glass" role="status" style={{padding: '10px 14px', marginBottom: 12, display: 'grid', gap: 6}}>
 					{alerts.slice(0, 4).map((al) => (
-						<button key={al.id} type="button" onClick={() => setSelectedId(al.agentId)} style={{display: 'flex', alignItems: 'center', gap: 8, background: 'none', border: 0, padding: 0, color: al.severity === 'critical' ? 'var(--red)' : 'var(--yellow)', font: 'inherit', fontSize: 13, textAlign: 'left', cursor: 'pointer'}}>
-							<Icon name="alert" size={16} />
-							<span>{al.message}</span>
+						<button key={al.id} type="button" onClick={() => setSelectedId(al.agentId)} style={{display: 'flex', alignItems: 'center', gap: 8, background: 'none', border: 0, padding: 0, color: 'inherit', font: 'inherit', fontSize: 13, textAlign: 'left', cursor: 'pointer'}}>
+							<Icon name="alert" size={16} style={{color: al.severity === 'critical' ? 'var(--red)' : 'var(--yellow)', flex: 'none'}} />
+							<span style={{color: al.severity === 'critical' ? 'var(--red-text)' : 'var(--yellow-text)'}}>{al.message}</span>
 						</button>
 					))}
 				</div>

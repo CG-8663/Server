@@ -86,11 +86,19 @@ const STATUS_COLOR: Record<StatusKind, string> = {
 	update: 'var(--yellow)',
 	error: 'var(--red)',
 }
+// The dot and the wash stay on the fill. The word uses the text token.
+const STATUS_INK: Record<StatusKind, string> = {
+	running: 'var(--green-text)',
+	stopped: 'var(--muted)',
+	busy: 'var(--blue)',
+	update: 'var(--yellow-text)',
+	error: 'var(--red-text)',
+}
 export const statusColor = (kind: StatusKind) => STATUS_COLOR[kind]
 
 export function StatusPill({kind, label}: {kind: StatusKind; label: string}) {
 	return (
-		<span className={`pill${kind === 'busy' ? ' busy' : ''}`} style={{'--c': STATUS_COLOR[kind]} as CSSProperties}>
+		<span className={`pill${kind === 'busy' ? ' busy' : ''}`} style={{'--c': STATUS_COLOR[kind], color: STATUS_INK[kind]} as CSSProperties}>
 			<i />
 			{label}
 		</span>
