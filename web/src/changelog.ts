@@ -4,6 +4,20 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.136',
+		date: '2026-12-05',
+		title: 'This server’s own health, and ARM machines',
+		added: [
+			'This server’s page shows when it needs a restart, which services failed, and which ports it listens on, as a joined computer’s page already does. Only the owner sees them.',
+			'Arrow keys, Home and End move through the remaining tabs and choices. Enter or Space chooses.',
+		],
+		fixed: [
+			'Your own ISO files show up on Apple Silicon and other ARM computers.',
+			'A virtual machine on a joined ARM computer gets a working pointer.',
+			'What’s New sends you to Appearance for a solid-colour wallpaper and desktop icons.',
+		],
+	},
+	{
 		version: '0.9.135',
 		date: '2026-12-05',
 		title: 'App ports stay on this network',
