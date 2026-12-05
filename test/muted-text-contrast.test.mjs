@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {contrastRatio, legibleMuted, mixRgb, parseRgbColor} from '../web/src/theme/contrast.ts'
+import {contrastRatio, darkenForTextOn, legibleMuted, mixRgb, parseRgbColor} from '../web/src/theme/contrast.ts'
 
 const CSS = readFileSync(new URL('../web/src/styles.css', import.meta.url), 'utf8')
 const rgb = (hex) => parseRgbColor(hex)
@@ -146,5 +146,49 @@ test('a danger button is white text on a deep red, at least 4.5:1 in every theme
 		const fill = mixRgb(red, anchor, pct)
 		const got = contrastRatio([255, 255, 255], fill)
 		assert.ok(got >= 4.5, `${id} white on danger is ${got.toFixed(2)}`)
+	}
+})
+
+function decl(css, name) {
+	const m = css.match(new RegExp(`(?:^|\\n)\\t${name}: ([^;]+);`))
+	return m ? m[1].trim() : null
+}
+
+// Same 2% steps as darkenForTextOn, toward white. Used when the page is darker than the fill.
+function lightenForTextOn(fill, bg) {
+	const src = rgb(fill)
+	for (let keep = 100; keep >= 0; keep -= 2) {
+		const cand = mixRgb(src, [255, 255, 255], keep)
+		if (contrastRatio(cand, bg) >= 4.5) return cand
+	}
+	return [255, 255, 255]
+}
+
+test('status text tokens are at least 4.5:1 on the page, and stay the fill when that already passes (#498)', () => {
+	const rootStart = CSS.indexOf('\n:root,')
+	const root = CSS.slice(rootStart, CSS.indexOf('\n}', rootStart))
+	for (const name of ['green', 'yellow', 'peach', 'red']) {
+		assert.equal(decl(root, `--${name}-text`), `var(--${name})`)
+	}
+	for (const id of ['horizon', 'mocha', 'tokyo', 'gruvbox', 'latte', 'linen', 'sky', 'omarchy']) {
+		const css = id === 'horizon' ? root : block(`[data-theme='${id}']`)
+		const bgHex = token(css, '--bg')
+		const bg = rgb(bgHex)
+		for (const name of ['green', 'yellow', 'peach', 'red']) {
+			const fill = token(css, `--${name}`)
+			assert.ok(fill, `${id} --${name}`)
+			const own = decl(css, `--${name}-text`)
+			const text = !own || own === `var(--${name})` ? fill : own
+			assert.match(text, /^#[0-9a-f]{6}$/, `${id} --${name}-text`)
+			const got = ratio(text, bgHex)
+			assert.ok(got >= 4.5, `${id} --${name}-text ${text} on ${bgHex} is ${got.toFixed(2)}`)
+			if (ratio(fill, bgHex) >= 4.5) {
+				assert.equal(text, fill, `${id} --${name}-text should stay the fill`)
+			} else {
+				const darkened = darkenForTextOn(fill, bg)
+				if (contrastRatio(rgb(darkened), bg) >= 4.5) assert.equal(text, darkened, `${id} --${name}-text`)
+				else assert.deepEqual(rgb(text), lightenForTextOn(fill, bg), `${id} --${name}-text`)
+			}
+		}
 	}
 })

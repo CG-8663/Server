@@ -478,16 +478,16 @@ function CheckLine({check, busy}: {check: Pick<AssistantCheck, 'ok' | 'message'>
 		<>
 			<div role="status" aria-live="polite" aria-atomic="true">
 				{live.status ? (
-					<p className="footer-note" style={busy ? style : {...style, color: 'var(--green)'}}>
-						{busy ? <span className="spinner" /> : <Icon name="check" size={15} />}
+					<p className="footer-note" style={busy ? style : {...style, color: 'var(--green-text)'}}>
+						{busy ? <span className="spinner" /> : <Icon name="check" size={15} style={{color: 'var(--green)'}} />}
 						{live.status}
 					</p>
 				) : null}
 			</div>
 			<div role="alert" aria-live="assertive" aria-atomic="true">
 				{live.alert ? (
-					<p className="footer-note" style={{...style, color: 'var(--red)'}}>
-						<Icon name="alert" size={15} />
+					<p className="footer-note" style={{...style, color: 'var(--red-text)'}}>
+						<Icon name="alert" size={15} style={{color: 'var(--red)'}} />
 						{live.alert}
 					</p>
 				) : null}

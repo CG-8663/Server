@@ -3472,7 +3472,7 @@ export function ShareSheet({
                 <span className="k">Password</span>
                 <span
                   className={!pw.data && pw.error && !pw.isFetching ? "v" : "v mono"}
-                  style={{ fontSize: 12.5, ...(!pw.data && pw.error && !pw.isFetching ? { color: "var(--red)" } : {}) }}
+                  style={{ fontSize: 12.5, ...(!pw.data && pw.error && !pw.isFetching ? { color: "var(--red-text)" } : {}) }}
                 >
                   {sharePasswordLabel({ data: pw.data, isFetching: pw.isFetching, error: pw.error })}
                 </span>

@@ -47,6 +47,11 @@
 	--teal: #2dd4bf;
 	--peach: #fb923c;
 	--pink: #f472b6;
+	/* Word ink. The fills stay bright for dots, icons, charts, and buttons. */
+	--green-text: var(--green);
+	--yellow-text: var(--yellow);
+	--peach-text: var(--peach);
+	--red-text: var(--red);
 	--shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
 	--icon-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
 	--text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
@@ -117,6 +122,8 @@
 	--green: #b8bb26;
 	--yellow: #fabd2f;
 	--red: #fb4934;
+	/* #fb4934 is 4.29:1 here. Darkening it toward black loses contrast, so the words are one step lighter. */
+	--red-text: #fb5440;
 	--blue: #83a598;
 	--mauve: #d3869b;
 	--teal: #8ec07c;
@@ -141,6 +148,9 @@
 	--green: #40a02b;
 	--yellow: #df8e1d;
 	--red: #d20f39;
+	--green-text: #327d22;
+	--yellow-text: #986114;
+	--peach-text: #bc4a08;
 	--blue: #1e66f5;
 	--mauve: #8839ef;
 	--teal: #179299;
@@ -168,6 +178,10 @@
 	--green: #3d8c3a;
 	--yellow: #b8860b;
 	--red: #c44536;
+	--green-text: #367b33;
+	--yellow-text: #8c6608;
+	--peach-text: #a55921;
+	--red-text: #c04435;
 	--blue: #3d6fbf;
 	--mauve: #8a5a9a;
 	--teal: #2a8a84;
@@ -195,6 +209,10 @@
 	--green: #2f8f6b;
 	--yellow: #c4922a;
 	--red: #d04555;
+	--green-text: #257053;
+	--yellow-text: #7d5d1b;
+	--peach-text: #945128;
+	--red-text: #af3a47;
 	--blue: #3a6fbf;
 	--mauve: #6d5bd0;
 	--teal: #1f8a9a;
@@ -762,11 +780,17 @@ html.desk-mode .group.screen-list {
 	align-items: center;
 	justify-content: center;
 	gap: 4px;
-	color: var(--yellow);
+	color: var(--yellow-text);
 	white-space: normal;
 	line-height: 1.2;
 }
+.gauge .sub.gauge-alert svg {
+	color: var(--yellow);
+}
 .gauge .sub.gauge-alert.danger {
+	color: var(--red-text);
+}
+.gauge .sub.gauge-alert.danger svg {
 	color: var(--red);
 }
 .facts {
@@ -1963,7 +1987,7 @@ button.ap-open {
 	padding-left: 4px;
 }
 .field .hint.field-error {
-	color: var(--red);
+	color: var(--red-text);
 }
 .field input[aria-invalid='true'] {
 	border-color: var(--red);
@@ -3910,7 +3934,7 @@ html.screen-locked .auth {
 	background: color-mix(in oklab, var(--accent-text) 16%, transparent);
 }
 .transfer-count.failed {
-	color: var(--red);
+	color: var(--red-text);
 	background: color-mix(in oklab, var(--red) 16%, transparent);
 }
 .transfer-row {
@@ -4418,7 +4442,7 @@ button.nu-recent-row {
 	text-overflow: ellipsis;
 }
 .drive-warn {
-	color: var(--peach) !important;
+	color: var(--peach-text) !important;
 	font-size: 12.5px !important;
 	font-weight: 560;
 	margin-top: 1px;
@@ -7547,7 +7571,7 @@ html:not(.desk-mode) .upload-panel {
 	vertical-align: 1px;
 }
 .whats-new .tag.new { background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--accent-text, var(--accent)); }
-.whats-new .tag.fix { background: color-mix(in srgb, var(--green) 20%, transparent); color: var(--green); }
+.whats-new .tag.fix { background: color-mix(in srgb, var(--green) 20%, transparent); color: var(--green-text); }
 .whats-new .btn.block { margin-top: 6px; }
 .update-error .main span,
 .update-error .main b { white-space: normal !important; }
@@ -8100,7 +8124,7 @@ html.page-locked .auth {
 .mx-warn {
 	margin: 0;
 	font-size: 13px;
-	color: var(--yellow);
+	color: var(--yellow-text);
 }
 .mx-hr {
 	border: 0;
@@ -8226,14 +8250,14 @@ html.page-locked .auth {
 	overflow-wrap: anywhere;
 }
 .st-running {
-	color: var(--green);
+	color: var(--green-text);
 }
 .st-error {
-	color: var(--red);
+	color: var(--red-text);
 }
 .st-suspended,
 .st-hibernated {
-	color: var(--yellow);
+	color: var(--yellow-text);
 }
 .mx-charts {
 	display: grid;
@@ -8347,11 +8371,11 @@ html.page-locked .auth {
 	text-overflow: ellipsis;
 }
 .mx-tr.st-error .mx-status {
-	color: var(--red);
+	color: var(--red-text);
 	white-space: normal;
 }
 .mx-tr.st-ok .mx-status {
-	color: var(--green);
+	color: var(--green-text);
 }
 .mx-tr-actions {
 	display: flex;
@@ -8971,7 +8995,7 @@ html.page-locked .auth {
 }
 .access-refused {
 	margin: 4px 0 0;
-	color: var(--red);
+	color: var(--red-text);
 	font-size: 13.5px;
 	line-height: 1.45;
 }
@@ -9032,7 +9056,7 @@ html.page-locked .auth {
 	font: inherit;
 }
 .unused-err {
-	color: var(--red) !important;
+	color: var(--red-text) !important;
 }
 
 /* An app that's running but whose page doesn't answer (AppSheet). */
@@ -9096,8 +9120,11 @@ html.page-locked .auth {
 	align-items: center;
 	gap: 3px;
 	font-size: 11.5px;
-	color: var(--green);
+	color: var(--green-text);
 	flex: none;
+}
+.plugin-verified svg {
+	color: var(--green);
 }
 .plugin-body p {
 	margin: 4px 0 0;
@@ -9109,7 +9136,7 @@ html.page-locked .auth {
 	overflow: hidden;
 }
 .plugin-body .plugin-error {
-	color: var(--red);
+	color: var(--red-text);
 	-webkit-line-clamp: 4;
 }
 .plugin-actions {
@@ -10124,7 +10151,7 @@ html.ac-paused .ac :is(.ac-body, .ac-shadow) { animation-play-state: paused !imp
 }
 .ac-say-row.problem .ac-say-open,
 .ac-say-row.problem .ac-say-text {
-	color: var(--red);
+	color: var(--red-text);
 }
 .ac-widget .ac-dot {
 	position: absolute;
@@ -10427,7 +10454,7 @@ select.field {
 	line-height: 1.4;
 }
 .bk-err {
-	color: var(--red);
+	color: var(--red-text);
 }
 .bk-bar {
 	height: 8px;
@@ -12330,7 +12357,7 @@ input.temp-unit-box.fallback:checked {
 	color: var(--muted);
 }
 .connect-timer.low {
-	color: var(--red);
+	color: var(--red-text);
 }
 .connect-pair-qr {
 	display: flex;

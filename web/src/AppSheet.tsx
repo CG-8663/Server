@@ -184,7 +184,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 	if (app.apiPort) rows.push(['Job API', `${boot.server!.host}:${app.apiPort}`])
 	rows.push(['Version', update ? `${app.version} → ${update.version}` : (app.version ?? '–')])
 	const webNow = app.state === 'running' ? webStatus(web.data) : null
-	if (webNow) rows.push(['Web page', <span key="web" style={{color: webNow.tone === 'bad' ? 'var(--red)' : webNow.tone === 'wait' ? 'var(--yellow)' : undefined}}>{webNow.label}</span>])
+	if (webNow) rows.push(['Web page', <span key="web" style={{color: webNow.tone === 'bad' ? 'var(--red-text)' : webNow.tone === 'wait' ? 'var(--yellow-text)' : undefined}}>{webNow.label}</span>])
 	if (url) rows.push(['Address', <a key="addr" href={url} style={{color: 'var(--accent-text)'}}>{new URL(url).host}</a>])
 
 	return (
