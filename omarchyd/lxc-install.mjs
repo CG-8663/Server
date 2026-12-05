@@ -238,7 +238,8 @@ export async function installLxcConnector({
 	const until = Date.now() + enrollTimeoutMs
 	while (Date.now() < until) {
 		const agents = await listAgents().catch(() => [])
-		if ((Array.isArray(agents) ? agents : []).some((a) => a?.containerOf === n && (!a.containerHost || a.containerHost === host))) return {status: 'ok'}
+		// An older connector on this server has no containerHost. One on another computer must name that computer.
+		if ((Array.isArray(agents) ? agents : []).some((a) => a?.containerOf === n && (a.containerHost === host || (!a.containerHost && host === 'server')))) return {status: 'ok'}
 		await sleep(tick)
 	}
 	throw new RpcError('PRECONDITION_FAILED', 'The connector didn’t join in time')

@@ -525,7 +525,11 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				}
 				// Switched off is a grant refusal, not a computer that failed to answer.
 				// A missing flag still lists: older callers do not send allowed or on.
-				if (agent.allowed?.containers === false || agent.on?.containers === false) continue
+				// The list is incomplete, so a later sweep must not drop connectors it did not see.
+				if (agent.allowed?.containers === false || agent.on?.containers === false) {
+					remotesOk = false
+					continue
+				}
 				try {
 					const remoteRaw = await remoteContainerCall(connector, agent.id, 'lxc-list', {}, 30_000)
 					for (const c of parseRemoteContainerList(remoteRaw)) {
@@ -977,7 +981,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 						if (wantConnector) await firstSetup(n, cred)
 						else background(jobs, creating, 'setting up', () => firstSetup(n, cred), {hostId: 'server'})
 					}
-					if (wantConnector) await installConnector({name: n, username: connectorUsername}, ctx)
+					if (wantConnector) await installConnector({name: n, hostId: 'server', username: connectorUsername}, ctx)
 				} catch (error) {
 					jobs.set(creating, {what: 'creating', at: now(), hostId: 'server', error: error?.message ?? String(error)})
 					throw error

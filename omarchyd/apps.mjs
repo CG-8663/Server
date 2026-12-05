@@ -3230,7 +3230,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				needs.set(src.id, perms.map((p) => p.id))
 			}
 			// After refused mounts. An ordinary install stays open. Host access is owner-only until finer roles exist.
-			if ([...granted].some((id) => OWNER_ONLY_GRANTS.has(id)) && !isOwner(ctx)) throw new RpcError('FORBIDDEN', 'Only the server’s owner can grant that access to an app')
+			if ([...granted].some((id) => OWNER_ONLY_GRANTS.has(id)) && ctx?.ownerReviewed !== true && !isOwner(ctx)) throw new RpcError('FORBIDDEN', 'Only the server’s owner can grant that access to an app')
 			const missing = [...new Set([...needs.values()].flat())].filter((p) => !granted.has(p))
 			if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
 			// Checks passed: clear the failed app and failed dependencies the same way, then start over.
@@ -3334,7 +3334,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		}
 	}
 
-	async function update(input) {
+	async function update(input, ctx) {
 		await ready
 		const app = findInstalled(String(input?.appId ?? ''))
 		if (app.system) throw new RpcError('PRECONDITION_FAILED', `${app.name} is updated with the rest of the system (Omarchy’s updates).`)
@@ -3353,7 +3353,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			app.permissions ??= wants
 			const extra = wants.filter((p) => !app.permissions.includes(p) && !(Array.isArray(input?.grant) && input.grant.includes(p)))
 			if (extra.length) throw new RpcError('PRECONDITION_FAILED', `This update asks for more access (${extra.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}). Uninstall and install it again to allow that.`)
-			for (const p of Array.isArray(input?.grant) ? input.grant.map(String) : []) if (wants.includes(p) && !app.permissions.includes(p)) app.permissions.push(p)
+			const adding = (Array.isArray(input?.grant) ? input.grant.map(String) : []).filter((p) => wants.includes(p) && !app.permissions.includes(p))
+			if (adding.some((id) => OWNER_ONLY_GRANTS.has(id)) && !isOwner(ctx)) throw new RpcError('FORBIDDEN', 'Only the server’s owner can grant that access to an app')
+			for (const p of adding) app.permissions.push(p)
 			// Folders a newer listing lets you place start inside the app; the ones you placed stay put.
 			if (src.folders?.length) app.folderIds = [...new Set([...(app.folderIds ?? []), ...src.folders.map((f) => f.id)])]
 		} catch (error) {
@@ -4576,7 +4578,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			const grant = new Set()
 			for (const a of plan) for (const p of await permissionsOf({...a, folderIds: [], folders: {}})) grant.add(p.id)
 			if (grant.has('refused')) throw new RpcError('FORBIDDEN', 'It uses folders this server never gives an app')
-			await install({appId: id, grant: [...grant]})
+			// The owner already reviewed this import. The client cannot set ownerReviewed; only this call does.
+			await install({appId: id, grant: [...grant]}, {ownerReviewed: true})
 		},
 		importState(id) {
 			const a = state.apps.find((x) => x.id === id)

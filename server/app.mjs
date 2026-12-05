@@ -1133,6 +1133,12 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			'Set-Cookie',
 			`${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secureCookies || res.req?.secure ? '; Secure' : ''}`,
 		)
+	// The app session is stored without Secure on plain HTTP. A Secure clear is ignored there,
+	// so sign-out sends both and the browser drops whichever one it kept.
+	const clearAppSession = (res) => {
+		res.append('Set-Cookie', 'OMARCHY_APP_SESSION=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0')
+		res.append('Set-Cookie', 'OMARCHY_APP_SESSION=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Secure')
+	}
 
 	// ---- Credentials -------------------------------------------------------
 	const refreshing = new Map()
@@ -1626,7 +1632,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			await store.deleteSession(req.sid)
 		}
 		setCookie(res, '', 0)
-		res.append('Set-Cookie', `OMARCHY_APP_SESSION=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureCookies || req.secure ? '; Secure' : ''}`)
+		clearAppSession(res)
 		res.json({ok: true})
 	}, 'Couldn’t sign you out. Try again.'))
 
@@ -3272,7 +3278,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			closeAllSessionStreams()
 			await store.clearSessions()
 			setCookie(res, '', 0)
-			res.append('Set-Cookie', `OMARCHY_APP_SESSION=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureCookies || req.secure ? '; Secure' : ''}`)
+			clearAppSession(res)
 			return true
 		},
 	}

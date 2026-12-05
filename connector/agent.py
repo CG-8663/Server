@@ -3734,8 +3734,12 @@ def compose_project_running(text, project):
             labels = parsed
         if not isinstance(labels, dict):
             labels = {}
-        if labels.get("com.docker.compose.project") == project or labels.get("io.podman.compose.project") == project:
-            return True
+        labeled = str(labels.get("com.docker.compose.project") or labels.get("io.podman.compose.project") or "")
+        # A compose label names the project. A longer app id must not match by its name prefix.
+        if labeled:
+            if labeled == project:
+                return True
+            continue
         names = row.get("Names") or row.get("names") or row.get("Name") or row.get("name") or ""
         if isinstance(names, str):
             names = [names]
@@ -4258,8 +4262,9 @@ def _row_in_project(row, project):
     if str(row.get("State") or row.get("state") or "").lower() != "running":
         return False
     labels = _row_labels(row)
-    if labels.get("com.docker.compose.project") == project or labels.get("io.podman.compose.project") == project:
-        return True
+    labeled = str(labels.get("com.docker.compose.project") or labels.get("io.podman.compose.project") or "")
+    if labeled:
+        return labeled == project
     for name in _row_names(row):
         if name == project or name.startswith(project + "-") or name.startswith(project + "_"):
             return True

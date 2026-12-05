@@ -346,6 +346,26 @@ test('a container that exists only on another computer is not opened with this s
 	assert.equal(f.calls.some((args) => args[0] === 'console' || args[0] === 'exec'), false)
 })
 
+test('a computer with containers switched off does not drop connectors that were not listed', async () => {
+	const released = []
+	const f = fakeIncus({list: [{name: 'web', type: 'container', status: 'Running'}]})
+	const connector = {
+		async list() {
+			return [{id: 'a97bfffb5c03', name: 'jules', online: true, allowed: {containers: false}, on: {containers: false}}]
+		},
+		async call() {
+			return []
+		},
+		async releaseAbsentContainers(names) {
+			released.push([...names])
+		},
+	}
+	const ct = createContainers({run: f.run, connector})
+	const rows = await ct.procedures['containers.list'].run()
+	assert.equal(rows.some((row) => row.name === 'web'), true)
+	assert.equal(released.length, 0)
+})
+
 test('omarchyd: members can list containers; Incus mutations stay owner-only', async () => {
 	const {mkdtemp, readFile, rm, writeFile} = await import('node:fs/promises')
 	const os = await import('node:os')
