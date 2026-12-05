@@ -11,16 +11,35 @@ export function cleanAddress(raw) {
 	return ipv6Address(s)
 }
 
-// A full IPv6 address. Unspecified, loopback, and link-local (fe80::/10) are left out.
+// Eight hextets, with "::" filled in. Null when the text is not one IPv6 address.
+function ipv6Groups(lower) {
+	if ((lower.match(/::/g) ?? []).length > 1) return null
+	const halves = lower.split('::')
+	const read = (half) => (half ? half.split(':') : [])
+	let text
+	if (halves.length === 1) {
+		text = read(halves[0])
+		if (text.length !== 8) return null
+	} else {
+		const head = read(halves[0])
+		const tail = read(halves[1])
+		if (head.length + tail.length > 7) return null
+		text = [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail]
+	}
+	if (text.some((group) => !/^[0-9a-f]{1,4}$/.test(group))) return null
+	return text.map((group) => Number.parseInt(group, 16))
+}
+
+// A full IPv6 address. Unspecified, loopback, and link-local (fe80::/10) are left out,
+// including every other way of writing them.
 function ipv6Address(raw) {
 	const lower = raw.toLowerCase()
-	if (lower.length > 45 || !lower.includes(':') || lower.includes('%') || (lower.match(/::/g) ?? []).length > 1) return ''
-	const halves = lower.split('::')
-	const parts = halves.flatMap((half) => (half ? half.split(':') : []))
-	if (parts.some((group) => !/^[0-9a-f]{1,4}$/.test(group))) return ''
-	if (halves.length === 1 ? parts.length !== 8 : parts.length > 7) return ''
-	if (lower === '::' || lower === '::1') return ''
-	const first = lower.startsWith('::') ? 0 : Number.parseInt(parts[0], 16)
+	if (lower.length > 45 || !lower.includes(':') || lower.includes('%')) return ''
+	const groups = ipv6Groups(lower)
+	if (!groups) return ''
+	if (groups.every((n) => n === 0)) return ''
+	if (groups[7] === 1 && groups.slice(0, 7).every((n) => n === 0)) return ''
+	const first = groups[0]
 	if (first >= 0xfe80 && first <= 0xfebf) return ''
 	return lower
 }

@@ -13,9 +13,17 @@ test('an address is an IP, and loopback and link-local are left out', () => {
 	assert.equal(cleanAddress('febf::1'), '')
 	assert.equal(cleanAddress('::1'), '')
 	assert.equal(cleanAddress('::'), '')
+	assert.equal(cleanAddress('0::1'), '')
+	assert.equal(cleanAddress('::0001'), '')
+	assert.equal(cleanAddress('::0'), '')
+	assert.equal(cleanAddress('0::0'), '')
+	assert.equal(cleanAddress('0:0:0:0:0:0:0:1'), '')
+	assert.equal(cleanAddress('0:0:0:0:0:0:0:0'), '')
+	assert.equal(cleanAddress('fe80:0:0:0:0:0:0:1'), '')
 	assert.equal(cleanAddress(':::'), '')
 	assert.equal(cleanAddress('dead:beef'), '')
 	assert.equal(cleanAddress('2001:db8::1'), '2001:db8::1')
+	assert.equal(cleanAddress('::2'), '::2')
 })
 
 test('the owner sees joined computers, and a member does not', () => {
