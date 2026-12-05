@@ -38,6 +38,7 @@ import {createUpdater} from './updater.mjs'
 import {createSystemApps} from './system-apps.mjs'
 import {controlHostService, hostServiceLogs, listHostServices} from './host-services.mjs'
 import {createTailscale} from './tailscale.mjs'
+import {allowUploadBody} from './upload-body.mjs'
 import {createConnect} from './connect.mjs'
 import {createOidc} from './oidc.mjs'
 import {createHyprland, isVncInput} from './hyprland.mjs'
@@ -1556,12 +1557,14 @@ WantedBy=graphical-session.target
 				const auth = accounts.authenticate(req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
 				ownerOnly(auth, 'upload files to containers')
+				allowUploadBody(req)
 				return sendJson(res, 200, await containers.acceptUpload(url.searchParams.get('name') ?? '', url.searchParams.get('path') ?? '', req, url.searchParams.get('hostId')))
 			}
 			if (url.pathname === '/api/swarm/files/upload' && req.method === 'POST') {
 				const auth = accounts.authenticate(req)
 				if (!auth) return sendJson(res, 401, {error: 'unauthorized'})
 				ownerOnly(auth, 'upload files to the local swarm')
+				allowUploadBody(req)
 				const id = url.searchParams.get('id') ?? ''
 				const remotePath = url.searchParams.get('path') ?? ''
 				let size = 0
@@ -1578,6 +1581,7 @@ WantedBy=graphical-session.target
 			if ((fileKind === 'upload' || fileKind === 'upload-chunk') && req.method === 'POST') {
 				const auth = accounts.authenticate(req)
 				if (!auth || auth.kind !== 'browser') return sendJson(res, 401, {error: 'unauthorized'})
+				allowUploadBody(req)
 				return await (fileKind === 'upload' ? files.upload(req, res, url) : files.uploadChunk(req, res, url))
 			}
 			if ((fileKind === 'view' || fileKind === 'download') && req.method === 'GET') {
