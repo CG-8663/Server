@@ -416,7 +416,7 @@ test('appStore_search keeps a short listing, not the registry dump', () => {
 	assert.equal(JSON.stringify(defaults).includes('secret-compose'), false)
 })
 
-test('appearance_list names where to change glass and lists the theme cards', () => {
+test('appearance_list names where to change glass and lists the theme cards', async () => {
 	const cat = appearanceCatalog()
 	assert.match(cat.appearance.where, /Settings → Appearance/)
 	assert.equal(cat.themes.find((t) => t.id === 'omarchy').name, 'Omarchy')
@@ -432,6 +432,10 @@ test('appearance_list names where to change glass and lists the theme cards', ()
 	assert.match(cat.layout.note, /Ubuntu|floating|rounded/i)
 	assert.match(cat.layout.note, /Hyprland|tiling|square/i)
 	assert.deepEqual(cat.layout.options.map((o) => o.id), ['gnome', 'hyprland'])
+	const changelog = await readFile(new URL('../web/src/changelog.ts', import.meta.url), 'utf8')
+	assert.doesNotMatch(changelog, /Personalize →/)
+	assert.match(changelog, /Appearance → Background → Solid colour/)
+	assert.match(changelog, /Appearance → Choose icons/)
 })
 
 test('layout aliases map to Ubuntu or Hyprland', () => {

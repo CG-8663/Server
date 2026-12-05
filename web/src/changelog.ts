@@ -1237,7 +1237,7 @@ export const CHANGELOG: Release[] = [
 		date: '2026-11-15',
 		title: 'Omarchy look by default, and solid colours',
 		added: [
-			'Solid colours: choose a plain colour instead of a picture, for the phone’s background (Appearance → Solid colour) and the desktop’s wallpaper (Personalize → Background → Solid colour). Pick one of the swatches or any colour you like.',
+			'Solid colours: choose a plain colour instead of a picture, for the phone’s background (Appearance → Solid colour) and the desktop’s wallpaper (Appearance → Background → Solid colour). Pick one of the swatches or any colour you like.',
 			'New installs start on the Omarchy theme, with the Omarchy desktop’s own colours and background. If you already chose a theme, nothing changes.',
 		],
 	},
@@ -1282,7 +1282,7 @@ export const CHANGELOG: Release[] = [
 		added: [
 			'Omarchy plugins in the App Store: browse widgets, panels and tools from the Omarchy plugin registry and install them in one tap. Only plugins the registry has verified are shown, and each is installed at exactly the version it verified.',
 			'Share a folder on your network from Files: right-click it (or open a folder and tap the share button on a phone), choose whether a password is needed and whether others can change files, and mount it from any computer. You can also pick your own share password.',
-			'The Omarchy Desktop can be an icon on your desktop or in the dock (Machines → Add to desktop, or Personalize → Desktop icons).',
+			'The Omarchy Desktop can be an icon on your desktop or in the dock (Machines → Add to desktop, or Appearance → Choose icons).',
 		],
 		fixed: ['The “Check for new apps” button now works (the server wasn’t letting its request through).'],
 	},
