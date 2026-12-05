@@ -160,6 +160,69 @@ export function touchReleaseAction(input: TouchReleaseInput): TouchReleaseOutcom
 	return {action: 'none'}
 }
 
+export type TwoFingerType = 'undecided' | 'pinch' | 'scroll'
+
+// A phone pinch often slides a little before the fingers spread. Locking that slide into
+// "scroll" for the rest of the gesture is why zoom seems to stop. A later spread can still
+// become a pinch. The baseline is taken again (rebase) so the picture does not jump.
+const PINCH_START = 0.08
+const SCROLL_TRAVEL = 24
+const PINCH_PROMOTE = 0.12
+
+export function nextTwoFingerGesture(
+	type: TwoFingerType,
+	startDist: number,
+	startMid: Pt,
+	dist: number,
+	mid: Pt,
+	scrollDist: number,
+): {type: TwoFingerType; rebase: boolean} {
+	if (type === 'pinch') return {type: 'pinch', rebase: false}
+	const base = type === 'scroll' ? scrollDist : startDist
+	const ratio = dist / Math.max(1, base)
+	if (type === 'undecided') {
+		if (Math.abs(ratio - 1) > PINCH_START) return {type: 'pinch', rebase: false}
+		if (Math.hypot(mid.x - startMid.x, mid.y - startMid.y) > SCROLL_TRAVEL) return {type: 'scroll', rebase: false}
+		return {type: 'undecided', rebase: false}
+	}
+	if (Math.abs(ratio - 1) > PINCH_PROMOTE) return {type: 'pinch', rebase: true}
+	return {type: 'scroll', rebase: false}
+}
+
+// Touch.identifier and PointerEvent.pointerId usually match. When they do, drop ids the
+// screen is no longer touching. When they don't, only drop extras by age: wiping the
+// whole gesture would cancel a live pinch.
+export function reconcilePointerIds(trackedOldestFirst: number[], liveTouchIds: number[]): number[] | null {
+	if (liveTouchIds.length === 0) return trackedOldestFirst.length === 0 ? null : []
+	const live = new Set(liveTouchIds)
+	const tracked = new Set(trackedOldestFirst)
+	const idsMatch = trackedOldestFirst.every((id) => live.has(id)) || liveTouchIds.every((id) => tracked.has(id))
+	if (idsMatch) {
+		const kept = trackedOldestFirst.filter((id) => live.has(id))
+		return kept.length === trackedOldestFirst.length ? null : kept
+	}
+	if (trackedOldestFirst.length <= liveTouchIds.length) return null
+	return trackedOldestFirst.slice(trackedOldestFirst.length - liveTouchIds.length)
+}
+
+// A new primary pointer while older ids are still tracked means those older touches
+// never sent pointerup (iOS drops them after capture, the keyboard, or an app switch).
+export function stalePointersOnPrimary(isPrimary: boolean, tracked: number): boolean {
+	return isPrimary && tracked > 0
+}
+
+// Fit at 1. Past that, keep the picture inside the view: x and y are translations of a
+// scale about the top-left, so both stay <= 0 and >= size * (1 - z).
+export function clampZoom(z: number, x: number, y: number, width: number, height: number, min = 1, max = 5) {
+	const zz = Math.min(max, Math.max(min, z))
+	if (zz <= 1 || width <= 0 || height <= 0) return {z: 1, x: 0, y: 0}
+	return {
+		z: zz,
+		x: Math.min(0, Math.max(width * (1 - zz), x)),
+		y: Math.min(0, Math.max(height * (1 - zz), y)),
+	}
+}
+
 export type PasteKeyStep = {keysym: number; code: string; down: boolean}
 
 // Build the V keystroke sequence for delayed clipboard paste, ensuring Ctrl/Shift are held if already released.
