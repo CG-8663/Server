@@ -29,6 +29,21 @@ test('Live is the default only when the preview allows it', () => {
 	assert.equal(canStartMove('live', {live: {ok: false, reason: 'Live move isn’t available yet.'}, offline: {ok: true, warnings: []}}), false)
 })
 
+test('a guest with lent storage uses the same choices, and nothing lent keeps Live and Offline', () => {
+	assert.match(sheet, /moveWalk\(/)
+	assert.match(sheet, /walk\.show/)
+	assert.match(sheet, /walk\.choices/)
+	assert.match(sheet, /guestStopped/)
+	assert.match(sheet, /You can leave this screen/)
+	assert.match(sheet, /Live/)
+	assert.match(sheet, /Offline/)
+	assert.match(sheet, /offlineShutdownPlan/)
+	assert.match(sheet, /restoreGate/)
+	assert.match(sheet, /machines\.moveCancel/)
+	assert.match(sheet, /containers\.moveCancel/)
+	assert.match(sheet, /gate\.locked/)
+})
+
 test('Move to… is on machines and containers and prefers Offline when Live is off', () => {
 	assert.match(sheet, /Move to/)
 	assert.match(sheet, /useConfirm/)

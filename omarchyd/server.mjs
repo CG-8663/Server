@@ -818,7 +818,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 											},
 										},
 									]
-								: name === 'apps.move' || name === 'apps.movePreview'
+								: name === 'apps.move' || name === 'apps.movePreview' || name === 'apps.moveCancel'
 									? [name, {kind: p.kind, run: (input, ctx) => (ownerOnly(ctx.auth, 'move an app to another computer'), p.run(input, ctx))}]
 									: [name, p],
 			),

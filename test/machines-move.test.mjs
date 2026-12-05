@@ -8,14 +8,15 @@ import {createMachines} from '../omarchyd/machines.mjs'
 
 const HOST = 'abc123abc123'
 
-async function harness({agent, call} = {}) {
+async function harness({agent, call, machine} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'move-vm-'))
 	const data = join(root, 'data')
 	await mkdir(join(data, 'machines'), {recursive: true})
-	await writeFile(
-		join(data, 'machines', 'machines.json'),
-		JSON.stringify({machines: [{id: 'abcd1234', name: 'Desk', osId: 'debian', cores: 1, memoryGb: 1, diskSizeGb: 8, state: 'stopped', hostId: 'server'}]}),
-	)
+	const guestDir = join(data, 'machines', 'vms', 'abcd1234')
+	const row = typeof machine === 'function'
+		? machine(guestDir)
+		: {id: 'abcd1234', name: 'Desk', osId: 'debian', cores: 1, memoryGb: 1, diskSizeGb: 8, state: 'stopped', hostId: 'server'}
+	await writeFile(join(data, 'machines', 'machines.json'), JSON.stringify({machines: [row]}))
 	const machines = createMachines({
 		dataDir: data,
 		run: async (cmd) => (cmd === 'virsh' ? '10\n' : ''),
@@ -55,6 +56,157 @@ test('movePreview blocks a computer whose connector is stale', async () => {
 	}
 })
 
+test('a virtual machine move preview lists the usb device, shared folder, and passed-through disk', async () => {
+	const {root, machines} = await harness({
+		agent: {id: HOST, name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}},
+		machine: (guestDir) => ({
+			id: 'abcd1234',
+			name: 'Desk',
+			osId: 'debian',
+			cores: 1,
+			memoryGb: 1,
+			diskSizeGb: 8,
+			state: 'stopped',
+			hostId: 'server',
+			usbDevices: [{id: 'usb-1', name: 'Backup disk'}],
+			filesystems: [{source: '/mnt/media/movies'}],
+			layout: {
+				firmware: 'bios',
+				machineType: 'q35',
+				nic: 'virtio',
+				video: 'vga',
+				disks: [
+					{id: 'disk0', file: join(guestDir, 'disk.qcow2'), device: 'disk', bus: 'virtio', format: 'qcow2'},
+					{id: 'data', file: '/dev/sdb', device: 'disk', bus: 'virtio', format: 'raw'},
+				],
+			},
+		}),
+	})
+	try {
+		const preview = await machines.procedures['machines.movePreview'].run({id: 'abcd1234', hostId: HOST, mode: 'offline'})
+		assert.deepEqual((preview.lent ?? []).map((item) => item.id), ['folder:/mnt/media/movies', 'disk:/dev/sdb', 'usb:usb-1'])
+		assert.equal((preview.lent ?? []).some((item) => String(item.path).endsWith('.qcow2')), false)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+function lentMachine(guestDir) {
+	return {
+		id: 'abcd1234',
+		name: 'Desk',
+		osId: 'debian',
+		cores: 1,
+		memoryGb: 1,
+		diskSizeGb: 8,
+		state: 'stopped',
+		hostId: 'server',
+		usbDevices: [{id: 'usb-1', name: 'Backup disk'}],
+		filesystems: [{source: '/mnt/media/movies'}],
+		layout: {
+			firmware: 'bios',
+			machineType: 'q35',
+			nic: 'virtio',
+			video: 'vga',
+			disks: [
+				{id: 'disk0', file: join(guestDir, 'disk.qcow2'), device: 'disk', bus: 'virtio', format: 'qcow2'},
+				{id: 'data', file: '/dev/sdb', device: 'disk', bus: 'virtio', format: 'raw'},
+			],
+		},
+	}
+}
+
+test('start now asks the new computer nothing about the old disk', async () => {
+	const calls = []
+	const {root, machines} = await harness({
+		agent: {id: HOST, name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}},
+		machine: lentMachine,
+		call: async (id, name, args) => {
+			calls.push({id, name, args})
+			return {libvirt: true, freeGb: 40}
+		},
+	})
+	try {
+		const preview = await machines.procedures['machines.movePreview'].run({id: 'abcd1234', hostId: HOST, mode: 'offline', choice: 'start'})
+		assert.equal(preview.storage?.ready, true)
+		assert.deepEqual(preview.storage?.attachments ?? [], [])
+		assert.equal(calls.some((call) => call.name === 'app-storage-check'), false)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('move the disk yourself is ready only from the folder the new computer reports', async () => {
+	const calls = []
+	const {root, machines} = await harness({
+		agent: {id: HOST, name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}},
+		machine: lentMachine,
+		call: async (id, name, args) => {
+			calls.push({id, name, args})
+			if (name === 'app-storage-check') {
+				const places = (args?.places ?? []).map((item) => ({id: item.id, exists: true, directory: true, refused: false, resolved: item.path, freeBytes: 100}))
+				const devices = (args?.devices ?? []).map((item) => ({id: item.id, present: true}))
+				return {places, sizes: [], devices}
+			}
+			return {libvirt: true, freeGb: 40}
+		},
+	})
+	try {
+		const waiting = await machines.procedures['machines.movePreview'].run({id: 'abcd1234', hostId: HOST, mode: 'offline', choice: 'relocate', destinations: {}})
+		assert.equal(waiting.storage?.ready, false)
+		assert.equal(calls.some((call) => call.name === 'app-storage-check'), false)
+		const ready = await machines.procedures['machines.movePreview'].run({
+			id: 'abcd1234',
+			hostId: HOST,
+			mode: 'offline',
+			choice: 'relocate',
+			destinations: {'folder:/mnt/media/movies': '/mnt/new/movies', 'disk:/dev/sdb': '/mnt/new/disk', 'usb:usb-1': 'usb-new'},
+		})
+		assert.equal(ready.storage?.ready, true)
+		assert.deepEqual(ready.storage?.attachments?.map((item) => item.path).filter(Boolean).sort(), ['/mnt/new/disk', '/mnt/new/movies'])
+		assert.equal(ready.storage?.attachments?.find((item) => item.id === 'usb:usb-1')?.device, 'usb-new')
+		const asked = calls.filter((call) => call.name === 'app-storage-check')
+		const paths = asked.flatMap((call) => [...(call.args?.places ?? []), ...(call.args?.sizes ?? [])].map((item) => item.path))
+		assert.deepEqual(paths.sort(), ['/mnt/new/disk', '/mnt/new/movies'])
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a usb device is ready only when the typed device is present on the new computer', async () => {
+	const {root, machines} = await harness({
+		agent: {id: HOST, name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}},
+		machine: lentMachine,
+		call: async (_id, name, args) => {
+			if (name === 'app-storage-check') {
+				const device = args?.devices?.[0]?.device
+				return {places: [], sizes: [], devices: [{id: 'usb:usb-1', present: device === 'usb-new'}]}
+			}
+			return {libvirt: true, freeGb: 40}
+		},
+	})
+	try {
+		const missing = await machines.procedures['machines.movePreview'].run({
+			id: 'abcd1234',
+			hostId: HOST,
+			mode: 'offline',
+			choice: 'relocate',
+			destinations: {'usb:usb-1': 'usb-1', 'folder:/mnt/media/movies': '/mnt/new/movies', 'disk:/dev/sdb': '/mnt/new/disk'},
+		})
+		assert.equal(missing.storage?.attachments?.some((item) => item.device === 'usb-1'), false)
+		const ready = await machines.procedures['machines.movePreview'].run({
+			id: 'abcd1234',
+			hostId: HOST,
+			mode: 'offline',
+			choice: 'relocate',
+			destinations: {'usb:usb-1': 'usb-new', 'folder:/mnt/media/movies': '/mnt/new/movies', 'disk:/dev/sdb': '/mnt/new/disk'},
+		})
+		assert.equal(ready.storage?.attachments?.find((item) => item.id === 'usb:usb-1')?.device, 'usb-new')
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('movePreview allows Offline when the destination can hold the machine', async () => {
 	const {root, machines} = await harness({
 		agent: {id: HOST, name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}},
@@ -77,7 +229,7 @@ function agent(id, extra = {}) {
 	return {id, name: id, online: true, allowed: {vms: true}, on: {vms: true}, ...extra}
 }
 
-async function moveHarness(machine, {failImport = false, running = false, holdBackup = null} = {}) {
+async function moveHarness(machine, {failImport = false, running = false, holdBackup = null, storage = null, onCall, isOwner = () => true} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'move-vm-run-'))
 	const data = join(root, 'data')
 	await mkdir(join(data, 'machines'), {recursive: true})
@@ -88,10 +240,14 @@ async function moveHarness(machine, {failImport = false, running = false, holdBa
 		dataDir: data,
 		run: async (cmd) => (cmd === 'virsh' ? '10\n' : ''),
 		kvmDevice: join(root, 'no-kvm'),
+		isOwner,
 		connector: {
 			list: async () => [agent(A), agent(B)],
-			call: async (id, name, args) => {
-				calls.push({id, name, args})
+			call: async (id, name, args, timeout) => {
+				calls.push({id, name, args, timeout})
+				const answered = await onCall?.(id, name, args)
+				if (answered !== undefined) return answered
+				if (name === 'app-storage-check') return typeof storage === 'function' ? storage(args) : {places: [], sizes: [], devices: []}
 				if (name === 'vm-migrate-probe') return {ok: true}
 				if (name === 'vm-status') return {libvirt: true, kvm: true, arch: 'amd64', freeGb: 40}
 				if (name === 'vm-state') return {'omarchy-abcd1234': running ? 'running' : 'shut off'}
@@ -145,6 +301,274 @@ test('offline move keeps the same id and lands on the destination', async () => 
 	}
 })
 
+test('start now leaves the usb device and the passed-through disk off the new computer', async () => {
+	const machine = {
+		...stopped,
+		usbDevices: [{id: 'usb-1', name: 'Backup disk'}],
+		filesystems: [{source: '/mnt/media/movies'}],
+		layout: {
+			firmware: 'bios',
+			machineType: 'q35',
+			nic: 'virtio',
+			video: 'vga',
+			disks: [
+				{id: 'disk0', file: '/var/lib/machines/abcd1234/disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2'},
+				{id: 'data', file: '/dev/sdb', device: 'disk', bus: 'virtio', format: 'raw'},
+			],
+		},
+	}
+	const {root, machines} = await moveHarness(machine)
+	try {
+		const result = await machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'offline', choice: 'start'})
+		assert.deepEqual(result, {id: 'abcd1234', hostId: B})
+		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
+		const row = saved.machines.find((item) => item.id === 'abcd1234')
+		assert.deepEqual(row.usbDevices, [])
+		assert.equal((row.filesystems ?? []).some((share) => share.source === '/mnt/media/movies'), false)
+		assert.equal(row.layout.disks.some((disk) => disk.file === 'disk.qcow2'), true)
+		assert.equal(row.layout.disks.some((disk) => disk.id === 'data' || String(disk.file).includes('sdb')), false)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('move the disk yourself keeps the qcow2 and records the paths the new computer confirmed', async () => {
+	const machine = {
+		...stopped,
+		usbDevices: [{id: 'usb-1', name: 'Backup disk'}],
+		filesystems: [{source: '/mnt/media/movies'}],
+		layout: {
+			firmware: 'bios',
+			machineType: 'q35',
+			nic: 'virtio',
+			video: 'vga',
+			disks: [
+				{id: 'disk0', file: '/var/lib/machines/abcd1234/disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2'},
+				{id: 'data', file: '/dev/sdb', device: 'disk', bus: 'virtio', format: 'raw'},
+			],
+		},
+	}
+	const {root, machines} = await moveHarness(machine, {
+		storage: (args) => ({
+			places: (args?.places ?? []).map((item) => ({id: item.id, exists: true, directory: true, refused: false, resolved: item.path, freeBytes: 100})),
+			sizes: [],
+			devices: (args?.devices ?? []).map((item) => ({id: item.id, present: item.device === 'usb-new', vendorId: '0781', productId: '5581', serial: 'DISK1'})),
+		}),
+	})
+	try {
+		await machines.procedures['machines.move'].run({
+			id: 'abcd1234',
+			hostId: B,
+			mode: 'offline',
+			choice: 'relocate',
+			destinations: {'folder:/mnt/media/movies': '/mnt/new/movies', 'disk:/dev/sdb': '/mnt/new/disk', 'usb:usb-1': 'usb-new'},
+		})
+		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
+		const row = saved.machines.find((item) => item.id === 'abcd1234')
+		assert.deepEqual(row.usbDevices, [{id: 'usb-new', vendorId: '0781', productId: '5581', serial: 'DISK1'}])
+		const sources = (row.filesystems ?? []).map((share) => share.source).sort()
+		assert.deepEqual(sources, ['/mnt/new/disk', '/mnt/new/movies'])
+		assert.equal(row.layout.disks.some((disk) => disk.file === 'disk.qcow2'), true)
+		assert.equal(row.layout.disks.some((disk) => disk.id === 'data' || String(disk.file).includes('sdb')), false)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('copy the files sends the shared folder before the machine starts and leaves the old folder', async () => {
+	const machine = {
+		...stopped,
+		filesystems: [{source: '/mnt/media/movies'}],
+		layout: {
+			firmware: 'bios',
+			machineType: 'q35',
+			nic: 'virtio',
+			video: 'vga',
+			disks: [{id: 'disk0', file: '/var/lib/machines/abcd1234/disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2'}],
+		},
+	}
+	const {root, machines, calls} = await moveHarness(machine, {
+		storage: (args) => ({
+			places: (args?.places ?? []).map((item) => ({id: item.id, exists: true, directory: true, refused: false, resolved: item.path, freeBytes: 1000})),
+			sizes: (args?.sizes ?? []).map((item) => ({id: item.id, bytes: 4})),
+			devices: [],
+		}),
+		onCall: (id, name) => {
+			if (name === 'app-folder-pack' && id === A) return {file: 'folder--1.tar.gz', size: 4}
+			if (name === 'app-export-chunk') return {data: Buffer.from('clip').toString('base64'), bytes: 4}
+			if (name === 'app-folder-begin' && id === B) return {file: 'folder--2.tar.gz'}
+			if (name === 'app-import-chunk' || name === 'app-folder-unpack' || name === 'app-export-delete') return {ok: true, files: ['clip.bin']}
+		},
+	})
+	try {
+		await machines.procedures['machines.move'].run({
+			id: 'abcd1234',
+			hostId: B,
+			mode: 'offline',
+			choice: 'copy',
+			destinations: {'folder:/mnt/media/movies': '/mnt/new/movies'},
+		})
+		const pack = calls.find((call) => call.name === 'app-folder-pack')
+		const unpack = calls.find((call) => call.name === 'app-folder-unpack')
+		const defined = calls.findIndex((call) => call.name === 'vm-define')
+		assert.equal(pack?.id, A)
+		assert.equal(pack?.args?.path, '/mnt/media/movies')
+		assert.ok(pack?.timeout >= 60 * 60_000)
+		assert.equal(unpack?.id, B)
+		assert.equal(unpack?.args?.path, '/mnt/new/movies')
+		assert.equal(calls.indexOf(unpack) < defined, true)
+		assert.equal(calls.some((call) => call.name === 'vm-start' && calls.indexOf(unpack) > calls.indexOf(call)), false)
+		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
+		const row = saved.machines.find((item) => item.id === 'abcd1234')
+		assert.deepEqual((row.filesystems ?? []).map((share) => share.source), ['/mnt/new/movies'])
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a failed folder copy removes the partial machine and the files it wrote', async () => {
+	const machine = {
+		...stopped,
+		filesystems: [{source: '/mnt/media/movies'}],
+		layout: {
+			firmware: 'bios',
+			machineType: 'q35',
+			nic: 'virtio',
+			video: 'vga',
+			disks: [{id: 'disk0', file: '/var/lib/machines/abcd1234/disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2'}],
+		},
+	}
+	const {root, machines, calls} = await moveHarness(machine, {
+		storage: (args) => ({
+			places: (args?.places ?? []).map((item) => ({id: item.id, exists: true, directory: true, refused: false, resolved: item.path, freeBytes: 1000})),
+			sizes: (args?.sizes ?? []).map((item) => ({id: item.id, bytes: 4})),
+			devices: [],
+		}),
+		onCall: (id, name) => {
+			if (name === 'app-folder-pack' && id === A) return {file: 'folder--1.tar.gz', size: 4}
+			if (name === 'app-export-chunk') return {data: Buffer.from('clip').toString('base64'), bytes: 4}
+			if (name === 'app-folder-begin' && id === B) return {file: 'folder--2.tar.gz'}
+			if (name === 'app-import-chunk') return {ok: true}
+			if (name === 'app-folder-unpack') return {ok: true, files: ['clip.bin']}
+			if (name === 'app-export-delete' || name === 'app-folder-clear') return {ok: true}
+			if (name === 'vm-define') throw new Error('define failed')
+		},
+	})
+	try {
+		await assert.rejects(
+			() => machines.procedures['machines.move'].run({
+				id: 'abcd1234',
+				hostId: B,
+				mode: 'offline',
+				choice: 'copy',
+				destinations: {'folder:/mnt/media/movies': '/mnt/new/movies'},
+			}),
+			/define failed/,
+		)
+		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
+		assert.equal(saved.machines.find((item) => item.id === 'abcd1234').hostId, A)
+		assert.deepEqual(saved.machines.find((item) => item.id === 'abcd1234').filesystems, [{source: '/mnt/media/movies'}])
+		const cleared = calls.find((call) => call.name === 'app-folder-clear')
+		assert.equal(cleared?.id, B)
+		assert.equal(cleared?.args?.path, '/mnt/new/movies')
+		assert.deepEqual(cleared?.args?.files, ['clip.bin'])
+		assert.equal(calls.some((call) => call.name === 'vm-undefine' && call.id === B), true)
+		assert.equal(calls.some((call) => call.name === 'vm-undefine' && call.id === A), false)
+		assert.equal(calls.some((call) => call.name === 'vm-start' && call.id === A), true)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a failed move of the disk starts the machine on the old computer', async () => {
+	const {root, machines, calls} = await moveHarness(stopped, {failImport: true})
+	try {
+		await assert.rejects(() => machines.procedures['machines.move'].run({id: 'abcd1234', hostId: B, mode: 'offline', choice: 'relocate'}), /import failed/)
+		assert.equal(calls.some((call) => call.name === 'vm-start' && call.id === A), true)
+		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
+		assert.equal(saved.machines.find((item) => item.id === 'abcd1234').hostId, A)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('cancel starts the machine for the owner', async () => {
+	const machine = {
+		...stopped,
+		filesystems: [{source: '/mnt/media/movies'}],
+	}
+	const {root, machines, calls} = await moveHarness(machine, {
+		isOwner: (ctx) => ctx?.auth?.role === 'owner',
+		onCall: (_id, name) => {
+			if (name === 'vm-start') return 'ok'
+			if (name === 'vm-state') return {'omarchy-abcd1234': 'running'}
+		},
+	})
+	try {
+		const back = await machines.procedures['machines.moveCancel'].run({
+			id: 'abcd1234',
+			expected: {hostId: A, paths: ['/mnt/media/movies'], devices: []},
+		}, {auth: {role: 'owner'}})
+		assert.equal(back.ok, true)
+		assert.equal(calls.some((call) => call.name === 'vm-start' && call.id === A), true)
+		await assert.rejects(() => machines.procedures['machines.moveCancel'].run({
+			id: 'abcd1234',
+			expected: {hostId: A, paths: ['/mnt/media/movies'], devices: []},
+		}, {auth: {role: 'member'}}), /owner/)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('cancel starts the machine on the old computer and checks the saved attachments', async () => {
+	const machine = {
+		...stopped,
+		usbDevices: [{id: 'usb-1', name: 'Backup disk'}],
+		filesystems: [{source: '/mnt/media/movies'}],
+		layout: {
+			firmware: 'bios',
+			machineType: 'q35',
+			nic: 'virtio',
+			video: 'vga',
+			disks: [
+				{id: 'disk0', file: '/var/lib/machines/abcd1234/disk.qcow2', device: 'disk', bus: 'virtio', format: 'qcow2'},
+				{id: 'data', file: '/dev/sdb', device: 'disk', bus: 'virtio', format: 'raw'},
+			],
+		},
+	}
+	let started = false
+	const {root, machines, calls} = await moveHarness(machine, {
+		onCall: (_id, name) => {
+			if (name === 'vm-start') {
+				started = true
+				return 'ok'
+			}
+			if (name === 'vm-state') return {'omarchy-abcd1234': started ? 'running' : 'shut off'}
+		},
+	})
+	try {
+		const back = await machines.procedures['machines.moveCancel'].run({
+			id: 'abcd1234',
+			expected: {hostId: A, paths: ['/mnt/media/movies', '/dev/sdb'], devices: ['usb:usb-1']},
+		})
+		assert.equal(back.ok, true)
+		assert.equal(calls.some((call) => call.name === 'vm-start' && call.id === A), true)
+		assert.equal(calls.some((call) => call.name === 'vm-state' && call.id === A), true)
+		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
+		const row = saved.machines.find((item) => item.id === 'abcd1234')
+		assert.equal(row.hostId, A)
+		assert.deepEqual(row.filesystems, [{source: '/mnt/media/movies'}])
+		assert.deepEqual(row.usbDevices.map((device) => device.id), ['usb-1'])
+		const changed = await machines.procedures['machines.moveCancel'].run({
+			id: 'abcd1234',
+			expected: {hostId: A, paths: [], devices: []},
+		})
+		assert.equal(changed.ok, false)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('a failed import leaves the machine on the source computer', async () => {
 	const {root, machines, calls} = await moveHarness(stopped, {failImport: true})
 	try {
@@ -152,6 +576,7 @@ test('a failed import leaves the machine on the source computer', async () => {
 		const saved = JSON.parse(await readFile(join(root, 'data', 'machines', 'machines.json'), 'utf8'))
 		assert.equal(saved.machines.find((m) => m.id === 'abcd1234').hostId, A)
 		assert.equal(calls.some((c) => c.name === 'vm-define'), false)
+		assert.equal(calls.some((c) => c.name === 'vm-start'), false)
 	} finally {
 		await rm(root, {recursive: true, force: true})
 	}

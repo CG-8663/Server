@@ -180,7 +180,7 @@ test('update closes dropped openPorts and opens the listing’s new ones', async
 	)
 })
 
-test('a symlink home accepts a folder in the real directory and still refuses one outside', async () => {
+test('a symlink home accepts a folder in the real directory, and one outside needs permission', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-homelink-'))
 	const realHome = join(root, 'real-home')
 	const home = join(root, 'home')
@@ -217,9 +217,11 @@ test('a symlink home accepts a folder in the real directory and still refuses on
 		const call = (name, input) => apps.procedures[name].run(input)
 		await call('appStore.addRepository', {url: `file://${store}`})
 		const place = (path) => call('apps.install', {appId: 'box', folders: [{appId: 'box', id: 'notes', path}]})
-		await assert.rejects(place('/tmp'), /outside your home|can’t use/)
+		await assert.rejects(place('/tmp'), /read and change folders/)
 		await symlink('/tmp', join(realHome, 'escape'))
-		await assert.rejects(place(join(home, 'escape')), /outside your home folder/)
+		await assert.rejects(place(join(home, 'escape')), /read and change folders/)
+		await symlink('/etc', join(realHome, 'sys'))
+		await assert.rejects(place(join(home, 'sys')), /leads outside|can’t use|never gives/)
 		const notes = join(home, 'Notes')
 		await place(notes)
 		const app = await untilInstalled(call, 'box')

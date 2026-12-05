@@ -56,6 +56,7 @@ VERBS = frozenset((
     "publish",
     "delete-template",
     "templates",
+    "add-disk",
 ))
 ARITY = {
     "status": (0, 0),
@@ -95,6 +96,7 @@ ARITY = {
     "publish": (0, 0),
     "delete-template": (0, 0),
     "templates": (0, 0),
+    "add-disk": (0, 0),
 }
 JSON_VERBS = frozenset((
     "launch",
@@ -123,6 +125,7 @@ JSON_VERBS = frozenset((
     "publish",
     "delete-template",
     "templates",
+    "add-disk",
 ))
 GUEST_EXEC_PATHS = frozenset((
     "sh",
@@ -1693,6 +1696,46 @@ def publish_template(run=None, body=None):
     return json.dumps({"ok": True, "alias": "modc/%s" % template})
 
 
+_DISK_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+_REFUSED_MOUNT = ("/etc", "/proc", "/sys", "/boot", "/root", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/var", "/run", "/dev")
+
+
+def refused_host_mount(path):
+    if not isinstance(path, str) or not path.startswith("/") or any(ch in path for ch in "\x00\n\r"):
+        return True
+    normal = os.path.normpath(path)
+    if not normal.startswith("/") or normal == "/":
+        return True
+    for root in _REFUSED_MOUNT:
+        if normal == root or normal.startswith(root + os.sep):
+            return True
+    return False
+
+
+def add_disk(run=None, body=None):
+    run = run or default_run
+    body = require_fields(body, {"name", "device", "source", "path"})
+    valid_name(body.get("name"))
+    device = body.get("device")
+    if not isinstance(device, str) or not _DISK_NAME.fullmatch(device) or device in ("root", "modc-nixos-config"):
+        raise HelperError("Unknown action")
+    source = body.get("source")
+    if refused_host_mount(source):
+        raise HelperError("That folder isn’t one a container can use.")
+    guest = body.get("path")
+    if not isinstance(guest, str) or not guest.startswith("/") or any(ch in guest for ch in "\x00\n\r,"):
+        raise HelperError("Unknown action")
+    guest = os.path.normpath(guest)
+    if guest == "/" or not guest.startswith("/"):
+        raise HelperError("Unknown action")
+    run(
+        incus_path(),
+        ["config", "device", "add", body.get("name"), device, "disk", "source=" + os.path.normpath(source), "path=" + guest],
+        timeout=120,
+    )
+    return json.dumps({"ok": True})
+
+
 def delete_template(run=None, body=None):
     run = run or default_run
     body = require_fields(body, {"template"})
@@ -1785,6 +1828,8 @@ def main():
             sys.stdout.write(delete_template(body=body))
         elif verb == "templates":
             sys.stdout.write(list_templates(body=body))
+        elif verb == "add-disk":
+            sys.stdout.write(add_disk(body=body))
         else:
             sys.stdout.write(power_verb(default_run, verb, pos[0]))
     except HelperError as e:

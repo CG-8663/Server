@@ -64,10 +64,10 @@ export const useMachines = () =>
 	})
 export const useRegistry = (enabled = true) =>
 	useQuery({queryKey: ['appStore.registry'], queryFn: () => query<Registry>('appStore.registry'), staleTime: 10 * 60_000, enabled})
-export const useInstallReview = (appId: string | null) =>
+export const useInstallReview = (appId: string | null, folders: {appId: string; id: string; path: string}[] = []) =>
 	useQuery({
-		queryKey: ['apps.installReview', appId],
-		queryFn: () => query<InstallReview>('apps.installReview', {appId}),
+		queryKey: ['apps.installReview', appId, folders],
+		queryFn: () => query<InstallReview>('apps.installReview', {appId, ...(folders.length ? {folders} : {})}),
 		enabled: !!appId,
 		retry: false,
 		// Waiting for a one-time setup you run in a terminal: notice as soon as it's done.

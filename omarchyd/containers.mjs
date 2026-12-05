@@ -45,6 +45,9 @@ import {
 import {RpcError} from './rpc.mjs'
 import {handOff, startGate} from './guest-handoff.mjs'
 import {buildMovePreview, combineLiveCapabilities, connectorEndsCurrent, incusLiveCapability} from './guest-move.mjs'
+import {previewStorage} from './moveWalk.mjs'
+import {askRecordedStorage, clearCopiedFolders, copyLentFolders, localStorageBody, reportCheckedStorage} from './moveReady.mjs'
+import {refusedMount} from './apps.mjs'
 import {planInstanceImport, scrubInstanceBackup} from './instance-backup.mjs'
 import {
 	agentMayContainers,
@@ -2113,6 +2116,45 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		connectorPush.set(hostId, {promise})
 		await promise
 	}
+	function hostDisks(record) {
+		if (!record || typeof record !== 'object') return []
+		const devices = record.devices && typeof record.devices === 'object' && !Array.isArray(record.devices) ? record.devices : {}
+		const expanded = record.expanded_devices && typeof record.expanded_devices === 'object' && !Array.isArray(record.expanded_devices) ? record.expanded_devices : {}
+		const out = []
+		for (const name of new Set([...Object.keys(devices), ...Object.keys(expanded)])) {
+			const dev = devices[name] && typeof devices[name] === 'object' ? devices[name] : {}
+			const extra = expanded[name] && typeof expanded[name] === 'object' ? expanded[name] : {}
+			const source = typeof dev.source === 'string' && dev.source ? dev.source : extra.source
+			const path = typeof dev.path === 'string' && dev.path ? dev.path : extra.path
+			out.push({name, type: dev.type ?? extra.type, source, path})
+		}
+		return out
+	}
+	function movedFolderMounts(lent, disks) {
+		const bySource = new Map()
+		for (const disk of disks) {
+			if (disk?.type !== 'disk' || disk.name === 'root' || disk.name === 'modc-nixos-config' || disk.path === '/modc/nixos-config') continue
+			const source = String(disk.source ?? '').replace(/\/+$/, '')
+			if (source.startsWith('/') && !bySource.has(source)) bySource.set(source, disk)
+		}
+		return lent.map((item) => {
+			if (item?.kind !== 'folder') return item
+			const disk = bySource.get(String(item.path ?? '').replace(/\/+$/, ''))
+			const device = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(String(disk?.name ?? '')) ? String(disk.name) : ''
+			const guestPath = typeof disk?.path === 'string' ? disk.path : ''
+			if (!device || !guestPath.startsWith('/') || /[\0\n,]/.test(guestPath)) return item
+			return {...item, device, guestPath}
+		})
+	}
+	async function containerRecord(n, hostId) {
+		if (hostId === 'server') return (await raw()).find((c) => c.name === n) ?? null
+		try {
+			const remoteRaw = await remoteContainerCall(connector, hostId, 'lxc-list', {}, 30_000)
+			return parseRemoteContainerList(remoteRaw).find((c) => c?.name === n) ?? null
+		} catch {
+			return null
+		}
+	}
 	async function movePreview(input = {}) {
 		const n = name(input.name)
 		const source = await containerHost(n, input.hostId)
@@ -2128,7 +2170,25 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (destInfo.destOnline && destInfo.grantOk && destInfo.runtimeOk && ends.ok) {
 			liveCapable = combineLiveCapabilities(await Promise.all([liveProbeContainer(source), liveProbeContainer(dest)]))
 		}
-		return buildMovePreview({
+		const record = await containerRecord(n, source)
+		const disks = hostDisks(record).filter((disk) => disk.name !== 'modc-nixos-config' && disk.path !== '/modc/nixos-config')
+		const storage = previewStorage({kind: 'container', devices: disks})
+		if (storage.lent.length) storage.lent = movedFolderMounts(storage.lent, disks)
+		const choice = input?.choice
+		let checked = null
+		if ((choice === 'start' || choice === 'copy' || choice === 'relocate') && storage.lent.length) {
+			const deny = (path) => refusedMount(path, os.homedir())
+			checked = await reportCheckedStorage({
+				choice,
+				items: storage.lent,
+				destinations: input?.destinations,
+				ask: (role, query) => askRecordedStorage(role === 'source' ? source : dest, query, {
+					local: (body) => localStorageBody(body, deny),
+					call: (...args) => connector?.call?.(...args),
+				}),
+			})
+		}
+		const preview = buildMovePreview({
 			destOnline: destInfo.destOnline,
 			grantOk: destInfo.grantOk,
 			runtimeOk: destInfo.runtimeOk,
@@ -2138,6 +2198,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			freeBytes: destInfo.freeBytes,
 			liveCapable,
 		})
+		return {...preview, ...(storage.lent.length ? {lent: storage.lent} : {}), ...(checked ? {storage: checked} : {})}
 	}
 
 	const MOVE_CHUNK = 256 * 1024
@@ -2309,6 +2370,18 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		const dir = await ensureConfigDir(nixosShare(), n)
 		await incus(['config', 'device', 'add', n, 'modc-nixos-config', 'disk', `source=${dir}`, `path=${NIXOS_GUEST_MOUNT}`, 'readonly=true'])
 	}
+	async function attachMovedFolders(dest, n, preview) {
+		const attached = new Map((preview?.storage?.attachments ?? []).map((item) => [item.id, item]))
+		for (const item of preview?.lent ?? []) {
+			if (item?.kind !== 'folder') continue
+			const source = String(attached.get(item.id)?.path ?? '').replace(/\/+$/, '')
+			const guestPath = String(item.guestPath ?? '')
+			const device = String(item.device ?? '')
+			if (!source.startsWith('/') || !guestPath.startsWith('/') || !device) continue
+			if (dest === 'server') await incus(['config', 'device', 'add', n, device, 'disk', `source=${source}`, `path=${guestPath}`])
+			else await remoteDo(dest, 'lxc-disk-add', {name: n, device, source, path: guestPath}, 60_000)
+		}
+	}
 	async function importInstanceBackup(file, asName) {
 		// `incus import` fails in this account's project after Incus adds a cloud-init id.
 		// The image has no volatile keys. Init sets the limits and the NixOS marker again.
@@ -2338,13 +2411,29 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		if (movingContainers.has(moveKey)) throw new RpcError('CONFLICT', `${n} is already moving`)
 		movingContainers.add(moveKey)
 		const gate = startGate()
+		const choice = input?.choice
+		let preview
+		try {
+			preview = await movePreview(input)
+			if (mode === 'live' && !preview.live.ok) throw new RpcError('PRECONDITION_FAILED', preview.live.reason || 'That computer can’t take this container while it is running')
+			if (mode === 'offline' && !preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this container')
+			if ((choice === 'start' || choice === 'copy' || choice === 'relocate') && preview.lent?.length && preview.storage?.ready !== true) {
+				const reason = preview.storage?.rows?.find((row) => row.reason)?.reason
+				throw new RpcError('PRECONDITION_FAILED', reason || 'The new computer isn’t ready for that yet.')
+			}
+		} catch (error) {
+			movingContainers.delete(moveKey)
+			throw error
+		}
 		const work = (async () => {
 		const stamp = new Date(now()).toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
 		const file = `${n}--${stamp}.tar.gz`
 		let backedUp = false
 		let restored = false
+		let sent = false
 		let frozen = false
 		let jobId = null
+		const copied = []
 		// Same record a virtual-machine move uses. It is written before the slow work, so the
 		// transfer list and the toast show up as soon as the move starts.
 		const note = async (step, done = 0, total = 0) => {
@@ -2372,10 +2461,6 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			}
 			// The screen can close now. The copy does not need that request to stay open.
 			gate.release({name: n, hostId: dest, jobId})
-			await note('Checking it')
-			const preview = await movePreview(input)
-			if (mode === 'live' && !preview.live.ok) throw new RpcError('PRECONDITION_FAILED', preview.live.reason || 'That computer can’t take this container while it is running')
-			if (mode === 'offline' && !preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That computer can’t take this container')
 			const row = (await list()).find((c) => c.name === n && (c.hostId || 'server') === source)
 			const wasRunning = row?.status === 'running'
 			// Incus refuses the export immediately when the project blocks backups. Allow them before
@@ -2420,6 +2505,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			if (source === 'server') await scrubInstanceBackup(join(needBackups(), file), sharePath)
 			await note('Sending it')
 			await relayContainerBackup(source, dest, file, (done, total) => note('Sending it', done, total))
+			sent = true
 			await note('Opening it there')
 			if (dest === 'server') {
 				const hadShare = await scrubInstanceBackup(join(needBackups(), file))
@@ -2431,6 +2517,20 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 				await remoteDo(dest, 'lxc-restore-backup', {file, as: n}, 30 * 60_000)
 			}
 			restored = true
+			if (choice === 'copy') {
+				await note('Copying the folders')
+				await copyLentFolders({
+					choice,
+					lent: preview.lent,
+					attachments: preview.storage?.attachments,
+					sourceHost: source,
+					destHost: dest,
+					call: (host, verb, args) => remoteDo(host, verb, args, 60 * 60_000),
+					onBytes: (done, total) => note('Copying the folders', done, total),
+					copied,
+				})
+			}
+			if (choice === 'copy' || choice === 'relocate') await attachMovedFolders(dest, n, preview)
 			if (wasRunning && mode === 'live') await wake(dest)
 			frozen = false
 			if (source === 'server') await incus(['delete', n, '--force'])
@@ -2438,9 +2538,12 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			await settle(true)
 			return {name: n, hostId: dest}
 		} catch (error) {
+			const chosen = choice === 'start' || choice === 'copy' || choice === 'relocate'
+			if (choice === 'copy') await clearCopiedFolders(dest, copied, (host, verb, args) => remoteDo(host, verb, args, 60_000))
 			if (restored && dest !== 'server') await remoteDo(dest, 'lxc-delete', {name: n}, 120_000).catch(() => {})
 			if (restored && dest === 'server') await incus(['delete', n, '--force']).catch(() => {})
 			if (frozen) await wake(source).catch(() => {})
+			else if (chosen && (copied.length || restored || sent)) await wake(source).catch(() => {})
 			await settle(false, error)
 			throw backupSetupError(error) ?? (error instanceof RpcError ? error : new RpcError('BAD_GATEWAY', String(error?.message ?? error).slice(0, 300)))
 		} finally {
@@ -2453,6 +2556,33 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 		})()
 		work.catch((error) => gate.fail(error))
 		return handOff(ctx, work, gate.ready)
+	}
+
+	function sameList(have, want) {
+		return have.length === want.length && have.every((item, index) => item === want[index])
+	}
+	function expectedList(value) {
+		return (Array.isArray(value) ? value : []).map((item) => String(item ?? '').replace(/\/+$/, '')).filter(Boolean).sort()
+	}
+	// Cancel before the copy: start the original container and confirm its host folders. Never delete them.
+	async function moveCancel(input = {}) {
+		const n = name(input.name)
+		const source = await containerHost(n, input.hostId)
+		const expected = input?.expected && typeof input.expected === 'object' ? input.expected : {}
+		try {
+			if (source === 'server') await incus(['start', n])
+			else await remoteDo(source, 'lxc-start', {name: n}, 120_000)
+		} catch (error) {
+			if (!/already running|already active/i.test(String(error?.message ?? error))) return {ok: false}
+		}
+		const record = await containerRecord(n, source)
+		const lent = previewStorage({
+			kind: 'container',
+			devices: hostDisks(record).filter((disk) => disk.name !== 'modc-nixos-config' && disk.path !== '/modc/nixos-config'),
+		}).lent
+		const havePaths = lent.map((item) => item.path).sort()
+		const hostOk = !expected.hostId || expected.hostId === source
+		return {ok: hostOk && sameList(havePaths, expectedList(expected.paths))}
 	}
 
 	async function applyNixosConfig(input = {}) {
@@ -2509,6 +2639,7 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			'containers.clone': {kind: 'mutation', run: clone},
 			'containers.movePreview': {kind: 'query', run: movePreview},
 			'containers.move': {kind: 'mutation', run: move},
+			'containers.moveCancel': {kind: 'mutation', run: moveCancel},
 			'containers.saveTemplate': {kind: 'mutation', run: saveTemplate},
 			'containers.deleteTemplate': {kind: 'mutation', run: deleteTemplate},
 			'containers.backup': {kind: 'mutation', run: backup},

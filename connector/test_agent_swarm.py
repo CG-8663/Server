@@ -1,6 +1,8 @@
 import hashlib
+import io
 import json
 import os
+import tarfile
 import tempfile
 import threading
 import shutil
@@ -223,6 +225,298 @@ class SelfUpdateTests(unittest.TestCase):
         install.assert_called_once()
         self.assertTrue(sent[0]["ok"])
         self.assertEqual(sent[0]["data"], True)
+
+    def test_app_install_checks_a_library_folder_on_this_computer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            movies = os.path.join(tmp, "movies")
+            os.mkdir(movies)
+            compose = "services:\n  web:\n    image: x\n"
+            with mock.patch.object(agent.os.path, "expanduser", return_value=os.path.join(tmp, "root")):
+                with self.assertRaisesRegex(RuntimeError, "isn’t a folder"):
+                    agent.app_install({"apps": [{"appId": "jellyfin", "compose": compose, "libraries": {"VIDEOS_DIR": os.path.join(tmp, "missing")}}]})
+                with mock.patch.object(agent.shutil, "which", side_effect=lambda name: "/bin/podman" if name == "podman" else None), mock.patch.object(agent, "run", return_value=""):
+                    agent.app_install({"apps": [{"appId": "jellyfin", "compose": compose, "libraries": {"VIDEOS_DIR": movies + "/", "MUSIC_DIR": "inside"}}]})
+            env = (Path(tmp) / "root" / "jellyfin" / ".env").read_text()
+            self.assertIn(f"VIDEOS_DIR={movies}\n", env)
+            self.assertIn(f"MUSIC_DIR={os.path.join(tmp, 'root', 'jellyfin', 'library', 'music_dir')}\n", env)
+            self.assertTrue((Path(tmp) / "root" / "jellyfin" / "library" / "music_dir").is_dir())
+
+    def test_library_path_refuses_a_link_into_a_refused_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home")
+            os.makedirs(os.path.join(home, ".keys"))
+            os.makedirs(os.path.join(tmp, "mnt", "movies"))
+            os.symlink("/etc", os.path.join(tmp, "mnt", "bad"))
+            os.symlink(os.path.join(home, ".keys"), os.path.join(home, "out"))
+            with self.assertRaisesRegex(RuntimeError, "leads outside"):
+                agent.library_paths({"VIDEOS_DIR": os.path.join(tmp, "mnt", "bad")}, home)
+            with self.assertRaisesRegex(RuntimeError, "leads outside"):
+                agent.library_paths({"VIDEOS_DIR": os.path.join(home, "out")}, home)
+            with self.assertRaisesRegex(RuntimeError, "leads outside"):
+                agent.library_paths({"VIDEOS_DIR": os.path.join(tmp, "mnt", "bad", "cron.d")}, home)
+            agent.library_paths({"VIDEOS_DIR": os.path.join(tmp, "mnt", "movies")}, home)
+
+    def test_storage_check_reports_size_space_and_a_refused_link(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            movies = os.path.join(tmp, "movies")
+            os.makedirs(movies)
+            with open(os.path.join(movies, "clip.bin"), "wb") as fh:
+                fh.write(b"x" * 40)
+            os.symlink("/etc", os.path.join(tmp, "bad"))
+            home = os.path.join(tmp, "home")
+            os.makedirs(home)
+            report = agent.app_storage_check({
+                "places": [
+                    {"id": "movies", "path": movies},
+                    {"id": "bad", "path": os.path.join(tmp, "bad")},
+                    {"id": "child", "path": os.path.join(tmp, "bad", "cron.d")},
+                    {"id": "missing", "path": os.path.join(movies, "nope")},
+                ],
+                "sizes": [{"id": "movies", "path": movies}, {"id": "missing", "path": os.path.join(movies, "nope")}],
+                "devices": [{"id": "stick", "device": "usb-new"}, {"id": "other", "device": "usb-old"}],
+            }, home=home, sysfs=os.path.join(tmp, "nosys"), by_id=os.path.join(tmp, "noid"))
+            movie = next(row for row in report["places"] if row["id"] == "movies")
+            self.assertTrue(movie["exists"])
+            self.assertTrue(movie["directory"])
+            self.assertFalse(movie["refused"])
+            self.assertEqual(movie["resolved"], os.path.realpath(movies))
+            self.assertEqual(report["home"], os.path.abspath(home).rstrip("/"))
+            self.assertGreater(movie["freeBytes"], 40)
+            self.assertTrue(movie["writable"])
+            movie_size = next(row for row in report["sizes"] if row["id"] == "movies")
+            self.assertTrue(movie_size["readable"])
+            self.assertFalse(next(row for row in report["sizes"] if row["id"] == "missing")["readable"])
+            bad = next(row for row in report["places"] if row["id"] == "bad")
+            self.assertTrue(bad["refused"])
+            child = next(row for row in report["places"] if row["id"] == "child")
+            self.assertTrue(child["refused"])
+            missing = next(row for row in report["places"] if row["id"] == "missing")
+            self.assertFalse(missing["exists"])
+            self.assertFalse(missing["refused"])
+            self.assertEqual(next(row for row in report["sizes"] if row["id"] == "movies")["bytes"], 40)
+            self.assertIsNone(next(row for row in report["sizes"] if row["id"] == "missing")["bytes"])
+            self.assertFalse(report["devices"][0]["present"])
+            with mock.patch.object(agent, "app_usb_list", return_value=[{"id": "usb-new"}]):
+                present = agent.app_storage_check({"devices": [{"id": "stick", "device": "usb-new"}, {"id": "other", "device": "usb-old"}]}, home=home)
+            self.assertTrue(present["devices"][0]["present"])
+            self.assertFalse(present["devices"][1]["present"])
+            self.assertNotIn("vendorId", present["devices"][0])
+            with mock.patch.object(agent, "app_usb_list", return_value=[{"id": "usb-new", "vendorId": "0781", "productId": "5581", "serial": "DISK1"}]):
+                named = agent.app_storage_check({"devices": [{"id": "stick", "device": "usb-new"}]}, home=home)
+            self.assertEqual(named["devices"][0]["vendorId"], "0781")
+            self.assertEqual(named["devices"][0]["productId"], "5581")
+            self.assertEqual(named["devices"][0]["serial"], "DISK1")
+
+    def test_storage_check_reports_a_folder_this_user_cannot_write_or_read(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can read and write a locked folder")
+        with tempfile.TemporaryDirectory() as tmp:
+            locked = os.path.join(tmp, "locked")
+            os.makedirs(locked)
+            os.chmod(locked, 0o555)
+            hidden = os.path.join(tmp, "movies")
+            os.makedirs(hidden)
+            secret = os.path.join(hidden, "secret.bin")
+            with open(secret, "wb") as fh:
+                fh.write(b"x" * 4)
+            os.chmod(secret, 0o000)
+            home = os.path.join(tmp, "home")
+            os.makedirs(home)
+            try:
+                report = agent.app_storage_check({
+                    "places": [{"id": "locked", "path": locked}],
+                    "sizes": [{"id": "movies", "path": hidden}],
+                }, home=home)
+            finally:
+                os.chmod(locked, 0o755)
+                os.chmod(secret, 0o644)
+            place = report["places"][0]
+            self.assertTrue(place["exists"])
+            self.assertFalse(place["writable"])
+            size = report["sizes"][0]
+            self.assertFalse(size["readable"])
+
+    def test_import_drops_the_old_library_path_before_the_app_starts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "notes")
+            os.makedirs(dest)
+            env = os.path.join(dest, ".env")
+            compose = os.path.join(dest, "compose.omarchy.yml")
+            with open(env, "w", encoding="utf-8") as fh:
+                fh.write("VIDEOS_DIR=/mnt/media/movies\nAPP_PASSWORD=secret\n")
+            with open(compose, "w", encoding="utf-8") as fh:
+                fh.write("services:\n  web:\n    volumes:\n      - ${VIDEOS_DIR}:/videos\n      - ${APP_DATA_DIR}/config:/config\n")
+            agent.apply_move_storage(dest, {"choice": "start", "lent": [{"id": "folder:/mnt/media/movies", "kind": "folder", "path": "/mnt/media/movies"}], "attachments": []})
+            text = Path(env).read_text(encoding="utf-8")
+            self.assertNotIn("/mnt/media/movies", text)
+            self.assertIn("APP_PASSWORD=secret", text)
+            compose_text = Path(compose).read_text(encoding="utf-8")
+            self.assertNotIn("VIDEOS_DIR", compose_text)
+            self.assertIn("APP_DATA_DIR", compose_text)
+            with open(env, "w", encoding="utf-8") as fh:
+                fh.write("VIDEOS_DIR=/mnt/media/movies\n")
+            with open(compose, "w", encoding="utf-8") as fh:
+                fh.write("services:\n  web:\n    volumes:\n      - ${VIDEOS_DIR}:/videos\n")
+            agent.apply_move_storage(dest, {"choice": "relocate", "lent": [{"id": "folder:/mnt/media/movies", "kind": "folder", "path": "/mnt/media/movies"}], "attachments": [{"id": "folder:/mnt/media/movies", "path": "/mnt/new/movies"}]})
+            rewritten = Path(env).read_text(encoding="utf-8")
+            self.assertIn("VIDEOS_DIR=/mnt/new/movies", rewritten)
+            self.assertNotIn("/mnt/media/movies", rewritten)
+            self.assertIn("VIDEOS_DIR", Path(compose).read_text(encoding="utf-8"))
+
+    def test_start_strips_the_volume_when_the_env_file_never_named_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "notes")
+            os.makedirs(dest)
+            env = os.path.join(dest, ".env")
+            compose = os.path.join(dest, "compose.omarchy.yml")
+            with open(env, "w", encoding="utf-8") as fh:
+                fh.write("APP_PASSWORD=secret\n")
+            with open(compose, "w", encoding="utf-8") as fh:
+                fh.write("services:\n  web:\n    volumes:\n      - ${VIDEOS_DIR}:/videos\n      - ${APP_DATA_DIR}/config:/config\n")
+            agent.apply_move_storage(dest, {
+                "choice": "start",
+                "lent": [{"id": "folder:/mnt/media/movies", "kind": "folder", "path": "/mnt/media/movies"}],
+                "attachments": [],
+                "variables": ["VIDEOS_DIR"],
+            })
+            text = Path(compose).read_text(encoding="utf-8")
+            self.assertNotIn("VIDEOS_DIR", text)
+            self.assertIn("APP_DATA_DIR", text)
+            self.assertIn("APP_PASSWORD=secret", Path(env).read_text(encoding="utf-8"))
+
+    def test_start_strips_a_child_of_the_saved_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = os.path.join(tmp, "notes")
+            os.makedirs(dest)
+            env = os.path.join(dest, ".env")
+            compose = os.path.join(dest, "compose.omarchy.yml")
+            with open(env, "w", encoding="utf-8") as fh:
+                fh.write("VIDEOS_DIR=/home/chris/Videos\nHOME=/home/chris\nAPP_PASSWORD=secret\n")
+            with open(compose, "w", encoding="utf-8") as fh:
+                fh.write("services:\n  web:\n    volumes:\n      - ${VIDEOS_DIR}/movies:/videos\n      - ${HOME}/.config:/config\n      - ${APP_DATA_DIR}/config:/data\n")
+            agent.apply_move_storage(dest, {
+                "choice": "start",
+                "lent": [{"id": "folder:/home/chris/Videos/movies", "kind": "folder", "path": "/home/chris/Videos/movies"}],
+                "attachments": [],
+            })
+            text = Path(compose).read_text(encoding="utf-8")
+            env_text = Path(env).read_text(encoding="utf-8")
+            self.assertNotIn("VIDEOS_DIR", text)
+            self.assertIn("HOME", text)
+            self.assertIn("APP_DATA_DIR", text)
+            self.assertNotIn("/home/chris/Videos", env_text)
+            self.assertIn("HOME=/home/chris", env_text)
+            self.assertIn("APP_PASSWORD=secret", env_text)
+
+    def test_move_sources_reports_the_library_path_and_not_the_password(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "apps")
+            dest = os.path.join(root, "notes")
+            os.makedirs(dest)
+            with open(os.path.join(dest, "compose.omarchy.yml"), "w", encoding="utf-8") as fh:
+                fh.write("services:\n  web:\n    volumes:\n      - ${VIDEOS_DIR}/movies:/videos\n")
+            with open(os.path.join(dest, ".env"), "w", encoding="utf-8") as fh:
+                fh.write("VIDEOS_DIR=/mnt/media\nAPP_PASSWORD=secret\n")
+            with mock.patch.object(agent, "_apps_root", return_value=root):
+                body = agent.app_move_sources({"appId": "notes"}, home=os.path.join(tmp, "home"))
+            self.assertEqual(body["env"].get("VIDEOS_DIR"), "/mnt/media")
+            self.assertNotIn("APP_PASSWORD", body["env"])
+            self.assertIn("${VIDEOS_DIR}/movies", body["compose"])
+            self.assertTrue(body["appDir"].endswith("notes"))
+
+    def test_folder_archive_copies_the_files_and_leaves_the_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home")
+            movies = os.path.join(tmp, "movies")
+            dest = os.path.join(tmp, "new-movies")
+            moves = os.path.join(tmp, "moves")
+            os.makedirs(home)
+            os.makedirs(movies)
+            os.makedirs(dest)
+            os.makedirs(moves)
+            with open(os.path.join(movies, "clip.bin"), "w", encoding="utf-8") as fh:
+                fh.write("clip")
+            with mock.patch.object(agent, "_moves_dir", return_value=moves):
+                with self.assertRaisesRegex(RuntimeError, "leads outside"):
+                    agent.app_folder_pack({"path": "/etc"}, home=home)
+                with self.assertRaisesRegex(RuntimeError, "leads outside"):
+                    agent.app_folder_begin({"path": "/etc"}, home=home)
+                packed = agent.app_folder_pack({"path": movies}, home=home)
+                self.assertEqual(Path(movies, "clip.bin").read_text(encoding="utf-8"), "clip")
+                self.assertGreater(packed["size"], 0)
+                unpacked = agent.app_folder_unpack({"file": packed["file"], "path": dest}, home=home)
+                self.assertEqual(unpacked["files"], ["clip.bin"])
+                self.assertEqual(Path(dest, "clip.bin").read_text(encoding="utf-8"), "clip")
+                self.assertEqual(Path(movies, "clip.bin").read_text(encoding="utf-8"), "clip")
+                self.assertFalse(os.path.exists(os.path.join(moves, packed["file"])))
+                bad = "folder--1700000000000.tar.gz"
+                with tarfile.open(os.path.join(moves, bad), "w:gz") as tar:
+                    info = tarfile.TarInfo("../escape.bin")
+                    payload = b"nope"
+                    info.size = len(payload)
+                    tar.addfile(info, io.BytesIO(payload))
+                with self.assertRaisesRegex(RuntimeError, "isn’t safe"):
+                    agent.app_folder_unpack({"file": bad, "path": dest}, home=home)
+                self.assertFalse(os.path.exists(os.path.join(tmp, "escape.bin")))
+
+    def test_folder_unpack_clears_names_when_extract_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home")
+            movies = os.path.join(tmp, "movies")
+            dest = os.path.join(tmp, "new-movies")
+            moves = os.path.join(tmp, "moves")
+            os.makedirs(home)
+            os.makedirs(movies)
+            os.makedirs(dest)
+            os.makedirs(moves)
+            with open(os.path.join(movies, "clip.bin"), "w", encoding="utf-8") as fh:
+                fh.write("clip")
+            with open(os.path.join(dest, "keep.txt"), "w", encoding="utf-8") as fh:
+                fh.write("keep")
+            with mock.patch.object(agent, "_moves_dir", return_value=moves):
+                packed = agent.app_folder_pack({"path": movies}, home=home)
+
+                def boom(tar, path, **kwargs):
+                    os.makedirs(path, exist_ok=True)
+                    with open(os.path.join(path, "clip.bin"), "w", encoding="utf-8") as fh:
+                        fh.write("partial")
+                    raise OSError("extract failed")
+
+                with mock.patch.object(tarfile.TarFile, "extractall", boom):
+                    with self.assertRaises(OSError):
+                        agent.app_folder_unpack({"file": packed["file"], "path": dest}, home=home)
+                self.assertFalse(os.path.exists(os.path.join(dest, "clip.bin")))
+                self.assertEqual(Path(dest, "keep.txt").read_text(encoding="utf-8"), "keep")
+                with open(os.path.join(dest, "clip.bin"), "w", encoding="utf-8") as fh:
+                    fh.write("mine")
+                bad = "folder--1700000000001.tar.gz"
+                with tarfile.open(os.path.join(moves, bad), "w:gz") as tar:
+                    info = tarfile.TarInfo("../escape.bin")
+                    payload = b"nope"
+                    info.size = len(payload)
+                    tar.addfile(info, io.BytesIO(payload))
+                with self.assertRaisesRegex(RuntimeError, "isn’t safe"):
+                    agent.app_folder_unpack({"file": bad, "path": dest}, home=home)
+                self.assertEqual(Path(dest, "clip.bin").read_text(encoding="utf-8"), "mine")
+
+    def test_folder_clear_removes_only_the_copied_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = os.path.join(tmp, "home")
+            dest = os.path.join(tmp, "new-movies")
+            os.makedirs(home)
+            os.makedirs(os.path.join(dest, "nested"))
+            with open(os.path.join(dest, "clip.bin"), "w", encoding="utf-8") as fh:
+                fh.write("clip")
+            with open(os.path.join(dest, "keep.txt"), "w", encoding="utf-8") as fh:
+                fh.write("keep")
+            with open(os.path.join(dest, "nested", "clip.bin"), "w", encoding="utf-8") as fh:
+                fh.write("clip")
+            agent.app_folder_clear({"path": dest, "files": ["./clip.bin", "nested/clip.bin", "nested", ".", "../escape.bin", "/etc/passwd"]}, home=home)
+            self.assertFalse(os.path.exists(os.path.join(dest, "clip.bin")))
+            self.assertFalse(os.path.exists(os.path.join(dest, "nested", "clip.bin")))
+            self.assertFalse(os.path.isdir(os.path.join(dest, "nested")))
+            self.assertEqual(Path(dest, "keep.txt").read_text(encoding="utf-8"), "keep")
+            self.assertTrue(os.path.isdir(dest))
 
 
 class TelemetryPowerAndSessionsTests(unittest.TestCase):

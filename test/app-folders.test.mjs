@@ -10,8 +10,92 @@ import {join} from 'node:path'
 import {after, before, describe, test} from 'node:test'
 
 import {openAccounts} from '../omarchyd/accounts.mjs'
-import {folderAllowed, folderChoices, missingVars} from '../omarchyd/apps.mjs'
+import {appPermissions, checkPlacedFolder, folderAllowed, folderChoices, folderNeedsCreate, missingVars} from '../omarchyd/apps.mjs'
 import {startOmarchyd} from '../omarchyd/server.mjs'
+
+test('a folder on another disk is allowed only when that directory exists', () => {
+	const home = '/home/chris'
+	const dirs = new Set(['/mnt/media/movies', '/mnt/media'])
+	const isDirectory = (p) => dirs.has(p)
+	assert.equal(folderAllowed('/mnt/media/movies', home, isDirectory), true)
+	assert.equal(folderAllowed('/mnt/media/missing', home, isDirectory), false)
+	assert.equal(folderAllowed('/etc/movies', home, isDirectory), false)
+	assert.equal(folderAllowed('/var/lib/media', home, isDirectory), false)
+	assert.equal(folderAllowed('/home/eve/media', home, isDirectory), false)
+	assert.equal(folderAllowed('/home/chris/.ssh', home, isDirectory), false)
+	assert.equal(folderAllowed('/home/chris/Videos', home, isDirectory), true)
+	assert.equal(folderNeedsCreate('/mnt/media/movies', home), false)
+	assert.equal(folderNeedsCreate('/home/chris/Videos', home), true)
+})
+
+test('a link into a refused place is refused, and a missing folder on another disk is not created', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'placed-folder-'))
+	try {
+		const home = join(root, 'home')
+		const movies = join(root, 'mnt', 'movies')
+		const linked = join(root, 'mnt', 'bad')
+		const missing = join(root, 'mnt', 'missing')
+		await mkdir(home, {recursive: true})
+		await mkdir(movies, {recursive: true})
+		await symlink('/etc', linked)
+		await symlink(movies, join(root, 'mnt', 'alias'))
+		const bad = await checkPlacedFolder(linked, home)
+		assert.equal(bad.ok, false)
+		assert.equal(bad.create, false)
+		const through = await checkPlacedFolder(join(linked, 'not-there'), home)
+		assert.equal(through.ok, false)
+		assert.equal(through.create, false)
+		const alias = await checkPlacedFolder(join(root, 'mnt', 'alias'), home)
+		assert.equal(alias.ok, true)
+		assert.equal(alias.create, false)
+		const gone = await checkPlacedFolder(missing, home)
+		assert.equal(gone.ok, false)
+		assert.equal(gone.create, false)
+		await assert.rejects(stat(missing))
+		const ready = await checkPlacedFolder(movies, home)
+		assert.deepEqual(ready, {ok: true, create: false, path: movies})
+		const videos = join(home, 'Videos')
+		const made = await checkPlacedFolder(videos, home)
+		assert.deepEqual(made, {ok: true, create: true, path: videos})
+		await assert.rejects(stat(videos))
+		const hidden = await checkPlacedFolder(join(home, '.ssh'), home)
+		assert.equal(hidden.ok, false)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a home link onto another disk is that disk, and a missing folder there is not created', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'placed-link-'))
+	try {
+		const home = join(root, 'home')
+		const movies = join(root, 'mnt', 'movies')
+		const disk = join(root, 'mnt', 'disk')
+		await mkdir(home, {recursive: true})
+		await mkdir(movies, {recursive: true})
+		await mkdir(disk, {recursive: true})
+		const out = join(home, 'out')
+		await symlink(movies, out)
+		await mkdir(join(home, 'Videos'), {recursive: true})
+		await symlink(disk, join(home, 'Videos', 'link'))
+		const seen = await checkPlacedFolder(out, home)
+		assert.equal(seen.ok, true)
+		assert.equal(seen.create, false)
+		assert.equal(seen.path, movies)
+		const child = join(home, 'Videos', 'link', 'new')
+		const made = await checkPlacedFolder(child, home)
+		assert.equal(made.ok, false)
+		assert.equal(made.create, false)
+		await assert.rejects(stat(join(disk, 'new')))
+		const text = `services:\n  web:\n    image: x\n    volumes:\n      - ${out}:/videos\n`
+		const perms = appPermissions(text, {home, cwd: join(root, 'app'), allowed: [join(root, 'app'), out], expand: (v) => v})
+		const host = perms.find((p) => p.id === 'host-files')
+		assert.ok(host, 'a home link onto another disk asks to read that disk')
+		assert.ok(host.what.includes(movies))
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
 
 test('folder declarations: only sensible ids and names; FOLDER_ variables count as provided', () => {
 	assert.deepEqual(folderChoices([{id: 'projects', label: 'Your projects', suggest: 'Projects'}, {id: '../x'}, {id: 'Bad'}, {id: 'ok', suggest: '../etc'}]), [
@@ -88,7 +172,7 @@ describe('placing an app’s folders', () => {
 		git(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'store'], store)
 		const accounts = await openAccounts(data)
 		await accounts.createOwner({name: 'Chris', password: 'correct horse'})
-		d = await startOmarchyd({port: 0, dataDir: data, home, webPort: 7798, appOptions: {run, allowFileStores: true, gatewayHost: '127.0.0.1', defaultStores: [], systemApps: null}})
+		d = await startOmarchyd({port: 0, dataDir: data, home, webPort: 7798, appOptions: {run, allowFileStores: true, gatewayHost: '127.0.0.1', defaultStores: [], systemApps: null, firewall: {open: async () => {}, close: async () => {}}}})
 		const login = await (await fetch(`${d.url}/trpc/user.loginNative`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({userId: 'owner', password: 'correct horse', client: {id: 't'}})})).json()
 		auth = {authorization: `Bearer ${login.result.data.accessToken}`}
 		await call('appStore.addRepository', {url: `file://${store}`})
@@ -138,7 +222,7 @@ describe('placing an app’s folders', () => {
 		await mkdir(join(home, 'Links'), {recursive: true})
 		await symlink('/etc', join(home, 'Links', 'etc'))
 		for (const path of [home, join(home, '.ssh'), '/etc', join(home, '..', 'x'), join(home, 'Links', 'etc', 'cron.d'), 'Projects']) {
-			await assert.rejects(call('apps.install', {appId: 'devbox', folders: [{appId: 'devbox', id: 'projects', path}]}), /can’t use|leads outside/, path)
+			await assert.rejects(call('apps.install', {appId: 'devbox', folders: [{appId: 'devbox', id: 'projects', path}]}), /can’t use|leads outside|isn’t a folder/, path)
 		}
 		assert.equal((await q('apps.list')).find((a) => a.id === 'devbox'), undefined)
 	})

@@ -1762,12 +1762,13 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				env: app?.env,
 				folders: app?.folders,
 				folderIds: app?.folderIds,
+				libraries: app?.libraries,
 				web: app?.web ?? null,
 				mcp: app?.mcp ?? null,
 				shared: app?.shared === true,
 				publish: app?.publish === true,
 			})
-			prepared.push({appId: id, name: clip(app.name || id, 80), version: clip(app.version || '', 40), icon: typeof app.icon === 'string' ? app.icon.slice(0, 500) : '', compose})
+			prepared.push({appId: id, name: clip(app.name || id, 80), version: clip(app.version || '', 40), icon: typeof app.icon === 'string' ? app.icon.slice(0, 500) : '', compose, ...(app?.libraries && typeof app.libraries === 'object' ? {libraries: app.libraries} : {})})
 		}
 		await call(agent.id, 'app-install', {apps: prepared})
 		await rememberRemote(agent, prepared)

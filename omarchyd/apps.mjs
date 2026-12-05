@@ -20,7 +20,7 @@ import {movedGithubUrl} from './moved.mjs'
 import {execFile} from 'node:child_process'
 import {createHash, createHmac, randomBytes, timingSafeEqual} from 'node:crypto'
 import {lstatSync, readlinkSync, realpathSync} from 'node:fs'
-import {access, chmod, copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises'
+import {access, chmod, copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, symlink, writeFile} from 'node:fs/promises'
 import http from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
@@ -38,6 +38,9 @@ import {appSessionCookie, deploymentHttps} from './cookies.mjs'
 import {dualProtocolServer, tlsContext, wantsUpgrade} from './tls.mjs'
 import {linkProxy} from './proxy-link.mjs'
 import {appMoveId, archiveOwnerMode, composeFacts, envForArchive, loopbackPort, outsideBinds, packOwnedArchive, readChunk, relayFile, unpackArchive, writeChunk} from './appMove.mjs'
+import {previewStorage} from './moveWalk.mjs'
+import {applyMovedApp, archiveMembers, copyFolderInto, deviceReport, folderRead, lentEnvNames, packFolderArchive, probePlace, storagePlan, storageQueries, unpackFolderArchive} from './moveReady.mjs'
+import {listHostUsb} from './usb.mjs'
 import {serverRuntimeCommandFor} from './runtimeTask.mjs'
 import {installTargetId} from './install-target.mjs'
 import {usbComposeOverlay} from './usb.mjs'
@@ -95,6 +98,41 @@ const PROVIDED = new Set(['APP_DATA_DIR', 'APP_DATA_ROOT', 'APP_ID', 'APP_DOMAIN
 export const SHARED_NETWORK = 'omarchy_main_network'
 // Your folders an app may be given (read-write; an access entry lets the app's user in).
 const USER_DIRS = {DOWNLOADS_DIR: 'Downloads', VIDEOS_DIR: 'Videos', MUSIC_DIR: 'Music', PICTURES_DIR: 'Pictures', DOCUMENTS_DIR: 'Documents'}
+const LIBRARY_FOLDERS = Object.entries(USER_DIRS).map(([variable, name]) => [variable, name, `${name.toLowerCase()}_dir`])
+const librarySpec = (id) => LIBRARY_FOLDERS.find((row) => row[2] === id) ?? null
+// Media folders named in the compose file. A comment, or a longer variable name, does not count.
+export function libraryFoldersIn(text) {
+	const used = composeValueText(String(text ?? ''))
+	return LIBRARY_FOLDERS
+		.filter(([variable]) => new RegExp(`\\$\\{${variable}(?=[:}])`).test(used))
+		.map(([variable, name, id]) => ({id, variable, label: name, suggest: name}))
+}
+// One saved path replaces that home folder for this app. Anything else stays under Home.
+export function userDirEnv(home, chosen = {}) {
+	return Object.fromEntries(Object.entries(USER_DIRS).map(([k, d]) => {
+		const over = typeof chosen?.[k] === 'string' ? chosen[k].replace(/\/+$/, '') : ''
+		return [k, over.startsWith('/') ? over : join(home, d)]
+	}))
+}
+// `inside` is a folder this app owns. A path is used as given, without creating it.
+export function resolveLibraryEnv(home, appDir, libraries = {}) {
+	const chosen = {}
+	const off = []
+	for (const [variable, value] of Object.entries(libraries ?? {})) {
+		// A move that left this folder behind must not fall back to ~/Videos.
+		if (value === 'off') off.push(variable)
+		else if (value === 'inside') chosen[variable] = join(appDir, 'library', variable.toLowerCase())
+		else if (typeof value === 'string') chosen[variable] = value
+	}
+	const env = userDirEnv(home, chosen)
+	for (const variable of off) delete env[variable]
+	return env
+}
+export function resolvedLibraries(home, appDir, libraries) {
+	if (!libraries || typeof libraries !== 'object' || Array.isArray(libraries)) return {}
+	const env = resolveLibraryEnv(home, appDir, libraries)
+	return Object.fromEntries(Object.keys(libraries).filter((k) => typeof env[k] === 'string').map((k) => [k, env[k]]))
+}
 // Podman and Docker bridges only. A LAN address in 172.16.0.0/12 (other than Docker's 172.17.0.0/16) is the server.
 const BRIDGE_ADDR = /^(10\.88\.|10\.89\.|172\.17\.)/
 // A Docker Compose file someone pastes or uploads in the App Store ("Import Docker Compose"), turned into
@@ -291,7 +329,7 @@ function homeBases(home) {
 	}
 	return bases
 }
-function refusedMount(path, home) {
+export function refusedMount(path, home) {
 	const bases = homeBases(home)
 	if (path === '/' || bases.includes(path) || path === '/home' || under(path, '/root') || under(path, '/boot') || under(path, '/proc') || under(path, '/run/user') || under(path, '/var/lib') || under(path, '/usr') || under(path, '/bin') || under(path, '/sbin')) return true
 	if (under(path, '/etc') && !CLOCK_FILES.includes(path)) return true
@@ -432,10 +470,19 @@ export function appPermissions(text, where = {}) {
 				else {
 					const own = (where.allowed ?? []).some((d) => {
 						if (!d) return false
-						const base = realpathExisting(d)
-						return under(real, base) || under(real, d)
+						const typed = String(d).replace(/\/+$/, '')
+						const base = realpathExisting(typed)
+						// A link out of an allowed folder is the place it lands. That place is not the app's own files
+						// when it leaves home or lands in a folder this server never gives an app.
+						if (base !== typed && (refusedMount(base, where.home) || !homeBases(where.home).some((b) => base === b || base.startsWith(`${b}/`)))) return false
+						return under(real, base) || under(real, typed)
 					})
-					if (own) continue
+					const ask = (where.ask ?? []).map((p) => String(p).replace(/\/+$/, ''))
+					// A bind of ${VIDEOS_DIR}/movies is still that disk, not the app's own folder.
+					const asked = ask.some((a) => under(path, a) || under(real, a))
+					// Own folders include the app's data under a hidden directory. A path the person chose on
+					// another disk is listed in `ask`, so it still needs approval even though it is also allowed.
+					if (own && !asked) continue
 					if (refusedMount(real, where.home) || refusedMount(path, where.home)) add('refused', real)
 					else add('host-files', real)
 				}
@@ -558,14 +605,27 @@ export function parseMcp(raw) {
 }
 export const folderVar = (id) => `FOLDER_${id.toUpperCase()}`
 // Where you may put an app's folder: under your home, not hidden, not one My Own Data Center never gives an app.
-export function folderAllowed(path, home) {
+// Under Home, a missing folder can be created. A folder on another disk must already exist,
+// which the caller checks with `isDirectory`. Without that probe, the path is only judged
+// by the same refusals (the install sheet cannot see the disk).
+export function folderAllowed(path, home, isDirectory = null) {
 	if (typeof path !== 'string' || !path.startsWith('/') || path.includes('\0')) return false
 	const p = resolve(path)
 	if (p !== path.replace(/\/+$/, '')) return false
+	if (refusedMount(p, home)) return false
 	const root = homeBases(home).find((b) => p.startsWith(`${b}/`))
-	if (!root) return false
-	if (p.slice(root.length).split('/').some((part) => part.startsWith('.'))) return false
-	return !refusedMount(p, home)
+	if (root) {
+		if (p.slice(root.length).split('/').some((part) => part.startsWith('.'))) return false
+		return true
+	}
+	if (typeof isDirectory !== 'function') return true
+	return isDirectory(p) === true
+}
+// True when install may create this folder. A path outside Home is never created.
+export function folderNeedsCreate(path, home) {
+	if (!folderAllowed(path, home)) return false
+	const p = resolve(String(path)).replace(/\/+$/, '')
+	return homeBases(home).some((b) => p.startsWith(`${b}/`))
 }
 
 // ${VAR:+text} and ${VAR+text} expand to empty when VAR is unset, same as a default.
@@ -643,6 +703,42 @@ function execP(cmd, args, {env, cwd, timeout = 10 * 60_000} = {}) {
 	})
 }
 const exists = (p) => access(p).then(() => true, () => false)
+// Where a placed folder really points. A remainder must stay a suffix: path.join would
+// drop the resolved parent when the remainder is absolute.
+function placementTarget(real, probe, clean) {
+	const rest = clean.slice(probe.length)
+	if (!rest) return real
+	return rest.startsWith('/') ? `${real}${rest}` : `${real}/${rest}`
+}
+// Refuse a path install must not use. create is true only for a folder under Home, which
+// the caller may make. A folder on another disk is accepted only when it already exists.
+export async function checkPlacedFolder(path, home) {
+	const clean = String(path ?? '').replace(/\/+$/, '')
+	if (!folderAllowed(clean, home)) return {ok: false, create: false, path: clean, reason: 'refused'}
+	let probe = clean
+	while (!(await exists(probe))) {
+		const parent = probe.slice(0, probe.lastIndexOf('/')) || '/'
+		if (parent === probe) break
+		probe = parent
+	}
+	const real = await realpath(probe).catch(() => probe)
+	const target = placementTarget(real, probe, clean)
+	if (real !== probe) {
+		if (!folderAllowed(target, home)) return {ok: false, create: false, path: clean, reason: 'symlink'}
+		// A home path that resolves onto another disk is that disk. Nothing is created there.
+		const leftHome = !homeBases(home).some((b) => target === b || target.startsWith(`${b}/`))
+		if (leftHome) {
+			const dir = await exists(target) && (await stat(target)).isDirectory()
+			if (!dir) return {ok: false, create: false, path: clean, reason: 'missing'}
+			return {ok: true, create: false, path: target}
+		}
+	}
+	const there = await exists(clean)
+	if (there && !(await stat(clean)).isDirectory()) return {ok: false, create: false, path: clean, reason: 'missing'}
+	const create = folderNeedsCreate(clean, home)
+	if (!create && (!there || !(await stat(clean)).isDirectory())) return {ok: false, create: false, path: clean, reason: 'missing'}
+	return {ok: true, create, path: clean}
+}
 const LOAD_CONCURRENCY = 16
 
 async function mapPool(items, n, fn) {
@@ -1149,16 +1245,18 @@ export function gateForwardedCompose(appId, text, options = {}) {
 		APP_ID: id,
 		DOCKER_SOCKET: sock,
 		UMBREL_ROOT: sharedRoot,
-		...Object.fromEntries(Object.entries(USER_DIRS).map(([k, d]) => [k, join(home, d)])),
+		...resolveLibraryEnv(home, dir, options.libraries),
 		...folderEnv,
 	}
 	const merged = {...expandDotEnv(parseDotEnv(dotenvText), {...process.env, ...extra, ...fixed}), ...process.env, ...extra, ...fixed}
-	const allowed = [dir, sharedRoot, ...Object.values(USER_DIRS).map((d) => join(home, d)), ...Object.values(folderEnv)]
+	const ask = Object.values(options.libraries ?? {}).filter((p) => typeof p === 'string' && p.startsWith('/') && !homeBases(home).some((b) => p === b || p.startsWith(`${b}/`)) && !p.startsWith(`${dir}/`)).map((p) => p.replace(/\/+$/, ''))
+	const allowed = [dir, sharedRoot, ...Object.values(USER_DIRS).map((d) => join(home, d)), ...Object.values(folderEnv), ...ask]
 	const where = {
 		home,
 		cwd: dir,
 		expand: (v) => expandVars(String(v), merged).replace(/^\.(?=\/|$)/, dir).replace(/^~(?=\/|$)/, home),
 		allowed,
+		...(ask.length ? {ask} : {}),
 	}
 	const publish = options.publish === true
 	assertForwardPerms(body, where, {grant, publish, label})
@@ -2091,7 +2189,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			// <root>/data/storage/downloads to your Downloads folder.
 			UMBREL_ROOT: join(base, 'shared-root'),
 			// My Own Data Center listings: your own folders and this server's address, by name.
-			...Object.fromEntries(Object.entries(USER_DIRS).map(([k, d]) => [k, join(home, d)])),
+			// A library path saved on this app replaces that one folder. Other apps keep Home.
+			...resolveLibraryEnv(home, dir, app.libraries),
 			SERVER_IP: serverIp(),
 			DOCKER_SOCKET: engineEnv.DOCKER_HOST.replace(/^unix:\/\//, ''),
 			PUID: String(APP_UID),
@@ -2606,6 +2705,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				computerKind: 'server',
 				...(a.port || a.viewPort || a.openPorts?.length ? {expose: exposeOf(a)} : {}),
 				...(a.oidc?.enabled ? {oidc: {enabled: true, mode: a.oidc.mode}} : {}),
+				...(a.libraries && Object.keys(a.libraries).length ? {libraries: resolvedLibraries(home, appDir(a.id), a.libraries)} : {}),
 			}
 		})
 		const remote = await remoteApps().catch(() => [])
@@ -2965,6 +3065,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	async function placeApp(src, app) {
 		const dir = appDir(app.id)
 		await copyListing(src, app)
+		for (const [variable, value] of Object.entries(app.libraries ?? {})) {
+			if (value === 'inside') await mkdir(join(dir, 'library', variable.toLowerCase()), {recursive: true})
+		}
 		// Its variables first: the compose file's web address and port can depend on them.
 		app.exports = await runExports(app)
 		const c = await readYaml(dir, COMPOSE_FILES)
@@ -3032,13 +3135,17 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		// After placing, `folders` is id → path and Compose will expand FOLDER_* to those paths.
 		const folderIds = app.folderIds ?? (Array.isArray(app.folders) ? app.folders.map((f) => f.id) : [])
 		const folders = app.folders && !Array.isArray(app.folders) ? app.folders : undefined
-		const env = composeEnv({id: app.id, port: app.port, version: app.version, folderIds, folders, exports: app.exports})
+		const env = composeEnv({id: app.id, port: app.port, version: app.version, folderIds, folders, exports: app.exports, libraries: app.libraries})
 		const merged = {...expandDotEnv(dotenv, {...process.env, ...env}), ...process.env, ...env}
+		const placed = Object.values(folders ?? {}).filter((p) => typeof p === 'string')
+		const libraries = Object.values(resolvedLibraries(home, appDir(app.id), app.libraries))
+		const ask = [...placed, ...libraries].filter((p) => !homeBases(home).some((b) => p === b || p.startsWith(`${b}/`)) && !p.startsWith(`${appDir(app.id)}/`))
 		return {
 			home,
 			cwd: appDir(app.id),
 			expand: (v) => expandVars(String(v), merged).replace(/^\.(?=\/|$)/, appDir(app.id)).replace(/^~(?=\/|$)/, home),
-			allowed: [appDir(app.id), join(base, 'shared-root'), ...Object.values(USER_DIRS).map((d) => join(home, d)), ...Object.values(folders ?? {})],
+			allowed: [appDir(app.id), join(base, 'shared-root'), ...Object.values(USER_DIRS).map((d) => join(home, d)), ...placed, ...libraries],
+			...(ask.length ? {ask} : {}),
 		}
 	}
 	const publishPermission = () => ({id: 'publish', ...PERMISSIONS.publish, what: []})
@@ -3131,6 +3238,37 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		return plan
 	}
 
+	// Library folders (Videos and the rest) are not listing folders. `inside` stays with the app.
+	// On this server the folder must already exist. A joined computer is checked there.
+	async function chosenLibraries(input, plan, local) {
+		const out = new Map()
+		for (const f of Array.isArray(input?.folders) ? input.folders : []) {
+			const spec = librarySpec(f?.id)
+			if (!spec || (f?.inside !== true && !f?.path)) continue
+			const src = plan.find((p) => p.id === f?.appId)
+			if (!src) continue
+			const bucket = out.get(src.id) ?? {}
+			if (f.inside === true) bucket[spec[0]] = 'inside'
+			else {
+				const path = String(f.path).replace(/\/+$/, '')
+				if (!local) {
+					if (!folderAllowed(path, home)) throw new RpcError('BAD_REQUEST', `${src.name} can’t use ${path}: pick a folder inside your home folder (not a hidden one).`)
+					bucket[spec[0]] = path
+				} else {
+					const checked = await checkPlacedFolder(path, home)
+					if (!checked.ok) {
+						if (checked.reason === 'symlink') throw new RpcError('BAD_REQUEST', `${path} leads outside your home folder, so ${src.name} can’t use it.`)
+						if (checked.reason === 'missing') throw new RpcError('BAD_REQUEST', `${path} isn’t a folder.`)
+						throw new RpcError('BAD_REQUEST', `${src.name} can’t use ${path}: pick a folder inside your home folder (not a hidden one).`)
+					}
+					bucket[spec[0]] = checked.path
+				}
+			}
+			out.set(src.id, bucket)
+		}
+		return out
+	}
+
 	async function install(input, ctx) {
 		const target = installTargetId(input?.target)
 		if (target === false) throw new RpcError('BAD_REQUEST', 'That computer can’t take this install.')
@@ -3140,6 +3278,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			await ready
 			const plan = await installPlan(id)
 			const granted = new Set(Array.isArray(input?.grant) ? input.grant.map(String) : [])
+			const libraryMap = await chosenLibraries(input, plan, false)
 			// Same folder rules as a local install. Nothing is created here: the folder is on the other computer.
 			const placed = new Map()
 			for (const f of Array.isArray(input?.folders) ? input.folders : []) {
@@ -3162,15 +3301,16 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (!compose || compose.length > 200_000 || compose.includes('\0')) throw new RpcError('PRECONDITION_FAILED', `${src.name} has no compose file this computer can install.`)
 				const folderIds = (src.folders ?? []).map((f) => f.id)
 				const folders = Object.fromEntries(folderIds.filter((fid) => placed.has(`${src.id}/${fid}`)).map((fid) => [fid, placed.get(`${src.id}/${fid}`)]))
-				const perms = await permissionsOf({...src, folderIds, folders})
+				const libraries = libraryMap.get(src.id)
+				const perms = await permissionsOf({...src, folderIds, folders, libraries})
 				const refused = perms.find((p) => p.id === 'refused')
 				if (refused) throw new RpcError('FORBIDDEN', `${src.name} asks for folders this server never gives an app: ${refused.what.join(', ')}.`)
 				const missing = perms.map((p) => p.id).filter((p) => !granted.has(p))
 				if (missing.length) throw new RpcError('PRECONDITION_FAILED', `Installing needs your permission: ${missing.map((p) => PERMISSIONS[p].label.toLowerCase()).join(', ')}.`)
 				const dotenv = src.folder ? await readFile(join(src.folder, '.env'), 'utf8').catch(() => '') : ''
-				const exported = await listingExports({...src, folderIds, folders})
-				const env = composeEnv({id: src.id, port: src.port, version: src.version, folderIds, folders, exports: {...(src.exports ?? {}), ...exported}})
-				payload.push({appId: src.id, name: src.name, version: src.version ?? '', icon: src.icon ?? '', compose, dotenv, env, folders, folderIds, web: src.web ?? null, mcp: src.mcp ?? null, shared: !!src.shared, publish: src.publish === true, port: src.port, path: typeof src.path === 'string' ? src.path : ''})
+				const exported = await listingExports({...src, folderIds, folders, libraries})
+				const env = composeEnv({id: src.id, port: src.port, version: src.version, folderIds, folders, libraries, exports: {...(src.exports ?? {}), ...exported}})
+				payload.push({appId: src.id, name: src.name, version: src.version ?? '', icon: src.icon ?? '', compose, dotenv, env, folders, folderIds, ...(libraries ? {libraries} : {}), web: src.web ?? null, mcp: src.mcp ?? null, shared: !!src.shared, publish: src.publish === true, port: src.port, path: typeof src.path === 'string' ? src.path : ''})
 			}
 			await forwardInstall(target, {apps: payload, grant: [...granted], home})
 			return true
@@ -3224,28 +3364,31 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (clash) throw new RpcError('CONFLICT', clash)
 			}
 			// Folders you placed yourself (see folderChoices): checked, and made, before anything installs.
+			const libraryMap = await chosenLibraries(input, plan, true)
 			const placed = new Map()
 			for (const f of Array.isArray(input?.folders) ? input.folders : []) {
 				const src = plan.find((p) => p.id === f?.appId)
 				if (!src || !(src.folders ?? []).some((c) => c.id === f.id) || !f.path) continue
 				const path = String(f.path).replace(/\/+$/, '')
-				if (!folderAllowed(path, home)) throw new RpcError('BAD_REQUEST', `${src.name} can’t use ${path}: pick a folder inside your home folder (not a hidden one).`)
-				// The deepest part that already exists must really be there, not a link to somewhere else.
-				let probe = path
-				while (!(await exists(probe))) probe = probe.slice(0, probe.lastIndexOf('/')) || '/'
-				const real = await realpath(probe)
-				if (real !== probe && !folderAllowed(join(real, path.slice(probe.length)), home)) throw new RpcError('BAD_REQUEST', `${path} leads outside your home folder, so ${src.name} can’t use it.`)
-				if ((await exists(path)) && !(await stat(path)).isDirectory()) throw new RpcError('BAD_REQUEST', `${path} isn’t a folder.`)
-				placed.set(`${src.id}/${f.id}`, path)
+				const checked = await checkPlacedFolder(path, home)
+				if (!checked.ok) {
+					if (checked.reason === 'symlink') throw new RpcError('BAD_REQUEST', `${path} leads outside your home folder, so ${src.name} can’t use it.`)
+					if (checked.reason === 'missing') throw new RpcError('BAD_REQUEST', `${path} isn’t a folder.`)
+					throw new RpcError('BAD_REQUEST', `${src.name} can’t use ${path}: pick a folder inside your home folder (not a hidden one).`)
+				}
+				placed.set(`${src.id}/${f.id}`, checked.path)
 			}
-			for (const path of placed.values()) await mkdir(path, {recursive: true})
+			for (const path of placed.values()) if (folderNeedsCreate(path, home)) await mkdir(path, {recursive: true})
+			for (const libs of libraryMap.values()) for (const value of Object.values(libs ?? {})) {
+				if (typeof value === 'string' && value.startsWith('/') && folderNeedsCreate(value, home)) await mkdir(value, {recursive: true})
+			}
 			// Extra access: after folders are placed, so FOLDER_* is the path Compose will expand.
 			const granted = new Set(Array.isArray(input?.grant) ? input.grant.map(String) : [])
 			const needs = new Map()
 			for (const src of plan) {
 				const folderIds = (src.folders ?? []).map((f) => f.id)
 				const folders = Object.fromEntries(folderIds.filter((fid) => placed.has(`${src.id}/${fid}`)).map((fid) => [fid, placed.get(`${src.id}/${fid}`)]))
-				const perms = await permissionsOf({...src, folderIds, folders})
+				const perms = await permissionsOf({...src, folderIds, folders, libraries: libraryMap.get(src.id)})
 				const refused = perms.find((p) => p.id === 'refused')
 				if (refused) throw new RpcError('FORBIDDEN', `${src.name} asks for folders this server never gives an app: ${refused.what.join(', ')}.`)
 				needs.set(src.id, perms.map((p) => p.id))
@@ -3273,7 +3416,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				const leftover = state.apps.find((a) => a.id === src.id && a.state === 'error')
 				if (leftover) state.apps = state.apps.filter((a) => a !== leftover)
 				const oidcSpec = wantOidc && src.id === id && !src.system ? resolveAppOidcSpec(src.id, src.manifestOidc) : null
-				const app = {id: src.id, name: src.name, version: src.version, icon: src.icon, port: src.port, path: appPath(src.path), defaultUsername: src.defaultUsername, defaultPassword: src.defaultPassword, deterministicPassword: src.deterministicPassword, ...(src.requiresHttps ? {requiresHttps: true} : {}), ...(src.web?.https ? {internalHttps: true} : {}), ...(src.openPorts?.length ? {openPorts: src.openPorts} : {}), ...(src.mcp ? {mcp: src.mcp} : {}), ...(src.manifestOidc ? {manifestOidc: src.manifestOidc} : {}), ...(oidcSpec ? {oidc: {enabled: true, mode: oidcSpec.mode}} : {}), ...(src.store ? {store: src.store} : {}), ...(src.implements?.length ? {implements: src.implements} : {}), ...(src.needs?.length ? {needs: src.needs} : {}), ...(src.folders?.length ? {folderIds: src.folders.map((f) => f.id), folders: Object.fromEntries(src.folders.filter((f) => placed.has(`${src.id}/${f.id}`)).map((f) => [f.id, placed.get(`${src.id}/${f.id}`)]))} : {}), installedAt: Date.now(), state: 'installing', permissions: needs.get(src.id) ?? [], ownSecretsOnly: true}
+				const app = {id: src.id, name: src.name, version: src.version, icon: src.icon, port: src.port, path: appPath(src.path), defaultUsername: src.defaultUsername, defaultPassword: src.defaultPassword, deterministicPassword: src.deterministicPassword, ...(src.requiresHttps ? {requiresHttps: true} : {}), ...(src.web?.https ? {internalHttps: true} : {}), ...(src.openPorts?.length ? {openPorts: src.openPorts} : {}), ...(src.mcp ? {mcp: src.mcp} : {}), ...(src.manifestOidc ? {manifestOidc: src.manifestOidc} : {}), ...(oidcSpec ? {oidc: {enabled: true, mode: oidcSpec.mode}} : {}), ...(src.store ? {store: src.store} : {}), ...(src.implements?.length ? {implements: src.implements} : {}), ...(src.needs?.length ? {needs: src.needs} : {}), ...(src.folders?.length ? {folderIds: src.folders.map((f) => f.id), folders: Object.fromEntries(src.folders.filter((f) => placed.has(`${src.id}/${f.id}`)).map((f) => [f.id, placed.get(`${src.id}/${f.id}`)]))} : {}), ...(libraryMap.get(src.id) ? {libraries: libraryMap.get(src.id)} : {}), installedAt: Date.now(), state: 'installing', permissions: needs.get(src.id) ?? [], ownSecretsOnly: true}
 				state.apps.push(app)
 				busy.set(app.id, {state: 'installing', progress: 0})
 				return {src, app}
@@ -3367,7 +3510,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			src = await findInRegistry(app.id)
 			if (!src) throw new RpcError('NOT_FOUND', 'That app is no longer in your stores')
 			// An update never adds access you didn't allow. (Apps installed before permissions existed keep what they run with.)
-			const wantsPerms = await permissionsOf({...src, folderIds: app.folderIds, folders: app.folders && !Array.isArray(app.folders) ? app.folders : undefined})
+			const wantsPerms = await permissionsOf({...src, folderIds: app.folderIds, folders: app.folders && !Array.isArray(app.folders) ? app.folders : undefined, libraries: app.libraries})
 			const refused = wantsPerms.find((p) => p.id === 'refused')
 			if (refused) throw new RpcError('FORBIDDEN', `${src.name} asks for folders this server never gives an app: ${refused.what.join(', ')}.`)
 			wants = wantsPerms.map((p) => p.id)
@@ -3728,6 +3871,96 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		if (!missing.length) return null
 		return {hostId: host.id, name: host.name || 'that computer', kind: 'runtime', missing}
 	}
+	function storageRows(body) {
+		const places = {}
+		const sizes = {}
+		const devices = {}
+		const reads = {}
+		if (!body || typeof body !== 'object' || Array.isArray(body)) return {places, sizes, devices, reads, home: ''}
+		for (const row of Array.isArray(body.places) ? body.places : []) if (row?.id) places[row.id] = row
+		for (const row of Array.isArray(body.sizes) ? body.sizes : []) {
+			if (!row?.id) continue
+			sizes[row.id] = row.bytes
+			if (row.readable === true || row.readable === false) reads[row.id] = row.readable
+		}
+		for (const row of Array.isArray(body.devices) ? body.devices : []) if (row?.id) devices[row.id] = row
+		const reportedHome = typeof body.home === 'string' && body.home.startsWith('/') ? body.home.replace(/\/+$/, '') : ''
+		return {places, sizes, devices, reads, home: reportedHome}
+	}
+	async function localStorageReport(query) {
+		const places = []
+		for (const item of query.destPlaces) places.push({id: item.id, ...(await probePlace(item.path, (path) => refusedMount(path, home)))})
+		const sizes = []
+		for (const item of query.source) {
+			const read = await folderRead(item.path)
+			sizes.push({id: item.id, bytes: read.bytes, readable: read.readable})
+		}
+		const devices = []
+		if (query.destDevices.length) {
+			const listed = await listHostUsb().catch(() => [])
+			for (const item of query.destDevices) devices.push(deviceReport(item.id, item.device, listed))
+		}
+		return {places, sizes, devices, home: typeof home === 'string' ? home.replace(/\/+$/, '') : ''}
+	}
+	function plainHome(reportedHome) {
+		const base = String(reportedHome ?? '').replace(/\/+$/, '')
+		return base.startsWith('/') && base !== '/' ? [base] : []
+	}
+	function outsideHomePath(path, reportedHome, resolveHome) {
+		const cleaned = String(path ?? '').replace(/\/+$/, '')
+		if (!cleaned.startsWith('/') || cleaned === '/') return false
+		// Another computer's home is compared as that computer sent it. Resolving it here follows this disk's links.
+		const bases = resolveHome ? homeBases(reportedHome) : plainHome(reportedHome)
+		if (!bases.length || refusedMount(cleaned, reportedHome)) return false
+		return !bases.some((base) => cleaned === base || cleaned.startsWith(`${base}/`))
+	}
+	function hostFileGrants(choice, attachments, reportedHome, resolveHome = false) {
+		if (choice !== 'copy' && choice !== 'relocate') return []
+		const paths = []
+		for (const item of attachments ?? []) {
+			const path = typeof item?.path === 'string' ? item.path.replace(/\/+$/, '') : ''
+			if (!outsideHomePath(path, reportedHome, resolveHome) || paths.includes(path)) continue
+			paths.push(path)
+		}
+		if (!paths.length) return []
+		const spec = PERMISSIONS['host-files']
+		return [{id: 'host-files', label: spec.label, detail: spec.detail, what: paths}]
+	}
+	async function askStorage(host, query) {
+		if (!query.source.length && !query.destPlaces.length && !query.destDevices.length) return {places: [], sizes: [], devices: []}
+		if (host?.server) return localStorageReport(query)
+		if (typeof callAgent !== 'function' || !host?.id) return {places: [], sizes: [], devices: []}
+		try {
+			const body = await callAgent(host.id, 'app-storage-check', {
+				...(query.destPlaces.length ? {places: query.destPlaces} : {}),
+				...(query.source.length ? {sizes: query.source} : {}),
+				...(query.destDevices.length ? {devices: query.destDevices} : {}),
+			}, 60_000)
+			return body && typeof body === 'object' ? body : {places: [], sizes: [], devices: []}
+		} catch {
+			return {places: [], sizes: [], devices: []}
+		}
+	}
+	async function storageReport(sourceHost, destHost, choice, lent, destinations) {
+		const typed = destinations && typeof destinations === 'object' && !Array.isArray(destinations) ? destinations : {}
+		const query = storageQueries(choice, lent, typed)
+		const source = storageRows(await askStorage(sourceHost, {source: query.source, destPlaces: [], destDevices: []}))
+		const dest = storageRows(await askStorage(destHost, {source: [], destPlaces: query.destPlaces, destDevices: query.destDevices}))
+		const plan = storagePlan({choice, items: lent, destinations: typed, places: dest.places, sizes: source.sizes, devices: dest.devices, reads: source.reads})
+		return {plan, grants: hostFileGrants(choice, plan.attachments, dest.home, destHost?.server === true)}
+	}
+	function moveStoragePlan(input, preview) {
+		const choice = input?.choice
+		if ((choice !== 'start' && choice !== 'copy' && choice !== 'relocate') || !preview?.lent?.length) return null
+		const granted = new Set(Array.isArray(input?.grant) ? input.grant.map(String) : [])
+		const grants = (Array.isArray(preview?.grants) ? preview.grants : []).map((item) => item?.id).filter((id) => id === 'host-files' && granted.has(id))
+		return {
+			choice,
+			lent: preview.lent.map((item) => ({id: item.id, kind: item.kind, path: item.path})),
+			attachments: preview.storage?.attachments ?? [],
+			...(grants.length ? {grants} : {}),
+		}
+	}
 	async function movePreview(input) {
 		const appId = appMoveId(input?.appId)
 		if (!appId) throw new RpcError('BAD_REQUEST', 'Unknown app')
@@ -3780,17 +4013,62 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (!health.ok) refuse(health.message)
 			}
 		}
+		let lent = []
+		let savedLibraries = null
 		if (found.local && !found.local.system) {
 			const text = composeText
-			const outside = outsideBinds(composeFacts(text).binds, appDir(appId))
-			if (outside.length) warnings.push(`These folders stay on the old computer: ${outside.slice(0, 3).join(', ')}`)
+			const facts = composeFacts(text)
+			const storage = previewStorage({
+				kind: 'app',
+				appDir: appDir(appId),
+				home,
+				binds: facts.binds,
+				folders: found.local.folders,
+				usb: found.local.usbDevices,
+				outside: outsideBinds(facts.binds, appDir(appId)),
+				expand: (src) => expandVars(src, composeEnv(found.local)),
+			})
+			lent = storage.lent
+			if (storage.warning) warnings.push(storage.warning)
 			if (found.local.oidc?.enabled) warnings.push('Sign-in with My Own Data Center is removed here when the app leaves.')
-			if ((found.local.usbDevices ?? []).length) warnings.push('USB devices stay on the old computer.')
+			if ((found.local.usbDevices ?? []).length && !lent.some((item) => item.kind === 'usb')) warnings.push('USB devices stay on the old computer.')
+		} else if (ok && !found.local && found.host && !found.host.server && typeof callAgent === 'function') {
+			let sources = null
+			try {
+				sources = await callAgent(found.host.id, 'app-move-sources', {appId}, 60_000)
+			} catch { /* an older connector keeps today's move */ }
+			if (sources && typeof sources === 'object' && typeof sources.compose === 'string') {
+				const remoteHome = typeof sources.home === 'string' ? sources.home.replace(/\/+$/, '') : ''
+				const remoteDir = typeof sources.appDir === 'string' ? sources.appDir.replace(/\/+$/, '') : ''
+				const overlay = {}
+				for (const [key, value] of Object.entries(sources.env ?? {})) {
+					if (typeof value === 'string' && value.startsWith('/')) overlay[key] = value
+				}
+				savedLibraries = overlay
+				const facts = composeFacts(sources.compose)
+				const storage = previewStorage({
+					kind: 'app',
+					appDir: remoteDir,
+					home: remoteHome,
+					binds: facts.binds,
+					outside: outsideBinds(facts.binds, remoteDir),
+					expand: (src) => expandVars(src, {...(remoteHome ? userDirEnv(remoteHome) : {}), ...overlay}),
+				})
+				lent = storage.lent
+				if (storage.warning) warnings.push(storage.warning)
+			}
 		}
 		const elsewhere = !dest.server && (await remoteApps().catch(() => [])).some((a) => a.id === appId && a.computerId === dest.id)
 		const here = dest.server && state.apps.some((a) => a.id === appId && a.state !== 'error')
 		if (!samePlace(found.host, dest) && (elsewhere || here)) refuse('That app is already on that computer.')
-		return {live: {ok: false, reason: 'An app stops while it moves.'}, offline: {ok, warnings}, setup}
+		let storage = null
+		let grants = []
+		if (lent.length && (input?.choice === 'start' || input?.choice === 'copy' || input?.choice === 'relocate')) {
+			const checked = await storageReport(found.host, dest, input.choice, lent, input?.destinations)
+			storage = checked.plan
+			grants = checked.grants
+		}
+		return {live: {ok: false, reason: 'An app stops while it moves.'}, offline: {ok, warnings}, setup, ...(lent.length ? {lent} : {}), ...(savedLibraries && Object.keys(savedLibraries).length ? {libraries: savedLibraries} : {}), ...(storage ? {storage} : {}), ...(grants.length ? {grants} : {})}
 	}
 	async function exportVolumes(project, logicals, dir) {
 		if (!logicals.length) return
@@ -3819,7 +4097,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			await run('podman', ['volume', 'import', target, join(dir, file)], {env: engineEnv, timeout: 60 * 60_000})
 		}
 	}
-	async function packLocal(app) {
+	async function packLocal(app, plan) {
 		await mkdir(movesDir, {recursive: true, mode: 0o700})
 		const stage = await mkdtemp(join(movesDir, 'pack-'))
 		const file = join(movesDir, `${app.id}--${Date.now()}.tar.gz`)
@@ -3828,7 +4106,28 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			const facts = composeFacts(text)
 			await exportVolumes(project(app.id), facts.named, join(stage, 'volumes'))
 			await mkdir(join(stage, 'volumes'), {recursive: true})
-			await writeFile(join(stage, 'record.json'), JSON.stringify({...app, appDir: appDir(app.id)}))
+			const record = {...app, appDir: appDir(app.id)}
+			if (plan?.choice) {
+				if (plan.choice === 'start') plan.variables = [...new Set(lentEnvNames(composeEnv(app), plan.lent))]
+				const applied = applyMovedApp({
+					folders: app.folders,
+					libraries: app.libraries,
+					folderIds: app.folderIds,
+					envText: '',
+					composeText: '',
+					oldDir: appDir(app.id),
+					newDir: appDir(app.id),
+					moveStorage: plan,
+				})
+				record.folders = applied.folders
+				record.libraries = applied.libraries
+				record.folderIds = applied.folderIds
+				record.moveStorage = plan
+			}
+			if (Array.isArray(plan?.grants) && plan.grants.includes('host-files')) {
+				record.permissions = [...new Set([...(Array.isArray(record.permissions) ? record.permissions : []), 'host-files'])]
+			}
+			await writeFile(join(stage, 'record.json'), JSON.stringify(record))
 			await writeFile(join(stage, 'env.json'), JSON.stringify(envForArchive(text, composeEnv(app), appDir(app.id))))
 			// A normal tar cannot read files the container owns (mode 600). Retry inside Podman's user
 			// namespace, and mark the archive so the other computer extracts it the same way.
@@ -3877,7 +4176,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			throw error
 		}
 	}
-	async function adoptLocal(appId, file, fallback) {
+	async function adoptLocal(appId, file, fallback, plan) {
 		const stage = await mkdtemp(join(movesDir, 'in-'))
 		const namespaced = (await archiveOwnerMode(file)) === 'podman-namespace'
 		try {
@@ -3903,12 +4202,31 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			const text = await readFile(composePath, 'utf8')
 			const record = JSON.parse(await readFile(join(stage, 'record.json'), 'utf8').catch(() => '{}'))
 			const oldDir = typeof record.appDir === 'string' ? record.appDir.replace(/\/+$/, '') : ''
+			const storedPlan = plan?.choice ? plan : record.moveStorage
+			const envText = await readFile(join(dir, '.env'), 'utf8').catch(() => '')
+			const applied = storedPlan?.choice ? applyMovedApp({
+				folders: record.folders,
+				libraries: record.libraries,
+				folderIds: record.folderIds,
+				envText,
+				composeText: text,
+				oldDir,
+				newDir: dir,
+				moveStorage: storedPlan,
+			}) : null
+			if (applied) {
+				await writeFile(join(dir, '.env'), applied.envText)
+				if (await exists(composePath)) await writeFile(composePath, applied.composeText)
+			}
 			const folders = {}
-			for (const [key, value] of Object.entries(record.folders ?? {})) {
+			const folderSource = applied ? applied.folders : (record.folders ?? {})
+			for (const [key, value] of Object.entries(folderSource)) {
 				if (typeof value !== 'string') continue
-				folders[key] = oldDir && (value === oldDir || value.startsWith(`${oldDir}/`)) ? `${dir}${value.slice(oldDir.length)}` : value
+				folders[key] = !applied && oldDir && (value === oldDir || value.startsWith(`${oldDir}/`)) ? `${dir}${value.slice(oldDir.length)}` : value
 			}
 			const listed = await webFromListing(dir)
+			const permissions = Array.isArray(record.permissions) ? [...record.permissions] : []
+			if (Array.isArray(storedPlan?.grants) && storedPlan.grants.includes('host-files') && !permissions.includes('host-files')) permissions.push('host-files')
 			const loop = loopbackPort(text) || 0
 			const hostNet = hostNetwork(text)
 			// The listing still names the page when the other computer did not send the old record.
@@ -3930,14 +4248,15 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				...(record.defaultUsername ? {defaultUsername: record.defaultUsername} : {}),
 				...(record.defaultPassword ? {defaultPassword: record.defaultPassword} : {}),
 				...(record.deterministicPassword ? {deterministicPassword: true} : {}),
-				...(Array.isArray(record.permissions) ? {permissions: record.permissions} : {}),
+				...(permissions.length ? {permissions} : {}),
 				...(Array.isArray(record.needs) ? {needs: record.needs} : {}),
 				...(Array.isArray(record.implements) ? {implements: record.implements} : {}),
 				...(Array.isArray(record.openPorts) ? {openPorts: record.openPorts} : {}),
 				...(record.viewPort ? {viewPort: record.viewPort} : {}),
 				...(record.requiresHttps ? {requiresHttps: true} : {}),
 				...(record.exports ? {exports: record.exports} : {}),
-				...(Object.keys(folders).length ? {folders, folderIds: record.folderIds} : {}),
+				...(Object.keys(folders).length ? {folders, folderIds: applied?.folderIds ?? record.folderIds} : {}),
+				...(applied && Object.keys(applied.libraries).length ? {libraries: applied.libraries} : {}),
 			}
 			await importVolumes(project(appId), join(stage, 'volumes'))
 			state.apps = state.apps.filter((a) => a.id !== appId)
@@ -3960,7 +4279,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			await rm(stage, {recursive: true, force: true}).catch(() => {})
 		}
 	}
-	async function pushRemote(host, appId, file, meta, onBytes) {
+	async function pushRemote(host, appId, file, meta, onBytes, moveStorage) {
 		if (typeof callAgent !== 'function') throw new RpcError('PRECONDITION_FAILED', 'That computer can’t move an app yet.')
 		const size = (await stat(file)).size
 		const began = await callAgent(host.id, 'app-import-begin', {appId}, 60_000)
@@ -3971,7 +4290,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				write: (offset, data) => callAgent(host.id, 'app-import-chunk', {file: began.file, offset, data}, 60_000),
 				onBytes,
 			})
-			await callAgent(host.id, 'app-import-finish', {appId, file: began.file}, 60 * 60_000)
+			await callAgent(host.id, 'app-import-finish', {appId, file: began.file, ...(moveStorage ? {moveStorage} : {})}, 60 * 60_000)
 		} catch (error) {
 			await callAgent(host.id, 'app-remove', {appId}, 120_000).catch(() => {})
 			throw error
@@ -3995,6 +4314,113 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			await stopTorIfIdle(app.id)
 		})
 	}
+	async function folderArchivePath() {
+		await mkdir(movesDir, {recursive: true, mode: 0o700})
+		const base = Date.now()
+		for (let bump = 0; bump < 1000; bump++) {
+			const file = join(movesDir, `folder--${base + bump}.tar.gz`)
+			if (!(await exists(file))) return file
+		}
+		throw new RpcError('PRECONDITION_FAILED', 'That folder can’t be copied right now.')
+	}
+	function folderCopyName(name) {
+		const text = String(name ?? '').trim()
+		if (!text || text === '.' || text === './' || text.startsWith('/') || text.startsWith('\\') || text.split('/').includes('..')) return ''
+		return text
+	}
+	async function clearFolderCopies(destHost, copied) {
+		for (const item of copied ?? []) {
+			const files = (item?.files ?? []).map(folderCopyName).filter(Boolean)
+			if (!files.length || typeof item?.path !== 'string') continue
+			if (destHost?.server) {
+				const root = String(item.path).replace(/\/+$/, '')
+				for (const rel of files.sort((a, b) => b.length - a.length)) {
+					const full = join(root, rel)
+					if (full === root || !full.startsWith(`${root}/`)) continue
+					const info = await lstat(full).catch(() => null)
+					if (!info) continue
+					if (info.isDirectory()) await rmdir(full).catch(() => {})
+					else await rm(full, {force: true}).catch(() => {})
+				}
+				continue
+			}
+			if (destHost?.id && typeof callAgent === 'function') await callAgent(destHost.id, 'app-folder-clear', {path: item.path, files}, 60_000).catch(() => {})
+		}
+	}
+	async function deliverFolders(sourceHost, destHost, plan, onBytes, copied) {
+		if (plan?.choice !== 'copy') return
+		for (const attachment of plan.attachments ?? []) {
+			const destPath = typeof attachment?.path === 'string' ? attachment.path.replace(/\/+$/, '') : ''
+			if (!destPath.startsWith('/')) continue
+			const lent = (plan.lent ?? []).find((item) => item.id === attachment.id && item.kind === 'folder')
+			const srcPath = typeof lent?.path === 'string' ? lent.path.replace(/\/+$/, '') : ''
+			if (!srcPath.startsWith('/')) continue
+			if (sourceHost?.server && destHost?.server) {
+				await copyFolderInto(srcPath, destPath)
+				continue
+			}
+			let archive = null
+			let remoteFile = null
+			try {
+				let size
+				let read
+				if (sourceHost?.server) {
+					archive = await folderArchivePath()
+					await packFolderArchive(srcPath, archive)
+					size = (await stat(archive)).size
+					read = (offset, length) => readChunk(archive, offset, length)
+				} else {
+					if (typeof callAgent !== 'function' || !sourceHost?.id) throw new RpcError('PRECONDITION_FAILED', 'That computer can’t copy a folder yet.')
+					const packed = await callAgent(sourceHost.id, 'app-folder-pack', {path: srcPath}, 60 * 60_000)
+					remoteFile = packed?.file
+					size = Number(packed?.size)
+					read = (offset, length) => callAgent(sourceHost.id, 'app-export-chunk', {file: remoteFile, offset, length}, 60_000)
+				}
+				let files = []
+				let remembered = false
+				const remember = () => {
+					if (remembered || !Array.isArray(copied) || !files.length) return
+					copied.push({path: destPath, files: [...files]})
+					remembered = true
+				}
+				if (destHost?.server) {
+					if (!archive) {
+						archive = await folderArchivePath()
+						await relayFile({size, read, write: (offset, data) => writeChunk(archive, offset, data), onBytes})
+					}
+					files = (await archiveMembers(archive)).map(folderCopyName).filter(Boolean)
+					remember()
+					await unpackFolderArchive(archive, destPath)
+				} else {
+					if (typeof callAgent !== 'function' || !destHost?.id) throw new RpcError('PRECONDITION_FAILED', 'That computer can’t copy a folder yet.')
+					const began = await callAgent(destHost.id, 'app-folder-begin', {path: destPath}, 60_000)
+					await relayFile({
+						size,
+						read,
+						write: (offset, data) => callAgent(destHost.id, 'app-import-chunk', {file: began.file, offset, data}, 60_000),
+						onBytes,
+					})
+					if (archive) files = (await archiveMembers(archive)).map(folderCopyName).filter(Boolean)
+					remember()
+					let unpacked = await callAgent(destHost.id, 'app-folder-unpack', {file: began.file, path: destPath}, 60 * 60_000)
+					if (typeof unpacked === 'string') {
+						try {
+							unpacked = JSON.parse(unpacked)
+						} catch {
+							unpacked = {}
+						}
+					}
+					if (!files.length) {
+						files = (Array.isArray(unpacked?.files) ? unpacked.files : []).map(folderCopyName).filter(Boolean)
+						remember()
+					}
+				}
+			} finally {
+				if (archive) await rm(archive, {force: true}).catch(() => {})
+				if (remoteFile && sourceHost?.id && typeof callAgent === 'function') await callAgent(sourceHost.id, 'app-export-delete', {file: remoteFile}, 30_000).catch(() => {})
+			}
+		}
+	}
 	async function move(input, ctx) {
 		const appId = appMoveId(input?.appId)
 		if (!appId) throw new RpcError('BAD_REQUEST', 'Unknown app')
@@ -4003,6 +4429,14 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		const dest = await placeOf(input?.toHostId)
 		const preview = await movePreview(input)
 		if (!preview.offline.ok) throw new RpcError('PRECONDITION_FAILED', preview.offline.warnings[0] || 'That app can’t move there')
+		const plan = moveStoragePlan(input, preview)
+		if (plan && preview.storage?.ready !== true) {
+			const reason = (preview.storage?.rows ?? []).find((row) => row.reason)?.reason
+			throw new RpcError('PRECONDITION_FAILED', reason || 'The new computer isn’t ready for that yet.')
+		}
+		if ((preview.grants ?? []).some((item) => item?.id === 'host-files') && !(Array.isArray(input?.grant) && input.grant.map(String).includes('host-files'))) {
+			throw new RpcError('PRECONDITION_FAILED', 'Moving needs your permission: read and change folders on the server.')
+		}
 		if (movingApps.has(appId)) throw new RpcError('CONFLICT', 'That app is already moving')
 		if (found.local && busy.has(appId)) throw new RpcError('CONFLICT', `${found.local.name} is busy`)
 		movingApps.add(appId)
@@ -4013,6 +4447,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		let remoteArchive = null
 		let stopped = false
 		let imported = false
+		const copied = []
 		const note = async (done, total, step) => {
 			if (!jobId || !transferJobs?.progress) return
 			await transferJobs.progress(ctx?.auth, jobId, done, total, step).catch(() => {})
@@ -4027,15 +4462,16 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			stopped = true
 			await note(0, 0, 'Packing')
 			const onBytes = (done, total) => note(done, total, 'Copying')
-			if (found.local) archive = await packLocal(found.local)
+			if (found.local) archive = await packLocal(found.local, plan)
 			else {
 				const pulled = await pullRemote(found.host, appId, onBytes)
 				archive = pulled.file
 				remoteArchive = pulled.remoteFile
 			}
 			await note(0, 0, 'Copying')
-			if (dest.server) await adoptLocal(appId, archive, found.remote)
-			else await pushRemote(dest, appId, archive, {name: label, version: found.local?.version || found.remote?.version || '', icon: found.local?.icon || found.remote?.icon || '', port: found.local?.port || found.remote?.port, internalPort: found.local?.internalPort || found.remote?.internalPort, path: found.local?.path || found.remote?.path || ''}, onBytes)
+			await deliverFolders(found.host, dest, plan, onBytes, copied)
+			if (dest.server) await adoptLocal(appId, archive, found.remote, plan)
+			else await pushRemote(dest, appId, archive, {name: label, version: found.local?.version || found.remote?.version || '', icon: found.local?.icon || found.remote?.icon || '', port: found.local?.port || found.remote?.port, internalPort: found.local?.internalPort || found.remote?.internalPort, path: found.local?.path || found.remote?.path || ''}, onBytes, plan)
 			imported = true
 			await note(0, 0, 'Removing the old copy')
 			if (found.local) await dropLocal(found.local)
@@ -4046,6 +4482,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			if (jobId && transferJobs?.finish) await transferJobs.finish(ctx.auth, jobId, true).catch(() => {})
 			return {jobId}
 		} catch (error) {
+			if (!imported) await clearFolderCopies(dest, copied)
 			if (stopped && !imported && found.local) await compose(found.local, 'up', '-d').catch(() => {})
 			if (stopped && !imported && !found.local && remoteArchive) await callAgent(found.host.id, 'app-export-abort', {file: remoteArchive, appId}, 120_000).catch(() => {})
 			if (jobId && transferJobs?.finish) await transferJobs.finish(ctx.auth, jobId, false, error instanceof Error ? error.message : String(error)).catch(() => {})
@@ -4063,6 +4500,59 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			if (archive) await rm(archive, {force: true}).catch(() => {})
 			if (remoteArchive && typeof callAgent === 'function') await callAgent(found.host.id, 'app-export-delete', {file: remoteArchive}, 30_000).catch(() => {})
 		}
+	}
+
+	// The saved folder or library must still be the one they had. Anything else means it is not back.
+	function attachmentMatches(record, expected) {
+		if (!expected || typeof expected !== 'object') return true
+		for (const group of ['libraries', 'folders']) {
+			const want = expected[group]
+			if (!want || typeof want !== 'object' || Array.isArray(want)) continue
+			const have = record?.[group] && typeof record[group] === 'object' && !Array.isArray(record[group]) ? record[group] : {}
+			for (const [key, value] of Object.entries(want)) if (have[key] !== value) return false
+		}
+		return true
+	}
+	function remotePathsMatch(sources, expected) {
+		const env = sources?.env && typeof sources.env === 'object' && !Array.isArray(sources.env) ? sources.env : {}
+		const want = expected?.libraries
+		const pairs = want && typeof want === 'object' && !Array.isArray(want) ? Object.entries(want) : []
+		// No folder was sent. A path still stored on that computer means this is not a check.
+		if (!pairs.length) return !Object.values(env).some((value) => typeof value === 'string' && value.startsWith('/'))
+		for (const [key, value] of pairs) if (env[key] !== value) return false
+		return true
+	}
+	// A joined computer starts the app itself. The folder check uses the paths in its env file.
+	async function restoreRemote(found, expected) {
+		if (typeof callAgent !== 'function' || !found.host?.id || !found.remote) return {ok: false}
+		try {
+			const started = await callAgent(found.host.id, 'app-control', {appId: found.remote.id, verb: 'start'}, 180_000)
+			if (started?.state !== 'running') return {ok: false}
+			const sources = await callAgent(found.host.id, 'app-move-sources', {appId: found.remote.id}, 60_000)
+			return {ok: remotePathsMatch(sources, expected)}
+		} catch {
+			return {ok: false}
+		}
+	}
+	// Cancel before the copy: start the original app and confirm its saved folders. Never delete them.
+	async function moveCancel(input) {
+		const appId = appMoveId(input?.appId)
+		if (!appId) throw new RpcError('BAD_REQUEST', 'Unknown app')
+		const found = await locateApp(appId, input?.fromHostId)
+		if (!found.local) return restoreRemote(found, input?.expected)
+		if (found.local.system) return {ok: false}
+		try {
+			await compose(found.local, 'up', '-d')
+		} catch {
+			return {ok: false}
+		}
+		const running = (await liveState(found.local)) === 'running'
+		// The sheet sends the path it shows. `inside` is stored as a word and shown as a folder.
+		const shown = {
+			libraries: resolvedLibraries(home, appDir(found.local.id), found.local.libraries),
+			folders: found.local.folders,
+		}
+		return {ok: running && attachmentMatches(shown, input?.expected)}
 	}
 
 	async function uninstall(input) {
@@ -4664,6 +5154,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 			'apps.list': {kind: 'query', run: list},
 			'apps.movePreview': {kind: 'query', run: (input) => movePreview(input)},
 			'apps.move': {kind: 'mutation', run: (input, ctx) => move(input, ctx)},
+			'apps.moveCancel': {kind: 'mutation', run: (input) => moveCancel(input)},
 			'apps.install': {kind: 'mutation', run: install},
 			'apps.oidcStatus': {
 				kind: 'query',
@@ -4759,17 +5250,30 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 					const also = plan.slice(0, -1).map((a) => ({id: a.id, name: a.name, icon: a.icon}))
 					// Extra access, per app in the plan (shown for you to allow before installing).
 					const access = []
+					const libraryRows = []
 					for (const a of plan) {
+						const proposed = new Map()
+						for (const f of Array.isArray(input?.folders) ? input.folders : []) {
+							if (f?.appId !== a.id || typeof f.path !== 'string') continue
+							const path = f.path.replace(/\/+$/, '')
+							if (path.startsWith('/')) proposed.set(String(f.id), path)
+						}
 						const chosen = folderChoices(a.folders)
 						const folderIds = chosen.map((f) => f.id)
-						const folders = Object.fromEntries(chosen.map((f) => [f.id, join(home, f.suggest || f.id)]))
-						for (const p of await permissionsOf({...a, folderIds, folders})) access.push({...p, appId: a.id, appName: a.name})
+						const folders = Object.fromEntries(chosen.map((f) => [f.id, proposed.get(f.id) || join(home, f.suggest || f.id)]))
+						const file = a.folder ? await readYaml(a.folder, COMPOSE_FILES).catch(() => null) : null
+						const text = file ? await readFile(join(a.folder, file.name), 'utf8').catch(() => '') : ''
+						const libs = libraryFoldersIn(text)
+						const libraries = {}
+						for (const lib of libs) if (proposed.has(lib.id)) libraries[lib.variable] = proposed.get(lib.id)
+						for (const lib of libs) libraryRows.push({id: lib.id, label: lib.label, detail: 'Where it keeps these files.', suggest: join(home, lib.suggest), appId: a.id, appName: a.name, initial: 'home'})
+						for (const p of await permissionsOf({...a, folderIds, folders, ...(Object.keys(libraries).length ? {libraries} : {})})) access.push({...p, appId: a.id, appName: a.name})
 					}
 					// System apps that need a one-time step from you first (see system-apps.mjs).
 					const setup = []
 					for (const a of plan) if (a.system && systemApps?.setup) { const s = await systemApps.setup(a.id); if (s) setup.push({...s, appId: a.id, appName: a.name}) }
 					// Folders it lets you place: inside the app, or a folder of yours (suggested under your home).
-					const folders = plan.flatMap((a) => (a.folders ?? []).map((f) => ({...f, appId: a.id, appName: a.name, suggest: f.suggest ? join(home, f.suggest) : null})))
+					const folders = [...plan.flatMap((a) => (a.folders ?? []).map((f) => ({...f, appId: a.id, appName: a.name, suggest: f.suggest ? join(home, f.suggest) : null}))), ...libraryRows]
 					const target = plan.at(-1)
 					const oidcSpec = oidc && target && !target.system ? resolveAppOidcSpec(target.id, target.manifestOidc) : null
 					const oidcStatus = oidcSpec ? await oidc.procedures['oidc.status'].run().catch(() => null) : null
