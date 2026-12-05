@@ -1,4 +1,4 @@
-// A machine's screen, full page. Joined computers open this from the list and from the details page.
+// A machine's screen, full page. Desktop buttons open this on a phone. The desktop shell uses a window.
 import {lazy, Suspense, type ReactNode} from 'react'
 
 import type {Machine} from '../api'

@@ -1,6 +1,8 @@
 import {lazy, Suspense, useState, type ReactNode} from 'react'
 
 import {mutate, query, type Machine, type PortForward, type UserApp} from '../../api'
+import {useDesktop} from '../../desktop/Desktop'
+import {openMachineTerminal, openRemoteDesktop} from '../../desktop/openScreen'
 import {useBootstrap, useMachines} from '../../data'
 import {GuestClips} from '../../clips/GuestClips'
 import {GuestLive} from '../../fleet/GuestLive'
@@ -72,6 +74,9 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 	const [moving, setMoving] = useState(false)
 	const [section, setSection] = useState<FeatureId>('summary')
 	const [guestTerm, setGuestTerm] = useState<{id: string; name: string; input?: string} | null>(null)
+	const shell = useDesktop()
+	const openScreen = () => openRemoteDesktop(shell, {kind: 'guest', id: m.id, name: m.name}, onConsole)
+	const openTerm = (id: string, name: string, input?: string) => openMachineTerminal(shell, {kind: 'guest', id, name, input}, () => setGuestTerm({id, name, input}))
 	const busy = status.kind === 'busy' || power.pending
 	const caps: MachineCaps = {
 		files: !!(agent && agentMay(agent, 'files')),
@@ -160,9 +165,9 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 			inlineLead
 			machine={m}
 			address={d && d.guestIps.length > 0 ? <AddressList addresses={d.guestIps} /> : <AddressList note={`${typeof location !== 'undefined' ? location.hostname : 'This server'} (shared with the server; forward ports to reach it)`} />}
-			onOpenDesktop={onConsole}
+			onOpenDesktop={openScreen}
 			onOpenApp={onOpenApp}
-			onOpenTerminal={(next, input) => setGuestTerm({id: next.id, name: next.name, input})}
+			onOpenTerminal={(next, input) => openTerm(next.id, next.name, input)}
 			onOpenStore={() => (onClose(), openStore({id: m.id, kind: 'guest', name: m.name}))}
 			tabs={(sections) => (
 				<MachinePage
@@ -177,9 +182,9 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp
 					onPower={onPower}
 					terminal={{
 						enabled: !!(live && agent && agentMay(agent, 'terminal')),
-						onOpen: () => agent && setGuestTerm({id: agent.id, name: m.name}),
+						onOpen: () => agent && openTerm(agent.id, m.name),
 					}}
-					desktop={{enabled: m.state === 'running', onOpen: onConsole}}
+					desktop={{enabled: m.state === 'running', onOpen: openScreen}}
 					pin={<PinButton pin={{kind: 'vm', id: m.id, computer: SERVER_FLEET_ID}} name={m.name} />}
 					install={sections.lead}
 					stats={sections.live}

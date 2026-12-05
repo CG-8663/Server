@@ -2,6 +2,8 @@ import {lazy, Suspense, useEffect, useState, type ReactNode} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
+import {useDesktop} from '../desktop/Desktop'
+import {openMachineTerminal} from '../desktop/openScreen'
 import {useBootstrap, useUser} from '../data'
 import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'
 import {MachineActions} from '../fleet/machineActions'
@@ -238,6 +240,11 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	const [installUser, setInstallUser] = useState('')
 	const [installing, setInstalling] = useState(false)
 	const [agentTerm, setAgentTerm] = useState<string | null>(null)
+	const shell = useDesktop()
+	const openAgentShell = (input?: string) => {
+		if (!agent) return
+		openMachineTerminal(shell, {kind: 'computer', id: agent.id, name: c.name, input}, () => setAgentTerm(input ?? ''))
+	}
 	const [services, setServices] = useState(false)
 	const place = useSectionPlace()
 	const phone = usePhoneStack()
@@ -394,7 +401,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 						<MachineActions
 							terminal={!!agent.online && agentMay(agent, 'terminal')}
 							desktop={false}
-							onTerminal={() => setAgentTerm('')}
+							onTerminal={() => openAgentShell()}
 							onDesktop={() => {}}
 							pin={<PinButton pin={pin} name={c.name} />}
 						/>
@@ -548,7 +555,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 									]
 								: []),
 							...(agent
-								? [{id: 'manage', label: 'Manage', body: <ConnectorControls a={agent} power={false} onTerminal={(input) => setAgentTerm(input ?? '')} />}]
+								? [{id: 'manage', label: 'Manage', body: <ConnectorControls a={agent} power={false} onTerminal={(input) => openAgentShell(input)} />}]
 								: []),
 							{id: 'options', label: 'Options', body: (
 					<OptionsSection
@@ -653,7 +660,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 				section={featureSection}
 				onSection={(id) => setTab(id === 'backups' ? 'backup' : id)}
 				onPower={onContainerPower}
-				terminal={{enabled: c.status === 'running', onOpen: () => (agent?.online && agentMay(agent, 'terminal') ? setAgentTerm('') : setTerm('console'))}}
+				terminal={{enabled: c.status === 'running', onOpen: () => (agent?.online && agentMay(agent, 'terminal') ? openAgentShell() : setTerm('console'))}}
 				pin={<PinButton pin={pin} name={c.name} />}
 				install={
 					canInstall ? (

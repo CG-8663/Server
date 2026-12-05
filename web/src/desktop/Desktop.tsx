@@ -36,7 +36,7 @@ import {OPEN_TOAST_PLACE, OPEN_TRANSFER, toastDeskKind} from '../toasts/open'
 import {desktopIconKeyOpens, desktopIconKeysApply, iconSelectionClearsOnFocus} from './iconKeys'
 import {iconsInView} from './iconsInView'
 import {desktopMachineStatus, machineOpenAction} from './machineOpen'
-import {agentIdFromScreen, joinedComputerScreen} from './openScreen'
+import {agentIdFromScreen, joinedComputerScreen, openMachineTerminal} from './openScreen'
 import {startAlreadyPending} from './startPending'
 import {dockLabel} from './dockLabel'
 import {extraWindowAction} from './extraWindow'
@@ -338,7 +338,7 @@ export function useAppFrame(ids: string[]) {
 type DesktopApi = {
 	open: (kind: Kind, payload?: Payload, opts?: {newWindow?: boolean}) => void
 	launch: (app: UserApp) => void
-	/** A Desktop window for this server ('desktop') or a virtual machine. A joined computer's screen is joinedComputerScreen. */
+	/** A Desktop window. Machine buttons open it through openRemoteDesktop. */
 	openConsole: (machineId: string, name?: string) => void
 	openTerminal: (app?: {id: string; name?: string; icon?: string}, input?: string, agent?: {id: string; name: string}) => void
 	openItem: (key: string) => void
@@ -3654,7 +3654,7 @@ const WindowContent = memo(
 						<Home
 							onOpenApp={(a) => desk.launch(a)}
 							go={(tab) => (tab === 'more' ? desk.open('system') : desk.open(tab))}
-							onTerminal={() => desk.openTerminal()}
+							onTerminal={() => openMachineTerminal(desk, {kind: 'server'})}
 							onAssistant={() => desk.open('assistant')}
 						/>
 					)
@@ -3665,7 +3665,7 @@ const WindowContent = memo(
 				case 'store':
 					return <Store bound={win.payload?.store ?? null} onOpenInstalled={(a) => desk.launch(a)} />
 				case 'machines':
-					return <Machines flat={win.payload?.flat === true} windowId={win.id} prefs={prefs} setPrefs={setPrefs} onOpenApp={(a) => desk.launch(a)} onTerminal={() => desk.openTerminal()} />
+					return <Machines flat={win.payload?.flat === true} windowId={win.id} prefs={prefs} setPrefs={setPrefs} onOpenApp={(a) => desk.launch(a)} onTerminal={() => openMachineTerminal(desk, {kind: 'server'})} />
 				case 'machine': {
 					const member = win.payload?.machine
 					if (!member?.id || !member.kind) return null
@@ -3782,7 +3782,7 @@ function ConsoleWindow({machineId, windowId, onClose}: {machineId: string; windo
 	if (agentIdFromScreen(machineId)) return <ComputerConsoleWindow machineId={machineId} windowId={windowId} onClose={onClose} />
 	return <MachineConsoleWindow machineId={machineId} windowId={windowId} onClose={onClose} />
 }
-// A joined computer's screen inside a desktop window. Desktop buttons use MachineScreen.
+// A joined computer's screen inside a Desktop window. The button that opens it is openRemoteDesktop.
 function ComputerConsoleWindow({machineId, windowId, onClose}: {machineId: string; windowId: string; onClose: () => void}) {
 	const agentId = agentIdFromScreen(machineId)
 	const swarm = useQuery({queryKey: ['swarm.list'], queryFn: () => query<{id: string; name: string}[]>('swarm.list'), refetchInterval: 3000})

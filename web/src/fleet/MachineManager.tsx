@@ -8,8 +8,9 @@ import {useStats} from '../machines/api'
 import {usePowerActions} from '../machines/panels'
 import {containerAgent, guestAgent, hostGuestMetrics, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
 import {swarmGaugeItems, type SwarmMetrics} from '../swarm/gauges'
+import {useDesktop} from '../desktop/Desktop'
 import {MachineScreen} from '../desktop/MachineScreen'
-import {joinedComputerScreen} from '../desktop/openScreen'
+import {joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {agentMay, useSwarmAction, type Agent} from '../swarm/Swarm'
 import {FilterBar} from '../FilterBar'
 import {StatusPill, haptic, useConfirm} from '../ui'
@@ -645,6 +646,7 @@ export function MachineManager({
 	const [newContainer, setNewContainer] = useState(false)
 	const [term, setTerm] = useState<{id: string; name: string} | null>(null)
 	const [screen, setScreen] = useState<{id: string; name: string} | null>(null)
+	const shell = useDesktop()
 	const addRef = useRef<HTMLDivElement>(null)
 	const serverGauges = useServerGaugeMetrics()
 	const alertsQ = useQuery({
@@ -895,8 +897,8 @@ export function MachineManager({
 									selected={selected}
 									onToggle={() => toggle(member.id)}
 									onManage={() => onManage('computer', member.id)}
-									onTerminal={() => setTerm({id: agent.id, name: agent.name})}
-									onDesktop={() => setScreen({id: agent.id, name: agent.name})}
+									onTerminal={() => openMachineTerminal(shell, {kind: 'computer', id: agent.id, name: agent.name}, () => setTerm({id: agent.id, name: agent.name}))}
+									onDesktop={() => openRemoteDesktop(shell, {kind: 'computer', id: agent.id, name: agent.name}, () => setScreen({id: agent.id, name: agent.name}))}
 								/>
 							</MotionSlot>
 						)
@@ -916,7 +918,7 @@ export function MachineManager({
 									selected={selected}
 									onToggle={() => toggle(member.id)}
 									onManage={() => onManage('container', member.id)}
-									onTerminal={agent?.online && agentMay(agent, 'terminal') ? () => setTerm({id: agent.id, name: c.name}) : undefined}
+									onTerminal={agent?.online && agentMay(agent, 'terminal') ? () => openMachineTerminal(shell, {kind: 'computer', id: agent.id, name: c.name}, () => setTerm({id: agent.id, name: c.name})) : undefined}
 								/>
 							</MotionSlot>
 						)
@@ -934,7 +936,7 @@ export function MachineManager({
 								selected={selected}
 								onToggle={() => toggle(member.id)}
 								onManage={() => onManage('guest', member.id)}
-								onTerminal={(agent) => setTerm({id: agent.id, name: machine.name})}
+								onTerminal={(agent) => openMachineTerminal(shell, {kind: 'guest', id: agent.id, name: machine.name}, () => setTerm({id: agent.id, name: machine.name}))}
 								onDesktop={() => onGuestDesktop(machine.id)}
 							/>
 						</MotionSlot>

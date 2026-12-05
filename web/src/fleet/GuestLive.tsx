@@ -9,8 +9,9 @@ import {AddComputer, ConnectorControls, agentMay, useSwarm} from '../swarm/Swarm
 import {Field, Row, Sheet, SheetHeader, haptic, useToast} from '../ui'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
 import {StoragePage} from '../screens/Storage'
+import {useDesktop} from '../desktop/Desktop'
 import {MachineScreen} from '../desktop/MachineScreen'
-import {joinedComputerScreen} from '../desktop/openScreen'
+import {joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {MachineActions} from './machineActions'
 import {MachineApps} from './MachineApps'
 import {openStore} from './openStore'
@@ -43,6 +44,7 @@ export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpe
 	const [sudoPassword, setSudoPassword] = useState('')
 	const [terminal, setTerminal] = useState<{input?: string} | null>(null)
 	const [desktop, setDesktop] = useState(false)
+	const shell = useDesktop()
 	const live = machine.state === 'running' && !!agent?.online
 	const running = machine.state === 'running'
 	const stopped = machine.state === 'stopped'
@@ -105,7 +107,8 @@ export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpe
 			onOpenTerminal({id: agent.id, name: machine.name}, input)
 			return
 		}
-		setTerminal({input})
+		if (!agent) return
+		openMachineTerminal(shell, {kind: 'guest', id: agent.id, name: machine.name, input}, () => setTerminal({input}))
 	}
 	const hostScreen = !!onOpenDesktop && machine.state === 'running'
 	const connectorDesktop = live && !!agent && agentMay(agent, 'desktop') && agent.info?.desktop?.ok !== false
@@ -221,7 +224,7 @@ export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpe
 	}
 	return (
 		<>
-			<MachineActions terminal={live && !!agent && agentMay(agent, 'terminal')} desktop={hostScreen || connectorDesktop} onTerminal={() => openTerminal()} onDesktop={() => (onOpenDesktop && machine.state === 'running' ? onOpenDesktop() : setDesktop(true))} pin={pin} />
+			<MachineActions terminal={live && !!agent && agentMay(agent, 'terminal')} desktop={hostScreen || connectorDesktop} onTerminal={() => openTerminal()} onDesktop={() => (onOpenDesktop && machine.state === 'running' ? onOpenDesktop() : agent ? openRemoteDesktop(shell, {kind: 'computer', id: agent.id, name: machine.name}, () => setDesktop(true)) : setDesktop(true))} pin={pin} />
 			{connect}
 			{gauges}
 			{facts}

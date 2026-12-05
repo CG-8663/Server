@@ -46,8 +46,9 @@ import {AddressList, AgentHourly} from '../machines/page/HourlyCharts'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
 import {usePhoneStack} from '../machines/page/PhoneStack'
 import {useSectionPlace} from '../machines/page/sectionPlace'
+import {useDesktop} from '../desktop/Desktop'
 import {MachineScreen} from '../desktop/MachineScreen'
-import {joinedComputerScreen} from '../desktop/openScreen'
+import {joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {AgentServices} from './AgentServices'
 import {ComputerBackups} from '../backups'
 import {Row, Sheet, SheetHeader, StatChip, StatusPill, Switch, bytes, duration, haptic, useConfirm, useToast} from '../ui'
@@ -536,12 +537,14 @@ export function ComputerMachinePage({
 			? 'libvirt'
 			: 'Not available'
 	const desk = a.info?.desktop
+	const shell = useDesktop()
 	const offline = !a.online
 	const wake = wakeOffer(a)
-	const onTerminal = (input?: string) => setTerm({input})
+	const onTerminal = (input?: string) => {
+		openMachineTerminal(shell, {kind: 'computer', id: a.id, name: a.name, input}, () => setTerm({input}))
+	}
 	const onDesktop = () => {
-		// This computer's screen, the same one the machines list opens.
-		setScreenOn(true)
+		openRemoteDesktop(shell, {kind: 'computer', id: a.id, name: a.name}, () => setScreenOn(true))
 	}
 	const openServices = () => {
 		place('services', <AgentServices id={a.id} name={a.name} onClose={() => phone?.pop()} chrome="bare" />, () => setServices(true))

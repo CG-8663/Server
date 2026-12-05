@@ -4,7 +4,7 @@ import {SERVER_DESKTOP, type UserApp} from '../api'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {useDesktop} from '../desktop/Desktop'
 import {MachineScreen} from '../desktop/MachineScreen'
-import {agentIdFromScreen, joinedComputerScreen, openHostScreen} from '../desktop/openScreen'
+import {agentIdFromScreen, joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {useBootstrap, useMachines, useUser} from '../data'
 import {isOwner} from '../isOwner'
 import {ComputerMachinePage} from '../machines/page/ComputerMachinePage'
@@ -216,18 +216,14 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	const openDesktop = () => {
 		haptic(8)
 		if (!desk) setServerOpen(false)
-		openHostScreen(desk, 'desktop', setConsoleId)
+		openRemoteDesktop(desk, {kind: 'server'}, setConsoleId)
 	}
 	// The machine page is a sheet on the phone and a pane in the Machines window on the desktop.
 	// Leave it open and the terminal paints behind it. Close it, then open the terminal.
 	const openServerTerminal = () => {
 		setServerOpen(false)
-		if (desk) {
-			desk.openTerminal()
-			if (windowId) desk.close(windowId)
-			return
-		}
-		onTerminal?.()
+		openMachineTerminal(desk, {kind: 'server'}, () => onTerminal?.())
+		if (desk && windowId) desk.close(windowId)
 	}
 	const wide = desk != null
 	const memberName = (kind: 'server' | 'computer' | 'guest' | 'container', id: string) => {
@@ -264,7 +260,8 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	}
 	const openGuestConsole = (id: string) => {
 		haptic(8)
-		openHostScreen(desk, id, setConsoleId)
+		const name = list.find((m) => m.id === id)?.name ?? 'Machine'
+		openRemoteDesktop(desk, {kind: 'guest', id, name}, setConsoleId)
 	}
 	const openMachine = (shell: 'phone' | 'desktop') => {
 		if (shell === 'phone') {
@@ -272,7 +269,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				<>
 					{selected && !consoleMachine && (
 						<PhoneStack onBack={() => setSelectedId(null)} label={selected.name}>
-							<VmMachinePage machine={selected} onClose={() => setSelectedId(null)} onConsole={() => openGuestConsole(selected.id)} onOpenApp={onOpenApp} />
+							<VmMachinePage machine={selected} onClose={() => setSelectedId(null)} onConsole={() => setConsoleId(selected.id)} onOpenApp={onOpenApp} />
 						</PhoneStack>
 					)}
 					{selectedContainer && (
@@ -413,7 +410,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 												if (hostId === SERVER_FLEET_ID) openMember('server', SERVER_FLEET_ID)
 												else openMember('computer', hostId)
 											}}
-											onConsole={() => openGuestConsole(selected.id)}
+											onConsole={() => setConsoleId(selected.id)}
 											onOpenApp={onOpenApp}
 										/>
 									</DesktopShell>
@@ -438,7 +435,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 											vms={hostedVms(list, SERVER_FLEET_ID)}
 											onClose={() => setServerOpen(false)}
 											onDesktop={openDesktop}
-											onTerminal={() => desk?.openTerminal()}
+											onTerminal={openServerTerminal}
 											onOpenVm={(id) => openMember('guest', id)}
 											onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
 											onOpenApp={onOpenApp}

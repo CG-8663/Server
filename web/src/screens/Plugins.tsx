@@ -6,7 +6,7 @@ import {useState} from 'react'
 import {mutate, query, SERVER_DESKTOP} from '../api'
 import {useDesktop} from '../desktop/Desktop'
 import {MachineScreen} from '../desktop/MachineScreen'
-import {openHostScreen} from '../desktop/openScreen'
+import {openRemoteDesktop} from '../desktop/openScreen'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {useUser} from '../data'
 import {isOwner} from '../isOwner'
@@ -73,7 +73,7 @@ export function PluginBrowser({q}: {q: string}) {
 	// Open the plugin's own window on the server's desktop, then show that desktop.
 	const open = useMutation({
 		mutationFn: (p: Plugin) => mutate('omarchy.openPlugin', {id: p.id}),
-		onSuccess: () => openHostScreen(desk, 'desktop', () => setViewing(true)),
+		onSuccess: () => openRemoteDesktop(desk, {kind: 'server'}, () => setViewing(true)),
 		onError: (e) => toast((e as Error).message, true),
 	})
 	const update = useMutation({
