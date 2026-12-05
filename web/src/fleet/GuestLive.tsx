@@ -1,4 +1,3 @@
-import {useDesktop} from '../desktop/Desktop'
 import {lazy, Suspense, useEffect, useState, type ReactNode} from 'react'
 
 import {ApiError, mutate, type Machine, type UserApp} from '../api'
@@ -43,7 +42,6 @@ export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpe
 	const [sudoPassword, setSudoPassword] = useState('')
 	const [terminal, setTerminal] = useState<{input?: string} | null>(null)
 	const [desktop, setDesktop] = useState(false)
-	const desk = useDesktop()
 	const live = machine.state === 'running' && !!agent?.online
 	const running = machine.state === 'running'
 	const stopped = machine.state === 'stopped'
@@ -226,7 +224,7 @@ export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpe
 	}
 	return (
 		<>
-			<MachineActions terminal={live && !!agent && agentMay(agent, 'terminal')} desktop={hostScreen || connectorDesktop} onTerminal={() => openTerminal()} onDesktop={() => (onOpenDesktop && machine.state === 'running' ? onOpenDesktop() : desk && agent ? desk.openConsole(`agent-${agent.id}`, machine.name) : setDesktop(true))} pin={pin} />
+			<MachineActions terminal={live && !!agent && agentMay(agent, 'terminal')} desktop={hostScreen || connectorDesktop} onTerminal={() => openTerminal()} onDesktop={() => (onOpenDesktop && machine.state === 'running' ? onOpenDesktop() : setDesktop(true))} pin={pin} />
 			{connect}
 			{gauges}
 			{facts}

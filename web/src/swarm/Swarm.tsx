@@ -35,7 +35,6 @@ import {themeAction} from '../theme/themeAction'
 import {storageRowSub} from './storageHint'
 import {wakeOffer} from './wake'
 import {StoragePage} from '../screens/Storage'
-import {useDesktop} from '../desktop/Desktop'
 import {FilesSection} from '../machines/page/FilesSection'
 import {HostStatus} from '../machines/page/HostStatus'
 import {LogsCard} from '../machines/page/LogsCard'
@@ -513,7 +512,6 @@ export function ComputerMachinePage({
 	const act = useSwarmAction()
 	const confirm = useConfirm()
 	const user = useUser()
-	const shell = useDesktop()
 	const owner = isOwner(user.data)
 	const [name, setName] = useState(a.name)
 	const [services, setServices] = useState(false)
@@ -541,9 +539,8 @@ export function ComputerMachinePage({
 	const wake = wakeOffer(a)
 	const onTerminal = (input?: string) => setTerm({input})
 	const onDesktop = () => {
-		// The same viewer as a virtual machine's: a window on the desktop, full screen on a phone.
-		if (shell) shell.openConsole(`agent-${a.id}`, a.name)
-		else setScreenOn(true)
+		// This computer's screen, the same remote desktop the machines list opens.
+		setScreenOn(true)
 	}
 	const openServices = () => {
 		place('services', <AgentServices id={a.id} name={a.name} onClose={() => phone?.pop()} chrome="bare" />, () => setServices(true))
