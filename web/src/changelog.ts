@@ -4,6 +4,14 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.134',
+		date: '2026-12-04',
+		title: 'The desktop opens again from an http:// address',
+		fixed: [
+			'Opening this server’s desktop or Terminal from a plain http:// address no longer stops at “Cross-site request refused”.',
+		],
+	},
+	{
 		version: '0.9.133',
 		date: '2026-12-04',
 		title: 'The same Terminal everywhere, and a key you can scan back',
