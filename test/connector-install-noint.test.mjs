@@ -79,6 +79,17 @@ function install(home, bin, args, extra = {}) {
 	return {status: r.status, out: `${r.stdout}${r.stderr}`, log, error: r.error}
 }
 
+test('root is refused when this computer is not a container', {skip}, async () => {
+	const home = join(root, 'root-refuse')
+	await mkdir(home)
+	const bin = await stubs()
+	await writeFile(join(bin, 'id'), '#!/bin/bash\nif [ "$1" = -u ]; then echo 0; exit 0; fi\necho root\n')
+	await chmod(join(bin, 'id'), 0o755)
+	const r = install(home, bin, ARGS, {USER: 'root'})
+	assert.notEqual(r.status, 0, r.out)
+	assert.match(r.out, /Run this as your normal user/)
+})
+
 test('--user-enroll-only enrolls without sudo and enables the user unit', {skip}, async () => {
 	const home = join(root, 'enroll-only')
 	await mkdir(home)
@@ -91,6 +102,7 @@ test('--user-enroll-only enrolls without sudo and enables the user unit', {skip}
 	assert.match(log, /enroll https:\/\/192\.168\.1\.20:7780 abc123 terminal,desktop,manage,storage,files$/m)
 	const unit = await readFile(join(home, '.config/systemd/user/omarchy-connector.service'), 'utf8')
 	assert.match(unit, /ExecStart=\/usr\/bin\/env python3 .*\/omarchy-connector\/agent\.py/)
+	assert.match(unit, /^KillMode=process$/m)
 	await access(join(home, '.config/omarchy-connector/server-ca.crt'))
 	assert.match(r.out, /Guest box" is now in your server/)
 })
@@ -186,6 +198,7 @@ test('--allow vms installs the helper as the user and qemu packages, and keeps N
 	assert.equal(/libexec\/omarchy-connector\/vm-helper/.test(log), false)
 	const unit = await readFile(join(home, '.config/systemd/user/omarchy-connector.service'), 'utf8')
 	assert.match(unit, /NoNewPrivileges=yes/)
+	assert.match(unit, /^KillMode=process$/m)
 })
 
 test('--allow terminal does not install qemu', {skip}, async () => {

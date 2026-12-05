@@ -438,10 +438,13 @@ export async function batteryUsage({list = readdir, read: readText = read} = {})
 	}
 }
 
+// Container bridges and virtual NICs are not an address of this machine.
+export const virtualInterface = /^(lo|docker|podman|veth|virbr|br-|cni|incusbr|lxcbr|lxdbr)/i
+
 export function ipAddresses() {
 	const out = []
 	for (const [name, list] of Object.entries(os.networkInterfaces())) {
-		if (/^(lo|docker|br-|veth|virbr)/.test(name)) continue
+		if (virtualInterface.test(name)) continue
 		for (const a of list ?? []) if (a.family === 'IPv4' && !a.internal) out.push(a.address)
 	}
 	return out

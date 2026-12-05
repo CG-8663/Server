@@ -34,7 +34,8 @@ export const READ_TOOLS = [
 		limit: {type: 'integer', description: 'Max results, 1–24'},
 	}),
 	tool('machines_list', 'machines.list', 'Virtual machines on this server and on joined computers, with the notes written on each one'),
-	tool('machines_details', 'machines.details', 'One virtual machine', {id: {type: 'string', description: 'Machine id'}}),
+	tool('machines_details', 'machines.details', 'One virtual machine. Includes guest IP addresses when the guest reports them', {id: {type: 'string', description: 'Machine id'}}),
+	tool('machines_addresses', 'fleet.addresses', 'IP addresses of this server, each virtual machine, and each system container. The owner also gets each joined computer. A virtual machine with no address shares this server’s network. A joined computer with no address has not reported one yet.'),
 	tool('machines_osImages', 'machines.osImages', 'Operating system images available for a new machine'),
 	tool('machines_capabilities', 'machines.capabilities', 'What this server can give a virtual machine'),
 	tool('machines_movePreview', 'machines.movePreview', 'Whether a virtual machine can move to a computer, and whether a live move is allowed. Call this before machines_move.', {
@@ -46,10 +47,15 @@ export const READ_TOOLS = [
 		hostId: {type: 'string', description: 'Computer it is on now. Omit when only one computer has that name'},
 		toHostId: {type: 'string', description: 'Destination computer id from swarm_list, or server'},
 	}, true),
+	tool('apps_movePreview', 'apps.movePreview', 'Whether an App Store app can move to another computer. The app stops while it moves. Call this before apps_move.', {
+		appId: {type: 'string', description: 'App id from apps_list'},
+		fromHostId: {type: 'string', description: 'Computer it is on now: server, or a computer id from swarm_list'},
+		toHostId: {type: 'string', description: 'Destination computer id from swarm_list, or server'},
+	}, true),
 	tool('transfers_list', 'transfers.list', 'File, clip, and guest transfers, with state and how far along each one is'),
 	tool('clips_list', 'clips.list', 'Clips in the clip book'),
 	tool('containers_status', 'containers.status', 'Whether system containers (LXC/Incus) are set up on this server'),
-	tool('containers_list', 'containers.list', 'System containers (LXC) on this server — machines that share this server’s kernel, not App Store apps'),
+	tool('containers_list', 'containers.list', 'System containers (LXC) on this server — machines that share this server’s kernel, not App Store apps. Includes each container’s IP addresses'),
 	tool('usb_list', 'usb.list', 'USB serial and Zigbee sticks plugged into this server, and which app or virtual machine holds each one'),
 	tool('swarm_list', 'swarm.list', 'Computers in the Local swarm. Each one includes connectorUpdate: installed and available checksums for the connector and each helper that computer may run, including a helper that is missing', {}, true),
 	tool('swarm_alerts', 'swarm.alerts', 'Active health alerts across computers in the Local swarm (offline nodes, high disk usage, high temperature, waiting updates, outdated connectors)', {}, true),
@@ -98,6 +104,11 @@ export const WRITE_TOOLS = [
 	mutation('apps_restart', 'apps.restart', 'Restart an app', {appId: {type: 'string'}}, false, ['appId']),
 	mutation('apps_uninstall', 'apps.uninstall', 'Uninstall an app', {appId: {type: 'string'}}, false, ['appId']),
 	mutation('apps_update', 'apps.update', 'Update an app', {appId: {type: 'string'}}, false, ['appId']),
+	mutation('apps_move', 'apps.move', 'Move an App Store app onto this server or another Local swarm computer. Call apps_movePreview first. The app stops, its data is copied, and it starts on the new computer.', {
+		appId: {type: 'string', description: 'App id'},
+		fromHostId: {type: 'string', description: 'Computer it is on now. server is this server'},
+		toHostId: {type: 'string', description: 'Destination computer id, or server'},
+	}, true, ['appId', 'fromHostId', 'toHostId']),
 	mutation('machines_create', 'machines.create', 'Create a virtual machine', {
 		name: {type: 'string'},
 		osId: {type: 'string'},
@@ -134,18 +145,16 @@ export const WRITE_TOOLS = [
 	mutation('containers_start', 'containers.start', 'Start a system container (LXC)', {name: {type: 'string', description: 'Container name'}}, true, ['name']),
 	mutation('containers_stop', 'containers.stop', 'Shut down a system container (LXC)', {name: {type: 'string', description: 'Container name'}}, true, ['name']),
 	mutation('containers_restart', 'containers.restart', 'Restart a system container (LXC)', {name: {type: 'string', description: 'Container name'}}, true, ['name']),
-	mutation('containers_create', 'containers.create', 'Create a system container (LXC) on this server or a joined computer', {
+	mutation('containers_create', 'containers.create', 'Create a system container (LXC) on this server or a joined computer. The person types the root password on the Approve card.', {
 		name: {type: 'string', description: 'Lowercase name'},
 		image: {type: 'string', description: 'Library alias such as debian/12, or template:modc/name'},
 		cpus: {type: 'integer'},
 		memoryMiB: {type: 'integer'},
 		diskGiB: {type: 'integer'},
 		autostart: {type: 'boolean'},
-		rootPassword: {type: 'string'},
-		sshKey: {type: 'string'},
+		sshKey: {type: 'string', description: 'SSH public key for root (ssh-ed25519, ssh-rsa, or ecdsa). Never a private key.'},
 		hostId: {type: 'string', description: 'Computer to create it on: server, or an id from swarm_list. Omit for this server'},
-		connector: {type: 'boolean', description: 'Install the connector in the new container'},
-		connectorUsername: {type: 'string', description: 'Account inside the container for the connector'},
+		connector: {type: 'boolean', description: 'Install the connector in the new container. It runs as that container’s root.'},
 	}, true, ['name', 'image']),
 	mutation('containers_delete', 'containers.delete', 'Delete a system container (LXC)', {name: {type: 'string', description: 'Container name'}}, true, ['name']),
 	mutation('containers_move', 'containers.move', 'Move a system container onto this server or another Local swarm computer. Call containers_movePreview first. Offline leaves it shut down. Live moves it while it is running, only when the preview allows that.', {
@@ -154,10 +163,9 @@ export const WRITE_TOOLS = [
 		toHostId: {type: 'string', description: 'Destination computer id, or server'},
 		mode: {type: 'string', enum: ['offline', 'live']},
 	}, true, ['name', 'toHostId', 'mode']),
-	mutation('containers_installConnector', 'containers.installConnector', 'Install the connector inside a system container so Files and Terminal can use it', {
+	mutation('containers_installConnector', 'containers.installConnector', 'Install the connector inside a system container so Files and Terminal can use it. The connector runs as that container’s root.', {
 		name: {type: 'string', description: 'Container name'},
-		username: {type: 'string', description: 'Lower-case Linux account inside the container'},
-	}, true, ['name', 'username']),
+	}, true, ['name']),
 	mutation('transfers_resume', 'transfers.resume', 'Resume a paused file or clip transfer', {id: {type: 'string', description: 'Transfer id from transfers_list'}}, false, ['id']),
 	mutation('clips_paste', 'clips.paste', 'Paste a clip onto this server, a swarm computer, or into a system container. A folder bigger than a container disk is refused before the copy starts.', {
 		id: {type: 'string', description: 'Clip id from clips_list'},
@@ -304,14 +312,23 @@ export function writeTool(name) {
 	return writeByName.get(name) ?? null
 }
 
-// Fields this tool declares. The Approve card does not show anything else, so those keys are not sent.
+function narrowDeclared(schema, value) {
+	if (schema?.type === 'object' && schema.properties && value && typeof value === 'object' && !Array.isArray(value)) return pickDeclared(schema.properties, value)
+	return value
+}
+
+function pickDeclared(props, src) {
+	const out = {}
+	const value = src && typeof src === 'object' && !Array.isArray(src) ? src : {}
+	for (const key of Object.keys(props)) if (Object.hasOwn(value, key)) out[key] = narrowDeclared(props[key], value[key])
+	return out
+}
+
+// Fields this tool declares, including inside an object. The Approve card does not show anything else, so those keys are not sent.
 export function declaredArgs(spec, args) {
 	const props = spec?.parameters?.properties
-	const src = args && typeof args === 'object' && !Array.isArray(args) ? args : {}
 	if (!props || typeof props !== 'object') return {}
-	const out = {}
-	for (const key of Object.keys(props)) if (Object.hasOwn(src, key)) out[key] = src[key]
-	return out
+	return pickDeclared(props, args)
 }
 
 export function isWriteTool(name) {
@@ -320,6 +337,7 @@ export function isWriteTool(name) {
 
 // Why a write call's arguments can't be used, or null when they are fine. Checks what the schema declares:
 // the required fields, each present field's type, and the allowed values of an enum.
+// A clip paste still needs a folder, computer, or container. text, clipboard, and path do not count.
 export function badWriteArgs(spec, args) {
 	const check = (schema, value, path) => {
 		const type = schema?.type
@@ -348,5 +366,13 @@ export function badWriteArgs(spec, args) {
 		}
 		return null
 	}
-	return check(spec?.parameters, args && typeof args === 'object' ? args : {}, '')
+	const bad = check(spec?.parameters, args && typeof args === 'object' ? args : {}, '')
+	if (bad) return bad
+	if (spec?.name === 'clips_paste') {
+		const dest = args?.dest
+		const keys = Object.keys(spec.parameters?.properties?.dest?.properties ?? {})
+		const place = keys.some((key) => typeof dest?.[key] === 'string' && dest[key].trim())
+		if (!place) return 'dest needs a folder, computer, or container'
+	}
+	return null
 }

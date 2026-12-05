@@ -10,6 +10,7 @@ import {SERVER_DESKTOP, logout, mutate, query, type Bootstrap, type Machine, typ
 import {HyprlandView, supportsWebCodecs, type HyprlandApp, type HyprlandStatus, type HyprlandWindow} from '../HyprlandView'
 import {StreamProfilerSheet} from '../screens/StreamProfiler'
 import {AppSheet} from '../AppSheet'
+import {appFramePolicy} from '../appFrame'
 import {askApp, explainProbe} from '../openApp'
 import {appUrl, useAction, useApps, useBootstrap, useCpu, useMachines, useMemory, useNotifications, useUpdates, useUser} from '../data'
 import {useServerReachable} from '../connection'
@@ -26,6 +27,8 @@ import {hasOpenDialog, pickFocusTarget, useDialogFocus, useInert, useMenuFocus} 
 import {ScreenErrorBoundary} from '../screenBoundary'
 import {queryClearsOnSignOut} from '../signOutQueries'
 import {ThemeModeButton} from '../theme/ThemeModeButton'
+import {backgroundFitClass, nextWallLayers, settledWallLayers, wallLayerBackgroundSize, type WallLayer} from '../backgroundFit'
+import {appOmarchyBackground} from '../omarchyAppTheme'
 import {AppIcon, AssistantIcon, InWindow, PortalRoot, StatChip, StoreIcon, TerminalIcon, TerminalsIcon, VersionTag, customBackgroundUrl, omarchyBackgroundUrl, setLayoutPref, useConfirm, useOmarchyThemes, useToast, wallpaperUrl, type Prefs} from '../ui'
 import {resetDeskConfig, solidOf, useDeskConfig, withTerminals, type DeskConfig, type DeskIcon} from './config'
 import {placeableKeys} from './places'
@@ -33,6 +36,7 @@ import {OPEN_TOAST_PLACE, OPEN_TRANSFER, toastDeskKind} from '../toasts/open'
 import {desktopIconKeyOpens, desktopIconKeysApply, iconSelectionClearsOnFocus} from './iconKeys'
 import {iconsInView} from './iconsInView'
 import {desktopMachineStatus, machineOpenAction} from './machineOpen'
+import {agentIdFromScreen, joinedComputerScreen, openMachineTerminal} from './openScreen'
 import {startAlreadyPending} from './startPending'
 import {dockLabel} from './dockLabel'
 import {extraWindowAction} from './extraWindow'
@@ -70,7 +74,7 @@ const Home = lazy(() => import('../screens/Home').then((m) => ({default: m.Home}
 const Clips = lazy(() => import('../screens/Clips').then((m) => ({default: m.Clips})))
 const More = lazy(() => import('../screens/More').then((m) => ({default: m.More})))
 const Settings = lazy(() => import('../screens/Settings').then((m) => ({default: m.Settings})))
-const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const Assistant = lazy(() => import('../screens/Assistant').then((m) => ({default: m.Assistant})))
 const Personalize = lazy(() => import('./Personalize').then((m) => ({default: m.Personalize})))
 const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
@@ -334,7 +338,7 @@ export function useAppFrame(ids: string[]) {
 type DesktopApi = {
 	open: (kind: Kind, payload?: Payload, opts?: {newWindow?: boolean}) => void
 	launch: (app: UserApp) => void
-	/** A machine's screen in a window: a virtual machine's id, 'desktop', or 'agent-<id>' for a connected computer. */
+	/** A Desktop window. Machine buttons open it through openRemoteDesktop. */
 	openConsole: (machineId: string, name?: string) => void
 	openTerminal: (app?: {id: string; name?: string; icon?: string}, input?: string, agent?: {id: string; name: string}) => void
 	openItem: (key: string) => void
@@ -657,8 +661,8 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			} else if (w.kind === 'console') {
 				const id = w.payload?.machineId
 				if (!id || id === 'desktop') continue
-				if (id.startsWith('agent-')) {
-					const agentId = id.slice('agent-'.length)
+				const agentId = agentIdFromScreen(id)
+				if (agentId) {
 					if (swarmAgents.isSuccess && !swarmAgents.data?.some((a) => a.id === agentId)) gone.push(w.id)
 				} else if (fleetMachines.isSuccess && !fleetMachines.data?.some((m) => m.id === id)) gone.push(w.id)
 			}
@@ -1284,7 +1288,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	const omarchy = useOmarchyThemes(cfg.wallpaper === 'omarchy')
 	const wallUrl =
 		cfg.wallpaper === 'omarchy'
-			? omarchyBackgroundUrl(prefs.omarchyBackground, omarchy.data?.current)
+			? omarchyBackgroundUrl(appOmarchyBackground(prefs, omarchy.data?.groups), omarchy.data?.current)
 			: cfg.wallpaper === 'photo'
 				? (customBackgroundUrl(prefs.backgroundVersion) ?? wallpaperUrl(user.data?.wallpaper))
 				: cfg.wallpaper === 'server'
@@ -1538,7 +1542,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 				className={`desk style-${cfg.style} dock-${cfg.dock.position}${cfg.dock.floating ? ' dock-floating' : ''}${cfg.dock.autohide ? ' dock-autohide' : ''} dock-hover-${cfg.dock.hover}${dragging ? ' dragging' : ''}${overview ? ` overview-on ov-${overview}` : ''}${hypr ? ' shell-hypr' : ''}${grab.keysLocked ? ' keys-locked' : ''}`}
 				style={deskStyle as CSSProperties}
 			>
-				{solid ? <div className="desk-wall" aria-hidden="true" style={{background: solid}} /> : wallUrl && <Wall url={wallUrl} />}
+				{solid ? <div className="desk-wall" aria-hidden="true" style={{background: solid}} /> : wallUrl && <Wall url={wallUrl} fit={backgroundFitClass(prefs.backgroundFit)} />}
 				{/* The assistant's floating character: opens (or brings forward) the Assistant window. */}
 				{!overview && !wins.some((w) => w.kind === 'assistant' && !w.min) && <AssistantCharacterWidget onOpen={() => open('assistant')} />}
 				<TopBar
@@ -1795,20 +1799,38 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	)
 }
 
-function Wall({url}: {url: string}) {
-	const [layers, setLayers] = useState<string[]>([])
+function Wall({url, fit}: {url: string; fit: string}) {
+	const [layers, setLayers] = useState<WallLayer[]>([])
+	const [screen, setScreen] = useState(() => ({width: window.innerWidth, height: window.innerHeight}))
+	useEffect(() => {
+		const onResize = () => setScreen({width: window.innerWidth, height: window.innerHeight})
+		window.addEventListener('resize', onResize)
+		return () => window.removeEventListener('resize', onResize)
+	}, [])
 	useEffect(
 		() =>
 			loadWallpaper(url, {
-				onLoad: (u) => setLayers((l) => [...l.filter((x) => x !== u).slice(-1), u]),
+				onLoad: (u, size) => setLayers((l) => nextWallLayers(l, u, size)),
 			}),
 		[url],
 	)
+	// Once the new picture has faded in, the old one goes. Two full-screen pictures held at once cost
+	// the browser's graphics memory, and running short of it makes Chrome drop everything drawn over
+	// the wallpaper for a frame (the whole desktop flickers). Without the fade (reduced motion) the
+	// timer does it.
+	const settle = () => setLayers((l) => settledWallLayers(l))
+	useEffect(() => {
+		if (layers.length < 2) return
+		const t = setTimeout(settle, 1200)
+		return () => clearTimeout(t)
+	}, [layers])
 	return (
 		<div className="desk-wall" aria-hidden="true">
-			{layers.map((u, i) => (
-				<div key={u} className={`wall-layer${i === layers.length - 1 ? ' in' : ''}`} style={{backgroundImage: `url(${u})`}} />
-			))}
+			{layers.map((layer, i) => {
+				const tile = wallLayerBackgroundSize(fit, layer.size, screen)
+				const last = i === layers.length - 1
+				return <div key={layer.url} className={`wall-layer${last ? ' in' : ''}${fit ? ` ${fit}` : ''}`} style={{backgroundImage: `url(${layer.url})`, ...(tile ? {backgroundSize: tile} : {})}} onAnimationEnd={last ? settle : undefined} />
+			})}
 		</div>
 	)
 }
@@ -3259,6 +3281,22 @@ const checkAccess = (appId: string): Promise<Access> =>
 		.then((b) => (['ok', 'signin', 'not-shared'].includes(b?.state) ? b.state : 'unknown'))
 		.catch(() => 'unknown' as const)
 
+// An installed app in a desktop window or the phone viewer. Not the sign-in hand-off.
+function InstalledAppFrame({src, title, onLoad}: {src: string; title: string; onLoad: () => void}) {
+	const {sandbox, allow} = appFramePolicy(src, location.href)
+	return (
+		<iframe
+			className="app-frame"
+			src={src}
+			title={title}
+			onLoad={onLoad}
+			sandbox={sandbox}
+			allow={allow}
+			allowFullScreen
+		/>
+	)
+}
+
 // An app through Touch's relay: ask for its address, check it's reachable, then show it.
 function RelayedFrame({app}: {app: UserApp}) {
 	const [src, setSrc] = useState<string | null>(null)
@@ -3321,16 +3359,7 @@ function RelayedFrame({app}: {app: UserApp}) {
 					<span className="spinner" />
 				</div>
 			)}
-			{src && (
-				<iframe
-					className="app-frame"
-					src={src}
-					title={name}
-					onLoad={() => setLoaded(true)}
-					allow="clipboard-read; clipboard-write; fullscreen; camera; microphone; display-capture"
-					allowFullScreen
-				/>
-			)}
+			{src && <InstalledAppFrame src={src} title={name} onLoad={() => setLoaded(true)} />}
 		</>
 	)
 }
@@ -3491,15 +3520,7 @@ export function AppFrame({app, url, onClose}: {app?: UserApp; url: string | null
 		return (
 			<>
 				{!loaded && <SlowLoad key={`slow-${reloadKey}`} app={app} url={url} onRetry={() => (setLoaded(false), setReloadKey((n) => n + 1))} />}
-				<iframe
-					key={`frame-${reloadKey}`}
-					className="app-frame"
-					src={src}
-					title={name}
-					onLoad={() => setLoaded(true)}
-					allow="clipboard-read; clipboard-write; fullscreen; camera; microphone; display-capture"
-					allowFullScreen
-				/>
+				<InstalledAppFrame key={`frame-${reloadKey}`} src={src} title={name} onLoad={() => setLoaded(true)} />
 			</>
 		)
 	}
@@ -3611,15 +3632,7 @@ export function AppFrame({app, url, onClose}: {app?: UserApp; url: string | null
 	return (
 		<>
 			{!loaded && <SlowLoad key={`slow-${reloadKey}`} app={app} url={url} onRetry={() => (setLoaded(false), setReloadKey((n) => n + 1))} />}
-			<iframe
-				key={`frame-${reloadKey}`}
-				className="app-frame"
-				src={src}
-				title={name}
-				onLoad={() => setLoaded(true)}
-				allow="clipboard-read; clipboard-write; fullscreen; camera; microphone; display-capture"
-				allowFullScreen
-			/>
+			<InstalledAppFrame key={`frame-${reloadKey}`} src={src} title={name} onLoad={() => setLoaded(true)} />
 		</>
 	)
 }
@@ -3641,7 +3654,7 @@ const WindowContent = memo(
 						<Home
 							onOpenApp={(a) => desk.launch(a)}
 							go={(tab) => (tab === 'more' ? desk.open('system') : desk.open(tab))}
-							onTerminal={() => desk.openTerminal()}
+							onTerminal={() => openMachineTerminal(desk, {kind: 'server'})}
 							onAssistant={() => desk.open('assistant')}
 						/>
 					)
@@ -3652,7 +3665,7 @@ const WindowContent = memo(
 				case 'store':
 					return <Store bound={win.payload?.store ?? null} onOpenInstalled={(a) => desk.launch(a)} />
 				case 'machines':
-					return <Machines flat={win.payload?.flat === true} windowId={win.id} prefs={prefs} setPrefs={setPrefs} onOpenApp={(a) => desk.launch(a)} onTerminal={() => desk.openTerminal()} />
+					return <Machines flat={win.payload?.flat === true} windowId={win.id} prefs={prefs} setPrefs={setPrefs} onOpenApp={(a) => desk.launch(a)} onTerminal={() => openMachineTerminal(desk, {kind: 'server'})} />
 				case 'machine': {
 					const member = win.payload?.machine
 					if (!member?.id || !member.kind) return null
@@ -3687,7 +3700,8 @@ const WindowContent = memo(
 						/>
 					)
 				case 'terminal':
-					return owner ? <TerminalScreen embedded app={win.payload?.term} agent={win.payload?.agent} input={win.payload?.input} onClose={close} /> : <div className="win-empty">Only the server’s owner can open a terminal.</div>
+					if (!owner) return <div className="win-empty">Only the server’s owner can open a terminal.</div>
+					return <TerminalTabs embedded app={win.payload?.term} agent={win.payload?.agent} input={win.payload?.input} onClose={close} />
 				case 'console':
 					return <ConsoleWindow machineId={win.payload!.machineId!} windowId={win.id} onClose={close} />
 				case 'rail':
@@ -3758,20 +3772,21 @@ function AppsWindow() {
 	return (
 		<>
 			<Apps onOpenApp={(a) => setAppId(a.id)} onStore={() => desk.open('store')} />
-			<AppSheet app={app} update={update} onClose={() => setAppId(null)} onTerminal={(t) => (setAppId(null), desk.openTerminal(t))} />
+			<AppSheet app={app} update={update} onClose={() => setAppId(null)} onTerminal={(t) => (setAppId(null), desk.openTerminal({id: t.id, name: t.name, icon: t.icon}, undefined, t.agent))} />
 		</>
 	)
 }
 
 function ConsoleWindow({machineId, windowId, onClose}: {machineId: string; windowId: string; onClose: () => void}) {
 	if (machineId === 'desktop') return <Console embedded machine={SERVER_DESKTOP} windowId={windowId} onClose={onClose} />
-	if (/^agent-[0-9a-f]{12}$/.test(machineId)) return <ComputerConsoleWindow machineId={machineId} windowId={windowId} onClose={onClose} />
+	if (agentIdFromScreen(machineId)) return <ComputerConsoleWindow machineId={machineId} windowId={windowId} onClose={onClose} />
 	return <MachineConsoleWindow machineId={machineId} windowId={windowId} onClose={onClose} />
 }
-// A connected computer's screen, in the same viewer as a virtual machine's.
+// A joined computer's screen inside a Desktop window. The button that opens it is openRemoteDesktop.
 function ComputerConsoleWindow({machineId, windowId, onClose}: {machineId: string; windowId: string; onClose: () => void}) {
+	const agentId = agentIdFromScreen(machineId)
 	const swarm = useQuery({queryKey: ['swarm.list'], queryFn: () => query<{id: string; name: string}[]>('swarm.list'), refetchInterval: 3000})
-	const a = swarm.data?.find((x) => `agent-${x.id}` === machineId)
+	const a = agentId ? swarm.data?.find((x) => x.id === agentId) : undefined
 	if (swarm.isLoading)
 		return (
 			<div className="win-empty">
@@ -3779,7 +3794,7 @@ function ComputerConsoleWindow({machineId, windowId, onClose}: {machineId: strin
 			</div>
 		)
 	if (!a) return <div className="win-empty">This computer isn’t connected to the server any more.</div>
-	return <Console embedded machine={{id: machineId, name: a.name, state: 'running'}} windowId={windowId} onClose={onClose} />
+	return <Console embedded machine={joinedComputerScreen(a.id, a.name)} windowId={windowId} onClose={onClose} />
 }
 function MachineConsoleWindow({machineId, windowId, onClose}: {machineId: string; windowId: string; onClose: () => void}) {
 	const machines = useMachines()

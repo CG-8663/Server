@@ -167,6 +167,8 @@ test('pickServerIp keeps LAN addresses and skips only podman and docker bridges'
 		'cni-podman0': [v4('10.89.0.1')],
 		'br-lan': [v4('172.20.1.5')],
 		veth123: [v4('192.168.9.9')],
+		incusbr0: [v4('10.140.0.1')],
+		lxcbr0: [v4('10.0.3.1')],
 		eth0: [v4('172.16.1.8')],
 	}), '172.16.1.8')
 	assert.equal(pickServerIp({docker0: [v4('192.168.1.5')], lo: [v4('127.0.0.1', true)]}), '127.0.0.1')

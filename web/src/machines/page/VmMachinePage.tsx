@@ -1,7 +1,9 @@
 import {lazy, Suspense, useState, type ReactNode} from 'react'
 
-import {mutate, query, type Machine, type PortForward} from '../../api'
-import {useMachines} from '../../data'
+import {mutate, query, type Machine, type PortForward, type UserApp} from '../../api'
+import {useDesktop} from '../../desktop/Desktop'
+import {openMachineTerminal, openRemoteDesktop} from '../../desktop/openScreen'
+import {useBootstrap, useMachines} from '../../data'
 import {GuestClips} from '../../clips/GuestClips'
 import {GuestLive} from '../../fleet/GuestLive'
 import {SERVER_FLEET_ID} from '../../fleet/list'
@@ -29,12 +31,13 @@ import {agentMay, useSwarm} from '../../swarm/Swarm'
 import {bytes, haptic, machineStatus, useConfirm} from '../../ui'
 import {AddressList} from './HourlyCharts'
 import {featuresFor, type FeatureId, type MachineCaps, type MachinePowerState, type PowerActionId} from './features'
+import {vmHostName} from './kindLabel'
 import {MachinePage} from './MachinePage'
 import {usePhoneStack} from './PhoneStack'
 import {useSectionPlace} from './sectionPlace'
 import {ConnectorLogs, coresLabel, loadLabel, ServicesSummaryRow, SummaryEnd, useGuestVirtualization, useHostedMachineLabel} from './SummaryEnd'
 
-const TerminalScreen = lazy(() => import('../../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 function vmPowerState(state: string): MachinePowerState {
 	if (state === 'running') return 'running'
@@ -44,14 +47,20 @@ function vmPowerState(state: string): MachinePowerState {
 	return 'busy'
 }
 
-export function VmMachinePage({machine: m, onClose, onConsole, onBack}: {machine: Machine; onClose: () => void; onConsole: () => void; onBack?: () => void; bare?: boolean}) {
+export function VmMachinePage({machine: m, onClose, onConsole, onBack, onOpenApp}: {machine: Machine; onClose: () => void; onConsole: () => void; onBack?: () => void; onOpenApp?: (app: UserApp) => void; bare?: boolean}) {
 	const status = machineStatus(m.state)
 	const details = useMachineDetails(m.id)
 	const d = details.data
 	const power = usePowerActions({id: m.id, name: m.name, state: m.state, protected: m.protected})!
 	const machineAction = useMachineAction()
 	const swarm = useSwarm()
+	const boot = useBootstrap()
 	const agent = guestAgent(swarm.data ?? [], m.id)
+	const hostName = vmHostName(
+		m.hostId,
+		boot.server?.device,
+		(swarm.data ?? []).filter((row) => !row.guestOf && !row.containerOf).map((row) => ({id: row.id, name: row.name})),
+	)
 	const live = m.state === 'running' && !!agent?.online
 	const virtualization = useGuestVirtualization(agent)
 	const hosted = useHostedMachineLabel(m.id)
@@ -65,6 +74,9 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack}: {machine
 	const [moving, setMoving] = useState(false)
 	const [section, setSection] = useState<FeatureId>('summary')
 	const [guestTerm, setGuestTerm] = useState<{id: string; name: string; input?: string} | null>(null)
+	const shell = useDesktop()
+	const openScreen = () => openRemoteDesktop(shell, {kind: 'guest', id: m.id, name: m.name}, onConsole)
+	const openTerm = (id: string, name: string, input?: string) => openMachineTerminal(shell, {kind: 'guest', id, name, input}, () => setGuestTerm({id, name, input}))
 	const busy = status.kind === 'busy' || power.pending
 	const caps: MachineCaps = {
 		files: !!(agent && agentMay(agent, 'files')),
@@ -97,7 +109,7 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack}: {machine
 	if (guestTerm) {
 		return (
 			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-				<TerminalScreen agent={{id: guestTerm.id, name: guestTerm.name}} input={guestTerm.input} onClose={() => setGuestTerm(null)} />
+				<TerminalTabs agent={{id: guestTerm.id, name: guestTerm.name}} input={guestTerm.input} onClose={() => setGuestTerm(null)} />
 			</Suspense>
 		)
 	}
@@ -153,13 +165,15 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack}: {machine
 			inlineLead
 			machine={m}
 			address={d && d.guestIps.length > 0 ? <AddressList addresses={d.guestIps} /> : <AddressList note={`${typeof location !== 'undefined' ? location.hostname : 'This server'} (shared with the server; forward ports to reach it)`} />}
-			onOpenDesktop={onConsole}
-			onOpenTerminal={(next, input) => setGuestTerm({id: next.id, name: next.name, input})}
+			onOpenDesktop={openScreen}
+			onOpenApp={onOpenApp}
+			onOpenTerminal={(next, input) => openTerm(next.id, next.name, input)}
 			onOpenStore={() => (onClose(), openStore({id: m.id, kind: 'guest', name: m.name}))}
 			tabs={(sections) => (
 				<MachinePage
 					kind="vm"
 					name={m.name}
+					hostName={hostName}
 					status={status}
 					caps={caps}
 					powerState={busy ? 'busy' : vmPowerState(m.state)}
@@ -168,9 +182,9 @@ export function VmMachinePage({machine: m, onClose, onConsole, onBack}: {machine
 					onPower={onPower}
 					terminal={{
 						enabled: !!(live && agent && agentMay(agent, 'terminal')),
-						onOpen: () => agent && setGuestTerm({id: agent.id, name: m.name}),
+						onOpen: () => agent && openTerm(agent.id, m.name),
 					}}
-					desktop={{enabled: m.state === 'running', onOpen: onConsole}}
+					desktop={{enabled: m.state === 'running', onOpen: openScreen}}
 					pin={<PinButton pin={{kind: 'vm', id: m.id, computer: SERVER_FLEET_ID}} name={m.name} />}
 					install={sections.lead}
 					stats={sections.live}

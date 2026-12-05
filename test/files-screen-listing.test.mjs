@@ -118,7 +118,7 @@ describe('files screen listing helpers', () => {
 		)
 		await new Promise((r) => setTimeout(r, 0))
 		assert.equal(seen.includes('fallback:plain'), true)
-		assert.match(filesSrc, /copyTextOrToast/)
+		assert.match(filesSrc, /\bcopyText\(/)
 		assert.equal(filesSrc.includes('navigator.clipboard?.writeText(v)'), false)
 	})
 

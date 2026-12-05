@@ -127,6 +127,8 @@ test('only the server owner can set systemDefault, and only on a key they own', 
 		await assert.rejects(() => keys.update({userId: 'pat', role: 'member'}, {id: leftover.id, baseUrl: 'http://192.168.1.1/v1'}), /Only the server’s owner can change a custom endpoint/)
 		assert.equal((await keys.getSecret(leftover.id)).baseUrl, 'http://127.0.0.1:11434/v1')
 		await assert.rejects(() => keys.update({userId: 'sam', role: 'member'}, {id: b.id, systemDefault: true}), /owner/)
+		await assert.rejects(() => keys.update({userId: 'sam'}, {id: b.id, systemDefault: true}), /owner/)
+		await assert.rejects(() => keys.clearDefault({userId: 'sam'}), /owner/)
 		await keys.update({userId: 'owner', role: 'owner'}, {id: a.id, systemDefault: true})
 		await assert.rejects(() => keys.update({userId: 'owner', role: 'owner'}, {id: b.id, systemDefault: true}), /own/)
 		const second = await keys.add({userId: 'owner', role: 'owner'}, {name: 'c', provider: 'spacexai', apiKey: 'cccc', model: 'grok-4.7'})

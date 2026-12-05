@@ -254,7 +254,12 @@ test('an upstream 401 on download, view, thumbnail, and upload clears the consol
 
 test('startup URLs follow --host instead of every LAN address', async () => {
 	const {startupUrls} = await import('../server/app.mjs')
-	const ifaces = {eth0: [{family: 'IPv4', internal: false, address: '192.0.2.10'}, {family: 'IPv4', internal: true, address: '127.0.0.1'}, {family: 'IPv6', internal: false, address: '2001:db8::5'}]}
+	const ifaces = {
+		eth0: [{family: 'IPv4', internal: false, address: '192.0.2.10'}, {family: 'IPv4', internal: true, address: '127.0.0.1'}, {family: 'IPv6', internal: false, address: '2001:db8::5'}],
+		docker0: [{family: 'IPv4', internal: false, address: '172.17.0.1'}],
+		incusbr0: [{family: 'IPv4', internal: false, address: '10.140.0.1'}],
+		lxcbr0: [{family: 'IPv4', internal: false, address: '10.0.3.1'}],
+	}
 	assert.deepEqual(startupUrls('0.0.0.0', 7780, ifaces), ['http://192.0.2.10:7780', 'https://192.0.2.10:7780'])
 	assert.deepEqual(startupUrls('::', 7780, ifaces), ['http://192.0.2.10:7780', 'https://192.0.2.10:7780'])
 	assert.deepEqual(startupUrls('0.0.0.0', 7780, {}), ['http://localhost:7780'])

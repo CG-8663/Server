@@ -17,6 +17,8 @@ import {osLook} from '../osLook'
 import {type SwarmBattery} from './gauges'
 import {isContainerAgent, isGuestAgent, linuxConnectorOs} from './guestLink'
 import {connectorInstallCommand, connectorInstallCommandWindows} from './installCommand'
+import {defaultPairHost} from './pairHost'
+import {copyText} from '../clipboard'
 import {ConnectorTask} from './ConnectorTask'
 import {connectorTaskUrl} from '../containers/setupTask'
 import {newlyJoined} from './join'
@@ -33,7 +35,6 @@ import {themeAction} from '../theme/themeAction'
 import {storageRowSub} from './storageHint'
 import {wakeOffer} from './wake'
 import {StoragePage} from '../screens/Storage'
-import {useDesktop} from '../desktop/Desktop'
 import {FilesSection} from '../machines/page/FilesSection'
 import {HostStatus} from '../machines/page/HostStatus'
 import {LogsCard} from '../machines/page/LogsCard'
@@ -45,12 +46,14 @@ import {AddressList, AgentHourly} from '../machines/page/HourlyCharts'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
 import {usePhoneStack} from '../machines/page/PhoneStack'
 import {useSectionPlace} from '../machines/page/sectionPlace'
+import {useDesktop} from '../desktop/Desktop'
+import {MachineScreen} from '../desktop/MachineScreen'
+import {joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {AgentServices} from './AgentServices'
 import {ComputerBackups} from '../backups'
 import {Row, Sheet, SheetHeader, StatChip, StatusPill, Switch, bytes, duration, haptic, useConfirm, useToast} from '../ui'
 
-const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
-const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const HostContainers = lazy(() => import('../containers/Containers').then((m) => ({default: m.HostContainers})))
 
 type Abilities = {terminal: boolean; desktop: boolean; manage: boolean; storage: boolean; backup: boolean; services: boolean; files: boolean; vms: boolean; containers: boolean}
@@ -67,6 +70,8 @@ export type Agent = {
 	guestOf?: string
 	/** Set when this connector was installed inside a system container (LXC name). */
 	containerOf?: string
+	/** Computer that hosts that container. Empty when the pairing predates host identity. */
+	containerHost?: string
 	updateAvailable?: boolean
 	helperUpdateAvailable?: boolean
 	/** Installed checksum versus the copy this server would install, for each file this computer may run. */
@@ -116,12 +121,14 @@ type Pairing = {token: string; ca: string; expiresAt: number; abilities: Abiliti
 type SwarmAlert = {id: string; agentId: string; name: string; kind: string; severity: 'info' | 'warning' | 'critical'; message: string}
 // What a Windows computer's or a Mac's connector can do (connector/agent.py WINDOWS_ABILITIES,
 // MAC_ABILITIES). The rest needs Linux; the connector on the other computer drops what it can't do.
-export const WINDOWS_ABILITIES: Ability[] = ['terminal', 'files', 'manage']
-const EVERYWHERE: Ability[] = WINDOWS_ABILITIES
+export const WINDOWS_ABILITIES: Ability[] = ['terminal', 'files', 'manage', 'desktop']
+const EVERYWHERE: Ability[] = ['terminal', 'files', 'manage']
+// Linux and Windows (through TightVNC), not a Mac yet.
+const NOT_MAC: Ability[] = ['desktop']
 
 export const ABILITY: Record<Ability, {label: string; icon: IconName; what: string}> = {
 	terminal: {label: 'Terminal', icon: 'terminal', what: 'A shell on it, as the person who installed the connector'},
-	desktop: {label: 'Desktop', icon: 'devices', what: 'See and use its screen (Hyprland, Sway or an X11 desktop)'},
+	desktop: {label: 'Desktop', icon: 'devices', what: 'See and use its screen (Hyprland, Sway, an X11 desktop, or Windows through TightVNC)'},
 	manage: {label: 'Manage', icon: 'settings', what: 'Omarchy plugins (verified only) and themes, updates, restart, and wake up'},
 	storage: {label: 'Storage', icon: 'disk', what: 'See its drives, format extra disks, and manage pools on that computer'},
 	backup: {label: 'Backups', icon: 'history', what: 'Back up folders you choose to this server, on a schedule (open this computer and choose Backups). It can add backups, never delete them.'},
@@ -278,7 +285,7 @@ export function LocalSwarm({
 						<Icon name="devices" size={30} />
 					</span>
 					<b>No computers yet</b>
-					<span>Join your other Linux computers (Omarchy, Ubuntu, Debian, Fedora, Arch, openSUSE…) to watch them, open a terminal or their desktop, and manage them from here.</span>
+					<span>Join your other computers (Linux, a Mac, or Windows) to watch them, open a terminal or their desktop, and manage them from here.</span>
 					<button className="btn primary small" onClick={() => setAdding(true)}>
 						Add a computer
 					</button>
@@ -507,7 +514,6 @@ export function ComputerMachinePage({
 	const act = useSwarmAction()
 	const confirm = useConfirm()
 	const user = useUser()
-	const shell = useDesktop()
 	const owner = isOwner(user.data)
 	const [name, setName] = useState(a.name)
 	const [services, setServices] = useState(false)
@@ -531,13 +537,14 @@ export function ComputerMachinePage({
 			? 'libvirt'
 			: 'Not available'
 	const desk = a.info?.desktop
+	const shell = useDesktop()
 	const offline = !a.online
 	const wake = wakeOffer(a)
-	const onTerminal = (input?: string) => setTerm({input})
+	const onTerminal = (input?: string) => {
+		openMachineTerminal(shell, {kind: 'computer', id: a.id, name: a.name, input}, () => setTerm({input}))
+	}
 	const onDesktop = () => {
-		// The same viewer as a virtual machine's: a window on the desktop, full screen on a phone.
-		if (shell) shell.openConsole(`agent-${a.id}`, a.name)
-		else setScreenOn(true)
+		openRemoteDesktop(shell, {kind: 'computer', id: a.id, name: a.name}, () => setScreenOn(true))
 	}
 	const openServices = () => {
 		place('services', <AgentServices id={a.id} name={a.name} onClose={() => phone?.pop()} chrome="bare" />, () => setServices(true))
@@ -546,16 +553,12 @@ export function ComputerMachinePage({
 	if (term) {
 		return (
 			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-				<TerminalScreen agent={{id: a.id, name: a.name}} input={term.input} onClose={() => setTerm(null)} />
+				<TerminalTabs agent={{id: a.id, name: a.name}} input={term.input} onClose={() => setTerm(null)} />
 			</Suspense>
 		)
 	}
 	if (screenOn) {
-		return (
-			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-				<Console machine={{id: `agent-${a.id}`, name: a.name, state: 'running'}} onClose={() => setScreenOn(false)} />
-			</Suspense>
-		)
+		return <MachineScreen machine={joinedComputerScreen(a.id, a.name)} onClose={() => setScreenOn(false)} fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />} />
 	}
 	const tabs: MachineTab[] = [
 		...(may(a, 'files')
@@ -922,9 +925,7 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 		mutationFn: () => mutate<Pairing>('swarm.pair', guest ? {...allow, vms: false, containers: false, machineId: guest.id} : asked),
 		onSuccess: (p) => {
 			setPairing(p)
-			const here = location.hostname
-			const local = here === 'localhost' || here === '127.0.0.1' || here === '::1'
-			setHost(local ? (p.addresses[0]?.address ?? here) : here)
+			setHost(defaultPairHost(location.hostname, p.addresses))
 		},
 		onError: (e) => toast((e as Error).message, true),
 	})
@@ -945,12 +946,11 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 	const command = install?.command ?? ''
 	const uninstall = install?.uninstall ?? ''
 	const copy = async (text: string, what: string) => {
-		try {
-			await navigator.clipboard.writeText(text)
+		if (await copyText(text)) {
 			setCopied(what)
 			haptic(8)
 			setTimeout(() => setCopied(''), 2000)
-		} catch {
+		} else {
 			toast('Couldn’t copy. Select the text and copy it yourself.', true)
 		}
 	}
@@ -976,7 +976,7 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 					<div className="glass group wrap-sub" style={{'--inset': '62px'} as CSSProperties}>
 						<Row icon="sparkle" color="#2fbf71" label="Watch" sub="Always: CPU, memory, disks, temperature, updates waiting" />
 						{shown.map((k) => (
-							<Row key={k} icon={ABILITY[k].icon} label={ABILITY[k].label} sub={guest || EVERYWHERE.includes(k) ? ABILITY[k].what : `${ABILITY[k].what} · Linux`} trailing={<Switch on={allow[k]} label={ABILITY[k].label} onChange={(v) => setAllow({...allow, [k]: v})} />} />
+							<Row key={k} icon={ABILITY[k].icon} label={ABILITY[k].label} sub={guest || EVERYWHERE.includes(k) || NOT_MAC.includes(k) ? ABILITY[k].what : `${ABILITY[k].what} · Linux`} trailing={<Switch on={allow[k]} label={ABILITY[k].label} onChange={(v) => setAllow({...allow, [k]: v})} />} />
 						))}
 					</div>
 					<button className="btn primary" style={{width: '100%', marginTop: 18}} disabled={pair.isPending} onClick={() => pair.mutate()}>
@@ -1013,6 +1013,7 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 						{hosts.length > 1 && (
 							<li>
 								<b>Pick the address it reaches this server on</b>
+								<span>Its home-network address, or the Tailscale one from another network. A computer can’t join through your Cloud Connect address.</span>
 								<span className="chips" style={{marginTop: 8}}>
 									{hosts.map((h) => (
 										<button key={h} className={`chip${h === host ? ' on' : ''}`} aria-pressed={h === host} onClick={() => setHost(h)}>
@@ -1291,9 +1292,7 @@ function ReauthorizeComputer({a, onClose, onTerminal}: {a: Agent; onClose: () =>
 		mutationFn: () => mutate<Pairing>('swarm.reauthorize', {id: a.id, ...allow}),
 		onSuccess: (p) => {
 			setPairing(p)
-			const here = location.hostname
-			const local = here === 'localhost' || here === '127.0.0.1' || here === '::1'
-			const h = local ? (p.addresses[0]?.address ?? here) : here
+			const h = defaultPairHost(location.hostname, p.addresses)
 			setHost(h)
 			if (direct) {
 				setRan(true)
@@ -1324,12 +1323,11 @@ function ReauthorizeComputer({a, onClose, onTerminal}: {a: Agent; onClose: () =>
 	const hosts = pairing ? [...new Set([location.hostname, ...pairing.addresses.map((x) => x.address)].filter((h) => h && h !== 'localhost' && h !== '127.0.0.1'))] : []
 	const updated = Boolean(pairing && JSON.stringify(liveAgent.allowed) !== before)
 	const copy = async (text: string) => {
-		try {
-			await navigator.clipboard.writeText(text)
+		if (await copyText(text)) {
 			setCopied(true)
 			haptic(8)
 			setTimeout(() => setCopied(false), 2000)
-		} catch {
+		} else {
 			toast('Couldn’t copy. Select the text and copy it yourself.', true)
 		}
 	}
@@ -1398,6 +1396,7 @@ function ReauthorizeComputer({a, onClose, onTerminal}: {a: Agent; onClose: () =>
 					{hosts.length > 1 && (
 						<li>
 							<b>Pick the address it reaches this server on</b>
+							<span>Its home-network address, or the Tailscale one from another network. A computer can’t join through your Cloud Connect address.</span>
 							<span className="chips" style={{marginTop: 8}}>
 								{hosts.map((h) => (
 									<button key={h} className={`chip${h === host ? ' on' : ''}`} aria-pressed={h === host} onClick={() => setHost(h)}>

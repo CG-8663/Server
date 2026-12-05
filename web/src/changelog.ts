@@ -4,6 +4,126 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.135',
+		date: '2026-12-05',
+		title: 'App ports stay on this network',
+		added: [
+			'Pinch to zoom a remote desktop on a phone. It keeps working after the picture switches to the direct view.',
+			'The assistant can list each machine’s address. A member does not see addresses of joined computers.',
+			'A container’s connector runs as that container’s root, so updates and packages work. That root is not root on this server.',
+		],
+		fixed: [
+			'A joined computer’s Desktop opens from its page.',
+			'Copy works on a plain http:// address.',
+			'Opening a file, a favorite, or a quick transfer through a hidden folder is refused.',
+			'An app’s ports stay on the home network and Tailscale until you open them. Turning that off asks first.',
+			'Signing out clears the session. A member cannot grant an app this server’s files, network, devices, or containers.',
+		],
+	},
+	{
+		version: '0.9.134',
+		date: '2026-12-04',
+		title: 'The desktop opens again from an http:// address',
+		fixed: [
+			'Opening this server’s desktop or Terminal from a plain http:// address no longer stops at “Cross-site request refused”.',
+		],
+	},
+	{
+		version: '0.9.133',
+		date: '2026-12-04',
+		title: 'The same Terminal everywhere, and a key you can scan back',
+		added: [
+			'The same Terminal tabs open wherever a shell is offered: this server, a joined computer, a virtual machine, and a container.',
+			'Hermes can ask before a change, or go ahead. Until you choose, it asks.',
+			'A settings backup leaves out the unlock key. After a restore, scan the QR code from the old server and that key comes back.',
+			'Approving a new container asks for its root password on the card. The sign-in key is not written into the chat.',
+			'Pasting a clip shows the folder, computer, or container it will land in.',
+		],
+		fixed: [
+			'A container belongs to the computer it runs on. You can still create one while another computer is offline.',
+			'Turning on two-factor asks for your current password, and for the current authenticator code when one is already on.',
+			'Sign-in stops when the account list cannot be loaded, instead of entering the first account.',
+			'Desktop sharing starts only for the owner, and not from another site.',
+			'Once this server has an address, only the owner can change it. Only the owner can grant an app access to this server’s files, network, or devices.',
+			'An app opens inside its frame. It can use the clipboard, camera, microphone, and screen capture, and it cannot take over this server’s window. Its path stays on that app.',
+			'An install card stays pending when the review cannot be finished. A remote install sends the app’s own compose file, after the permissions you granted.',
+			'Trash whose recorded path points inside this server’s own data is restored beside Home.',
+			'Session cookies are marked Secure when you reach the server over HTTPS. A plain address on your home network is left as it was.',
+			'Rendered notes drop embedded styles, and assistant links open outside this app.',
+			'A download checks each redirect before following it, and stops after five.',
+		],
+	},
+	{
+		version: '0.9.132',
+		date: '2026-12-04',
+		title: 'Your own Omarchy theme, and steadier screens',
+		added: [
+			'Appearance has a switch for the Omarchy theme: Sync with desktop, or Standalone. Standalone, the app keeps a theme of its own for your account. Choosing one changes only the app, and the desktop keeps its own.',
+		],
+		fixed: [
+			'On a phone, opening the keyboard on a remote desktop no longer shrinks the picture between black bars. It stays the same size, and you can drag to see what the keyboard covers.',
+			'The app no longer flickers on and off when Chrome is short of graphics memory. Copy buttons work on a plain http:// address too.',
+			'The Windows connector installs from PowerShell 7 as well as Windows PowerShell. It stops an older connector first, and if joining fails it says whether this PC can reach the server.',
+			'Appearance changes are saved to your account the first time too. Before, a new account’s first save was refused, and changes stayed in that one browser.',
+		],
+	},
+	{
+		version: '0.9.131',
+		date: '2026-12-03',
+		title: 'Joining a Windows PC works from any address you sign in on',
+		fixed: [
+			'Add a computer puts this server’s home-network address in the install command, even when you’re signed in through Cloud Connect. A computer can’t join through the Cloud Connect address, so a command with it timed out.',
+			'The Windows install command and installer turn on TLS 1.2 first. Windows PowerShell 5.1 tried only older versions, and stopped with “The underlying connection was closed”.',
+		],
+	},
+	{
+		version: '0.9.130',
+		date: '2026-12-03',
+		title: 'An app can move, and a machine says what it is',
+		added: [
+			'An App Store app can move to this server, a joined computer, or a virtual machine. It stops, its folder and data are copied, and it starts there. The old copy is removed once the new one is running. The app sheet is the same on every computer.',
+			'The machine page shows the kind beside the name: Server, Physical, Virtual Machine on the host, or Container on the host.',
+			'Storage filters by name, and by drives or pools, mounted or not, and healthy or not. Appearance can draw a picture as Fit, Stretch, Letterbox, Tiled, or Center.',
+		],
+		fixed: [
+			'Updating the connector no longer stops a virtual machine or an app container that was running with it.',
+		],
+	},
+	{
+		version: '0.9.129',
+		date: '2026-12-03',
+		title: 'The Windows connector stays on',
+		added: [
+			'A Windows computer’s connector stays on until you turn it off on that PC: Start menu → My Own Data Center connector - Turn off, and Turn on again. It starts when you sign in to Windows and comes back by itself every few minutes if it stopped.',
+		],
+		fixed: [
+			'A connector reconnects by itself after the computer sleeps or its network changes, instead of waiting on a connection that was already gone.',
+			'The Windows install command says what it’s doing straight away, and when the PC can’t reach the server it says so after 30 seconds instead of waiting. The installer shows each step, and offers to install Python when it’s missing.',
+		],
+	},
+	{
+		version: '0.9.128',
+		date: '2026-12-03',
+		title: 'Terminal tabs',
+		added: [
+			'The Terminal has tabs, like a web browser. Press + for a new tab with its own shell, or × to close one: that tab’s shell ends and the others keep running. A tab you switch away from keeps what’s on screen, and the tabs are still there the next time you open the Terminal.',
+		],
+	},
+	{
+		version: '0.9.127',
+		date: '2026-12-03',
+		title: 'Change an app’s ports, and remote desktop on Windows',
+		added: [
+			'An app’s page has Ports: its web page’s port and every other port it uses. Type a new one and press Save and restart. A port another app or program has, a port below 1024 and the ports this server keeps are refused with the reason. An update keeps the ports you chose. An app on the server’s own network keeps its web port.',
+			'Remote desktop on a joined Windows computer. The connector installer offers to install TightVNC, reachable only through the connector. A TightVNC you already have is left as it is.',
+			'The App Store shows each app once, even when two stores have it: the copy you installed, otherwise the first store’s. Importing a Compose file of an app a store already has points to that one.',
+			'The App Store has a Newly added row: apps a store added in the last two weeks.',
+		],
+		fixed: [
+			'Every port an app opens is checked before it installs. One another app already uses moves to a free port, and the app’s Ports shows where. A port other devices look for (DNS, discovery, VPN) stays put, and the install stops first and says which app has it.',
+		],
+	},
+	{
 		version: '0.9.126',
 		date: '2026-12-02',
 		title: 'Every machine opens on one page',

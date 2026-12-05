@@ -14,7 +14,7 @@ import {
 	createRttStats,
 	updateRttStats,
 } from './hyprlandStreamState.mjs'
-import {bindConsoleWheel} from './consoleHelpers'
+import {bindConsoleWheel, clampZoom, nextTwoFingerGesture, reconcilePointerIds, stalePointersOnPrimary} from './consoleHelpers'
 import {Icon} from './icons'
 import {getRailDeviceId, StreamProfilerSheet, type StreamCodec, type StreamProfile, type StreamProfilesResponse} from './screens/StreamProfiler'
 
@@ -1002,6 +1002,22 @@ export function HyprlandView({
 
 	const heldKeys = useRef<Set<number>>(new Set())
 	const heldButtons = useRef<Set<number>>(new Set())
+	const stageRef = useRef<HTMLDivElement>(null)
+	const hasPointerRawRef = useRef(typeof window !== 'undefined' && 'onpointerrawupdate' in window)
+	const zoomElRef = useRef<HTMLDivElement>(null)
+	const zoomRef = useRef({z: 1, x: 0, y: 0})
+	const touchPts = useRef(new Map<number, {x: number; y: number}>())
+	const pinchRef = useRef<null | {
+		dist: number
+		mid: {x: number; y: number}
+		view: {z: number; x: number; y: number}
+		type: 'undecided' | 'pinch' | 'scroll'
+		scrollDist: number
+		scrollAcc: number
+		scrollAccX: number
+		lastMid: {x: number; y: number}
+	}>(null)
+	const touchDragRef = useRef<null | {id: number; down: boolean; panning: boolean; moved: boolean; start: {x: number; y: number}; last: {x: number; y: number}}>(null)
 	const lastKeyframeReq = useRef(0)
 	const onResizeRef = useRef(onResize)
 	onResizeRef.current = onResize
@@ -1854,8 +1870,311 @@ export function HyprlandView({
 		}
 	}
 
+	// The direct GPU picture replaced the VNC console, which is what used to pinch-zoom on a phone.
+	// touch-action: none also blocks the browser's own pinch, so the zoom has to live here.
+	const applyZoom = (z: number, x: number, y: number) => {
+		const stage = stageRef.current
+		const zoomEl = zoomElRef.current
+		if (!stage || !zoomEl) return
+		const next = clampZoom(z, x, y, stage.clientWidth, stage.clientHeight)
+		zoomRef.current = next
+		zoomEl.style.transform = next.z <= 1 ? '' : `translate(${next.x}px, ${next.y}px) scale(${next.z})`
+		canvasRectRef.current = null
+	}
+	const applyZoomRef = useRef(applyZoom)
+	applyZoomRef.current = applyZoom
+
+	const releaseTouchButtons = () => {
+		flushPendingMove()
+		const ux = lastSentXYRef.current.ux >= 0 ? lastSentXYRef.current.ux : 32768
+		const uy = lastSentXYRef.current.uy >= 0 ? lastSentXYRef.current.uy : 32768
+		for (const button of heldButtons.current) sendBinaryButton(button, false, ux, uy)
+		heldButtons.current.clear()
+	}
+
+	const touchPair = () => {
+		const pts = [...touchPts.current.values()]
+		const a = pts[0]
+		const b = pts[1]
+		if (!a || !b) return null
+		return {dist: Math.hypot(a.x - b.x, a.y - b.y), mid: {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2}}
+	}
+
+	const abandonTouchGesture = () => {
+		touchPts.current.clear()
+		pinchRef.current = null
+		touchDragRef.current = null
+		releaseTouchButtons()
+	}
+
+	const rebaselineTouch = () => {
+		if (touchPts.current.size < 2) {
+			pinchRef.current = null
+			if (touchPts.current.size === 1) {
+				const [id, p] = [...touchPts.current.entries()][0]
+				touchDragRef.current = {id, down: false, panning: zoomRef.current.z > 1.01, moved: true, start: p, last: p}
+			} else touchDragRef.current = null
+			return
+		}
+		const t = touchPair()
+		if (!t) return
+		pinchRef.current = {dist: t.dist, mid: t.mid, view: {...zoomRef.current}, type: 'undecided', scrollDist: t.dist, scrollAcc: 0, scrollAccX: 0, lastMid: t.mid}
+		touchDragRef.current = null
+	}
+
+	const reconcileTouch = (liveTouchIds: number[]) => {
+		const keep = reconcilePointerIds([...touchPts.current.keys()], liveTouchIds)
+		if (!keep) return
+		const next = new Map<number, {x: number; y: number}>()
+		for (const id of keep) {
+			const p = touchPts.current.get(id)
+			if (p) next.set(id, p)
+		}
+		touchPts.current = next
+		releaseTouchButtons()
+		rebaselineTouch()
+	}
+
+	type StagePointer = {
+		pointerId: number
+		pointerType: string
+		clientX: number
+		clientY: number
+		button: number
+		isPrimary: boolean
+		target: EventTarget | null
+		preventDefault: () => void
+	}
+
+	const onStagePointerDown = (e: StagePointer) => {
+		if (e.pointerType === 'mouse') {
+			e.preventDefault()
+			ensureAudioCtx()
+			hostRef.current?.focus({preventScroll: true})
+			flushPendingMove()
+			const {ux, uy} = normXYFromClient(e.clientX, e.clientY)
+			const button = mouseButtonEvdev(e.button)
+			heldButtons.current.add(button)
+			sendBinaryButton(button, true, ux, uy)
+			return
+		}
+		e.preventDefault()
+		ensureAudioCtx()
+		hostRef.current?.focus({preventScroll: true})
+		if (stalePointersOnPrimary(e.isPrimary, touchPts.current.size)) abandonTouchGesture()
+		const p = {x: e.clientX, y: e.clientY}
+		touchPts.current.set(e.pointerId, p)
+		if (touchPts.current.size === 1) {
+			pinchRef.current = null
+			touchDragRef.current = {id: e.pointerId, down: false, panning: false, moved: false, start: p, last: p}
+			return
+		}
+		// The first finger may already have pressed the remote button. Let it go before zooming.
+		releaseTouchButtons()
+		touchDragRef.current = null
+		if (touchPts.current.size === 2) {
+			const t = touchPair()
+			if (t) pinchRef.current = {dist: t.dist, mid: t.mid, view: {...zoomRef.current}, type: 'undecided', scrollDist: t.dist, scrollAcc: 0, scrollAccX: 0, lastMid: t.mid}
+		}
+	}
+
+	const onStagePointerMove = (e: StagePointer) => {
+		if (e.pointerType === 'mouse') {
+			// pointerrawupdate is listened on the canvas, which is the event target for the picture.
+			// A move on the uncovered part of the stage (the picture has been panned aside) is not.
+			if (hasPointerRawRef.current && e.target === canvasRef.current) return
+			handlePointerMotion(e.clientX, e.clientY)
+			return
+		}
+		if (!touchPts.current.has(e.pointerId)) return
+		const p = {x: e.clientX, y: e.clientY}
+		touchPts.current.set(e.pointerId, p)
+		const pinch = pinchRef.current
+		if (pinch && touchPts.current.size >= 2) {
+			const t = touchPair()
+			if (!t) return
+			const decision = nextTwoFingerGesture(pinch.type, pinch.dist, pinch.mid, t.dist, t.mid, pinch.scrollDist)
+			if (decision.type === 'scroll' && pinch.type !== 'scroll') pinch.scrollDist = t.dist
+			if (decision.rebase) {
+				pinch.view = {...zoomRef.current}
+				pinch.dist = t.dist
+				pinch.mid = t.mid
+			}
+			pinch.type = decision.type
+			const scale = t.dist / Math.max(1, pinch.dist)
+			if (pinch.type === 'pinch') {
+				const stage = stageRef.current?.getBoundingClientRect()
+				if (stage) {
+					const v = pinch.view
+					const sx = (pinch.mid.x - stage.left - v.x) / v.z
+					const sy = (pinch.mid.y - stage.top - v.y) / v.z
+					const z = v.z * scale
+					applyZoom(z, t.mid.x - stage.left - sx * z, t.mid.y - stage.top - sy * z)
+				}
+			} else if (pinch.type === 'scroll') {
+				pinch.scrollAcc += t.mid.y - pinch.lastMid.y
+				pinch.scrollAccX += t.mid.x - pinch.lastMid.x
+				const STEP = 26
+				while (Math.abs(pinch.scrollAcc) >= STEP) {
+					sendBinaryScroll(0, pinch.scrollAcc < 0 ? 15 : -15)
+					pinch.scrollAcc -= Math.sign(pinch.scrollAcc) * STEP
+				}
+				while (Math.abs(pinch.scrollAccX) >= STEP) {
+					sendBinaryScroll(pinch.scrollAccX < 0 ? 15 : -15, 0)
+					pinch.scrollAccX -= Math.sign(pinch.scrollAccX) * STEP
+				}
+			}
+			pinch.lastMid = t.mid
+			return
+		}
+		const drag = touchDragRef.current
+		if (!drag || drag.id !== e.pointerId) return
+		const travel = Math.hypot(p.x - drag.start.x, p.y - drag.start.y)
+		if (!drag.moved && travel > 9) {
+			drag.moved = true
+			if (zoomRef.current.z > 1.01) drag.panning = true
+			else {
+				drag.down = true
+				const button = mouseButtonEvdev(0)
+				heldButtons.current.add(button)
+				const {ux, uy} = normXYFromClient(drag.start.x, drag.start.y)
+				sendBinaryButton(button, true, ux, uy)
+			}
+		}
+		if (drag.panning) applyZoom(zoomRef.current.z, zoomRef.current.x + (p.x - drag.last.x), zoomRef.current.y + (p.y - drag.last.y))
+		else if (drag.down) handlePointerMotion(e.clientX, e.clientY)
+		drag.last = p
+	}
+
+	const finishTouchPointer = (e: StagePointer) => {
+		if (!touchPts.current.has(e.pointerId)) return
+		const wasPinch = !!pinchRef.current && touchPts.current.size >= 2
+		touchPts.current.delete(e.pointerId)
+		if (wasPinch) {
+			if (touchPts.current.size >= 2) rebaselineTouch()
+			else {
+				pinchRef.current = null
+				if (touchPts.current.size === 1) {
+					const [id, p] = [...touchPts.current.entries()][0]
+					touchDragRef.current = {id, down: false, panning: zoomRef.current.z > 1.01, moved: true, start: p, last: p}
+				} else touchDragRef.current = null
+			}
+			if (touchPts.current.size === 0 && zoomRef.current.z < 1.05) applyZoom(1, 0, 0)
+			return
+		}
+		const drag = touchDragRef.current
+		if (!drag || drag.id !== e.pointerId) return
+		touchDragRef.current = null
+		if (drag.down) {
+			flushPendingMove()
+			const button = mouseButtonEvdev(0)
+			heldButtons.current.delete(button)
+			const {ux, uy} = normXYFromClient(e.clientX, e.clientY)
+			sendBinaryButton(button, false, ux, uy)
+			return
+		}
+		if (!drag.moved && !drag.panning) {
+			const {ux, uy} = normXYFromClient(e.clientX, e.clientY)
+			const button = mouseButtonEvdev(0)
+			sendBinaryButton(button, true, ux, uy)
+			sendBinaryButton(button, false, ux, uy)
+		}
+	}
+
+	const onStagePointerUp = (e: StagePointer) => {
+		if (e.pointerType === 'mouse') {
+			flushPendingMove()
+			const {ux, uy} = normXYFromClient(e.clientX, e.clientY)
+			const button = mouseButtonEvdev(e.button)
+			heldButtons.current.delete(button)
+			sendBinaryButton(button, false, ux, uy)
+			return
+		}
+		finishTouchPointer(e)
+	}
+
+	const onStagePointerCancel = (e: StagePointer) => {
+		if (e.pointerType === 'mouse') {
+			releaseHeldInputs()
+			return
+		}
+		abandonTouchGesture()
+	}
+
+	const onStagePointerLeave = () => {
+		if (canvasRef.current) canvasRef.current.style.cursor = 'default'
+		if (touchPts.current.size === 0) releaseHeldInputs()
+	}
+
+	const touchApi = useRef({
+		down: (_e: PointerEvent) => {},
+		move: (_e: PointerEvent) => {},
+		up: (_e: PointerEvent) => {},
+		abandon: () => {},
+		reconcile: (_ids: number[]) => {},
+	})
+	touchApi.current.down = (e) => onStagePointerDown(e)
+	touchApi.current.move = (e) => onStagePointerMove(e)
+	touchApi.current.up = (e) => onStagePointerUp(e)
+	touchApi.current.abandon = abandonTouchGesture
+	touchApi.current.reconcile = reconcileTouch
+
+	useEffect(() => {
+		const overStage = (e: PointerEvent) => {
+			const stage = stageRef.current
+			return !!(stage && e.target instanceof Node && stage.contains(e.target))
+		}
+		const down = (e: PointerEvent) => {
+			if (e.pointerType === 'mouse' || overStage(e)) return
+			const host = hostRef.current
+			if (!host || !(e.target instanceof Node) || !host.contains(e.target)) return
+			if (touchPts.current.size === 0) return
+			e.preventDefault()
+			e.stopPropagation()
+			touchApi.current.down(e)
+		}
+		const move = (e: PointerEvent) => {
+			if (e.pointerType === 'mouse' || overStage(e) || !touchPts.current.has(e.pointerId)) return
+			e.stopPropagation()
+			touchApi.current.move(e)
+		}
+		const up = (e: PointerEvent) => {
+			if (e.pointerType === 'mouse' || overStage(e) || !touchPts.current.has(e.pointerId)) return
+			e.preventDefault()
+			e.stopPropagation()
+			touchApi.current.up(e)
+		}
+		const cancel = (e: PointerEvent) => {
+			if (e.pointerType === 'mouse') return
+			if (!touchPts.current.has(e.pointerId) && touchPts.current.size === 0) return
+			touchApi.current.abandon()
+		}
+		const hide = () => {
+			if (document.visibilityState === 'hidden' && touchPts.current.size) touchApi.current.abandon()
+		}
+		const touchStart = (e: TouchEvent) => {
+			const host = hostRef.current
+			if (!host || !(e.target instanceof Node) || !host.contains(e.target)) return
+			touchApi.current.reconcile([...e.touches].map((t) => t.identifier))
+		}
+		window.addEventListener('pointerdown', down, true)
+		window.addEventListener('pointermove', move, true)
+		window.addEventListener('pointerup', up, true)
+		window.addEventListener('pointercancel', cancel, true)
+		document.addEventListener('visibilitychange', hide)
+		window.addEventListener('touchstart', touchStart, {passive: true})
+		return () => {
+			window.removeEventListener('pointerdown', down, true)
+			window.removeEventListener('pointermove', move, true)
+			window.removeEventListener('pointerup', up, true)
+			window.removeEventListener('pointercancel', cancel, true)
+			document.removeEventListener('visibilitychange', hide)
+			window.removeEventListener('touchstart', touchStart)
+		}
+	}, [])
+
 	// Prefer native pointerrawupdate (bypasses 60 Hz browser compositor vsync alignment, cutting 4-16 ms input lag) when supported.
-	const hasPointerRawRef = useRef(typeof window !== 'undefined' && 'onpointerrawupdate' in window)
+	// Touch pointers are gestures, not cursor motion: a pinch must not drag the remote pointer.
 	const handleMotionRef = useRef(handlePointerMotion)
 	handleMotionRef.current = handlePointerMotion
 	useEffect(() => {
@@ -1863,6 +2182,7 @@ export function HyprlandView({
 		if (!el || !hasPointerRawRef.current) return
 		const onRaw = (e: Event) => {
 			const pe = e as PointerEvent
+			if (pe.pointerType !== 'mouse' || pinchRef.current) return
 			handleMotionRef.current(pe.clientX, pe.clientY)
 		}
 		el.addEventListener('pointerrawupdate', onRaw, {passive: true})
@@ -1870,13 +2190,27 @@ export function HyprlandView({
 	}, [canvasMode])
 
 	// A native, non-passive listener: React's onWheel is passive, so its preventDefault is ignored and a
-	// pinch or Ctrl+scroll would also zoom the browser page.
+	// pinch or Ctrl+scroll would also zoom the browser page. Ctrl+wheel zooms this picture instead.
 	const sendScrollRef = useRef(sendBinaryScroll)
 	sendScrollRef.current = sendBinaryScroll
 	useEffect(() => {
-		const el = canvasRef.current
+		const el = stageRef.current
 		if (!el) return
 		return bindConsoleWheel(el, (e) => {
+			if (e.ctrlKey) {
+				e.preventDefault()
+				const stage = stageRef.current?.getBoundingClientRect()
+				if (!stage) return
+				const v = zoomRef.current
+				const factor = Math.exp(-e.deltaY / 200)
+				const px = e.clientX - stage.left
+				const py = e.clientY - stage.top
+				const sx = (px - v.x) / v.z
+				const sy = (py - v.y) / v.z
+				const nz = v.z * factor
+				applyZoomRef.current(nz, px - sx * nz, py - sy * nz)
+				return
+			}
 			e.preventDefault()
 			sendScrollRef.current(e.deltaX * 0.15, e.deltaY * 0.15)
 		})
@@ -2032,40 +2366,23 @@ export function HyprlandView({
 				)
 			)}
 
-			<canvas
-				key={canvasMode}
-				ref={canvasRef}
-				className="hypr-canvas"
+			<div
+				ref={stageRef}
+				className="hypr-stage"
 				onContextMenu={(e) => e.preventDefault()}
 				onPointerEnter={() => {
 					refreshCanvasRect()
 				}}
-				onPointerMove={(e) => {
-					if (hasPointerRawRef.current) return
-					handlePointerMotion(e.clientX, e.clientY)
-				}}
-				onPointerDown={(e) => {
-					e.preventDefault()
-					ensureAudioCtx()
-					hostRef.current?.focus({preventScroll: true})
-					flushPendingMove()
-					const {ux, uy} = normXYFromClient(e.clientX, e.clientY)
-					const button = mouseButtonEvdev(e.button)
-					heldButtons.current.add(button)
-					sendBinaryButton(button, true, ux, uy)
-				}}
-				onPointerUp={(e) => {
-					flushPendingMove()
-					const {ux, uy} = normXYFromClient(e.clientX, e.clientY)
-					const button = mouseButtonEvdev(e.button)
-					heldButtons.current.delete(button)
-					sendBinaryButton(button, false, ux, uy)
-				}}
-				onPointerLeave={() => {
-					if (canvasRef.current) canvasRef.current.style.cursor = 'default'
-					releaseHeldInputs()
-				}}
-			/>
+				onPointerMove={onStagePointerMove}
+				onPointerDown={onStagePointerDown}
+				onPointerUp={onStagePointerUp}
+				onPointerCancel={onStagePointerCancel}
+				onPointerLeave={onStagePointerLeave}
+			>
+				<div ref={zoomElRef} className="hypr-zoom">
+					<canvas key={canvasMode} ref={canvasRef} className="hypr-canvas" />
+				</div>
+			</div>
 
 			{showStats && (
 				<div

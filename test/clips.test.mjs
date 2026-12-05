@@ -379,6 +379,8 @@ test('a large text clip uses the raw route, and paste into a terminal stops at t
 		const folder = await b.clips.procedures['clips.paste'].run({id: row.id, dest: {folder: '/Home/Documents'}}, b.ctx(owner))
 		assert.match(folder.path, /^\/Home\/Documents\//)
 		assert.equal((await readFile(join(b.home, 'Documents', folder.path.split('/').at(-1)))).length, 40 * 1024)
+		const blank = await b.clips.procedures['clips.paste'].run({id: row.id, dest: {folder: '/Home/Documents', container: '', containerName: ''}}, b.ctx(owner))
+		assert.match(blank.path, /^\/Home\/Documents\//)
 	} finally {
 		await rm(b.root, {recursive: true, force: true})
 	}

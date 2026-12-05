@@ -157,7 +157,7 @@ test('remote create applies a root password and SSH key on that computer', async
 	assert.equal(JSON.stringify(calls).includes('chpasswd'), false)
 })
 
-test('creating a container on a joined computer installs the connector as that computer’s Linux account', async () => {
+test('creating a container on a joined computer installs the connector as the container’s root', async () => {
 	const hostId = 'abcdabcdabcd'
 	const calls = []
 	let execs = 0
@@ -210,11 +210,17 @@ test('creating a container on a joined computer installs the connector as that c
 		connector: true,
 		connectorUsername: 'garageuser',
 	})
+	const end = Date.now() + 3_000
+	while (Date.now() < end && !calls.some((c) => c.name === 'lxc-guest-exec' && JSON.stringify(c.args).includes('--user-enroll-only'))) {
+		await new Promise((r) => setTimeout(r, 20))
+	}
 	const setupAt = calls.findIndex((c) => c.name === 'lxc-first-setup')
 	const execAt = calls.findIndex((c) => c.name === 'lxc-guest-exec')
 	assert.ok(setupAt >= 0 && execAt > setupAt, 'the connector install follows root setup')
-	const first = calls.find((c) => c.name === 'lxc-guest-exec')
-	assert.match(first.args.args.join(' '), /garageuser/)
+	const guest = calls.filter((c) => c.name === 'lxc-guest-exec')
+	assert.doesNotMatch(guest.map((c) => (c.args.args ?? []).join(' ')).join('\n'), /garageuser|useradd/)
+	assert.equal(guest.some((c) => c.args.path === 'loginctl' && c.args.args?.includes('root')), true)
+	assert.equal(guest.some((c) => (c.args.args ?? []).join(' ').includes('--user-enroll-only')), true)
 	assert.equal(calls.some((c) => JSON.stringify(c).includes('owneracct')), false)
 	assert.equal(calls.some((c) => c.name === 'pair' && c.input?.containerOf === 'web'), true)
 })
@@ -452,6 +458,135 @@ test('power without hostId refuses when the same name exists on two computers', 
 		() => mod.procedures['containers.start'].run({name: 'web'}),
 		(err) => err.code === 'CONFLICT' && /more than one container named web/i.test(err.message),
 	)
+})
+
+test('create on one server does not need a host when there is no swarm', async () => {
+	const calls = []
+	const mod = createContainers({
+		run: async (args) => {
+			calls.push(args)
+			if (args[0] === 'list') return '[]'
+			if (args[0] === 'image') return JSON.stringify([DEB_IMG])
+			return ''
+		},
+	})
+	assert.deepEqual(await mod.procedures['containers.create'].run({name: 'web', image: 'debian/12', diskGiB: 4}), {name: 'web'})
+	assert.ok(calls.some((args) => args[0] === 'launch' && args[2] === 'web'))
+})
+
+test('create will not reuse a name that is already on another computer', async () => {
+	let launched = false
+	const hostId = 'abcdabcdabcd'
+	const row = {name: 'web', type: 'container', status: 'Running', config: {}, devices: {}}
+	const mod = createContainers({
+		run: async (args) => {
+			if (args[0] === 'launch') launched = true
+			if (args[0] === 'list') return JSON.stringify([row])
+			if (args[0] === 'image') return JSON.stringify([DEB_IMG])
+			return ''
+		},
+		connector: {
+			list: async () => [{id: hostId, name: 'Kitchen', online: true, allowed: {containers: true}, on: {containers: true}}],
+			call: async (_id, name) => {
+				if (name === 'lxc-launch') launched = true
+				if (name === 'lxc-list') return JSON.stringify([row])
+				if (name === 'lxc-status') return JSON.stringify({available: true})
+				return '[]'
+			},
+		},
+	})
+	await assert.rejects(
+		() => mod.procedures['containers.create'].run({hostId, name: 'web', image: 'debian/12', diskGiB: 8}),
+		(err) => err.code === 'CONFLICT' && /already a container named web/.test(err.message),
+	)
+	assert.equal(launched, false)
+	let serverLaunched = false
+	const local = createContainers({
+		run: async (args) => {
+			if (args[0] === 'launch') serverLaunched = true
+			if (args[0] === 'list') return '[]'
+			if (args[0] === 'image') return JSON.stringify([DEB_IMG])
+			return ''
+		},
+		connector: {
+			list: async () => [{id: hostId, name: 'Kitchen', online: true, allowed: {containers: true}, on: {containers: true}}],
+			call: async (_id, name) => {
+				if (name === 'lxc-list') return JSON.stringify([row])
+				if (name === 'lxc-status') return JSON.stringify({available: true})
+				return '[]'
+			},
+		},
+	})
+	assert.deepEqual(await local.procedures['containers.create'].run({name: 'web', image: 'debian/12', diskGiB: 8}), {name: 'web'})
+	assert.equal(serverLaunched, true)
+})
+
+test('create launches while another computer is offline', async () => {
+	const launches = []
+	const mod = createContainers({
+		run: async (args) => {
+			if (args[0] === 'launch') launches.push('server')
+			if (args[0] === 'list') return '[]'
+			if (args[0] === 'image') return JSON.stringify([DEB_IMG])
+			return ''
+		},
+		connector: {
+			list: async () => [
+				{id: 'abcdabcdabcd', name: 'Kitchen', online: true, allowed: {containers: true}, on: {containers: true}},
+				{id: 'bbbbbbbbbbbb', name: 'Den', online: false, allowed: {containers: true}, on: {containers: true}},
+			],
+			call: async (id, name) => {
+				if (name === 'lxc-launch') {
+					launches.push(id)
+					return ''
+				}
+				if (id === 'bbbbbbbbbbbb') throw new Error('Den is offline right now')
+				if (name === 'lxc-status') return JSON.stringify({available: true})
+				if (name === 'lxc-list') return '[]'
+				return '[]'
+			},
+		},
+	})
+	await mod.procedures['containers.create'].run({name: 'web', image: 'debian/12', diskGiB: 8})
+	await mod.procedures['containers.create'].run({hostId: 'abcdabcdabcd', name: 'web', image: 'debian/12', diskGiB: 8})
+	assert.deepEqual(launches, ['server', 'abcdabcdabcd'])
+})
+
+test('a job on one computer is not shown on another container with the same name', async () => {
+	let release
+	const hostId = 'abcdabcdabcd'
+	const dir = await mkdtemp(join(os.tmpdir(), 'ct-job-'))
+	const row = {name: 'web', type: 'container', status: 'Running', config: {}, devices: {}}
+	try {
+		const mod = createContainers({
+			backupsDir: dir,
+			now: () => Date.UTC(2026, 10, 26, 18, 0, 0),
+			run: async (args) => {
+				if (args[0] === 'list') return JSON.stringify([row])
+				if (args[0] === 'export') {
+					await new Promise((r) => (release = r))
+					return ''
+				}
+				return ''
+			},
+			connector: {
+				list: async () => [{id: hostId, name: 'Kitchen', online: true, allowed: {containers: true}, on: {containers: true}}],
+				call: async (_id, name) => {
+					if (name === 'lxc-list') return JSON.stringify([row])
+					return ''
+				},
+			},
+		})
+		await mod.procedures['containers.backup'].run({name: 'web', hostId: 'server'})
+		const until = Date.now() + 1000
+		while (!release && Date.now() < until) await new Promise((r) => setTimeout(r, 10))
+		const rows = await mod.procedures['containers.list'].run()
+		assert.equal(rows.find((item) => item.hostId === 'server').job, 'backing up')
+		assert.equal(rows.find((item) => item.hostId === hostId).job, null)
+	} finally {
+		if (release) release()
+		await rm(dir, {recursive: true, force: true})
+	}
 })
 
 const HOST = 'abcdabcdabcd'

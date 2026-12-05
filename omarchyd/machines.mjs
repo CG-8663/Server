@@ -722,7 +722,8 @@ function domainXml(m, kvm, uuid = '') {
 		if (!name) throw new RpcError('BAD_REQUEST', 'The link has to end in .iso')
 		const {real: dir} = await files.resolve('/Home/Downloads', {mustExist: false})
 		await mkdir(dir, {recursive: true})
-		return startDownload({url, dir, name, jobs: isoDownloads, fetchImpl})
+		// Not the catalog fetch: that would look the name up again and follow redirects itself.
+		return startDownload({url, dir, name, jobs: isoDownloads})
 	}
 
 	// Your own ISOs: anything ending in .iso in Home (a few folders deep), with its volume label.

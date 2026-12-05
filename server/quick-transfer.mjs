@@ -56,7 +56,8 @@ export function cleanUploadName(name) {
 // the link names the file, and this server reads it from the machine that holds it.
 export function transferPlace(path) {
 	if (typeof path !== 'string' || path.length > 4096 || path.includes('\0')) return null
-	if (/(^|\/)\.\.?(\/|$)/.test(path)) return null
+	// A dot segment is a hidden name (.ssh) or a climb (. / ..). Not a place a link can name.
+	if (path.split('/').some((part) => part.startsWith('.'))) return null
 	if (/^\/(Home|External)(\/|$)/.test(path)) return {where: 'server', path}
 	const m = /^::computer\/([^/]+)(?:\/(.*))?$/.exec(path)
 	if (!m) return null
@@ -76,7 +77,8 @@ export function createQuickTransfer({ttlMs = TRANSFER_TTL_MS, now = () => Date.n
 	return {
 		create({kind, path, name, size, sid, accountId, theme, bg}) {
 			sweep()
-			if (kind !== 'download' && kind !== 'upload') throw new Error('kind')
+			const unlock = kind === 'unlock-download' || kind === 'unlock-upload'
+			if (kind !== 'download' && kind !== 'upload' && !unlock) throw new Error('kind')
 			let mine = 0
 			for (const s of shares.values()) if (s.sid === sid) mine += 1
 			if (mine >= MAX_PER_SESSION) {
@@ -85,7 +87,8 @@ export function createQuickTransfer({ttlMs = TRANSFER_TTL_MS, now = () => Date.n
 				if (oldest) shares.delete(oldest[0])
 			}
 			const token = randomBytes(24).toString('base64url')
-			const share = {kind, path, name, size: Number.isFinite(size) && size >= 0 ? size : null, sid, accountId, theme: cleanTheme(theme), bg: cleanBackground(bg), expiresAt: now() + ttlMs, uploads: 0}
+			// An unlock-key link has no path. A path passed in is dropped, so it cannot name another file.
+			const share = {kind, path: unlock ? null : path, name, size: Number.isFinite(size) && size >= 0 ? size : null, sid, accountId, theme: cleanTheme(theme), bg: cleanBackground(bg), expiresAt: now() + ttlMs, uploads: 0}
 			shares.set(token, share)
 			return {token, expiresAt: share.expiresAt}
 		},
@@ -180,13 +183,16 @@ export const PORTAL_JS = `(() => {
 		ends = Date.now() + info.remainingMs
 		setInterval(tick, 1000)
 		tick()
-		if (info.kind === 'download') {
-			const a = el('a', {class: 'btn', href: base + '/file', download: info.name, text: 'Download'})
-			card.replaceChildren(el('p', {class: 'brand', text: 'My Own Data Center'}), el('h1', {text: info.name}), el('p', {class: 'sub', text: size(info.size) || 'File'}), a, timer)
+		const unlockDown = info.kind === 'unlock-download'
+		if (info.kind === 'download' || unlockDown) {
+			const a = el('a', {class: 'btn', href: base + '/file', download: info.name, text: unlockDown ? 'Download the unlock key' : 'Download'})
+			const sub = unlockDown ? 'This file unlocks the server after a restore.' : (size(info.size) || 'File')
+			card.replaceChildren(el('p', {class: 'brand', text: 'My Own Data Center'}), el('h1', {text: unlockDown ? 'Unlock key' : info.name}), el('p', {class: 'sub', text: sub}), a, timer)
 			return
 		}
-		const input = el('input', {type: 'file', multiple: ''})
-		const pick = el('button', {class: 'btn', type: 'button', text: 'Choose files to upload'})
+		const unlockUp = info.kind === 'unlock-upload'
+		const input = el('input', unlockUp ? {type: 'file'} : {type: 'file', multiple: ''})
+		const pick = el('button', {class: 'btn', type: 'button', text: unlockUp ? 'Send the unlock key' : 'Choose files to upload'})
 		const list = el('ul')
 		pick.onclick = () => input.click()
 		input.onchange = async () => {
@@ -212,11 +218,12 @@ export const PORTAL_JS = `(() => {
 				})
 				state.textContent = ok === true ? 'Sent' : ok
 				state.className = ok === true ? 'ok' : 'bad'
+				if (unlockUp && ok === true) { pick.disabled = true; break }
 				if (ok !== true && /ended/i.test(ok)) break
 			}
-			pick.disabled = Date.now() >= ends
+			pick.disabled = pick.disabled || Date.now() >= ends
 		}
-		card.replaceChildren(el('p', {class: 'brand', text: 'My Own Data Center'}), el('h1', {text: 'Upload to ' + info.name}), el('p', {class: 'sub', text: 'Files go straight into this folder.'}), pick, input, list, timer)
+		card.replaceChildren(el('p', {class: 'brand', text: 'My Own Data Center'}), el('h1', {text: unlockUp ? 'Bring the unlock key back' : 'Upload to ' + info.name}), el('p', {class: 'sub', text: unlockUp ? 'Send the unlock key you saved.' : 'Files go straight into this folder.'}), pick, input, list, timer)
 	}, () => gone('Can’t reach the server. Are you on the same network?'))
 })()
 `

@@ -1,10 +1,12 @@
 // Omarchy plugins, inside the App Store: plugins from the Omarchy plugin registry (plugins.omarchy.org),
 // installed and kept up to date from each plugin's official GitHub repository (omarchyd/omarchy-plugins.mjs).
 import {useMutation, useQueries, useQueryClient} from '@tanstack/react-query'
-import {lazy, Suspense, useState} from 'react'
+import {useState} from 'react'
 
 import {mutate, query, SERVER_DESKTOP} from '../api'
 import {useDesktop} from '../desktop/Desktop'
+import {MachineScreen} from '../desktop/MachineScreen'
+import {openRemoteDesktop} from '../desktop/openScreen'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {useUser} from '../data'
 import {isOwner} from '../isOwner'
@@ -36,7 +38,6 @@ export type Plugin = {
 	updateError?: string | null
 }
 
-const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
 const day = (t: number) => new Date(t).toLocaleDateString(undefined, {month: 'short', day: 'numeric'})
 type Page = {total: number; categories: string[]; available: boolean; plugins: Plugin[]}
 
@@ -72,7 +73,7 @@ export function PluginBrowser({q}: {q: string}) {
 	// Open the plugin's own window on the server's desktop, then show that desktop.
 	const open = useMutation({
 		mutationFn: (p: Plugin) => mutate('omarchy.openPlugin', {id: p.id}),
-		onSuccess: () => (desk ? desk.openConsole('desktop') : setViewing(true)),
+		onSuccess: () => openRemoteDesktop(desk, {kind: 'server'}, () => setViewing(true)),
 		onError: (e) => toast((e as Error).message, true),
 	})
 	const update = useMutation({
@@ -226,11 +227,7 @@ export function PluginBrowser({q}: {q: string}) {
 					{queries.some((qq) => qq.isFetching) ? <span className="spinner" /> : null} Show more ({data.total - plugins.length} more)
 				</button>
 			)}
-			{viewing && (
-				<Suspense fallback={null}>
-					<Console machine={SERVER_DESKTOP} onClose={() => setViewing(false)} />
-				</Suspense>
-			)}
+			{viewing && <MachineScreen machine={SERVER_DESKTOP} onClose={() => setViewing(false)} />}
 		</section>
 	)
 }

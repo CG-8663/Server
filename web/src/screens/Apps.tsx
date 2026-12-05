@@ -166,7 +166,7 @@ export function Apps({onOpenApp, onStore}: {onOpenApp: (app: UserApp) => void; o
 									onClick={() => {
 										haptic(6)
 										if (many) setOpenId((id) => (id === group.appId ? null : group.appId))
-										else if (!app.remote && (app.computerId ?? 'server') === 'server') onOpenApp(app)
+										else onOpenApp(app)
 									}}
 									style={{flex: 1, display: 'flex', alignItems: 'center', gap: 13, minWidth: 0, border: 0, background: 'none', padding: 0, color: 'inherit', textAlign: 'left'}}
 								>
@@ -180,7 +180,7 @@ export function Apps({onOpenApp, onStore}: {onOpenApp: (app: UserApp) => void; o
 												</span>
 											)}
 										</b>
-										<span>{app.error ? app.error : appVersionLine(app, updateMap.has(app.id) ? updateMap.get(app.id) : undefined)}</span>
+										<span>{app.error ? app.error : `${appVersionLine(app, updateMap.has(app.id) ? updateMap.get(app.id) : undefined)}${app.remote && app.computerName ? ` · ${app.computerName}` : ''}`}</span>
 									</span>
 									<StatusPill {...status} />
 								</button>
@@ -194,7 +194,7 @@ export function Apps({onOpenApp, onStore}: {onOpenApp: (app: UserApp) => void; o
 												role="menuitem"
 												onClick={() => {
 													setOpenId(null)
-													if (!app.remote && inst.computerId === 'server') onOpenApp(app)
+													onOpenApp(app)
 												}}
 											>
 												{inst.computerName}

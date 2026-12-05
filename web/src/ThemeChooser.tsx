@@ -2,7 +2,8 @@ import {Icon} from './icons'
 import {applyPrefsUpdate, prefsChoosingYourPhoto} from './photoPrefs'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from './roving'
 import {themeModeOf, withThemeChoice, withThemeMode, withThemePreference, DARK_THEME_IDS, LIGHT_THEME_IDS, PICTURE_THEME_IDS, type ThemeMode} from './theme/themeMode'
-import {haptic, Segmented, THEMES, customBackgroundUrl, omarchyBackgroundUrl, useOmarchyThemes, type Prefs, type ThemeId} from './ui'
+import {appOmarchyBackground} from './omarchyAppTheme'
+import {appOmarchyColorsNow, haptic, Segmented, THEMES, customBackgroundUrl, omarchyBackgroundUrl, useOmarchyThemes, type Prefs, type ThemeId} from './ui'
 
 const byId = Object.fromEntries(THEMES.map((t) => [t.id, t])) as Record<ThemeId, (typeof THEMES)[number]>
 
@@ -27,7 +28,8 @@ export function ThemeChooser({
 	modeSwitch?: boolean
 }) {
 	const desktop = useOmarchyThemes().data
-	const wp = omarchyBackgroundUrl(prefs.omarchyBackground, desktop?.current)
+	const wp = omarchyBackgroundUrl(appOmarchyBackground(prefs, desktop?.groups), desktop?.current)
+	const omarchyColors = appOmarchyColorsNow(prefs) ?? desktop?.colors
 	const picture = photo ?? customBackgroundUrl(prefs.backgroundVersion)
 	const brand = wallpaperBrand ?? 'hsl(24 90% 50%)'
 	const photoBrand = prefs.customBrandHsl ? `hsl(${prefs.customBrandHsl})` : brand
@@ -79,7 +81,7 @@ export function ThemeChooser({
 							id={id}
 							on={prefs.theme === id}
 							onApply={() => apply(id)}
-							background={pictureBackground(id, {wp, picture, brand, photoBrand, uploading, omarchyBg: desktop?.colors?.background, omarchyFg: desktop?.colors?.foreground})}
+							background={pictureBackground(id, {wp, picture, brand, photoBrand, uploading, omarchyBg: omarchyColors?.background, omarchyFg: omarchyColors?.foreground})}
 						/>
 					))}
 				</div>

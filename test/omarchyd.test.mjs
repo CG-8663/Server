@@ -45,7 +45,7 @@ describe('omarchyd', () => {
 		const r = await call('query', 'system.version')
 		assert.equal(r.status, 200)
 		const v = r.body.result.data
-		assert.equal(v.version, '0.9.126')
+		assert.equal(v.version, '0.9.135')
 		assert.equal(typeof v.startedAt, 'number')
 		assert.ok(v.startedAt <= Date.now() && Date.now() - v.startedAt < 60_000)
 		let expectedRevision
@@ -79,8 +79,8 @@ describe('omarchyd', () => {
 		const uri = (await call('query', 'user.generateTotpUri', undefined, native)).body.result.data
 		assert.match(uri, /^otpauth:\/\/totp\/MODC%3AChris\?secret=[A-Z2-7]{32}&issuer=MODC/)
 		const secret = secretFromUri(uri)
-		assert.equal((await call('mutation', 'user.enable2fa', {totpUri: uri, totpToken: '000000'}, native)).status, 400)
-		assert.equal((await call('mutation', 'user.enable2fa', {totpUri: uri, totpToken: totpCode(secret)}, native)).status, 200)
+		assert.equal((await call('mutation', 'user.enable2fa', {totpUri: uri, totpToken: '000000', password: 'correct horse'}, native)).status, 400)
+		assert.equal((await call('mutation', 'user.enable2fa', {totpUri: uri, totpToken: totpCode(secret), password: 'correct horse'}, native)).status, 200)
 		const login = (input) => call('mutation', 'user.loginNative', {userId: 'owner', password: 'correct horse', client: {id: 't'}, ...input})
 		const noCode = await login({})
 		assert.equal(noCode.status, 401)
@@ -149,7 +149,7 @@ describe('omarchyd', () => {
 })
 
 describe('network shares are owner-only', () => {
-	let root, d, owner, member
+	let root, d, owner, member, blank, guest
 	before(async () => {
 		root = await mkdtemp(join(os.tmpdir(), 'omarchyd-shares-'))
 		const home = join(root, 'home')
@@ -158,7 +158,9 @@ describe('network shares are owner-only', () => {
 		const accounts = await openAccounts(data)
 		await accounts.createOwner({name: 'Chris', password: 'correct horse'})
 		const state = JSON.parse(await readFile(join(data, 'accounts.json'), 'utf8'))
-		state.users.push({...state.users[0], userId: 'member', name: 'Pat', role: 'member'})
+		const noRole = {...state.users[0], userId: 'blank', name: 'Blank'}
+		delete noRole.role
+		state.users.push({...state.users[0], userId: 'member', name: 'Pat', role: 'member'}, noRole, {...state.users[0], userId: 'guest', name: 'Guest', role: 'guest'})
 		await writeFile(join(data, 'accounts.json'), JSON.stringify(state, null, '\t'))
 		d = await startOmarchyd({port: 0, dataDir: data, home, updaterOptions: {autoCheck: false, installerCheck: true}})
 		const login = async (userId) => {
@@ -168,6 +170,8 @@ describe('network shares are owner-only', () => {
 		}
 		owner = await login('owner')
 		member = await login('member')
+		blank = await login('blank')
+		guest = await login('guest')
 	})
 	after(async () => {
 		await d.close()
@@ -283,5 +287,14 @@ describe('network shares are owner-only', () => {
 		assert.equal(ownerAdd.status, 400)
 		assert.match(ownerAdd.body.error.message, /https/i)
 		assert.equal((await call('query', 'appStore.repositories', undefined, member)).status, 200)
+	})
+	test('a missing role or any other role is not the owner', async () => {
+		for (const [who, headers] of [['blank', blank], ['guest', guest]]) {
+			const r = await call('query', 'files.shares', undefined, headers)
+			assert.equal(r.status, 403, who)
+			assert.match(r.body.error.message, /owner/i, who)
+			assert.deepEqual((await call('query', 'system.installerStatus', undefined, headers)).body.result.data, {needed: false, reasons: []}, who)
+		}
+		assert.equal((await call('query', 'files.shares', undefined, owner)).status, 200)
 	})
 })

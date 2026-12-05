@@ -12,6 +12,7 @@ import {rovingKeyDown, TAB_SELECTOR} from './roving'
 import {AppIcon, Group, KV, Row, Sheet, SheetHeader, StatusPill, Switch, appStatus, haptic, isAppBusy, useConfirm, useToast} from './ui'
 import {nearBottom} from './logFollow'
 import {DevicesPanel} from './usb'
+import {MoveAppSheet} from './fleet/MoveAppSheet'
 
 type AppOidcStatus = {
 	supported: boolean
@@ -25,7 +26,7 @@ type AppOidcStatus = {
 	redirectUris?: string[]
 }
 
-type Props = {app: UserApp | null; update?: {version: string}; onClose: () => void; onOpenApp?: (app: UserApp) => void; onTerminal?: (app: {id: string; name?: string; icon?: string}) => void}
+type Props = {app: UserApp | null; update?: {version: string}; onClose: () => void; onOpenApp?: (app: UserApp) => void; onTerminal?: (app: {id: string; name?: string; icon?: string; agent?: {id: string; name: string}}) => void}
 type A = {id: string; label: string; icon: IconName; onClick: () => void; disabled?: boolean}
 
 export function AppSheet({app, update, onClose, onTerminal}: Props) {
@@ -43,6 +44,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 	const [waiting, setWaiting] = useState<number | null>(null)
 	const [problem, setProblem] = useState<string | null>(null)
 	const [showOidcCreds, setShowOidcCreds] = useState(false)
+	const [moveOpen, setMoveOpen] = useState(false)
 	const [revealedSecret, setRevealedSecret] = useState<string | null>(null)
 	useEffect(() => {
 		setRevealedSecret(null)
@@ -61,7 +63,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 	const oidcStatus = useQuery({
 		queryKey: ['apps.oidcStatus', app?.id],
 		queryFn: () => query<AppOidcStatus>('apps.oidcStatus', {appId: app!.id}),
-		enabled: !!app && owner && !app.system && app.state !== 'installing',
+		enabled: !!app && owner && !app.system && !app.remote && app.state !== 'installing',
 		retry: false,
 	})
 	const setOidc = useMutation({
@@ -85,6 +87,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 	useEffect(() => setLogsOpen(false), [app?.id])
 	useEffect(() => setTab('overview'), [app?.id])
 	useEffect(() => setShowOidcCreds(false), [app?.id])
+	useEffect(() => setMoveOpen(false), [app?.id])
 	const copyOidc = async (text: string, label: string) => {
 		try {
 			await navigator.clipboard.writeText(text)
@@ -150,7 +153,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 		update: {id: 'update', label: `Update to ${update?.version}`, icon: 'update', onClick: () => run('apps.update', 'updating', `${name} updated to ${update?.version}`)},
 		logs: {id: 'logs', label: 'Logs', icon: 'logs', onClick: () => setLogsOpen(true)},
 		copy: {id: 'copy', label: 'Copy link', icon: 'link', onClick: copy, disabled: !url},
-		shell: {id: 'shell', label: 'Terminal', icon: 'terminal', onClick: () => onTerminal?.({id: app.id, name, icon: app.icon}), disabled: stopped},
+		shell: {id: 'shell', label: 'Terminal', icon: 'terminal', onClick: () => onTerminal?.({id: app.id, name, icon: app.icon, ...(app.remote && app.computerId ? {agent: {id: app.computerId, name: app.computerName || 'Computer'}} : {})}), disabled: stopped},
 	}
 	const primary = stopped ? all.start : update ? all.update : all.open
 	const tiles = stopped
@@ -162,7 +165,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 	const uninstall = async () => {
 		const ok = await confirm({
 			title: `Uninstall ${name}?`,
-			body: `${name} and all of its data will be permanently removed from your server. This can’t be undone.`,
+			body: `${name} and all of its data will be permanently removed from ${app.remote ? (app.computerName || 'that computer') : 'your server'}. This can’t be undone.`,
 			confirm: `Uninstall ${name}`,
 			danger: true,
 			icon: 'trash',
@@ -173,6 +176,7 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 		}
 	}
 
+	const devicesHere = !app.system && (!app.remote || app.computerKind === 'physical')
 	const creds = app.credentials
 	const rows: [string, React.ReactNode][] = []
 	if (creds?.defaultUsername) rows.push(['Username', creds.defaultUsername])
@@ -222,10 +226,13 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 						<>
 							<StatusPill {...status} />
 							{isAppBusy(app.state) && app.progress ? <span className="num">{app.progress}%</span> : null}
+							{app.remote ? <span>On {app.computerName || 'another computer'}</span> : null}
 						</>
 					}
 					onClose={onClose}
 				/>
+				<>
+				{devicesHere && (
 				<div className="mx-tabs" role="tablist" aria-label={`${name} sections`} onKeyDown={(e) => rovingKeyDown(e, TAB_SELECTOR, 'horizontal')}>
 					<button type="button" role="tab" aria-selected={tab === 'overview'} tabIndex={tab === 'overview' ? 0 : -1} className={`chip${tab === 'overview' ? ' on' : ''}`} onClick={() => (haptic(5), setTab('overview'))}>
 						Overview
@@ -235,8 +242,9 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 						Devices
 					</button>
 				</div>
-				{tab === 'usb' ? (
-					<DevicesPanel guest={{kind: 'app', id: app.id, name}} />
+				)}
+				{devicesHere && tab === 'usb' ? (
+					<DevicesPanel guest={{kind: 'app', id: app.id, name, ...(app.remote && app.computerId ? {hostId: app.computerId} : {})}} />
 				) : (
 				<>
 				{app.error && (
@@ -377,14 +385,23 @@ export function AppSheet({app, update, onClose, onTerminal}: Props) {
 						)}
 					</Group>
 				)}
+				{owner && !app.system && <PortsGroup app={app} busy={busy} />}
+				{owner && !app.system && app.state !== 'installing' && (
+					<button className="btn block" onClick={() => setMoveOpen(true)} disabled={busy}>
+						<Icon name="share" size={19} />
+						Move
+					</button>
+				)}
 				<button className="btn danger block" onClick={uninstall} disabled={busy}>
 					<Icon name="trash" size={19} />
 					Uninstall
 				</button>
 				</>
 				)}
+				</>
 			</Sheet>
 			{logsOpen && <LogsSheet appId={app.id} name={name} icon={app.icon} onClose={() => setLogsOpen(false)} />}
+			{moveOpen && <MoveAppSheet app={app} onClose={() => setMoveOpen(false)} />}
 		</>
 	)
 }
@@ -422,5 +439,109 @@ function LogsSheet({appId, name, icon, onClose}: {appId: string; name: string; i
 				{logs.isLoading ? 'Loading…' : logs.error ? (logs.error as Error).message : logs.data?.trim() || 'No log output yet.'}
 			</pre>
 		</Sheet>
+	)
+}
+
+type AppPorts = {web: {port: number; movable: boolean} | null; extra: {service: string; port: number; original: number; proto: string; fixed: boolean}[]}
+
+/** The app's ports: its web page's and the extra ones it publishes. Each can be changed; the app restarts. */
+function PortsGroup({app, busy}: {app: UserApp; busy: boolean}) {
+	const qc = useQueryClient()
+	const toast = useToast()
+	const confirm = useConfirm()
+	const [localOnly, setLocalOnly] = useState(app.expose !== 'open')
+	useEffect(() => setLocalOnly(app.expose !== 'open'), [app.id, app.expose])
+	const expose = useMutation({
+		mutationFn: (local: boolean) => mutate('apps.setExpose', {appId: app.id, expose: local ? 'local' : 'open'}),
+		onSuccess: async (_data, local) => {
+			setLocalOnly(local)
+			toast(local ? `${app.name} is on this network only` : `${app.name} is open to anyone who can reach this server`)
+			await qc.invalidateQueries({queryKey: ['apps.list']})
+		},
+		onError: (e) => toast((e as Error).message, true),
+	})
+	const chooseReach = async (local: boolean) => {
+		if (local === localOnly || expose.isPending) return
+		if (!local) {
+			const ok = await confirm({
+				title: `Let anyone reach ${app.name}?`,
+				body: 'Its ports will accept connections from any address that can reach this server.',
+				confirm: 'Open it',
+				danger: true,
+				icon: 'network',
+			})
+			if (!ok) return
+		}
+		expose.mutate(local)
+	}
+	const ports = useQuery({queryKey: ['apps.ports', app.id, app.port], queryFn: () => query<AppPorts>('apps.ports', {appId: app.id})})
+	const [draft, setDraft] = useState<Record<string, string>>({})
+	const save = useMutation({
+		mutationFn: () => {
+			const extra: Record<string, number> = {}
+			for (const p of ports.data?.extra ?? []) if (draft[`x${p.original}`] && Number(draft[`x${p.original}`]) !== p.port) extra[p.original] = Number(draft[`x${p.original}`])
+			const web = draft.web && Number(draft.web) !== ports.data?.web?.port ? Number(draft.web) : undefined
+			return mutate('apps.setPorts', {appId: app.id, ...(web ? {port: web} : {}), extra})
+		},
+		onSuccess: async () => {
+			setDraft({})
+			toast(`${app.name}’s ports changed`)
+			await qc.invalidateQueries({queryKey: ['apps.list']})
+			await qc.invalidateQueries({queryKey: ['apps.ports', app.id]})
+		},
+		onError: (e) => toast((e as Error).message, true),
+	})
+	const data = ports.data
+	if (!data || (!data.web && !data.extra.length)) return null
+	const changed = Object.entries(draft).some(([k, v]) => v !== '' && Number(v) !== (k === 'web' ? data.web?.port : data.extra.find((p) => `x${p.original}` === k)?.port))
+	const input = (key: string, value: number, label: string, disabled = false) => (
+		<input
+			className="field mono"
+			inputMode="numeric"
+			aria-label={label}
+			style={{width: 96, textAlign: 'right', padding: '6px 10px'}}
+			value={draft[key] ?? String(value)}
+			disabled={disabled || busy || save.isPending}
+			onChange={(e) => setDraft({...draft, [key]: e.target.value.replace(/[^0-9]/g, '').slice(0, 5)})}
+		/>
+	)
+	return (
+		<Group title="Ports" footer="Ports from 1024 to 65535. Changing one restarts the app. Devices that look for a port by its number (DNS, discovery, game and VPN ports) need to be told the new one.">
+			{!app.remote && (
+				<Row
+					icon="network"
+					label="Only this network"
+					sub="Home network and Tailscale. Turn this off to let anyone who can reach this server connect."
+					trailing={<Switch label="Only this network" on={localOnly} disabled={busy || expose.isPending} onChange={(on) => void chooseReach(on)} />}
+				/>
+			)}
+			{data.web && (
+				<Row
+					icon="browser"
+					label="Web page"
+					sub={data.web.movable ? 'Opened through your sign-in' : 'It uses the server’s own network, so this port stays'}
+					trailing={input('web', data.web.port, 'Web page port', !data.web.movable)}
+				/>
+			)}
+			{data.extra.map((p) => (
+				<Row
+					key={`${p.original}-${p.proto}`}
+					icon="network"
+					label={`${p.service} · ${p.proto.toUpperCase()}`}
+					sub={p.port !== p.original ? `Its file asks for ${p.original}` : p.fixed ? 'Other devices may look for this number' : undefined}
+					trailing={input(`x${p.original}`, p.port, `Port ${p.original}`)}
+				/>
+			))}
+			{changed && (
+				<div style={{display: 'flex', justifyContent: 'flex-end', gap: 8, padding: '10px 14px'}}>
+					<button type="button" className="btn small" onClick={() => setDraft({})} disabled={save.isPending}>
+						Cancel
+					</button>
+					<button type="button" className="btn small primary" onClick={() => save.mutate()} disabled={save.isPending || busy}>
+						{save.isPending ? 'Restarting…' : 'Save and restart'}
+					</button>
+				</div>
+			)}
+		</Group>
 	)
 }

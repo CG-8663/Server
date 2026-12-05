@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import tempfile
 import threading
@@ -163,6 +164,21 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertRegex(facts["vmHelperSha"], r"^$|^[0-9a-f]{64}$")
         self.assertRegex(facts["lxcHelperSha"], r"^$|^[0-9a-f]{64}$")
 
+    def test_host_addresses_skips_bridges_and_loopback(self):
+        raw = json.dumps([
+            {"ifname": "lo", "addr_info": [{"family": "inet", "local": "127.0.0.1"}]},
+            {"ifname": "docker0", "addr_info": [{"family": "inet", "local": "172.17.0.1"}]},
+            {"ifname": "br-abc", "addr_info": [{"family": "inet", "local": "172.18.0.1"}]},
+            {"ifname": "incusbr0", "addr_info": [{"family": "inet", "local": "10.140.0.1"}]},
+            {"ifname": "lxcbr0", "addr_info": [{"family": "inet", "local": "10.0.3.1"}]},
+            {"ifname": "podman0", "addr_info": [{"family": "inet", "local": "10.88.0.1"}]},
+            {"ifname": "enp3s0", "addr_info": [{"family": "inet", "local": "192.168.1.20"}, {"family": "inet6", "local": "fe80::1"}]},
+            {"ifname": "tailscale0", "addr_info": [{"family": "inet", "local": "100.64.1.8"}]},
+            {"ifname": "enp3s0", "addr_info": [{"family": "inet", "local": "not-an-ip"}]},
+        ])
+        self.assertEqual(agent.host_addresses(raw), ["192.168.1.20", "100.64.1.8"])
+        self.assertIsInstance(agent.info()["addresses"], list)
+
     def test_update_self_requires_manage_ability(self):
         conn = agent.Connection.__new__(agent.Connection)
         conn.allowed = {"manage": False}
@@ -173,6 +189,40 @@ class SelfUpdateTests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertFalse(sent[0]["ok"])
         self.assertIn("managing", sent[0]["error"].lower())
+
+    def test_app_install_requires_manage_and_keeps_compose_checks(self):
+        refused = agent.Connection.__new__(agent.Connection)
+        refused.allowed = {"manage": False}
+        sent = []
+        refused.send = sent.append
+        with mock.patch.object(agent, "app_install", side_effect=AssertionError("must not install")):
+            refused.call({"id": 3, "name": "app-install", "args": {"apps": [{"appId": "demo", "compose": "services:\n  web:\n    image: x\n"}]}})
+        self.assertEqual(len(sent), 1)
+        self.assertFalse(sent[0]["ok"])
+        self.assertIn("managing", sent[0]["error"].lower())
+
+        allowed = agent.Connection.__new__(agent.Connection)
+        allowed.allowed = {"manage": True}
+        sent = []
+        allowed.send = sent.append
+        allowed.call({"id": 4, "name": "app-install", "args": {"apps": [{"appId": "../x", "compose": "services:\n  web:\n    image: x\n"}]}})
+        self.assertFalse(sent[0]["ok"])
+        self.assertIn("installed", sent[0]["error"].lower())
+
+        sent = []
+        allowed.send = sent.append
+        huge = "services:\n  web:\n    image: x\n" + ("#\n" * 200_000)
+        allowed.call({"id": 5, "name": "app-install", "args": {"apps": [{"appId": "demo", "compose": huge}]}})
+        self.assertFalse(sent[0]["ok"])
+        self.assertIn("installed", sent[0]["error"].lower())
+
+        sent = []
+        allowed.send = sent.append
+        with mock.patch.object(agent, "app_install", return_value=True) as install:
+            allowed.call({"id": 6, "name": "app-install", "args": {"apps": [{"appId": "demo", "compose": "services:\n  web:\n    image: x\n"}]}})
+        install.assert_called_once()
+        self.assertTrue(sent[0]["ok"])
+        self.assertEqual(sent[0]["data"], True)
 
 
 class TelemetryPowerAndSessionsTests(unittest.TestCase):
@@ -314,6 +364,38 @@ class TelemetryPowerAndSessionsTests(unittest.TestCase):
         agent.kill_shell_session("tmux-keep")
         time.sleep(0.3)
         self.assertFalse(agent.tmux_has("tmux-keep"))
+
+    def test_shell_tab_names_keep_main_and_drop_other_sessions(self):
+        self.assertEqual(agent.shell_tab_names(["2", "weird.name", "main"], ["10", "not a tab"]), ["main", "2", "10"])
+
+    def test_terminal_close_tab_rejects_a_bad_name(self):
+        with self.assertRaises(RuntimeError) as caught:
+            agent.terminal_close_tab("../x")
+        self.assertIn("isn’t a terminal tab", str(caught.exception))
+
+    def test_terminal_close_tab_ends_that_shell(self):
+        with mock.patch.object(agent, "kill_shell_session") as kill, mock.patch.object(agent, "tmux_kill") as tmux, mock.patch.object(agent, "terminal_tabs", return_value=["main"]):
+            self.assertEqual(agent.terminal_close_tab("2"), ["main"])
+        kill.assert_called_once_with("2")
+        tmux.assert_called_once_with("2")
+
+    def test_terminal_tabs_call_needs_the_terminal_ability(self):
+        sent = []
+        conn = mock.Mock()
+        conn.allowed = {}
+        conn.send = sent.append
+        agent.Connection.call(conn, {"id": 1, "name": "terminal-tabs", "args": {}})
+        self.assertFalse(sent[0]["ok"])
+        self.assertIn("doesn’t allow the terminal", sent[0]["error"])
+
+    def test_terminal_tabs_call_lists_shells(self):
+        sent = []
+        conn = mock.Mock()
+        conn.allowed = {"terminal": True}
+        conn.send = sent.append
+        with mock.patch.object(agent, "terminal_tabs", return_value=["main", "2"]):
+            agent.Connection.call(conn, {"id": 7, "name": "terminal-tabs", "args": {}})
+        self.assertEqual(sent[0], {"op": "result", "id": 7, "ok": True, "data": {"tabs": ["main", "2"]}})
 
     def test_power_actions_registered(self):
         self.assertIn("shutdown", agent.ACTIONS)
@@ -473,9 +555,12 @@ if __name__ == "__main__":
 
 
 class WindowsConnectorTests(unittest.TestCase):
-    def test_windows_keeps_only_terminal_files_and_power(self):
+    def test_windows_keeps_terminal_files_power_and_desktop(self):
+        # Desktop on Windows goes through TightVNC (WinScreen); a Mac still has no screen sharing.
         got = agent.supported_abilities({k: True for k in agent.ABILITY_NAMES}, windows=True)
-        self.assertEqual({k for k, v in got.items() if v}, {"terminal", "files", "manage"})
+        self.assertEqual({k for k, v in got.items() if v}, {"terminal", "files", "manage", "desktop"})
+        mac = agent.supported_abilities({k: True for k in agent.ABILITY_NAMES}, windows=False, mac=True)
+        self.assertEqual({k for k, v in mac.items() if v}, {"terminal", "files", "manage"})
         self.assertTrue(agent.supported_abilities({"desktop": True}, windows=False)["desktop"])
 
     def test_loads_and_reads_as_windows(self):

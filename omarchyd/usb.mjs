@@ -196,19 +196,17 @@ function decorate(h, g) {
 	}
 }
 
-export function createUsb({enumerate = listHostUsb, guests = {bindings: () => []}, helper = async () => 'ok'} = {}) {
+export function createUsb({enumerate = listHostUsb, guests = {bindings: () => []}, helper = async () => 'ok', remoteUsb = null} = {}) {
 	const liveAttach = guests.liveAttach ?? (async () => false)
 	const liveDetach = guests.liveDetach ?? (async () => false)
-	async function list() {
-		const host = await enumerate()
-		const bindings = (await guests.bindings()).filter((g) => !(g?.kind === 'machine' && g.hostId && g.hostId !== 'server'))
+	function listed(host, bindings) {
 		const byDevice = new Map()
 		for (const g of bindings) for (const d of g.devices ?? []) byDevice.set(d.id, g)
 		const seen = new Set()
 		const devices = []
 		for (const h of host) {
 			seen.add(h.id)
-			devices.push(decorate({...h, present: true}, byDevice.get(h.id)))
+			devices.push(decorate({...h, present: h.present !== false}, byDevice.get(h.id)))
 		}
 		for (const g of bindings) {
 			for (const d of g.devices ?? []) {
@@ -219,12 +217,35 @@ export function createUsb({enumerate = listHostUsb, guests = {bindings: () => []
 		}
 		return {devices}
 	}
+	function computerIdOf(input) {
+		const id = String(input?.computerId ?? '')
+		if (!id || id === 'server') return ''
+		if (!/^[0-9a-f]{12}$/.test(id)) throw new RpcError('BAD_REQUEST', 'That computer isn’t valid.')
+		return id
+	}
+	async function list(input) {
+		const computerId = computerIdOf(input)
+		if (computerId) {
+			if (!remoteUsb?.inventory) throw new RpcError('PRECONDITION_FAILED', 'That computer can’t share its USB sticks yet.')
+			const {devices, bindings} = await remoteUsb.inventory(computerId)
+			return listed(devices ?? [], bindings ?? [])
+		}
+		const host = await enumerate()
+		const bindings = (await guests.bindings()).filter((g) => !(g?.kind === 'machine' && g.hostId && g.hostId !== 'server'))
+		return listed(host.map((d) => ({...d, present: true})), bindings)
+	}
 	async function attach(input) {
 		const deviceId = String(input?.deviceId ?? '')
 		if (!deviceId) throw new RpcError('BAD_REQUEST', 'Choose a USB device')
 		const kind = input?.guest?.kind
 		const id = String(input?.guest?.id ?? '')
 		if ((kind !== 'machine' && kind !== 'app') || !id) throw new RpcError('BAD_REQUEST', 'Choose a machine or an app')
+		const computerId = computerIdOf(input)
+		if (computerId) {
+			if (kind !== 'app') throw new RpcError('BAD_REQUEST', 'Choose an app')
+			if (!remoteUsb?.bind) throw new RpcError('PRECONDITION_FAILED', 'That computer can’t share its USB sticks yet.')
+			return remoteUsb.bind(computerId, id, deviceId)
+		}
 		const rec = (await enumerate()).find((d) => d.id === deviceId)
 		if (!rec) throw new RpcError('PRECONDITION_FAILED', 'Plug that stick in, then try again')
 		const bindings = await guests.bindings()
@@ -245,6 +266,11 @@ export function createUsb({enumerate = listHostUsb, guests = {bindings: () => []
 	async function detach(input) {
 		const deviceId = String(input?.deviceId ?? '')
 		if (!deviceId) throw new RpcError('BAD_REQUEST', 'Choose a USB device')
+		const computerId = computerIdOf(input)
+		if (computerId) {
+			if (!remoteUsb?.unbind) throw new RpcError('PRECONDITION_FAILED', 'That computer can’t share its USB sticks yet.')
+			return remoteUsb.unbind(computerId, deviceId)
+		}
 		const bindings = await guests.bindings()
 		const current = bindings.find((g) => (g.devices ?? []).some((d) => d.id === deviceId))
 		if (!current) return {needsRestart: false}

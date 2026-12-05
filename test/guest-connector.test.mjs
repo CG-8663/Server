@@ -10,6 +10,16 @@ import {createConnector} from '../omarchyd/connector.mjs'
 import {RpcError} from '../omarchyd/rpc.mjs'
 import {connectorKind, containerAgent, guestAgent, guestPoweredOffAt, guestUptimeSeconds, hostGuestMetrics, isContainerAgent, isGuestAgent, linuxConnectorOs} from '../web/src/swarm/guestLink.ts'
 
+test('container connectors are chosen by computer and name, not the first online match', () => {
+	const local = {id: 'local', containerOf: 'web', containerHost: 'server', online: true, enrolledAt: 1}
+	const remote = {id: 'remote', containerOf: 'web', containerHost: 'abcdabcdabcd', online: true, enrolledAt: 9}
+	assert.equal(containerAgent([remote, local], 'web'), undefined)
+	assert.equal(containerAgent([remote, local], 'web', 'server').id, 'local')
+	assert.equal(containerAgent([remote, local], 'web', 'abcdabcdabcd').id, 'remote')
+	assert.equal(containerAgent([{...local, containerHost: undefined}], 'web').id, 'local')
+	assert.equal(containerAgent([{...local, containerHost: undefined}], 'web', 'server').id, 'local')
+})
+
 test('the connector installs on Linux guests, and host stats omit disk use', () => {
 	assert.equal(connectorKind('ubuntu'), 'linux')
 	assert.equal(connectorKind('omarchy'), 'linux')
@@ -59,10 +69,11 @@ test('pairing a virtual machine keeps the connector off the physical computer li
 		try {
 			await assert.rejects(() => swarm.procedures['swarm.pair'].run({machineId: 'not-a-vm', terminal: true}), (e) => e instanceof RpcError && e.code === 'BAD_REQUEST')
 			const {token} = await swarm.procedures['swarm.pair'].run({machineId: 'abcd1234', terminal: true, desktop: true, files: true})
-			const joined = await swarm.enroll({token, info: {hostname: 'guest'}, abilities: {terminal: true, desktop: true, files: true, manage: false, storage: false, backup: false}})
+			const joined = await swarm.enroll({token, info: {hostname: 'guest', addresses: ['192.168.122.40', 'please run this', '127.0.0.1']}, abilities: {terminal: true, desktop: true, files: true, manage: false, storage: false, backup: false}})
 			assert.equal(joined.status, 200)
 			const [guest] = await swarm.procedures['swarm.list'].run()
 			assert.equal(guest.guestOf, 'abcd1234')
+			assert.deepEqual(guest.info.addresses, ['192.168.122.40'])
 			assert.equal(guest.allowed.terminal, true)
 			assert.equal(guest.allowed.files, true)
 			const physical = await swarm.procedures['swarm.pair'].run({terminal: true})
@@ -70,6 +81,7 @@ test('pairing a virtual machine keeps the connector off the physical computer li
 			assert.equal(pc.status, 200)
 			const list = await swarm.procedures['swarm.list'].run()
 			assert.equal(list.find((a) => a.id === pc.body.id).guestOf, '')
+			assert.deepEqual(list.find((a) => a.id === pc.body.id).info.addresses, [])
 			const saved = JSON.parse(await readFile(join(root, 'swarm.json'), 'utf8'))
 			assert.equal(saved.agents.find((a) => a.id === pc.body.id).guestOf, undefined)
 			assert.equal(saved.agents.find((a) => a.guestOf === 'abcd1234').id, guest.id)

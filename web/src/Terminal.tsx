@@ -2,7 +2,7 @@
 // omarchyd streams a PTY over a WebSocket (bridged by the Touch server). The terminal fills its
 // window: when the window (or the phone's keyboard) changes its size, the shell is resized to
 // match, so programs reflow and full-screen ones redraw, the way a native terminal does.
-import {useContext, useEffect, useRef, useState} from 'react'
+import {useContext, useEffect, useRef, useState, type ReactNode} from 'react'
 import {createPortal} from 'react-dom'
 import {Terminal as XTerm} from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
@@ -60,6 +60,8 @@ export function TerminalScreen({
 	inline,
 	input,
 	machine,
+	session,
+	tabs,
 }: {
 	app?: {id: string; name?: string; icon?: string}
 	// A computer in the local swarm (through its connector), instead of this server.
@@ -75,6 +77,10 @@ export function TerminalScreen({
 	input?: string
 	/** The computer this shell is on. Defaults to this server, or the swarm computer when `agent` is set. */
 	machine?: string
+	/** Which of your shells (a terminal tab); the first tab leaves it out. Changing it switches shells. */
+	session?: string
+	/** The tab bar, drawn under the header. */
+	tabs?: ReactNode
 }) {
 	const boot = useContext(BootstrapContext)
 	const serverName = boot?.server?.device || 'This server'
@@ -392,7 +398,7 @@ export function TerminalScreen({
 
 		const connect = async () => {
 			setState('connecting')
-			const check = await fetch('/api/console/check?target=terminal', {credentials: 'same-origin'}).catch(() => null)
+			const check = await fetch('/api/console/check?target=terminal', {credentials: 'same-origin', headers: {'x-omarchy-server': '1'}}).catch(() => null)
 			if (disposed) return
 			if (!check?.ok) {
 				const body = await check?.json().catch(() => null)
@@ -408,7 +414,7 @@ export function TerminalScreen({
 			term.resize(s.cols, s.rows)
 			term.reset()
 			const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
-			const qs = new URLSearchParams({...(app ? {appId: app.id} : {}), ...(agent ? {agentId: agent.id} : {}), ...(container ? {containerId: container.name, containerMode: container.mode ?? 'shell', ...(!agent && container.agentId ? {agentId: container.agentId} : {})} : {}), cols: String(s.cols), rows: String(s.rows), ...(fresh.current ? {fresh: '1'} : {})})
+			const qs = new URLSearchParams({...(app ? {appId: app.id} : {}), ...(agent ? {agentId: agent.id} : {}), ...(container ? {containerId: container.name, containerMode: container.mode ?? 'shell', ...(!agent && container.agentId ? {agentId: container.agentId} : {})} : {}), cols: String(s.cols), rows: String(s.rows), ...(session ? {session} : {}), ...(fresh.current ? {fresh: '1'} : {})})
 			fresh.current = false
 			const ws = new WebSocket(`${scheme}//${location.host}/api/terminal?${qs}`)
 			ws.binaryType = 'arraybuffer'
@@ -592,7 +598,7 @@ export function TerminalScreen({
 			document.removeEventListener('cut', onClip)
 			term.dispose()
 		}
-	}, [app, agent?.id, container?.name, container?.mode, attempt])
+	}, [app, agent?.id, container?.name, container?.mode, attempt, session])
 
 	// A clip pasted as text goes into the terminal used last, not into every open one.
 	const clipTarget = useRef({})
@@ -783,6 +789,7 @@ export function TerminalScreen({
 					<Icon name="clipboard" size={19} />
 				</button>
 			</header>
+			{tabs}
 			<div
 				className="term-screen"
 				onClick={() => {

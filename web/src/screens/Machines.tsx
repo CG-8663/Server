@@ -3,6 +3,8 @@ import {lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode} fr
 import {SERVER_DESKTOP, type UserApp} from '../api'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {useDesktop} from '../desktop/Desktop'
+import {MachineScreen} from '../desktop/MachineScreen'
+import {agentIdFromScreen, joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {useBootstrap, useMachines, useUser} from '../data'
 import {isOwner} from '../isOwner'
 import {ComputerMachinePage} from '../machines/page/ComputerMachinePage'
@@ -127,7 +129,6 @@ function MachinesSplit({list, detail, preferred, onPreferred}: {list: ReactNode;
 	)
 }
 
-const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
 const CreateMachine = lazy(() => import('../CreateMachine').then((m) => ({default: m.CreateMachine})))
 
 export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat = false}: {onOpenApp?: (app: UserApp) => void; onTerminal?: () => void; windowId?: string; prefs?: Prefs; setPrefs?: (next: Prefs) => void; flat?: boolean} = {}) {
@@ -174,7 +175,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 						state: containerState(c),
 						hostId: c.hostId,
 						hostName: c.hostId && c.hostId !== SERVER_FLEET_ID ? agents.find((a) => a.id === c.hostId)?.name : undefined,
-						connector: !!containerAgent(agents, c.name),
+						connector: !!containerAgent(agents, c.name, c.hostId),
 					}),
 				),
 			}),
@@ -182,9 +183,9 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	)
 	const selected = list.find((m) => m.id === selectedId) ?? null
 	const selectedContainer = containerRows.find((c) => containerFleetId(c) === containerId) ?? null
-	const consoleAgent = consoleId?.startsWith('agent-') ? agents.find((a) => `agent-${a.id}` === consoleId) : undefined
-	const consoleMachine =
-		consoleId === 'desktop' ? SERVER_DESKTOP : consoleAgent ? {id: `agent-${consoleAgent.id}`, name: consoleAgent.name, state: 'running' as const} : (list.find((m) => m.id === consoleId) ?? null)
+	const consoleAgentId = consoleId ? agentIdFromScreen(consoleId) : null
+	const consoleAgent = consoleAgentId ? agents.find((a) => a.id === consoleAgentId) : undefined
+	const consoleMachine = consoleId === 'desktop' ? SERVER_DESKTOP : consoleAgent ? joinedComputerScreen(consoleAgent.id, consoleAgent.name) : (list.find((m) => m.id === consoleId) ?? null)
 	const online = members.filter((m) => m.online).length
 	useEffect(() => {
 		const apply = (member: FleetOpen | null | undefined) => {
@@ -215,19 +216,14 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	const openDesktop = () => {
 		haptic(8)
 		if (!desk) setServerOpen(false)
-		if (desk) desk.openConsole('desktop')
-		else setConsoleId('desktop')
+		openRemoteDesktop(desk, {kind: 'server'}, setConsoleId)
 	}
 	// The machine page is a sheet on the phone and a pane in the Machines window on the desktop.
 	// Leave it open and the terminal paints behind it. Close it, then open the terminal.
 	const openServerTerminal = () => {
 		setServerOpen(false)
-		if (desk) {
-			desk.openTerminal()
-			if (windowId) desk.close(windowId)
-			return
-		}
-		onTerminal?.()
+		openMachineTerminal(desk, {kind: 'server'}, () => onTerminal?.())
+		if (desk && windowId) desk.close(windowId)
 	}
 	const wide = desk != null
 	const memberName = (kind: 'server' | 'computer' | 'guest' | 'container', id: string) => {
@@ -258,14 +254,14 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 			const guest = guestAgent(agents, selected.id)
 			if (guest) desk.open('section', {section: 'services', agent: {id: guest.id, name: selected.name}, name: `Services · ${selected.name}`})
 		} else if (selectedContainer) {
-			const linked = containerAgent(agents, selectedContainer.name)
+			const linked = containerAgent(agents, selectedContainer.name, selectedContainer.hostId)
 			if (linked) desk.open('section', {section: 'services', agent: {id: linked.id, name: selectedContainer.name}, name: `Services · ${selectedContainer.name}`})
 		}
 	}
 	const openGuestConsole = (id: string) => {
 		haptic(8)
-		if (desk) desk.openConsole(id)
-		else setConsoleId(id)
+		const name = list.find((m) => m.id === id)?.name ?? 'Machine'
+		openRemoteDesktop(desk, {kind: 'guest', id, name}, setConsoleId)
 	}
 	const openMachine = (shell: 'phone' | 'desktop') => {
 		if (shell === 'phone') {
@@ -273,7 +269,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				<>
 					{selected && !consoleMachine && (
 						<PhoneStack onBack={() => setSelectedId(null)} label={selected.name}>
-							<VmMachinePage machine={selected} onClose={() => setSelectedId(null)} onConsole={() => openGuestConsole(selected.id)} />
+							<VmMachinePage machine={selected} onClose={() => setSelectedId(null)} onConsole={() => setConsoleId(selected.id)} onOpenApp={onOpenApp} />
 						</PhoneStack>
 					)}
 					{selectedContainer && (
@@ -361,11 +357,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				onManage={onManage}
 				onServerTerminal={openServerTerminal}
 				onServerDesktop={openDesktop}
-				onGuestDesktop={(id) => {
-					haptic(8)
-					if (desk) desk.openConsole(id)
-					else setConsoleId(id)
-				}}
+				onGuestDesktop={openGuestConsole}
 				onAddComputer={() => setAdding(true)}
 				onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
 				dismissedTutorials={prefs?.dismissedTutorials}
@@ -418,7 +410,8 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 												if (hostId === SERVER_FLEET_ID) openMember('server', SERVER_FLEET_ID)
 												else openMember('computer', hostId)
 											}}
-											onConsole={() => openGuestConsole(selected.id)}
+											onConsole={() => setConsoleId(selected.id)}
+											onOpenApp={onOpenApp}
 										/>
 									</DesktopShell>
 								) : selectedContainer ? (
@@ -442,7 +435,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 											vms={hostedVms(list, SERVER_FLEET_ID)}
 											onClose={() => setServerOpen(false)}
 											onDesktop={openDesktop}
-											onTerminal={() => desk?.openTerminal()}
+											onTerminal={openServerTerminal}
 											onOpenVm={(id) => openMember('guest', id)}
 											onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
 											onOpenApp={onOpenApp}
@@ -490,15 +483,15 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				</Suspense>
 			)}
 			{consoleMachine && (
-				<Suspense
+				<MachineScreen
+					machine={consoleMachine}
+					onClose={() => setConsoleId(null)}
 					fallback={
 						<main className="screen center">
 							<span className="spinner" role="status" aria-label="Loading" />
 						</main>
 					}
-				>
-					<Console machine={consoleMachine} onClose={() => setConsoleId(null)} />
-				</Suspense>
+				/>
 			)}
 		</div>
 	)

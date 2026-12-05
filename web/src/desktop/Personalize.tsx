@@ -2,9 +2,12 @@
 // desktop. Shape is round or square corners, and on the desktop how the windows are arranged.
 import {useEffect, useRef, useState, type CSSProperties, type ReactNode} from 'react'
 
+import {BACKGROUND_FIT_LABEL, BACKGROUND_FITS, backgroundFitOf} from '../backgroundFit'
 import {useUser} from '../data'
 import {Icon} from '../icons'
 import {OmarchyBackgrounds} from '../OmarchyBackgrounds'
+import {OmarchySyncSwitch} from '../OmarchyThemes'
+import {omarchySyncOf, withOmarchySync} from '../omarchyAppTheme'
 import {applyPrefsUpdate, prefsAfterPhotoUpload} from '../photoPrefs'
 import {Appearance} from '../screens/More'
 import {Row, Segmented, Sheet, SheetHeader, SolidColors, Switch, customBackgroundUrl, haptic, preparePhoto, setLayoutPref, useLayout, useOmarchyThemes, useToast, wallpaperUrl, type Prefs} from '../ui'
@@ -60,13 +63,24 @@ export function Personalize({tab: initial, prefs, setPrefs, embedded, onOpenThem
 					/>
 					{onOpenThemes && (
 						<>
+							<div style={{margin: '16px 0 10px'}}>
+								<OmarchySyncSwitch value={omarchySyncOf(prefs)} onChange={(v) => setPrefs(withOmarchySync(prefs, v, omarchyTheme.data?.theme ?? null))} />
+							</div>
 							<div className="glass group pz-omarchy" style={{'--inset': '62px'} as CSSProperties}>
-								<Row icon="palette" color="var(--blue)" label="Omarchy theme" value={omarchyTheme.data?.label ?? undefined} onClick={onOpenThemes} />
+								<Row
+									icon="palette"
+									color="var(--blue)"
+									label={omarchySyncOf(prefs) === 'standalone' ? 'App’s Omarchy theme' : 'Omarchy theme'}
+									value={(omarchySyncOf(prefs) === 'standalone' && prefs.omarchyTheme ? themeName(prefs.omarchyTheme) : omarchyTheme.data?.label) ?? undefined}
+									onClick={onOpenThemes}
+								/>
 							</div>
 							<p className="footer-note pz-note">
-								{prefs.theme === 'omarchy'
-									? 'The app is using this Omarchy theme.'
-									: 'The one place to choose this server’s Omarchy theme. Choosing one makes the app use it.'}
+								{omarchySyncOf(prefs) === 'standalone'
+									? 'Your own Omarchy theme for the app. The desktop keeps its own.'
+									: prefs.theme === 'omarchy'
+										? 'The app is using this Omarchy theme.'
+										: 'The one place to choose this server’s Omarchy theme. Choosing one makes the app use it.'}
 							</p>
 						</>
 					)}
@@ -90,6 +104,9 @@ export function Personalize({tab: initial, prefs, setPrefs, embedded, onOpenThem
 		</div>
 	)
 }
+
+// "tokyo-night" → "Tokyo Night", as the server names themes.
+const themeName = (slug: string) => slug.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 
 type P = {cfg: DeskConfig; setCfg: (fn: (c: DeskConfig) => DeskConfig) => void}
 
@@ -235,6 +252,7 @@ function Background({cfg, setCfg, prefs, setPrefs}: P & {prefs: Prefs; setPrefs:
 			<OmarchyBackgrounds
 				bare
 				selected={on('omarchy') ? (prefs.omarchyBackground ?? null) : undefined}
+				theme={omarchySyncOf(prefs) === 'standalone' ? (prefs.omarchyTheme ?? null) : null}
 				onChoose={(id) => {
 					setPrefs({...prefs, omarchyBackground: id, solidColor: null})
 					setCfg((c) => ({...c, preset: null, wallpaper: 'omarchy'}))
@@ -261,6 +279,15 @@ function Background({cfg, setCfg, prefs, setPrefs}: P & {prefs: Prefs; setPrefs:
 				</button>
 				<input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => upload(e.target.files?.[0])} />
 			</div>
+			<div className="bg-fit">
+				<Segmented
+					label="Picture fit"
+					value={backgroundFitOf(prefs.backgroundFit)}
+					options={BACKGROUND_FITS.map((id) => ({id, label: BACKGROUND_FIT_LABEL[id]}))}
+					onChange={(id) => setPrefs({...prefs, backgroundFit: id})}
+				/>
+			</div>
+			<p className="footer-note pz-note">Fit fills the screen and keeps the picture’s shape. Stretch fills it and may change the shape. Letterbox shows the whole picture. Tiled repeats it. Center keeps the picture’s own size.</p>
 			<SolidColors
 				value={solid}
 				onChange={(c) => {

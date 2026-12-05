@@ -18,7 +18,7 @@ import {HyprlandView, supportsWebCodecs, type HyprlandStatus, type HyprlandWindo
 import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
 import {clipImage, clipText} from './clips'
 import {consoleShouldTakeFocus} from './consoleFocus'
-import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, effectiveConsoleScale, handleConsoleWheel, keysymOfChar, mouseButtonFromEvent, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, resolveSuperKey, screenshotFilename, shouldSendConsoleInput, touchReleaseAction, type Pt, type SuperKey} from './consoleHelpers'
+import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SuperKey} from './consoleHelpers'
 import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
 import {Icon} from './icons'
 import {keysymFromEvent, setConsoleKeyHandler} from './desktop/hyprland/consoleBridge'
@@ -239,7 +239,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 			setState((s) => (s === 'lost' ? s : 'connecting'))
 			setSignedOut(false)
 			// Ask first so a refusal comes back with a readable reason (sockets only give a code).
-			const check = await fetch(`/api/console/check?machineId=${encodeURIComponent(machine.id)}`, {credentials: 'same-origin'}).catch(() => null)
+			const check = await fetch(`/api/console/check?machineId=${encodeURIComponent(machine.id)}`, {credentials: 'same-origin', headers: {'x-omarchy-server': '1'}}).catch(() => null)
 			if (disposed) return
 			if (!check?.ok) {
 				const body = await check?.json().catch(() => null)
@@ -287,12 +287,22 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 				const connectCount = connects
 				setState('connected')
 				haptic(8)
+				// A desktop window can connect before it has a size. noVNC then keeps a zero scale
+				// until something resizes the browser. Fit again once the box has a size.
+				const refit = () => {
+					if (disposed || rfbRef.current !== r) return
+					const box = canvasHost.current?.getBoundingClientRect()
+					if (!box || box.width < 2 || box.height < 2) return
+					r.scaleViewport = r.scaleViewport
+				}
+				requestAnimationFrame(refit)
 				if (deskUi) {
 					window.setTimeout(() => {
 						if (disposed || rfbRef.current !== r) return
 						const metrics = readConsoleMetrics(r as any)
 						setCanResize(metrics.canResize)
 						applyScale(r, effectiveConsoleScale(readScale(), metrics.canResize))
+						refit()
 						const host = rootRef.current?.closest('.win') ?? rootRef.current
 						if (consoleShouldTakeFocus({firstConnect: connectCount === 1, activeElement: document.activeElement, windowEl: host})) r.focus()
 					}, 600)
@@ -808,6 +818,22 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		const z = Math.min(MAX_ZOOM, Math.max(s.clientWidth / pic.w, s.clientHeight / pic.h))
 		applyView({z, x: s.clientWidth / 2 - (pic.x + pic.w / 2) * z, y: s.clientHeight / 2 - (pic.y + pic.h / 2) * z}, true)
 	}
+	// After noVNC rescaled the picture by 1/f, zoom the view by f about the top middle of the screen, so
+	// the picture stays the size and place it was on screen (what's under the keyboard can be dragged
+	// into view). The pointer stays in view if it would be under the keyboard.
+	const keepPictureSize = (f: number) => {
+		const s = screenRef.current
+		if (!s) return
+		const v = view.current
+		const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, v.z * f))
+		const ax = s.clientWidth / 2
+		const ay = 0
+		const sx = (ax - v.x) / v.z
+		const sy = (ay - v.y) / v.z
+		applyView({z, x: ax - sx * z, y: ay - sy * z})
+		const c = mode === 'mouse' && cursor.current.x >= 0 ? toScreen(cursor.current) : null
+		if (c && c.y > s.clientHeight - 24) applyView({...view.current, y: view.current.y - (c.y - s.clientHeight + 48)})
+	}
 	// Refit whenever the screen area changes size (rotation, keyboard, window), not only on window resize.
 	useEffect(() => {
 		const el = screenRef.current
@@ -830,6 +856,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		if (!vv || !root) return
 		let timers: number[] = []
 		let last = ''
+		let lastWidth = vv.width
 		const sync = () => {
 			const box = `${vv.offsetTop},${vv.offsetLeft},${vv.width},${vv.height}`
 			root.style.top = `${vv.offsetTop}px`
@@ -841,12 +868,23 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 			if (vv.offsetTop < 1 && (window.scrollY !== 0 || document.documentElement.scrollTop !== 0)) window.scrollTo(0, 0)
 			if (box === last) return
 			last = box
+			const widthBefore = lastWidth
+			const widthAfter = vv.width
+			lastWidth = vv.width
 			requestAnimationFrame(() => {
 				// noVNC's own resize check can think nothing changed; refit directly.
 				const r = rfbRef.current as any
+				const before: number | undefined = r?._display?.scale
 				r?._updateClip?.()
 				r?._updateScale?.()
-				applyView(view.current)
+				const after: number | undefined = r?._display?.scale
+				// Only the height changed (the on-screen keyboard, the address bar): keep the picture the
+				// size it was, instead of shrinking the whole desktop into the shorter area with black
+				// bars beside it. The keyboard covers the bottom; drag to see what's under it. When it
+				// closes, the same sum brings the zoom back to where it was.
+				const f = keepSizeZoom(widthBefore, widthAfter, before, after)
+				if (f) keepPictureSize(f)
+				else applyView(view.current)
 			})
 		}
 		const settle = () => {
@@ -944,13 +982,85 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		longTimer: 0,
 		lastTapTime: 0,
 		// two-finger
-		two: {dist: 0, mid: {x: 0, y: 0}, view: {z: 1, x: 0, y: 0}, type: 'undecided' as 'undecided' | 'pinch' | 'scroll', scrollAcc: 0, scrollAccX: 0, lastMid: {x: 0, y: 0}, maxPointers: 2},
+		two: {dist: 0, mid: {x: 0, y: 0}, view: {z: 1, x: 0, y: 0}, type: 'undecided' as 'undecided' | 'pinch' | 'scroll', scrollAcc: 0, scrollAccX: 0, lastMid: {x: 0, y: 0}, maxPointers: 2, scrollDist: 0},
+	})
+	const gestureApi = useRef<{
+		down: (e: PointerEvent) => boolean
+		move: (e: PointerEvent) => void
+		up: (e: PointerEvent) => void
+		abandon: () => void
+		reconcile: (ids: number[]) => void
+	}>({
+		down: () => false,
+		move: () => {},
+		up: () => {},
+		abandon: () => {},
+		reconcile: () => {},
 	})
 
 	const two = () => {
 		const pts = [...g.current.pointers.values()]
-		const [a, b] = pts
+		const a = pts[0]
+		const b = pts[1]
+		if (!a || !b) return {dist: 0, mid: {x: 0, y: 0}}
 		return {dist: Math.hypot(a.x - b.x, a.y - b.y), mid: {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2}}
+	}
+
+	const releaseDrag = () => {
+		const st = g.current
+		if (!st.dragging) return
+		release(mode === 'touch' ? (toFb(st.last) ?? cursor.current) : cursor.current, BTN.left)
+		st.dragging = false
+	}
+
+	// Drop every touch without clicking. A lost finger used to stay in the map forever, and the
+	// next pinch was measured against that frozen point, so it always looked like a scroll.
+	const abandonTouchGesture = () => {
+		const st = g.current
+		window.clearTimeout(st.longTimer)
+		releaseDrag()
+		st.pointers.clear()
+		st.kind = 'none'
+		st.held = false
+		st.panning = false
+		st.moved = false
+	}
+
+	const rebaselineTouches = () => {
+		const st = g.current
+		if (st.pointers.size === 0) {
+			abandonTouchGesture()
+			return
+		}
+		if (st.pointers.size === 1) {
+			releaseDrag()
+			window.clearTimeout(st.longTimer)
+			const p = [...st.pointers.values()][0]
+			st.kind = 'one'
+			st.start = p
+			st.last = p
+			st.startTime = performance.now()
+			st.moved = true
+			st.held = false
+			st.panning = view.current.z > 1.01
+			return
+		}
+		st.kind = 'two'
+		const t = two()
+		st.two = {dist: t.dist, mid: t.mid, view: {...view.current}, type: 'undecided', scrollAcc: 0, scrollAccX: 0, lastMid: t.mid, maxPointers: Math.max(st.two.maxPointers, st.pointers.size), scrollDist: t.dist}
+	}
+
+	const reconcileTouches = (liveTouchIds: number[]) => {
+		const st = g.current
+		const keep = reconcilePointerIds([...st.pointers.keys()], liveTouchIds)
+		if (!keep) return
+		const next = new Map<number, Pt>()
+		for (const id of keep) {
+			const p = st.pointers.get(id)
+			if (p) next.set(id, p)
+		}
+		st.pointers = next
+		rebaselineTouches()
 	}
 
 	const onPointerDown = (e: React.PointerEvent) => {
@@ -977,7 +1087,18 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 			return
 		}
 
-		;(e.target as Element).setPointerCapture?.(e.pointerId)
+		// Don't capture a touch. On Safari, capturing the first finger cancels the second,
+		// and a capture that outlives the finger leaves a stuck id. Window listeners
+		// below follow the fingers when they slide onto the toolbar.
+		if (stalePointersOnPrimary(e.isPrimary, st.pointers.size)) {
+			window.clearTimeout(st.longTimer)
+			releaseDrag()
+			st.pointers.clear()
+			st.kind = 'none'
+			st.held = false
+			st.panning = false
+			st.moved = false
+		}
 		st.pointers.set(e.pointerId, p)
 		if (st.pointers.size === 1) {
 			st.kind = 'one'
@@ -1010,7 +1131,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 			st.kind = 'two'
 			st.dragging = false
 			const t = two()
-			st.two = {dist: t.dist, mid: t.mid, view: {...view.current}, type: 'undecided', scrollAcc: 0, scrollAccX: 0, lastMid: t.mid, maxPointers: 2}
+			st.two = {dist: t.dist, mid: t.mid, view: {...view.current}, type: 'undecided', scrollAcc: 0, scrollAccX: 0, lastMid: t.mid, maxPointers: 2, scrollDist: t.dist}
 			st.startTime = performance.now()
 			st.moved = false
 		} else {
@@ -1088,13 +1209,16 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		} else if (st.kind === 'two' && st.pointers.size >= 2) {
 			const t = two()
 			const tw = st.two
-			const scale = t.dist / Math.max(1, tw.dist)
-			const travel = Math.hypot(t.mid.x - tw.mid.x, t.mid.y - tw.mid.y)
-			if (tw.type === 'undecided') {
-				if (Math.abs(scale - 1) > 0.09) tw.type = 'pinch'
-				else if (travel > 12) tw.type = 'scroll'
-				if (tw.type !== 'undecided') st.moved = true
+			const decision = nextTwoFingerGesture(tw.type, tw.dist, tw.mid, t.dist, t.mid, tw.scrollDist)
+			if (decision.type === 'scroll' && tw.type !== 'scroll') tw.scrollDist = t.dist
+			if (decision.rebase) {
+				tw.view = {...view.current}
+				tw.dist = t.dist
+				tw.mid = t.mid
 			}
+			tw.type = decision.type
+			if (tw.type !== 'undecided') st.moved = true
+			const scale = t.dist / Math.max(1, tw.dist)
 			if (tw.type === 'pinch') {
 				// Zoom about the starting midpoint and follow the fingers as they move (pan).
 				const s = screenRef.current!.getBoundingClientRect()
@@ -1177,6 +1301,66 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		}
 	}
 
+	gestureApi.current.down = (e) => {
+		const before = g.current.pointers.size
+		onPointerDown(e as unknown as React.PointerEvent)
+		return g.current.pointers.size > before
+	}
+	gestureApi.current.move = (e) => onPointerMove(e as unknown as React.PointerEvent)
+	gestureApi.current.up = (e) => endPointer(e as unknown as React.PointerEvent, false)
+	gestureApi.current.abandon = abandonTouchGesture
+	gestureApi.current.reconcile = reconcileTouches
+
+	// The touch layer does not capture pointers (that drops the second finger on Safari).
+	// Capture on the window follows a finger onto the toolbar and lets a second finger
+	// that lands there join the pinch, without the toolbar button also activating.
+	useEffect(() => {
+		const overTouch = (e: PointerEvent) => {
+			const touch = touchRef.current
+			return !!(touch && e.target instanceof Node && touch.contains(e.target))
+		}
+		const down = (e: PointerEvent) => {
+			if (e.pointerType === 'mouse' || overTouch(e)) return
+			const root = rootRef.current
+			if (!root || !(e.target instanceof Node) || !root.contains(e.target)) return
+			if (g.current.pointers.size === 0) return
+			if (!gestureApi.current.down(e)) return
+			e.preventDefault()
+			e.stopPropagation()
+		}
+		const move = (e: PointerEvent) => {
+			if (e.pointerType === 'mouse' || overTouch(e) || !g.current.pointers.has(e.pointerId)) return
+			e.stopPropagation()
+			gestureApi.current.move(e)
+		}
+		const up = (e: PointerEvent) => {
+			if (e.pointerType === 'mouse' || overTouch(e) || !g.current.pointers.has(e.pointerId)) return
+			e.preventDefault()
+			e.stopPropagation()
+			gestureApi.current.up(e)
+		}
+		const cancel = (e: PointerEvent) => {
+			if (e.pointerType === 'mouse') return
+			if (!g.current.pointers.has(e.pointerId) && g.current.pointers.size === 0) return
+			gestureApi.current.abandon()
+		}
+		const hide = () => {
+			if (document.visibilityState === 'hidden' && g.current.pointers.size) gestureApi.current.abandon()
+		}
+		window.addEventListener('pointerdown', down, true)
+		window.addEventListener('pointermove', move, true)
+		window.addEventListener('pointerup', up, true)
+		window.addEventListener('pointercancel', cancel, true)
+		document.addEventListener('visibilitychange', hide)
+		return () => {
+			window.removeEventListener('pointerdown', down, true)
+			window.removeEventListener('pointermove', move, true)
+			window.removeEventListener('pointerup', up, true)
+			window.removeEventListener('pointercancel', cancel, true)
+			document.removeEventListener('visibilitychange', hide)
+		}
+	}, [])
+
 	const onWheelRef = useRef<(e: WheelEvent) => void>(() => {})
 	onWheelRef.current = (e: WheelEvent) => {
 		handleConsoleWheel(e, {
@@ -1244,6 +1428,9 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		const start = (e: TouchEvent) => {
 			touching.current = true
 			touchLostKeyboard.current = false
+			gestureApi.current.reconcile([...e.touches].map((t) => t.identifier))
+			// preventDefault on the second finger's touchstart cancels the pinch on iOS.
+			if (e.touches.length > 1) return
 			if (keyboardStays.current && document.activeElement === input.current && !isControl(e.target)) e.preventDefault()
 		}
 		const end = (e: TouchEvent) => {
@@ -1568,7 +1755,10 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 					onPointerDown={onPointerDown}
 					onPointerMove={onPointerMove}
 					onPointerUp={(e) => endPointer(e, false)}
-					onPointerCancel={(e) => endPointer(e, true)}
+					onPointerCancel={(e) => {
+						if (e.pointerType === 'mouse') endPointer(e, true)
+						else abandonTouchGesture()
+					}}
 					onContextMenu={(e) => e.preventDefault()}
 				/>}
 				<div ref={cursorRef} className={`console-cursor${mode === 'mouse' && !deskUi ? '' : ' hidden'}`} aria-hidden="true">

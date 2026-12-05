@@ -1,7 +1,6 @@
-import {useDesktop} from '../desktop/Desktop'
 import {lazy, Suspense, useEffect, useState, type ReactNode} from 'react'
 
-import {ApiError, mutate, type Machine} from '../api'
+import {ApiError, mutate, type Machine, type UserApp} from '../api'
 import {Icon} from '../icons'
 import {useMachineDetails, useStats} from '../machines/api'
 import {connectorKind, guestAgent, guestPoweredOffAt, guestUptimeSeconds, hostGuestMetrics, linuxConnectorOs} from '../swarm/guestLink'
@@ -10,11 +9,14 @@ import {AddComputer, ConnectorControls, agentMay, useSwarm} from '../swarm/Swarm
 import {Field, Row, Sheet, SheetHeader, haptic, useToast} from '../ui'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
 import {StoragePage} from '../screens/Storage'
+import {useDesktop} from '../desktop/Desktop'
+import {MachineScreen} from '../desktop/MachineScreen'
+import {joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {MachineActions} from './machineActions'
+import {MachineApps} from './MachineApps'
 import {openStore} from './openStore'
 
-const Console = lazy(() => import('../Console').then((m) => ({default: m.Console})))
-const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const MachineFiles = lazy(() => import('../screens/Files').then((m) => ({default: m.Files})))
 const ComputerBackups = lazy(() => import('../backups').then((m) => ({default: m.ComputerBackups})))
 
@@ -31,7 +33,7 @@ function startFirstError(e: unknown) {
  */
 export type GuestSections = {lead?: ReactNode; live?: ReactNode; facts?: ReactNode; files?: ReactNode; apps?: ReactNode; storage?: ReactNode; folderBackups?: ReactNode; manage?: ReactNode}
 
-export function GuestLive({machine, onOpenStore, onOpenDesktop, onOpenTerminal, pin, tabs, inlineLead = false, address}: {machine: Machine; onOpenStore?: () => void; onOpenDesktop?: () => void; onOpenTerminal?: (agent: {id: string; name: string}, input?: string) => void; pin?: ReactNode; tabs: (sections: GuestSections) => ReactNode; inlineLead?: boolean; address?: ReactNode}) {
+export function GuestLive({machine, onOpenStore, onOpenApp, onOpenDesktop, onOpenTerminal, pin, tabs, inlineLead = false, address}: {machine: Machine; onOpenStore?: () => void; onOpenApp?: (app: UserApp) => void; onOpenDesktop?: () => void; onOpenTerminal?: (agent: {id: string; name: string}, input?: string) => void; pin?: ReactNode; tabs: (sections: GuestSections) => ReactNode; inlineLead?: boolean; address?: ReactNode}) {
 	const swarm = useSwarm()
 	const agent = guestAgent(swarm.data ?? [], machine.id)
 	const toast = useToast()
@@ -42,7 +44,7 @@ export function GuestLive({machine, onOpenStore, onOpenDesktop, onOpenTerminal, 
 	const [sudoPassword, setSudoPassword] = useState('')
 	const [terminal, setTerminal] = useState<{input?: string} | null>(null)
 	const [desktop, setDesktop] = useState(false)
-	const desk = useDesktop()
+	const shell = useDesktop()
 	const live = machine.state === 'running' && !!agent?.online
 	const running = machine.state === 'running'
 	const stopped = machine.state === 'stopped'
@@ -105,7 +107,8 @@ export function GuestLive({machine, onOpenStore, onOpenDesktop, onOpenTerminal, 
 			onOpenTerminal({id: agent.id, name: machine.name}, input)
 			return
 		}
-		setTerminal({input})
+		if (!agent) return
+		openMachineTerminal(shell, {kind: 'guest', id: agent.id, name: machine.name, input}, () => setTerminal({input}))
 	}
 	const hostScreen = !!onOpenDesktop && machine.state === 'running'
 	const connectorDesktop = live && !!agent && agentMay(agent, 'desktop') && agent.info?.desktop?.ok !== false
@@ -152,7 +155,12 @@ export function GuestLive({machine, onOpenStore, onOpenDesktop, onOpenTerminal, 
 					<MachineFiles scope={{kind: 'computer', id: agent.id, name: machine.name}} windowId={`guest:${machine.id}`} />
 				</Suspense>
 			) : undefined,
-		apps: <Row icon="store" color="var(--accent)" label="App Store" sub={`Installs on ${machine.name}`} onClick={() => (haptic(6), onOpenStore ? onOpenStore() : openStore({id: machine.id, kind: 'guest', name: machine.name}))} />,
+		apps: (
+			<>
+				{agent && <MachineApps computerId={agent.id} name={machine.name} onOpenApp={onOpenApp} />}
+				<Row icon="store" color="var(--accent)" label="App Store" sub={`Installs on ${machine.name}`} onClick={() => (haptic(6), onOpenStore ? onOpenStore() : openStore({id: machine.id, kind: 'guest', name: machine.name}))} />
+			</>
+		),
 		storage:
 			canStorage && agent ? (
 				<>
@@ -200,14 +208,10 @@ export function GuestLive({machine, onOpenStore, onOpenDesktop, onOpenTerminal, 
 			)}
 			{terminal && !onOpenTerminal && agent && (
 				<Suspense fallback={null}>
-					<TerminalScreen agent={{id: agent.id, name: machine.name}} input={terminal.input} onClose={() => setTerminal(null)} />
+					<TerminalTabs agent={{id: agent.id, name: machine.name}} input={terminal.input} onClose={() => setTerminal(null)} />
 				</Suspense>
 			)}
-			{desktop && agent && (
-				<Suspense fallback={null}>
-					<Console machine={{id: `agent-${agent.id}`, name: machine.name, state: 'running'}} onClose={() => setDesktop(false)} />
-				</Suspense>
-			)}
+			{desktop && agent && <MachineScreen machine={joinedComputerScreen(agent.id, machine.name)} onClose={() => setDesktop(false)} />}
 		</>
 	)
 	if (inlineLead) {
@@ -220,7 +224,7 @@ export function GuestLive({machine, onOpenStore, onOpenDesktop, onOpenTerminal, 
 	}
 	return (
 		<>
-			<MachineActions terminal={live && !!agent && agentMay(agent, 'terminal')} desktop={hostScreen || connectorDesktop} onTerminal={() => openTerminal()} onDesktop={() => (onOpenDesktop && machine.state === 'running' ? onOpenDesktop() : desk && agent ? desk.openConsole(`agent-${agent.id}`, machine.name) : setDesktop(true))} pin={pin} />
+			<MachineActions terminal={live && !!agent && agentMay(agent, 'terminal')} desktop={hostScreen || connectorDesktop} onTerminal={() => openTerminal()} onDesktop={() => (onOpenDesktop && machine.state === 'running' ? onOpenDesktop() : agent ? openRemoteDesktop(shell, {kind: 'computer', id: agent.id, name: machine.name}, () => setDesktop(true)) : setDesktop(true))} pin={pin} />
 			{connect}
 			{gauges}
 			{facts}

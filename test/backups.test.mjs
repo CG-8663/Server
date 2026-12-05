@@ -316,6 +316,69 @@ test('setup makes the backup folder, and a setup that fails leaves nothing half-
 	}
 })
 
+test('settings backups leave out connect, tls, and assistant but keep the rest of the data folder', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'bk-sec-settings-'))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	const serverDataDir = join(root, 'server-config')
+	const repo = join(home, 'Backups', 'Omarchy Server')
+	await mkdir(join(dataDir, 'connect'), {recursive: true})
+	await mkdir(join(dataDir, 'tls'), {recursive: true})
+	await mkdir(join(dataDir, 'assistant'), {recursive: true})
+	await mkdir(join(dataDir, 'backups'), {recursive: true})
+	await mkdir(join(repo, 'server'), {recursive: true})
+	await mkdir(serverDataDir, {recursive: true})
+	await writeFile(join(repo, 'server', 'config'), 'config')
+	await writeFile(join(dataDir, 'backups', 'recovery-key'), 'key\n')
+	await writeFile(join(dataDir, 'backups', 'secrets.json'), JSON.stringify({nasPassword: 'p'}))
+	await writeFile(join(dataDir, 'backups', 'config.json'), JSON.stringify({nas: {host: 'nas.local', share: 'backups', folder: 'Omarchy Server', username: 'u'}}))
+	await writeFile(join(dataDir, 'connect', 'connect.json'), '{"device":{"credential":"device-secret"}}\n')
+	await writeFile(join(dataDir, 'connect', 'tunnel.token'), 'tunnel-secret\n')
+	await writeFile(join(dataDir, 'tls', 'ca.key'), 'tls-private\n')
+	await writeFile(join(dataDir, 'assistant', 'keys.json'), '{"keys":[{"apiKey":"sk-live"}]}\n')
+	await writeFile(join(dataDir, 'accounts.json'), '{"users":[{"name":"owner"}]}\n')
+	await writeFile(join(dataDir, 'settings.json'), '{"name":"kept"}\n')
+	await writeFile(join(serverDataDir, 'prefs.json'), '{"theme":"night"}\n')
+	const calls = []
+	const b = createBackups({
+		dataDir,
+		home,
+		serverDataDir,
+		files: fakeFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		unshare: false,
+		timers: false,
+		run: async (cmd, args) => {
+			calls.push([cmd, ...(args ?? [])])
+			if (args?.[0] === 'version') return {stdout: 'restic 0.18.1 compiled with go1.25.1 on linux/amd64\n', stderr: ''}
+			return {stdout: '', stderr: ''}
+		},
+	})
+	try {
+		await b.ready
+		await (await b.runBackup('manual')).done
+		const settings = calls.find((c) => c[0] === '/bin/restic' && c[1] === 'backup' && c[c.indexOf('--tag') + 1] === 'settings')
+		assert.ok(settings, 'settings snapshot was not saved')
+		const excludes = []
+		for (let i = 0; i < settings.length; i++) if (settings[i] === '--exclude') excludes.push(settings[i + 1])
+		for (const name of ['connect', 'tls', 'assistant']) {
+			assert.ok(excludes.includes(join(dataDir, name)), `${name} was not excluded`)
+		}
+		const covers = (file) => excludes.some((p) => file === p || file.startsWith(`${p}/`))
+		assert.equal(covers(join(dataDir, 'accounts.json')), false, 'accounts.json was excluded')
+		assert.equal(covers(join(dataDir, 'settings.json')), false, 'the rest of dataDir was excluded')
+		assert.equal(covers(join(serverDataDir, 'prefs.json')), false, 'server config was excluded')
+		assert.ok(settings.includes(dataDir), 'dataDir was dropped from the settings snapshot')
+		assert.ok(settings.includes(serverDataDir), 'server config was dropped from the settings snapshot')
+		assert.equal(RESTIC_SHA256.amd64, '680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d')
+		assert.equal(RESTIC_SHA256.arm64, '87f53fddde38764095e9c058a3b31834052c37e5826d2acf34e18923c006bd45')
+	} finally {
+		b.close()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('connectExisting distinguishes missing internet and restic errors from a wrong recovery key', async () => {
 	const smbListing = ['\\Omarchy Server\\server', '  config                              A      155  Thu Nov 19 14:48:56 2026', ''].join('\n')
 	const nas = {host: 'nas.local', username: 'u', password: 'p', share: 'backups'}

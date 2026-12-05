@@ -2,7 +2,8 @@ import {createPortal} from 'react-dom'
 import {createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type InputHTMLAttributes, type ReactNode, type RefObject} from 'react'
 
 import {useQuery} from '@tanstack/react-query'
-import type {AppState, Wallpaper} from './api'
+import {query, type AppState, type Wallpaper} from './api'
+import {appOmarchyBackground, appOmarchyColors, cleanOmarchyApp, omarchySyncOf} from './omarchyAppTheme'
 import {AssistantAvatar, cleanLook, type AssistantLook} from './character/AssistantCharacter'
 import {detectDesktop, LAYOUT_POINTER} from './layout'
 export {detectDesktop}
@@ -12,6 +13,7 @@ import {Icon, TerminalsGlyph, type IconName} from './icons'
 import {versionTagProps, type VersionInfo} from './runningSince'
 import {solidOf, useDeskConfig} from './desktop/config'
 import {wallpaperBlocked} from './desktop/wallpaperGate'
+import {backgroundFitClass, backgroundFitOf, tileBackgroundSize, type BackgroundFit} from './backgroundFit'
 import {resolvePrefsUpdate} from './photoPrefs'
 import {createPrefsSync, SYNCED_PREF_KEYS} from './prefsSync'
 import {cleanTutorials, type TutorialId} from './tutorials'
@@ -596,9 +598,9 @@ export function Row({
 	)
 }
 
-export function Group({title, children, footer}: {title: string; children: ReactNode; footer?: ReactNode}) {
+export function Group({title, children, footer, className}: {title: string; children: ReactNode; footer?: ReactNode; className?: string}) {
 	return (
-		<section>
+		<section className={className}>
 			<div className="section-head">
 				<h2>{title}</h2>
 			</div>
@@ -765,8 +767,14 @@ export type Prefs = {
 	backgroundVersion?: number | null
 	/** Omarchy theme: which Omarchy background (null: whatever the desktop shows right now). */
 	omarchyBackground?: string | null
+	/** The app's Omarchy theme: null follows the desktop; 'standalone' keeps its own (omarchyTheme). */
+	omarchySync?: 'standalone' | null
+	/** Standalone: the Omarchy theme the app shows (a theme on this server). */
+	omarchyTheme?: string | null
 	/** A plain colour behind everything instead of a picture (#rrggbb), or null for the picture. */
 	solidColor?: string | null
+	/** How a picture fills the screen. Null means Fit. */
+	backgroundFit?: BackgroundFit | null
 	/** How the assistant looks (character, name, motion); see character/AssistantCharacter. */
 	assistantLook?: AssistantLook | null
 	/** How machine stats are drawn. Null means the one-line default. Saved per account. */
@@ -813,13 +821,14 @@ function clean(p: Partial<Prefs> | null | undefined): Prefs {
 	const slots = cleanThemeSlots(theme, p)
 	const accent = (ACCENTS as readonly string[]).includes(p?.accent as string) ? p!.accent! : DEFAULT_PREFS.accent
 	const omarchyBackground = typeof p?.omarchyBackground === 'string' && /^[0-9a-f]{16}$/.test(p.omarchyBackground) ? p.omarchyBackground : null
+	const backgroundFit = backgroundFitOf(p?.backgroundFit) === (p?.backgroundFit as string) ? (p?.backgroundFit as BackgroundFit) : null
 	const statView = p?.statView === 'line' || p?.statView === 'blocks' || p?.statView === 'gauges' ? p.statView : null
 	const machinesCompact = typeof p?.machinesCompact === 'boolean' ? p.machinesCompact : null
 	const statPicks = cleanStatPicks(p?.statPicks)
 	const tempPicks = cleanTempPicks(p?.tempPicks)
 	const tempUnit = p?.tempUnit === 'f' ? 'f' : null
 	const dismissedTutorials = cleanTutorials(p?.dismissedTutorials)
-	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, tempPicks, tempUnit, dismissedTutorials}
+	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, ...cleanOmarchyApp(p), solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, tempPicks, tempUnit, dismissedTutorials}
 }
 export function readPrefs(): Prefs {
 	try {
@@ -836,6 +845,15 @@ let omarchyColors: OmarchyColors | null = null
 try {
 	omarchyColors = JSON.parse(localStorage.getItem('omarchy-server:omarchy-colors') ?? 'null')
 } catch {}
+// Standalone (the app keeps its own Omarchy theme): that theme's colours, once read from the server.
+const OWN_COLORS_KEY = 'omarchy-server:omarchy-app-colors'
+let ownOmarchy: {slug: string; colors: OmarchyColors | null} | null = null
+try {
+	ownOmarchy = JSON.parse(localStorage.getItem(OWN_COLORS_KEY) ?? 'null')
+} catch {}
+const omarchyColorsFor = (p: Prefs) => appOmarchyColors(p, omarchyColors, ownOmarchy)
+/** The Omarchy colours the app uses with these prefs (the desktop's, or standalone, its own theme's). */
+export const appOmarchyColorsNow = (p: Prefs) => omarchyColorsFor(p)
 // `current`: the desktop's background right now. Pass the current background's id as `key` so the
 // picture reloads when the desktop changes it.
 export const omarchyBackgroundUrl = (id?: string | null, key?: string | null) => `/api/omarchy/background/${id ?? 'current'}${!id && key ? `?v=${key}` : ''}`
@@ -863,9 +881,8 @@ const FALLBACK_BRAND = '24 90% 50%' // My Own Data Center's default wallpaper co
 // The Omarchy theme takes every colour from the theme the Omarchy desktop uses right now: panels,
 // text and the palette that system icons are tinted with (see .sys-ico in styles.css).
 const OMARCHY_VARS = ['--bg', '--bg-solid', '--fg', '--fg-2', '--muted', '--faint', '--glass', '--glass-2', '--glass-press', '--line', '--line-2', '--sheet', '--dock', '--red', '--green', '--yellow', '--blue', '--mauve', '--teal', '--peach', '--pink']
-function applyOmarchyPalette(root: HTMLElement, on: boolean) {
+function applyOmarchyPalette(root: HTMLElement, on: boolean, c: OmarchyColors | null) {
 	for (const v of OMARCHY_VARS) root.style.removeProperty(v)
-	const c = omarchyColors
 	if (!on || !c?.background || !c.foreground) return
 	const bg = c.background
 	const fg = c.foreground
@@ -897,12 +914,12 @@ function applyOmarchyPalette(root: HTMLElement, on: boolean) {
 export function applyPrefs(p: Prefs, brandHsl?: string | null) {
 	const root = document.documentElement
 	root.dataset.theme = p.theme
-	applyOmarchyPalette(root, p.theme === 'omarchy')
+	applyOmarchyPalette(root, p.theme === 'omarchy', omarchyColorsFor(p))
 	const light = isLightTheme(p.theme)
 	const lightBg = light ? (parseRgbColor(THEMES.find((t) => t.id === p.theme)?.bg) ?? undefined) : undefined
 	if (p.accent === 'wallpaper' && p.theme === 'omarchy') {
-		// The Omarchy desktop's own theme colours, once known (see useOmarchyThemes).
-		const c = omarchyColors
+		// The Omarchy theme's own colours, once known (see useOmarchyThemes; standalone, usePrefs).
+		const c = omarchyColorsFor(p)
 		const fill = c?.accent ?? '#7aa2f7'
 		root.style.setProperty('--accent', fill)
 		root.style.setProperty('--accent-text', fill)
@@ -945,6 +962,26 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 			clean,
 		})
 	}
+	// Standalone Omarchy theme: read that theme's colours (the desktop's come from useOmarchyThemes).
+	const ownSlug = signedIn && omarchySyncOf(prefs) === 'standalone' ? (prefs.omarchyTheme ?? null) : null
+	const ownThemes = useQuery({
+		queryKey: ['omarchy.themes'],
+		queryFn: () => query<{installed: {slug: string; colors: OmarchyColors | null}[]}>('omarchy.themes'),
+		enabled: !!ownSlug,
+		staleTime: 60_000,
+	})
+	const ownColors = ownSlug ? (ownThemes.data?.installed?.find((t) => t.slug === ownSlug)?.colors ?? null) : null
+	useEffect(() => {
+		if (!ownSlug || !ownColors) return
+		const next = {slug: ownSlug, colors: ownColors}
+		if (JSON.stringify(next) === JSON.stringify(ownOmarchy)) return
+		ownOmarchy = next
+		try {
+			localStorage.setItem(OWN_COLORS_KEY, JSON.stringify(next))
+		} catch {}
+		applyPrefs(now.current, brandHsl)
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [ownSlug, ownColors])
 	useLayoutEffect(() => {
 		applyPrefs(prefs, brandHsl)
 		try {
@@ -1070,30 +1107,42 @@ export const wallpaperUrl = (w?: Wallpaper | null) => (w?.id ? `/api/wallpaper/$
 
 export const customBackgroundUrl = (version?: number | null) => (version ? `/api/background?v=${version}` : null)
 
-export function Backdrop({wallpaper, prefs, signedIn = false}: {wallpaper?: Wallpaper | null; prefs: Prefs; signedIn?: boolean}) {
+export function Backdrop({wallpaper, prefs, signedIn = false, covered = false}: {wallpaper?: Wallpaper | null; prefs: Prefs; signedIn?: boolean; covered?: boolean}) {
 	const [desk] = useDeskConfig()
 	const solid = prefs.solidColor || solidOf(desk.wallpaper)
 	const wantsOmarchy = desk.wallpaper === 'omarchy' || prefs.theme === 'omarchy' || prefs.theme === 'horizon'
-	const desktopBg = useOmarchyThemes(wantsOmarchy).data?.current
-	const url =
-		desk.wallpaper === 'photo'
+	const omarchy = useOmarchyThemes(wantsOmarchy).data
+	const desktopBg = omarchy?.current
+	const url = covered
+		? null
+		: desk.wallpaper === 'photo'
 			? (customBackgroundUrl(prefs.backgroundVersion) ?? wallpaperUrl(wallpaper))
 			: desk.wallpaper === 'server'
 				? wallpaperUrl(wallpaper)
 				: desk.wallpaper === 'omarchy' || prefs.theme === 'horizon' || prefs.theme === 'omarchy'
-					? omarchyBackgroundUrl(prefs.omarchyBackground, desktopBg)
+					? omarchyBackgroundUrl(appOmarchyBackground(prefs, omarchy?.groups), desktopBg)
 					: prefs.theme === 'custom'
 						? (customBackgroundUrl(prefs.backgroundVersion) ?? wallpaperUrl(wallpaper))
 						: null
 	const [ready, setReady] = useState<string | null>(null)
 	const [failed, setFailed] = useState<{url: string; session: boolean} | null>(null)
+	const [picture, setPicture] = useState<{width: number; height: number} | null>(null)
+	const [screen, setScreen] = useState(() => ({width: window.innerWidth, height: window.innerHeight}))
+	useEffect(() => {
+		const onResize = () => setScreen({width: window.innerWidth, height: window.innerHeight})
+		window.addEventListener('resize', onResize)
+		return () => window.removeEventListener('resize', onResize)
+	}, [])
 	useEffect(() => {
 		setFailed(null)
+		setPicture(null)
 		if (!url) return
 		let cancel = false
 		const img = new Image()
 		img.onload = () => {
-			if (!cancel) setReady(url)
+			if (cancel) return
+			setReady(url)
+			if (img.naturalWidth > 0 && img.naturalHeight > 0) setPicture({width: img.naturalWidth, height: img.naturalHeight})
 		}
 		img.onerror = () => {
 			if (!cancel) setFailed({url, session: signedIn})
@@ -1104,12 +1153,15 @@ export function Backdrop({wallpaper, prefs, signedIn = false}: {wallpaper?: Wall
 		}
 	}, [url, signedIn])
 	const blocked = wallpaperBlocked(failed?.url ?? null, failed?.session ?? false, url, signedIn)
+	const fitClass = backgroundFitClass(prefs.backgroundFit)
+	const tile = fitClass === 'bg-tile' && picture ? tileBackgroundSize(picture, screen) : undefined
 	if (solid) return <div className="backdrop" aria-hidden="true" style={{background: solid}} />
+	if (covered) return <div className="backdrop" aria-hidden="true" />
 	return (
 		<div className="backdrop" aria-hidden="true">
 			{url && !blocked ? (
 				<>
-					<div className={`wall${ready === url ? ' ready' : ''}`} style={{backgroundImage: `url(${url})`}} />
+					<div className={`wall${ready === url ? ' ready' : ''}${fitClass ? ` ${fitClass}` : ''}`} style={{backgroundImage: `url(${url})`, ...(tile ? {backgroundSize: tile} : {})}} />
 					<div className="shade" />
 				</>
 			) : (

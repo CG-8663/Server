@@ -3,10 +3,8 @@ import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {AddFile, type Download} from '../AddFile'
 import {mutate, query} from '../api'
-import {useUser} from '../data'
 import {SERVER_FLEET_ID} from '../fleet/list'
 import {Icon} from '../icons'
-import {machineUsernameOk} from '../machineForm'
 import {isNixosOs, NIXOS_EXAMPLE_LXC} from '../nixos/example'
 import {isContainerAgent, isGuestAgent, linuxConnectorOs} from '../swarm/guestLink'
 import {ConnectorTask} from '../swarm/ConnectorTask'
@@ -254,10 +252,7 @@ export function CreateContainer({
 		}
 	}
 	const action = useContainerAction()
-	const signedIn = useUser()
-	const suggestedAccount = (signedIn.data?.name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20)
 	const [installConnector, setInstallConnector] = useState(true)
-	const [connectorUsername, setConnectorUsername] = useState(suggestedAccount === 'root' ? '' : suggestedAccount)
 	const [image, setImage] = useState<{id: string; label: string; os: string} | null>(null)
 	const [name, setName] = useState('')
 	const [cpus, setCpus] = useState('1')
@@ -287,7 +282,6 @@ export function CreateContainer({
 					rootPassword: password || undefined,
 					sshKey: sshKey.trim() || undefined,
 					connector: canInstallConnector && installConnector,
-					...(canInstallConnector && installConnector ? {connectorUsername: connectorUsername.trim()} : {}),
 					...(host && host.id !== SERVER_FLEET_ID ? {hostId: host.id} : {}),
 					...(nixosImage && nixosConfig.trim() ? {nixosConfig} : {}),
 				},
@@ -396,10 +390,7 @@ export function CreateContainer({
 					/>
 					{canInstallConnector ? (
 						<>
-							<SwitchRow label="Install connector" sub="Joins this container so its files can be used." on={installConnector} onChange={setInstallConnector} />
-							{installConnector ? (
-								<TextField id="ct-connector-user" label="Account inside the container" value={connectorUsername} onChange={(v) => setConnectorUsername(v.toLowerCase())} hint="A lower-case Linux username. Created if it isn’t there yet. Not root." placeholder="joseph" />
-							) : null}
+							<SwitchRow label="Install connector" sub="Joins this container as its root, so updates and packages work. That root is not root on this server." on={installConnector} onChange={setInstallConnector} />
 						</>
 					) : (
 						<p className="quiet">This operating system can’t run the connector. It runs on Linux with systemd or Alpine OpenRC.</p>
@@ -421,7 +412,7 @@ export function CreateContainer({
 							}
 						/>
 					) : null}
-					<button type="button" className="btn block" style={{marginTop: 8}} disabled={!!nameProblem || action.isPending || (canInstallConnector && installConnector && !machineUsernameOk(connectorUsername, false))} onClick={create}>
+					<button type="button" className="btn block" style={{marginTop: 8}} disabled={!!nameProblem || action.isPending} onClick={create}>
 						{action.isPending ? <span className="spinner" /> : <Icon name="plus" size={18} />} Create container
 					</button>
 				</div>

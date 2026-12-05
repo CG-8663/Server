@@ -2,9 +2,27 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'
 
-import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, effectiveConsoleScale, handleConsoleWheel, mouseButtonFromEvent, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, resolveSuperKey, screenshotFilename, shouldSendConsoleInput, touchReleaseAction, wheelButtons} from '../web/src/consoleHelpers.ts'
+import {BTN, bindConsoleWheel, charKeySteps, clampZoom, consoleDisconnectAction, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, mouseButtonFromEvent, nextTwoFingerGesture, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, wheelButtons} from '../web/src/consoleHelpers.ts'
 
 describe('console helpers', () => {
+	test('phone keyboard keeps the remote picture its size instead of shrinking it into black bars', async () => {
+		// Keyboard opens: same width, noVNC fits the picture smaller; zoom back up by the same amount.
+		assert.equal(keepSizeZoom(390, 390, 0.3, 0.2), 0.3 / 0.2)
+		// Keyboard closes: the zoom comes back down.
+		assert.equal(keepSizeZoom(390, 390, 0.2, 0.3), 0.2 / 0.3)
+		// Rotation or a window change (the width changed): refit as before.
+		assert.equal(keepSizeZoom(390, 844, 0.3, 0.2), null)
+		// Nothing rescaled, or no picture yet.
+		assert.equal(keepSizeZoom(390, 390, 0.3, 0.3), null)
+		assert.equal(keepSizeZoom(390, 390, undefined, 0.3), null)
+		assert.equal(keepSizeZoom(390, 390, 0.3, 0), null)
+
+		const src = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
+		assert.match(src, /keepSizeZoom\(widthBefore, widthAfter, before, after\)/)
+		// Phones never ask the machine to change its resolution.
+		assert.match(src, /r\.resizeSession = false/)
+	})
+
 	test('#120: reconnects on clean and unclean disconnects unless disposed or superseded', async () => {
 		assert.equal(consoleDisconnectAction({disposed: false, superseded: false, clean: true}), 'reconnect')
 		assert.equal(consoleDisconnectAction({disposed: false, superseded: false, clean: false}), 'reconnect')
@@ -170,6 +188,58 @@ describe('console helpers', () => {
 		const src = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
 		assert.match(src, /touchReleaseAction\(/)
 		assert.doesNotMatch(src, /onPointerCancel=\{onPointerUp\}/)
+	})
+
+	test('a pinch still zooms after the fingers slide, and a lost touch does not stick', async () => {
+		const origin = {x: 0, y: 0}
+		// A small slide is not yet a scroll, so the fingers can still spread into a pinch.
+		assert.deepEqual(nextTwoFingerGesture('undecided', 100, origin, 100, {x: 10, y: 0}, 100), {type: 'undecided', rebase: false})
+		assert.deepEqual(nextTwoFingerGesture('undecided', 100, origin, 109, origin, 100), {type: 'pinch', rebase: false})
+		assert.deepEqual(nextTwoFingerGesture('undecided', 100, origin, 100, {x: 30, y: 0}, 100), {type: 'scroll', rebase: false})
+		// Once it is a pinch it stays one, even if the midpoint then travels.
+		assert.deepEqual(nextTwoFingerGesture('pinch', 100, origin, 100, {x: 40, y: 0}, 100), {type: 'pinch', rebase: false})
+		// A scroll becomes a pinch when the spacing changes from the distance at the lock, and the
+		// baseline is taken again so that frame does not jump.
+		assert.deepEqual(nextTwoFingerGesture('scroll', 100, origin, 110, origin, 100), {type: 'scroll', rebase: false})
+		assert.deepEqual(nextTwoFingerGesture('scroll', 100, origin, 113, origin, 100), {type: 'pinch', rebase: true})
+		assert.deepEqual(nextTwoFingerGesture('scroll', 100, origin, 88, origin, 80), {type: 'scroll', rebase: false})
+		assert.deepEqual(nextTwoFingerGesture('scroll', 100, origin, 90, origin, 80), {type: 'pinch', rebase: true})
+
+		// Ids that match the live touches: drop the one the screen has let go.
+		assert.deepEqual(reconcilePointerIds([1, 2, 3], [2, 3]), [2, 3])
+		assert.equal(reconcilePointerIds([1, 2], [1, 2]), null)
+		assert.deepEqual(reconcilePointerIds([4], []), [])
+		assert.equal(reconcilePointerIds([], []), null)
+		// Ids that do not match: keep the newest extras only, and leave an equal count alone.
+		assert.deepEqual(reconcilePointerIds([1, 2, 3], [8, 9]), [2, 3])
+		assert.equal(reconcilePointerIds([1], [8]), null)
+		assert.equal(reconcilePointerIds([1], [8, 9]), null)
+
+		assert.equal(stalePointersOnPrimary(true, 1), true)
+		assert.equal(stalePointersOnPrimary(false, 2), false)
+		assert.equal(stalePointersOnPrimary(true, 0), false)
+
+		assert.deepEqual(clampZoom(0.4, 10, 10, 100, 80), {z: 1, x: 0, y: 0})
+		assert.deepEqual(clampZoom(2, 20, -10, 100, 50), {z: 2, x: 0, y: -10})
+		assert.deepEqual(clampZoom(2, -500, -500, 100, 50), {z: 2, x: -100, y: -50})
+		assert.deepEqual(clampZoom(8, 0, 0, 10, 10), {z: 5, x: 0, y: 0})
+
+		const consoleSrc = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
+		assert.match(consoleSrc, /nextTwoFingerGesture\(/)
+		assert.match(consoleSrc, /reconcilePointerIds\(/)
+		assert.match(consoleSrc, /stalePointersOnPrimary\(/)
+		assert.match(consoleSrc, /abandonTouchGesture\(/)
+		// A second finger must not be cancelled by the keyboard keeper.
+		assert.match(consoleSrc, /e\.touches\.length > 1/)
+		// Capturing the first touch makes Safari drop the second, so only the mouse path captures.
+		assert.doesNotMatch(consoleSrc, /setPointerCapture\?\.\(e\.pointerId\)\n\t\tst\.pointers\.set/)
+
+		const hyprSrc = await readFile(new URL('../web/src/HyprlandView.tsx', import.meta.url), 'utf8')
+		assert.match(hyprSrc, /nextTwoFingerGesture\(/)
+		assert.match(hyprSrc, /clampZoom\(/)
+		assert.match(hyprSrc, /if \(e\.ctrlKey\)/)
+		assert.match(hyprSrc, /pinchRef\.current/)
+		assert.match(hyprSrc, /abandonTouchGesture\(/)
 	})
 
 	test('#370: holds Ctrl and Shift around delayed V when physical keys were already released', async () => {

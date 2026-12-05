@@ -1077,15 +1077,16 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 			await readers.writeClipboard(text)
 			return {text}
 		}
-		if (typeof dest?.container === 'string' && typeof dest?.containerName === 'string' && typeof dest?.folder === 'string') {
+		const filled = (value) => typeof value === 'string' && value.trim()
+		if (filled(dest?.container) && filled(dest?.containerName) && filled(dest?.folder)) {
 			return pasteIntoContainer(who, clip, dest)
 		}
-		if (typeof dest?.computer === 'string' && typeof dest?.folder === 'string') {
+		if (filled(dest?.computer) && filled(dest?.folder)) {
 			if (singleFolder(clip)) return pasteFolderOntoComputer(who, clip, dest.computer, dest.folder, input?.report)
 			return ontoComputer(who, clip, dest.computer, joinComputer(dest.folder, clip.name), input?.report)
 		}
-		if (typeof dest?.folder === 'string') return intoFolder(who, clip, dest.folder)
-		if (typeof dest?.computer === 'string') return ontoComputer(who, clip, dest.computer, dest.path, input?.report)
+		if (filled(dest?.folder)) return intoFolder(who, clip, dest.folder)
+		if (filled(dest?.computer)) return ontoComputer(who, clip, dest.computer, dest.path, input?.report)
 		throw new RpcError('BAD_REQUEST', 'Choose where to paste it')
 	}
 	async function fleetList(input, ctx) {

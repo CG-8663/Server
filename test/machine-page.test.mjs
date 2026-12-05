@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
 import {FEATURE_ORDER, FEATURES, POWER, featuresFor, powerFor} from '../web/src/machines/page/features.ts'
+import {machineKindLabel, vmHostName} from '../web/src/machines/page/kindLabel.ts'
 
 const CAP_KEYS = ['files', 'apps', 'storage', 'network', 'devices', 'clips', 'snapshots', 'backups', 'vms', 'containers', 'config', 'manage', 'hardware', 'cloudinit', 'monitor', 'history']
 
@@ -126,6 +127,38 @@ test('powerFor follows the power table and never offers hibernate off a virtual 
 			assert.equal(powerFor(kind, state, allCaps).includes('hibernate'), false)
 		}
 	}
+})
+
+test('the kind sits beside the machine name, and a virtual machine names its host', () => {
+	assert.equal(machineKindLabel('server'), 'Server')
+	assert.equal(machineKindLabel('computer'), 'Physical')
+	assert.equal(machineKindLabel('container'), 'Container')
+	assert.equal(machineKindLabel('container', '  '), 'Container')
+	assert.equal(machineKindLabel('container', 'Nuc'), 'Container on Nuc')
+	assert.equal(machineKindLabel('vm'), 'Virtual Machine')
+	assert.equal(machineKindLabel('vm', '  '), 'Virtual Machine')
+	assert.equal(machineKindLabel('vm', 'Quito'), 'Virtual Machine on Quito')
+	assert.equal(vmHostName(undefined, 'Quito', []), 'Quito')
+	assert.equal(vmHostName('server', 'Quito', []), 'Quito')
+	assert.equal(vmHostName('', '  ', []), 'This server')
+	assert.equal(vmHostName('abc', 'Quito', [{id: 'abc', name: 'Nuc'}]), 'Nuc')
+	assert.equal(vmHostName('abc', 'Quito', []), undefined)
+	const src = readFileSync(new URL('../web/src/machines/page/MachinePage.tsx', import.meta.url), 'utf8')
+	const vm = readFileSync(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
+	const css = readFileSync(new URL('../web/src/styles.css', import.meta.url), 'utf8')
+	const nameAt = src.indexOf('<h1 className="title">{name}</h1>')
+	const kindAt = src.indexOf('machine-page-kind')
+	const pillAt = src.indexOf('className={`pill')
+	assert.ok(nameAt !== -1 && kindAt > nameAt && pillAt > kindAt, 'the kind is after the name and before the status')
+	assert.match(src, /machineKindLabel\(kind, hostName\)/)
+	const container = readFileSync(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
+	assert.match(vm, /hostName=\{hostName\}/)
+	assert.match(vm, /vmHostName\(/)
+	assert.match(container, /kind="container"/)
+	assert.match(container, /hostName=\{hostName\}/)
+	assert.match(container, /vmHostName\(/)
+	assert.match(css, /\.machine-page-name \{[^}]*display:\s*flex/)
+	assert.match(css, /\.machine-page-kind \{[^}]*font-size:\s*15px/)
 })
 
 test('the machine page puts feature tabs above the section and takes power labels from the map', () => {
@@ -300,6 +333,56 @@ test('a joined computer’s Options tab is not the manage body', () => {
 	assert.doesNotMatch(page, /manage: !offline && may\(a, 'manage'\)/)
 	assert.doesNotMatch(page, /if \(backups\) return <ComputerBackups/)
 	assert.doesNotMatch(page, /if \(services\) return/)
+})
+
+test('a joined computer’s Desktop button opens its screen', () => {
+	const opener = readFileSync(new URL('../web/src/desktop/openScreen.ts', import.meta.url), 'utf8')
+	assert.match(opener, /desk\.openConsole\(screenId, name\)/)
+	assert.match(opener, /target\.kind === 'server'\) desk\.openTerminal\(undefined, target\.input\)/)
+	assert.match(opener, /desk\.openTerminal\(undefined, target\.input, \{id: target\.id, name: target\.name\}\)/)
+	const computer = readFileSync(new URL('../web/src/swarm/Swarm.tsx', import.meta.url), 'utf8')
+	const pageAt = computer.indexOf('export function ComputerMachinePage')
+	const page = computer.slice(pageAt, computer.indexOf('export function AgentPlugins'))
+	assert.match(page, /openRemoteDesktop\(shell, \{kind: 'computer', id: a\.id, name: a\.name\}, \(\) => setScreenOn\(true\)\)/)
+	assert.match(page, /openMachineTerminal\(shell, \{kind: 'computer', id: a\.id, name: a\.name, input\}/)
+	assert.match(page, /<MachineScreen machine=\{joinedComputerScreen\(a\.id, a\.name\)\}/)
+	assert.doesNotMatch(page, /openConsole\(/)
+	assert.doesNotMatch(page, /<Console/)
+	const list = readFileSync(new URL('../web/src/fleet/MachineManager.tsx', import.meta.url), 'utf8')
+	assert.match(list, /openRemoteDesktop\(shell, \{kind: 'computer', id: agent\.id, name: agent\.name\}/)
+	assert.match(list, /openMachineTerminal\(shell, \{kind: 'computer', id: agent\.id, name: agent\.name\}/)
+	assert.match(list, /openMachineTerminal\(shell, \{kind: 'guest', id: agent\.id, name: machine\.name\}/)
+	assert.match(list, /<MachineScreen machine=\{joinedComputerScreen\(screen\.id, screen\.name\)\}/)
+	assert.doesNotMatch(list, /openConsole\(/)
+	assert.doesNotMatch(list, /<Console/)
+	const guest = readFileSync(new URL('../web/src/fleet/GuestLive.tsx', import.meta.url), 'utf8')
+	assert.match(guest, /openMachineTerminal\(shell, \{kind: 'guest', id: agent\.id, name: machine\.name, input\}/)
+	assert.match(guest, /openRemoteDesktop\(shell, \{kind: 'computer', id: agent\.id, name: machine\.name\}/)
+	assert.match(guest, /<MachineScreen machine=\{joinedComputerScreen\(agent\.id, machine\.name\)\}/)
+	assert.doesNotMatch(guest, /openConsole\(/)
+	const vm = readFileSync(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
+	assert.match(vm, /openRemoteDesktop\(shell, \{kind: 'guest', id: m\.id, name: m\.name\}, onConsole\)/)
+	assert.match(vm, /openMachineTerminal\(shell, \{kind: 'guest', id, name, input\}/)
+	const machines = readFileSync(new URL('../web/src/screens/Machines.tsx', import.meta.url), 'utf8')
+	const window = readFileSync(new URL('../web/src/screens/MachineWindow.tsx', import.meta.url), 'utf8')
+	const plugins = readFileSync(new URL('../web/src/screens/Plugins.tsx', import.meta.url), 'utf8')
+	assert.match(machines, /openRemoteDesktop\(desk, \{kind: 'server'\}, setConsoleId\)/)
+	assert.match(machines, /openRemoteDesktop\(desk, \{kind: 'guest', id, name\}, setConsoleId\)/)
+	assert.match(machines, /openMachineTerminal\(desk, \{kind: 'server'\}, \(\) => onTerminal\?\.\(\)\)/)
+	assert.match(machines, /onGuestDesktop=\{openGuestConsole\}/)
+	assert.match(window, /openRemoteDesktop\(desk, \{kind: 'server'\}\)/)
+	assert.match(window, /openRemoteDesktop\(desk, \{kind: 'guest', id: selected\.id, name: selected\.name\}\)/)
+	assert.match(window, /openMachineTerminal\(desk, \{kind: 'server'\}\)/)
+	assert.match(plugins, /openRemoteDesktop\(desk, \{kind: 'server'\}, \(\) => setViewing\(true\)\)/)
+	for (const src of [page, list, guest, vm, machines, window, plugins]) {
+		assert.doesNotMatch(src, /desk\.openConsole|desk\?\.openConsole|desk\.openTerminal|desk\?\.openTerminal/)
+	}
+	const containers = readFileSync(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
+	assert.match(containers, /onDesktop=\{\(\) => \{\}\}/)
+	assert.match(containers, /openMachineTerminal\(shell, \{kind: 'computer', id: agent\.id, name: c\.name, input\}/)
+	assert.match(containers, /setTerm\('console'\)/)
+	const pageBlock = containers.slice(containers.indexOf('if (page)'), containers.indexOf('if (page)') + 1800)
+	assert.doesNotMatch(pageBlock, /desktop=\{\{/)
 })
 
 test('the phone container page does not add a second back control', () => {

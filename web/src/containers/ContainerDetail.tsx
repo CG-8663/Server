@@ -2,7 +2,9 @@ import {lazy, Suspense, useEffect, useState, type ReactNode} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
-import {useUser} from '../data'
+import {useDesktop} from '../desktop/Desktop'
+import {openMachineTerminal} from '../desktop/openScreen'
+import {useBootstrap, useUser} from '../data'
 import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'
 import {MachineActions} from '../fleet/machineActions'
 import {MachineTabs} from '../fleet/MachineTabs'
@@ -14,6 +16,7 @@ import {BackupsSection} from '../machines/page/BackupsSection'
 import {FilesSection} from '../machines/page/FilesSection'
 import {AddressList, AgentHourly, HourlyCharts, type HourPoint} from '../machines/page/HourlyCharts'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
+import {vmHostName} from '../machines/page/kindLabel'
 import {MachinePage} from '../machines/page/MachinePage'
 import {NetworkSection} from '../machines/page/NetworkSection'
 import {OptionsSection} from '../machines/page/OptionsSection'
@@ -28,13 +31,13 @@ import {containerAgent, linuxConnectorOs} from '../swarm/guestLink'
 import {AgentServices} from '../swarm/AgentServices'
 import {agentMay, ConnectorControls, useSwarm, type Agent} from '../swarm/Swarm'
 import type {SwarmMetrics} from '../swarm/gauges'
-import {Group, PortalRoot, Row, Sheet, SheetHeader, StatusPill, haptic, useConfirm, useToast} from '../ui'
+import {Group, PortalRoot, Row, SheetHeader, StatusPill, haptic, useConfirm, useToast} from '../ui'
 import {nameProblemOf, SwitchRow, TextField} from './CreateContainerSheet'
 import {bytes, containerPill, osColor, osLabel, useContainerAction, type Backup, type Container, type Stats} from './containerModel'
 import {showEmbeddedContainerTerminal} from './startupTerminal'
 
 const ComputerBackups = lazy(() => import('../backups').then((m) => ({default: m.ComputerBackups})))
-const TerminalScreen = lazy(() => import('../Terminal').then((m) => ({default: m.TerminalScreen})))
+const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 
 /** The container's console while it starts or the connector installs. The page's own error replaces it. */
 function EmbeddedConsole({name, hostId, onFull}: {name: string; hostId?: string; onFull: () => void}) {
@@ -53,7 +56,7 @@ function EmbeddedConsole({name, hostId, onFull}: {name: string; hostId?: string;
 					<PortalRoot.Provider value={el}>
 						<Suspense fallback={null}>
 							{/* Enter brings up the login prompt. */}
-							<TerminalScreen embedded container={{name, mode: 'console', ...(agentId ? {agentId} : {})}} input={'\r'} onClose={() => setOn(false)} />
+							<TerminalTabs embedded container={{name, mode: 'console', ...(agentId ? {agentId} : {})}} input={'\r'} onClose={() => setOn(false)} />
 						</Suspense>
 					</PortalRoot.Provider>
 				)}
@@ -218,7 +221,13 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	const toast = useToast()
 	const owner = isOwner(useUser().data)
 	const swarm = useSwarm()
-	const agent = containerAgent(swarm.data ?? [], c.name)
+	const boot = useBootstrap()
+	const agent = containerAgent(swarm.data ?? [], c.name, c.hostId)
+	const hostName = vmHostName(
+		c.hostId,
+		boot.server?.device,
+		(swarm.data ?? []).filter((row) => !row.guestOf && !row.containerOf).map((row) => ({id: row.id, name: row.name})),
+	)
 	const linux = linuxConnectorOs(c.os)
 	const [term, setTerm] = useState<null | 'console'>(null)
 	const [tab, setTab] = useState('summary')
@@ -227,10 +236,13 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	const [copy, setCopy] = useState<null | 'clone' | 'template'>(null)
 	const [moving, setMoving] = useState(false)
 	const [copyName, setCopyName] = useState('')
-	const [askUser, setAskUser] = useState(false)
-	const [installUser, setInstallUser] = useState('')
 	const [installing, setInstalling] = useState(false)
 	const [agentTerm, setAgentTerm] = useState<string | null>(null)
+	const shell = useDesktop()
+	const openAgentShell = (input?: string) => {
+		if (!agent) return
+		openMachineTerminal(shell, {kind: 'computer', id: agent.id, name: c.name, input}, () => setAgentTerm(input ?? ''))
+	}
 	const [services, setServices] = useState(false)
 	const place = useSectionPlace()
 	const phone = usePhoneStack()
@@ -257,11 +269,10 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	useEffect(() => {
 		if (c.error) setTerm(null)
 	}, [c.error])
-	const runInstall = (username: string) => {
+	const runInstall = () => {
 		haptic(6)
 		setInstalling(true)
-		setAskUser(false)
-		void mutate<{status: string; message?: string}>('containers.installConnector', {name: c.name, ...hostInput, username})
+		void mutate<{status: string; message?: string}>('containers.installConnector', {name: c.name, ...hostInput})
 			.then((out) => {
 				if (out.status === 'unsupported') {
 					toast(out.message ?? 'This operating system can’t run the connector.', true)
@@ -278,7 +289,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	const terminal = term ? (
 		<Suspense fallback={null}>
 			{/* The console starts at the container's login prompt; Enter brings the prompt up. */}
-			<TerminalScreen container={{name: c.name, mode: 'console', ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {agentId: c.hostId} : {})}} overSheet input={'\r'} onClose={() => setTerm(null)} />
+			<TerminalTabs container={{name: c.name, mode: 'console', ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {agentId: c.hostId} : {})}} overSheet input={'\r'} onClose={() => setTerm(null)} />
 		</Suspense>
 	) : null
 
@@ -375,7 +386,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 				<>
 					{!page && canInstall && (
 						<div className="primary-row">
-							<button type="button" className="btn primary" disabled={busy} onClick={() => setAskUser(true)}>
+							<button type="button" className="btn primary" disabled={busy} onClick={() => runInstall()}>
 								{busy ? <span className="spinner" /> : <Icon name="plus" size={20} />} Install connector
 							</button>
 						</div>
@@ -387,7 +398,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 						<MachineActions
 							terminal={!!agent.online && agentMay(agent, 'terminal')}
 							desktop={false}
-							onTerminal={() => setAgentTerm('')}
+							onTerminal={() => openAgentShell()}
 							onDesktop={() => {}}
 							pin={<PinButton pin={pin} name={c.name} />}
 						/>
@@ -407,26 +418,8 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 					) : null}
 					{agentTerm !== null && agent && (
 						<Suspense fallback={null}>
-							<TerminalScreen agent={{id: agent.id, name: c.name}} overSheet input={agentTerm || undefined} onClose={() => setAgentTerm(null)} />
+							<TerminalTabs agent={{id: agent.id, name: c.name}} overSheet input={agentTerm || undefined} onClose={() => setAgentTerm(null)} />
 						</Suspense>
-					)}
-					{askUser && (
-						<Sheet open onClose={() => setAskUser(false)} label="Install connector">
-							<SheetHeader title="Install connector" subtitle={c.name} onClose={() => setAskUser(false)} />
-							<form
-								onSubmit={(e) => {
-									e.preventDefault()
-									const username = installUser.trim()
-									if (!username) return
-									runInstall(username)
-								}}
-							>
-								<TextField id="ct-install-user" label="Account inside the container" value={installUser} onChange={(v) => setInstallUser(v.toLowerCase())} hint="A lower-case Linux username. Created if it isn’t there yet. Not root." placeholder="joseph" />
-								<button type="submit" className="btn primary" disabled={busy || !/^[a-z_][a-z0-9_-]{0,31}$/.test(installUser.trim()) || installUser.trim() === 'root'} style={{width: '100%', marginTop: 12}}>
-									{busy ? <><span className="spinner" /><span className="sr-only">Install connector</span></> : 'Install connector'}
-								</button>
-							</form>
-						</Sheet>
 					)}
 					<MachineTabs
 						list={false}
@@ -541,7 +534,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 									]
 								: []),
 							...(agent
-								? [{id: 'manage', label: 'Manage', body: <ConnectorControls a={agent} power={false} onTerminal={(input) => setAgentTerm(input ?? '')} />}]
+								? [{id: 'manage', label: 'Manage', body: <ConnectorControls a={agent} power={false} onTerminal={(input) => openAgentShell(input)} />}]
 								: []),
 							{id: 'options', label: 'Options', body: (
 					<OptionsSection
@@ -639,18 +632,19 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 			<MachinePage
 				kind="container"
 				name={c.name}
+				hostName={hostName}
 				status={pill}
 				caps={containerCaps}
 				powerState={powerState}
 				section={featureSection}
 				onSection={(id) => setTab(id === 'backups' ? 'backup' : id)}
 				onPower={onContainerPower}
-				terminal={{enabled: c.status === 'running', onOpen: () => (agent?.online && agentMay(agent, 'terminal') ? setAgentTerm('') : setTerm('console'))}}
+				terminal={{enabled: c.status === 'running', onOpen: () => (agent?.online && agentMay(agent, 'terminal') ? openAgentShell() : setTerm('console'))}}
 				pin={<PinButton pin={pin} name={c.name} />}
 				install={
 					canInstall ? (
 						<div className="primary-row">
-							<button type="button" className="btn primary" disabled={busy} onClick={() => setAskUser(true)}>
+							<button type="button" className="btn primary" disabled={busy} onClick={() => runInstall()}>
 								{busy ? <span className="spinner" /> : <Icon name="plus" size={20} />} Install connector
 							</button>
 						</div>
