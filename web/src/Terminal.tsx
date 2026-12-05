@@ -398,7 +398,7 @@ export function TerminalScreen({
 
 		const connect = async () => {
 			setState('connecting')
-			const check = await fetch('/api/console/check?target=terminal', {credentials: 'same-origin'}).catch(() => null)
+			const check = await fetch('/api/console/check?target=terminal', {credentials: 'same-origin', headers: {'x-omarchy-server': '1'}}).catch(() => null)
 			if (disposed) return
 			if (!check?.ok) {
 				const body = await check?.json().catch(() => null)
