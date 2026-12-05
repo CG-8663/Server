@@ -27,6 +27,7 @@ import {createBackendClient, BackendError} from './backend.mjs'
 import {hashId, newSessionId} from './store.mjs'
 import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
+import {allowUploadBody} from '../omarchyd/upload-body.mjs'
 
 export const VERSION = '0.9.135'
 
@@ -1445,6 +1446,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const hostId = String(req.query.hostId ?? '')
 		if (!CONTAINER_NAME.test(name) || !path.startsWith('/')) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Missing file parameters'}})
 		if (hostId && !/^[0-9a-f]{12}$/.test(hostId)) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'That computer isn’t valid.'}})
+		allowUploadBody(req)
 		const params = new URLSearchParams({name, path})
 		if (hostId) params.set('hostId', hostId)
 		try {
@@ -1467,6 +1469,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const id = String(req.query.id ?? '')
 		const remotePath = String(req.query.path ?? '')
 		if (!/^[0-9a-f]{12}$/.test(id) || !remotePath) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Missing file parameters'}})
+		allowUploadBody(req)
 		try {
 			let size = 0
 			const chunks = []
@@ -2119,6 +2122,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				url.searchParams.set('offset', offset)
 				url.searchParams.set('total', total)
 			}
+			allowUploadBody(req)
 			const {Readable} = await import('node:stream')
 			const upstream = await fetchImpl(url, {
 				method: 'POST',
