@@ -4,6 +4,23 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.135',
+		date: '2026-12-05',
+		title: 'App ports stay on this network',
+		added: [
+			'Pinch to zoom a remote desktop on a phone. It keeps working after the picture switches to the direct view.',
+			'The assistant can list each machine’s address. A member does not see addresses of joined computers.',
+			'A container’s connector runs as that container’s root, so updates and packages work. That root is not root on this server.',
+		],
+		fixed: [
+			'A joined computer’s Desktop opens from its page.',
+			'Copy works on a plain http:// address.',
+			'Opening a file, a favorite, or a quick transfer through a hidden folder is refused.',
+			'An app’s ports stay on the home network and Tailscale until you open them. Turning that off asks first.',
+			'Signing out clears the session. A member cannot grant an app this server’s files, network, devices, or containers.',
+		],
+	},
+	{
 		version: '0.9.134',
 		date: '2026-12-04',
 		title: 'The desktop opens again from an http:// address',
