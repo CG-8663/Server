@@ -5349,8 +5349,12 @@ def sync_connector_files(cfg, abilities, fetch_named=None, data_dir=None, helper
     return {"updated": updated, "skipped": skipped}
 
 
-def helper(verb, *args):
-    r = subprocess.run(["sudo", "-n", HELPER, verb, *args], capture_output=True, text=True, timeout=600)
+def helper(verb, *args, stdin=None):
+    kw = {}
+    # Pass stdin only when there is some, so other verbs keep the connector's own stdin.
+    if stdin is not None:
+        kw["input"] = stdin
+    r = subprocess.run(["sudo", "-n", HELPER, verb, *args], capture_output=True, text=True, timeout=600, **kw)
     if r.returncode:
         raise RuntimeError((r.stderr or r.stdout or "Storage helper failed").strip().split("\n")[-1][:300])
     return r.stdout.strip()
@@ -5447,6 +5451,23 @@ def storage_set_sleep(args):
     return True
 
 
+def storage_grow_status(_args):
+    raw = helper("grow-status")
+    if not raw or raw == "null":
+        return None
+    return json.loads(raw)
+
+
+def storage_grow(args):
+    pw = args.get("password") if isinstance(args, dict) else ""
+    if not isinstance(pw, str):
+        pw = ""
+    if len(pw) > 512 or re.search(r"[\r\n]", pw):
+        raise RuntimeError("Bad password")
+    # The disk password goes to the helper on stdin, then to cryptsetup. It is not an argument.
+    return json.loads(helper("grow-system", stdin=(pw + "\n") if pw else ""))
+
+
 STORAGE_ACTIONS = {
     "storage-status": storage_status,
     "storage-disks": storage_disks,
@@ -5461,6 +5482,8 @@ STORAGE_ACTIONS = {
     "storage-forgetPool": storage_forget_pool,
     "storage-scrub": storage_scrub,
     "storage-setSleep": storage_set_sleep,
+    "storage-grow-status": storage_grow_status,
+    "storage-grow": storage_grow,
 }
 
 # Virtual machines (ability "vms"). Session libvirt as this user: no sudo, no shell.

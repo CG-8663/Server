@@ -38,6 +38,7 @@ const SLOW_RPC = new Set([
 	'swarm.storage.unmount',
 	'swarm.storage.mount',
 	'swarm.storage.format',
+	'swarm.storage.growSystem',
 	'swarm.storage.createPool',
 	'swarm.storage.addToPool',
 	'swarm.storage.importPool',

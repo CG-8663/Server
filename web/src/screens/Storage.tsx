@@ -8,7 +8,8 @@
 import {useState, type CSSProperties, type ReactNode} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
-import {mutate, query} from '../api'
+import {mutate, query, type DiskUsage} from '../api'
+import {useUser} from '../data'
 import {FilterBar} from '../FilterBar'
 import {poweredOnText} from '../plural'
 import {queryProblem, useBrowserOnline} from '../connection'
@@ -128,6 +129,79 @@ function DriveRow({d, onClick, trailing, checked}: {d: Drive; onClick?: () => vo
 	)
 }
 
+type GrowDrive = NonNullable<DiskUsage['drive']>
+
+// After a machine's system drive is made bigger, the partition, encryption and filesystem still have the old size.
+function UnusedSpace({onDone, target}: {onDone: () => void; target: StorageTarget}) {
+	const toast = useToast()
+	const qc = useQueryClient()
+	const owner = useUser().data?.role === 'owner'
+	const swarm = target !== 'host'
+	const growKey = swarm ? ['swarm.storage.growStatus', target.agentId] : ['system.diskUsage']
+	const disk = useQuery({
+		queryKey: growKey,
+		queryFn: async (): Promise<GrowDrive | null> => {
+			if (target === 'host') return (await query<DiskUsage>('system.diskUsage')).drive ?? null
+			return query<GrowDrive | null>('swarm.storage.growStatus', {id: target.agentId})
+		},
+		refetchInterval: 60_000,
+	})
+	const d = disk.data
+	const [asking, setAsking] = useState(false)
+	const [password, setPassword] = useState('')
+	const [busy, setBusy] = useState(false)
+	const [error, setError] = useState('')
+	if (!d || typeof d.notInUse !== 'number' || d.notInUse <= 0 || !Array.isArray(d.steps)) return null
+	const notLast = d.steps.includes('partition-not-last')
+	const grow = async () => {
+		setBusy(true)
+		setError('')
+		try {
+			if (target === 'host') await mutate('storage.growSystem', password ? {password} : {})
+			else await mutate('swarm.storage.growSystem', password ? {id: target.agentId, password} : {id: target.agentId})
+			setAsking(false)
+			setPassword('')
+			toast(`Done: the system now uses all ${bytes(d.size, 0)}`)
+			qc.invalidateQueries({queryKey: growKey})
+			onDone()
+		} catch (e) {
+			const msg = (e as Error).message
+			if (/NEEDS_PASSWORD/.test(msg)) setAsking(true)
+			else setError(msg)
+		} finally {
+			setBusy(false)
+		}
+	}
+	return (
+		<div className="unused-space" style={{margin: '0 0 18px'}}>
+			<b>{bytes(d.notInUse, 0)} of your {bytes(d.size, 0)} drive isn’t in use yet</b>
+			<span>
+				{notLast
+					? 'The drive got bigger, but the system’s partition isn’t the last one on it, so it can’t simply be grown. Use a partition tool (like GParted) from a live USB.'
+					: `The drive got bigger, but the system still has its old size. My Own Data Center can grow the partition${d.encrypted ? ', its encryption' : ''} and the filesystem into the new space while it runs. Only ever grows; nothing is erased.`}
+			</span>
+			{asking && (
+				<input
+					type="password"
+					className="unused-pw"
+					autoFocus
+					aria-label="Disk password"
+					placeholder="Disk password (the one you type at startup)"
+					value={password}
+					onChange={(e) => setPassword(e.target.value)}
+					onKeyDown={(e) => e.key === 'Enter' && password && !busy && grow()}
+				/>
+			)}
+			{error && <span className="unused-err">{error}</span>}
+			{!notLast && owner && (
+				<button type="button" className="btn primary small" disabled={busy || (asking && !password)} onClick={grow}>
+					{busy ? 'Growing…' : asking ? 'Unlock and grow' : 'Use the extra space'}
+				</button>
+			)}
+		</div>
+	)
+}
+
 export type StorageTarget = 'host' | {agentId: string; name: string}
 
 /** Storage is its own panel: a sheet on the phone, the machine pane on the desktop. Closing it returns to the machine that opened it. */
@@ -198,7 +272,8 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 
 	const refresh = () => {
 		setRefreshing(true)
-		void Promise.all([rpc('disks'), rpc('pools'), rpc('importable'), 'system.diskUsage'].map((k) => qc.invalidateQueries({queryKey: [k]}))).finally(() => setRefreshing(false))
+		const growKey = swarm ? 'swarm.storage.growStatus' : 'system.diskUsage'
+		void Promise.all([rpc('disks'), rpc('pools'), rpc('importable'), growKey].map((k) => qc.invalidateQueries({queryKey: [k]}))).finally(() => setRefreshing(false))
 	}
 	const act = async (name: string, extra: object, done: string) => {
 		setBusy(true)
@@ -263,6 +338,8 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 					{statusMessage}
 				</div>
 			)}
+
+			<UnusedSpace onDone={refresh} target={target} />
 
 			{ready === false && (
 				<Card style={{marginBottom: 18}}>

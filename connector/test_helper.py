@@ -1047,5 +1047,172 @@ class Hdparm(unittest.TestCase):
         self.assertTrue(os.path.exists(p) or p == "/usr/sbin/hdparm")
 
 
+class Grow(unittest.TestCase):
+    def setUp(self):
+        from helper import handle
+        self.handle = handle
+        self.user = {"name": "chris", "uid": 1000, "gid": 1000, "home": "/home/chris"}
+        self.G = 1024 ** 3
+
+    def stat(self, blocks):
+        return lambda _path: type("St", (), {"f_blocks": blocks, "f_frsize": 1, "f_bsize": 1})()
+
+    def layout(self, crypt=True, last="vda2", fstype="btrfs", lvm=False):
+        G = self.G
+        disk = {"name": "vda", "path": "/dev/vda", "size": 200 * G, "type": "disk"}
+        part = {"name": "vda2", "path": "/dev/vda2", "size": 99 * G, "type": "part"}
+        if lvm:
+            chain = {"name": "root", "path": "/dev/mapper/root", "size": 98 * G, "type": "lvm", "children": [dict(part, children=[disk])]}
+            src = "/dev/mapper/root[/@home]"
+        elif crypt:
+            chain = {"name": "root", "path": "/dev/mapper/root", "size": 98 * G, "type": "crypt", "children": [dict(part, children=[disk])]}
+            src = "/dev/mapper/root[/@home]"
+        else:
+            chain = dict(part, children=[disk])
+            src = "/dev/vda2[/@home]"
+        vda2_start = 2099200 if last == "vda2" else 1000
+        tree = {"name": "vda", "path": "/dev/vda", "size": 200 * G, "type": "disk", "children": [
+            {"name": "vda1", "path": "/dev/vda1", "size": G, "type": "part", "start": 2048},
+            {"name": "vda2", "path": "/dev/vda2", "size": 99 * G, "type": "part", "start": vda2_start},
+        ]}
+        return src, fstype, chain, tree
+
+    def fake(self, crypt=True, last="vda2", fstype="btrfs", lvm=False, accept=None):
+        src, fs, chain, tree = self.layout(crypt, last, fstype, lvm)
+        log = []
+
+        def run(cmd, args, stdin=None):
+            log.append([cmd, *list(args)] + (["<stdin:%s>" % stdin] if stdin is not None else []))
+            if cmd == "findmnt":
+                return "%s %s /home\n" % (src, fs)
+            if cmd == "lsblk":
+                return json.dumps({"blockdevices": [chain if "-s" in args else tree]})
+            if cmd == "sfdisk" and args[:1] == ["--dump"]:
+                return "label: gpt\n"
+            if cmd == "cryptsetup":
+                if accept is not None and stdin != accept:
+                    raise Exception("cryptsetup: No key available with this passphrase.")
+                return ""
+            return ""
+
+        return log, run
+
+    def test_grow_status_reports_unused_space_and_steps(self):
+        _log, run = self.fake()
+        drive = json.loads(self.handle("grow-status", [], run=run, user=self.user, statvfs=self.stat(99 * self.G)))
+        self.assertEqual(drive["name"], "/dev/vda")
+        self.assertEqual(drive["size"], 200 * self.G)
+        self.assertEqual(drive["notInUse"], 100 * self.G)
+        self.assertEqual(drive["steps"], ["partition", "encryption", "filesystem"])
+        self.assertEqual(drive["encrypted"], "root")
+        self.assertEqual(drive["partitionNumber"], 2)
+        self.assertNotIn("partition-not-last", drive["steps"])
+
+    def test_grow_status_counts_a_filesystem_that_lags_its_partition(self):
+        G = self.G
+        # The partition already fills the disk. The filesystem is still half that size.
+        chain = {"name": "vda1", "path": "/dev/vda1", "size": 100 * G, "type": "part", "children": [
+            {"name": "vda", "path": "/dev/vda", "size": 100 * G, "type": "disk"}
+        ]}
+        tree = {"name": "vda", "path": "/dev/vda", "size": 100 * G, "type": "disk", "children": [
+            {"name": "vda1", "path": "/dev/vda1", "size": 100 * G, "type": "part", "start": 2048}
+        ]}
+
+        def run(cmd, args, stdin=None):
+            if cmd == "findmnt":
+                return "/dev/vda1 ext4 /home\n"
+            if cmd == "lsblk":
+                return json.dumps({"blockdevices": [chain if "-s" in args else tree]})
+            return ""
+
+        drive = json.loads(self.handle("grow-status", [], run=run, user=self.user, statvfs=self.stat(50 * G)))
+        self.assertEqual(drive["notInUse"], 50 * G)
+        self.assertEqual(drive["steps"], ["filesystem"])
+        self.assertIsNone(drive["encrypted"])
+
+    def test_grow_status_missing_drive_is_null(self):
+        def run(cmd, args, stdin=None):
+            if cmd == "findmnt":
+                return "overlay overlay /\n"
+            raise AssertionError(cmd)
+
+        self.assertEqual(self.handle("grow-status", [], run=run, user=self.user, statvfs=self.stat(1)), "null")
+
+    def test_grow_system_last_partition_then_encryption_then_filesystem(self):
+        from helper import HelperError
+        log, run = self.fake(accept="disk pass")
+        with self.assertRaisesRegex(HelperError, "NEEDS_PASSWORD"):
+            self.handle("grow-system", [], run=run, user=self.user, stdin="")
+        self.assertNotIn("secret", str(log))
+        log, run = self.fake(accept="disk pass")
+        grown = json.loads(self.handle("grow-system", [], run=run, user=self.user, stdin="disk pass\n"))
+        self.assertEqual(grown["grown"], ["partition", "encryption", "filesystem"])
+        cmds = [" ".join(c) for c in log]
+        self.assertIn("sfdisk --relocate gpt-bak-std /dev/vda", cmds)
+        self.assertIn("sfdisk --no-reread --force -N 2 /dev/vda <stdin:, +\n>", cmds)
+        self.assertIn("partx -u -n 2 /dev/vda", cmds)
+        self.assertIn("cryptsetup resize root --key-file - <stdin:disk pass>", cmds)
+        self.assertIn("btrfs filesystem resize max /home", cmds)
+        self.assertLess(cmds.index("partx -u -n 2 /dev/vda"), cmds.index("btrfs filesystem resize max /home"))
+
+    def test_wrong_password_is_not_echoed(self):
+        from helper import HelperError
+        log, run = self.fake(accept="disk pass")
+        with self.assertRaisesRegex(HelperError, "didn’t unlock") as err:
+            self.handle("grow-system", [], run=run, user=self.user, stdin="secret-pass\n")
+        self.assertNotIn("secret-pass", str(err.exception))
+        self.assertTrue(any(c[:3] == ["cryptsetup", "resize", "root"] for c in log))
+
+    def test_not_last_partition_is_refused(self):
+        log, run = self.fake(last="vda1")
+        drive = json.loads(self.handle("grow-status", [], run=run, user=self.user, statvfs=self.stat(99 * self.G)))
+        self.assertIn("partition-not-last", drive["steps"])
+        log, run = self.fake(last="vda1", accept="disk pass")
+        from helper import HelperError
+        with self.assertRaisesRegex(HelperError, "isn’t the last partition"):
+            self.handle("grow-system", [], run=run, user=self.user, stdin="disk pass\n")
+        self.assertFalse(any(c[0] == "sfdisk" and c[1] != "--dump" for c in log))
+        self.assertFalse(any(c[0] == "partx" for c in log))
+
+    def test_unencrypted_skips_cryptsetup(self):
+        log, run = self.fake(crypt=False)
+        grown = json.loads(self.handle("grow-system", [], run=run, user=self.user, stdin=""))
+        self.assertEqual(grown["grown"], ["partition", "filesystem"])
+        self.assertFalse(any(c[0] == "cryptsetup" for c in log))
+
+    def test_lvm_is_refused(self):
+        from helper import HelperError
+        log, run = self.fake(lvm=True)
+        drive = json.loads(self.handle("grow-status", [], run=run, user=self.user, statvfs=self.stat(98 * self.G)))
+        self.assertGreater(drive["notInUse"], 0)
+        log.clear()
+        with self.assertRaisesRegex(HelperError, "LVM or RAID"):
+            self.handle("grow-system", [], run=run, user=self.user, stdin="")
+        self.assertFalse(any(c[0] in ("sfdisk", "partx", "cryptsetup", "btrfs") for c in log))
+
+    def test_default_run_passes_stdin_only_when_given(self):
+        import helper
+        seen = []
+
+        def fake_run(argv, **kw):
+            seen.append(kw.get("input", "absent"))
+
+            class R:
+                returncode = 0
+                stdout = ""
+                stderr = ""
+
+            return R()
+
+        orig = helper.subprocess.run
+        helper.subprocess.run = fake_run
+        try:
+            helper.default_run("lsblk", ["-J"])
+            helper.default_run("sfdisk", ["--no-reread"], ", +\n")
+        finally:
+            helper.subprocess.run = orig
+        self.assertEqual(seen, ["absent", ", +\n"])
+
+
 if __name__ == "__main__":
     unittest.main()
