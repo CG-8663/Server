@@ -56,6 +56,12 @@ test('swarmGaugeItems: swap sits after memory only when the machine has swap spa
 	assert.match(swap.sub, /of /)
 })
 
+test('swarmGaugeItems: a size that rounds onto the next unit is not left as 1024 KB', () => {
+	const items = swarmGaugeItems(metrics({mem: {total: 2 * 1024 ** 3, used: 1048575}, disks: [{mount: '/', total: 2_000_000, used: 999999}]}))
+	assert.equal(items.find((g) => g.k === 'Memory').sub, '1.0 MB of 2 GB')
+	assert.equal(items.find((g) => g.k === 'Storage').sub, '1.0 MB of 2 MB')
+})
+
 test('swarmGaugeItems: one GPU is a GPU ring; two are GPU 0 and GPU 1', () => {
 	const one = swarmGaugeItems(metrics({gpus: [{id: 'gpu-0', index: 0, name: 'NVIDIA GeForce RTX 3060', used: 32}]}))
 	assert.equal(one.at(-1).k, 'GPU')

@@ -1,4 +1,5 @@
 // Glance rings for a swarm computer: same set as Home, from connector metrics.
+import {bytes} from '../formatBytes.ts'
 
 export type SwarmGpu = {
 	id: string
@@ -34,17 +35,6 @@ export type SwarmMetrics = {
 
 export function batteryColor(p: number) {
 	return p <= 15 ? 'var(--red)' : p <= 25 ? 'var(--yellow)' : 'var(--green)'
-}
-
-function bytes(n: number | undefined, digits = 1, base: 1000 | 1024 = 1000) {
-	if (n === undefined || !Number.isFinite(n)) return '–'
-	const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
-	let i = 0
-	while (n >= base && i < units.length - 1) {
-		n /= base
-		i++
-	}
-	return `${n.toFixed(n >= 100 || i === 0 ? 0 : digits)} ${units[i]}`
 }
 
 const pct = (used: number, total: number) => (total > 0 ? Math.min(100, Math.max(0, (100 * used) / total)) : 0)

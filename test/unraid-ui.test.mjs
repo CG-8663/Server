@@ -159,6 +159,7 @@ test('unknown container sizes format as size unknown and mark totals as a minimu
 	assert.equal(formatBytes(null), 'size unknown')
 	assert.equal(formatBytes(0), '0 B')
 	assert.equal(formatBytes(1024), '1.0 KB')
+	assert.equal(formatBytes(1048575), '1.0 MB')
 	assert.equal(formatTotalSize([null]), 'size unknown')
 	assert.equal(formatTotalSize([0, null]), 'size unknown')
 	assert.equal(formatTotalSize([2 * 1024 ** 3, null]), 'at least 2.0 GB')

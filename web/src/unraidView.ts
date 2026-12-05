@@ -1,3 +1,5 @@
+import {bytes} from './formatBytes.ts'
+
 export type UnraidItemStatus = 'waiting' | 'running' | 'done' | 'failed' | 'skipped'
 
 export type UnraidItem = {
@@ -72,16 +74,8 @@ export function defaultSelectedVms(vms: {name: string; state: string; problems: 
 }
 
 export function formatBytes(n: number | null | undefined): string {
-	if (n == null) return 'size unknown'
-	if (n < 1024) return `${n} B`
-	const u = ['KB', 'MB', 'GB', 'TB']
-	let i = -1
-	let v = n
-	do {
-		v /= 1024
-		i++
-	} while (v >= 1024 && i < u.length - 1)
-	return `${v.toFixed(v < 10 ? 1 : 0)} ${u[i]}`
+	if (n == null || !Number.isFinite(n)) return 'size unknown'
+	return bytes(n, 1, 1024)
 }
 
 export function formatTotalSize(sizes: (number | null | undefined)[]): string {
