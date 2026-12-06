@@ -6,16 +6,18 @@ import {haptic, Sheet, SheetHeader, Switch} from '../ui'
 import {DASHBOARD_SECTIONS, isDashboardSection, moveDashboardSection, moveDashboardSectionTo, placeDashboardSection, sectionOrder, type DashboardSectionId} from './sections'
 import {DASHBOARD_WIDGETS, dashboardShown, toggleDashboardWidget, type DashboardWidgetId} from './widgets'
 
-/** Performance, Activity, and Places follow the account's order. An empty slot is left out. Pins stay last. */
+/** Sections follow the account's order. An empty meter section is left out. Pins always render. */
 export function Dashboard({
-	performance,
+	now,
+	overTime,
 	activity,
 	places,
 	pins,
 	readings,
 	children,
 }: {
-	performance?: ReactNode
+	now?: ReactNode
+	overTime?: ReactNode
 	activity?: ReactNode
 	places?: ReactNode
 	pins?: ReactNode
@@ -25,40 +27,21 @@ export function Dashboard({
 	const {dashboardWidgets, setDashboardWidgets, dashboardSections, setDashboardSections} = useStatView()
 	const [open, setOpen] = useState(false)
 	const allOff = DASHBOARD_WIDGETS.every((w) => !dashboardShown(w.id, dashboardWidgets ?? null))
-	const blank = allOff || (performance == null && activity == null && places == null)
+	const metersOff = allOff || (now == null && overTime == null && activity == null && places == null)
 	const order = sectionOrder(dashboardSections)
+	const firstMeter = order.find((id) => id !== 'pins')
 	const sectionBody = (id: DashboardSectionId) => {
-		if (id === 'performance' && performance != null) {
-			return (
-				<section key={id}>
-					<div className="section-head">
-						<h2>Performance</h2>
-					</div>
-					{performance}
-				</section>
-			)
-		}
-		if (id === 'activity' && activity != null) {
-			return (
-				<section key={id}>
-					<div className="section-head">
-						<h2>Activity</h2>
-					</div>
-					{activity}
-				</section>
-			)
-		}
-		if (id === 'places' && places != null) {
-			return (
-				<section key={id}>
-					<div className="section-head">
-						<h2>Places</h2>
-					</div>
-					{places}
-				</section>
-			)
-		}
-		return null
+		const section = DASHBOARD_SECTIONS.find((item) => item.id === id)
+		const body = id === 'now' ? now : id === 'over-time' ? overTime : id === 'activity' ? activity : id === 'places' ? places : null
+		if (!section || body == null) return null
+		return (
+			<section key={id}>
+				<div className="section-head">
+					<h2>{section.name}</h2>
+				</div>
+				{body}
+			</section>
+		)
 	}
 	return (
 		<div className="home-dashboard">
@@ -67,17 +50,23 @@ export function Dashboard({
 					<Icon name="pencil" size={16} />
 				</button>
 			</div>
-			{blank ? (
-				<>
-					<div className="glass empty">
-						<b>Nothing shown</b>
-					</div>
-					{children}
-				</>
-			) : (
-				<>{order.map((id) => sectionBody(id))}</>
-			)}
-			<section aria-label="Pins">{pins}</section>
+			{order.map((id) => {
+				if (metersOff && id !== 'pins') {
+					if (id !== firstMeter) return null
+					return (
+						<div key="blank">
+							<div className="glass empty">
+								<b>Nothing shown</b>
+							</div>
+							{children}
+						</div>
+					)
+				}
+				if (id === 'pins') return (
+					<section key="pins" aria-label="Pins">{pins}</section>
+				)
+				return sectionBody(id)
+			})}
 			{open && (
 				<Sheet open onClose={() => setOpen(false)} label="Dashboard">
 					<SheetHeader title="Dashboard" onClose={() => setOpen(false)} />

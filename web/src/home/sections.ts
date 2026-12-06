@@ -1,11 +1,16 @@
-// The order of Home's sections for one account. Null means Performance, then Activity, then Places.
-// Pins are not in this list. They stay last.
+// The order of Home's sections for one account. Null means the default order below.
+// An older saved list used one Performance section and left Pins off the list. That list still applies:
+// Performance becomes Performance now, then Performance over time, and Pins stays at the end.
 
 export const DASHBOARD_SECTIONS = [
-	{id: 'performance', name: 'Performance'},
+	{id: 'now', name: 'Performance now'},
+	{id: 'over-time', name: 'Performance over time'},
 	{id: 'activity', name: 'Activity'},
 	{id: 'places', name: 'Places'},
+	{id: 'pins', name: 'Pins'},
 ] as const
+
+const LEGACY_SECTIONS = ['performance', 'activity', 'places'] as const
 
 export type DashboardSectionId = (typeof DASHBOARD_SECTIONS)[number]['id']
 
@@ -21,15 +26,29 @@ export function sectionOrder(saved: readonly string[] | null | undefined): Dashb
 	return cleaned ? [...cleaned] : [...DEFAULT_ORDER]
 }
 
-/** A permutation of the three sections, or null when it is missing, broken, or the default. */
+/** A permutation of the sections, or null when it is missing, broken, or the default. */
 export function cleanDashboardSections(value: unknown): DashboardSectionId[] | null {
-	if (!Array.isArray(value) || value.length !== DEFAULT_ORDER.length) return null
-	const out: DashboardSectionId[] = []
+	const order = readOrder(value)
+	if (!order) return null
+	return sameOrder(order) ? null : order
+}
+
+function readOrder(value: unknown): DashboardSectionId[] | null {
+	if (!Array.isArray(value)) return null
+	const ids: string[] = []
 	for (const id of value) {
-		if (typeof id !== 'string' || !isDashboardSection(id) || out.includes(id)) return null
-		out.push(id)
+		if (typeof id !== 'string' || ids.includes(id)) return null
+		ids.push(id)
 	}
-	return sameOrder(out) ? null : out
+	if (ids.length === DEFAULT_ORDER.length && ids.every((id) => isDashboardSection(id))) return ids as DashboardSectionId[]
+	if (ids.length !== LEGACY_SECTIONS.length || !ids.every((id) => (LEGACY_SECTIONS as readonly string[]).includes(id))) return null
+	const order: DashboardSectionId[] = []
+	for (const id of ids) {
+		if (id === 'performance') order.push('now', 'over-time')
+		else order.push(id as DashboardSectionId)
+	}
+	order.push('pins')
+	return order
 }
 
 function sameOrder(list: readonly DashboardSectionId[]): boolean {

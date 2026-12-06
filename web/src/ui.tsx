@@ -838,7 +838,7 @@ export type Prefs = {
 	statPicks?: {on: string[]; off: string[]} | null
 	/** Which Home dashboard widgets this account shows. Null means the defaults. */
 	dashboardWidgets?: {on: string[]; off: string[]} | null
-	/** Order of Home's Performance, Activity, and Places. Null means that default order. Pins stay last. */
+	/** Order of Home's sections. Null means Performance now, Performance over time, Activity, Places, Pins. */
 	dashboardSections?: DashboardSectionId[] | null
 	/** Which temperature sensors this account shows. Null means each sensor's own default. */
 	tempPicks?: {on: string[]; off: string[]} | null

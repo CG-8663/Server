@@ -1712,17 +1712,28 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const cleanTempPicks = (value) => cleanPicks(value, TEMP_ID)
 	const cleanStatPicks = (value) => cleanPicks(value, STAT_ID)
 	const cleanDashboardWidgets = (value) => cleanPicks(value, STAT_ID)
-	// Home section order. The same three ids as web/src/home/sections.ts. Pins are not included.
-	const DASHBOARD_SECTION_IDS = ['performance', 'activity', 'places']
+	// Home section order. The same ids as web/src/home/sections.ts. An older list of three is still accepted.
+	const DASHBOARD_SECTION_IDS = ['now', 'over-time', 'activity', 'places', 'pins']
+	const LEGACY_SECTION_IDS = ['performance', 'activity', 'places']
 	const cleanDashboardSections = (value) => {
-		if (!Array.isArray(value) || value.length !== DASHBOARD_SECTION_IDS.length) return {ok: false}
-		const out = []
+		if (!Array.isArray(value)) return {ok: false}
+		const ids = []
 		for (const id of value) {
-			if (typeof id !== 'string' || !DASHBOARD_SECTION_IDS.includes(id) || out.includes(id)) return {ok: false}
-			out.push(id)
+			if (typeof id !== 'string' || ids.includes(id)) return {ok: false}
+			ids.push(id)
 		}
-		const same = out.every((id, i) => id === DASHBOARD_SECTION_IDS[i])
-		return {ok: true, value: same ? null : out}
+		let order = null
+		if (ids.length === DASHBOARD_SECTION_IDS.length && ids.every((id) => DASHBOARD_SECTION_IDS.includes(id))) order = ids
+		else if (ids.length === LEGACY_SECTION_IDS.length && ids.every((id) => LEGACY_SECTION_IDS.includes(id))) {
+			order = []
+			for (const id of ids) {
+				if (id === 'performance') order.push('now', 'over-time')
+				else order.push(id)
+			}
+			order.push('pins')
+		} else return {ok: false}
+		const same = order.every((id, i) => id === DASHBOARD_SECTION_IDS[i])
+		return {ok: true, value: same ? null : order}
 	}
 	const prefsOf = (accountId) => store.getConfig().prefs?.[accountKey(accountId)] ?? null
 	const savePrefs = async (accountId, patch) => {
@@ -1853,7 +1864,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				patch.dashboardWidgets = picks.value
 			}
 		}
-		// Order of Home's sections. Null is Performance, Activity, Places. Pins stay last and are not in this list.
+		// Order of Home's sections. Null is Performance now, Performance over time, Activity, Places, Pins.
 		if (dashboardSections !== undefined) {
 			if (dashboardSections === null) patch.dashboardSections = null
 			else {

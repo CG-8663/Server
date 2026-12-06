@@ -12,7 +12,7 @@
 
 Every line is a required feature. The plan task that owns it is in parentheses.
 
-- [ ] Four sections. The default order is Performance, Activity, Places, then Pins. The account can reorder Performance, Activity, and Places. Pins stay last (Task 2, Task 10)
+- [ ] Five sections. The default order is Performance now, Performance over time, Activity, Places, then Pins. The account can reorder every one of them (Task 2, Task 10)
 - [ ] One pencil for the whole dashboard opens a sheet titled Dashboard (Task 2)
 - [ ] Sheet rows: CPU, Memory, Storage, Network, GPU, Battery, Power, Machines, Virtual machines, Containers, Apps, People, Requests, Transfers, Map (Task 1)
 - [ ] Choice saved on the account and synced, so the phone and the desktop match (Task 1)
@@ -61,6 +61,8 @@ Today, under the rings, Home also shows this server's uptime, a temperature, `3/
 ## Sections, top to bottom
 
 ### 1. Performance
+
+The page shows this as two sections. Performance now is the current number. Performance over time is the last day. Each can be moved on its own.
 
 Widgets, each with its line for the last 24 hours:
 
@@ -141,7 +143,7 @@ A map of the places you run: home, the office, a colo. It is not a trail of a la
 
 ### 4. Pinned
 
-Pinned machines, then pinned applications, as Home shows them today. The pencil does not list them. Their behavior does not change.
+Pinned machines, then pinned applications, as Home shows them today. The pencil lists Pins so it can be moved with the other sections. There is no switch for it. A machine or an application is pinned the same way as before.
 
 ## The pencil
 
@@ -149,7 +151,7 @@ One pencil on the dashboard. Its accessible name is `Choose what Home shows`.
 
 The sheet title is `Dashboard`. Each row is one widget: the name, the current reading, and a switch. The order in the sheet is the order in the compaction checklist: CPU, Memory, Storage, Network, GPU, Battery, Power, Machines, Virtual machines, Containers, Apps, People, Requests, Transfers, Map.
 
-Above those switches, the sheet lists the sections Performance, Activity, and Places. The account can change that order. Each row can be dragged. Each row also has Move up and Move down, and the drag handle takes Arrow up, Arrow down, Home, and End. The accessible name of each control includes the section name. Pins stay last and are not in the list. The saved field is `dashboardSections`: the three ids, or null for Performance, then Activity, then Places. An empty section is still left out. The others keep the saved order.
+Above those switches, the sheet lists the sections Performance now, Performance over time, Activity, Places, and Pins. The account can change that order. Each row can be dragged. Each row also has Move up and Move down, and the drag handle takes Arrow up, Arrow down, Home, and End. The accessible name of each control includes the section name. The saved field is `dashboardSections`: those five ids, or null for that default order. An older list of Performance, Activity, and Places still applies: Performance becomes the two performance sections, in that order, and Pins stays at the end. An empty meter section is still left out. Pins still render. The others keep the saved order.
 
 The choice is a preference on the account, synced the way `statPicks` is synced (`SYNCED_PREF_KEYS` in `web/src/prefsSync.ts`). It is a new field, `dashboardWidgets`. It does not reuse `statPicks`. Machine gauge choices and Home choices are different lists.
 
@@ -193,6 +195,9 @@ Use these words. Do not rename them in implementation.
 | Pencil | Choose what Home shows |
 | Sheet title | Dashboard |
 | Section list | Sections |
+| Current performance | Performance now |
+| Last day | Performance over time |
+| Pinned section | Pins |
 | Move a section earlier | Move {name} up |
 | Move a section later | Move {name} down |
 | Drag handle | Reorder {name} |
@@ -209,7 +214,7 @@ Widget names in the sheet: CPU, Memory, Storage, Network, GPU, Battery, Power, M
 - A live trail of a laptop.
 - Counting this server's own sign-ins in People.
 - A separate switch for the day line.
-- Putting pins in the sheet.
+- A switch that hides Pins. Pins can be moved. They are not turned off.
 - A new history sampler beside `system.history` and `swarm.history`.
 - Bumping the product version.
 
