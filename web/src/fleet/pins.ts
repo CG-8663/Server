@@ -1,4 +1,4 @@
-// Dashboard pins stay on this browser. They are not a server setting.
+// Dashboard pins belong to the account. A browser keeps a copy so Home can paint before the account answers.
 
 export type PinKind = 'machine' | 'vm' | 'app'
 
@@ -30,6 +30,68 @@ export function loadPins(raw: string | null): DashboardPin[] {
 	} catch {
 		return []
 	}
+}
+
+const hasControl = (value: string) => [...value].some((ch) => {
+	const code = ch.charCodeAt(0)
+	return code < 32 || code === 127
+})
+
+/** The account's pins. Null means this account has not saved any yet. A bad row is left out. */
+export function cleanPins(value: unknown): DashboardPin[] | null {
+	if (value == null) return null
+	if (!Array.isArray(value)) return null
+	const out: DashboardPin[] = []
+	for (const row of value) {
+		if (!isPin(row) || row.id.length > 200 || row.computer.length > 200) continue
+		if (hasControl(row.id) || hasControl(row.computer)) continue
+		const pin = {kind: row.kind, id: row.id, computer: row.computer}
+		if (out.some((item) => pinKey(item) === pinKey(pin))) continue
+		out.push(pin)
+		if (out.length >= 40) break
+	}
+	return out
+}
+
+/** Pins to copy up when this account has never saved any. An empty device writes nothing. */
+export function pinsToUpload(account: DashboardPin[] | null, local: readonly DashboardPin[]): DashboardPin[] | null {
+	if (account != null) return null
+	const kept = cleanPins([...local])
+	if (!kept?.length) return null
+	return kept
+}
+
+/** Taps while the account list is still unknown share one starting list and keep the latest result. */
+export function queuePinEdit(pending: {seen: DashboardPin[]; wanted: DashboardPin[]} | null, seen: readonly DashboardPin[], wanted: readonly DashboardPin[]) {
+	if (!pending) return {seen: seen.map((pin) => ({...pin})), wanted: wanted.map((pin) => ({...pin}))}
+	return {seen: pending.seen, wanted: wanted.map((pin) => ({...pin}))}
+}
+
+/** What to save once the account has answered. No list yet, and nothing chosen, stays unsent. */
+export function pinsAfterWait(account: readonly DashboardPin[] | null, seen: readonly DashboardPin[], wanted: readonly DashboardPin[]): {pins: DashboardPin[]; merge: boolean} | null {
+	if (account == null) {
+		if (!wanted.length) return null
+		return {pins: wanted.map((pin) => ({...pin})), merge: true}
+	}
+	return {pins: rebasePins(seen, wanted, account), merge: false}
+}
+
+/** Apply one browser's pin edit onto the account list. Pins only the account had stay. */
+export function rebasePins(seen: readonly DashboardPin[], next: readonly DashboardPin[], account: readonly DashboardPin[]): DashboardPin[] {
+	const seenKeys = new Set(seen.map(pinKey))
+	const nextKeys = new Set(next.map(pinKey))
+	const removed = new Set([...seenKeys].filter((key) => !nextKeys.has(key)))
+	const added = next.filter((pin) => !seenKeys.has(pinKey(pin)))
+	const out: DashboardPin[] = []
+	const have = new Set<string>()
+	for (const row of [...account, ...added]) {
+		const key = pinKey(row)
+		if (removed.has(key) || have.has(key)) continue
+		have.add(key)
+		out.push({kind: row.kind, id: row.id, computer: row.computer})
+		if (out.length >= 40) break
+	}
+	return out
 }
 
 export function hasPin(pins: readonly DashboardPin[], pin: DashboardPin) {

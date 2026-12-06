@@ -1,4 +1,4 @@
-export const SYNCED_PREF_KEYS = ['theme', 'darkTheme', 'lightTheme', 'pictureTheme', 'accent', 'customBrandHsl', 'omarchyBackground', 'omarchySync', 'omarchyTheme', 'solidColor', 'backgroundFit', 'assistantLook', 'statView', 'machinesCompact', 'statPicks', 'dashboardWidgets', 'dashboardSections', 'tempPicks', 'tempUnit', 'dismissedTutorials'] as const
+export const SYNCED_PREF_KEYS = ['theme', 'darkTheme', 'lightTheme', 'pictureTheme', 'accent', 'customBrandHsl', 'omarchyBackground', 'omarchySync', 'omarchyTheme', 'solidColor', 'backgroundFit', 'assistantLook', 'statView', 'machinesCompact', 'statPicks', 'dashboardWidgets', 'dashboardSections', 'pins', 'tempPicks', 'tempUnit', 'dismissedTutorials'] as const
 export const PREFS_REV_KEY = 'omarchy-server:prefs:rev'
 export const PREFS_DIRTY_KEY = 'omarchy-server:prefs:dirty'
 
@@ -32,7 +32,7 @@ export function createPrefsSync<T extends Record<string, unknown>>({
 }: {
 	storage?: PrefsStorage | null
 	load: () => Promise<{prefs?: SavedPrefs<T> | null} | null>
-	save: (patch: Partial<T>) => Promise<SavedPrefs<T> | null>
+	save: (patch: Partial<T> & {pinsMerge?: boolean}) => Promise<SavedPrefs<T> | null>
 	getCurrent: () => T
 	onApply: (prefs: T) => void
 	clean: (raw: SavedPrefs<T> | Partial<T> | null | undefined) => T
@@ -45,17 +45,21 @@ export function createPrefsSync<T extends Record<string, unknown>>({
 	let saving = 0
 	let lastPull = 0
 	let inFlight: Promise<boolean> | null = null
+	// The next pin write is the first one this browser has seen on the account, so the server adds it.
+	let seedPins = false
 
 	try {
 		const raw = storage?.getItem(PREFS_DIRTY_KEY)
 		if (raw) {
 			const parsed = JSON.parse(raw) as unknown
 			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+				const dirty = parsed as Record<string, unknown>
 				for (const k of SYNCED_PREF_KEYS) {
-					if (Object.hasOwn(parsed, k)) {
-						pending.set(k, {value: (parsed as Record<string, unknown>)[k] ?? null, seq: ++seq})
+					if (Object.hasOwn(dirty, k)) {
+						pending.set(k, {value: dirty[k] ?? null, seq: ++seq})
 					}
 				}
+				if (dirty.pinsMerge === true) seedPins = true
 			}
 		}
 	} catch {
@@ -72,6 +76,7 @@ export function createPrefsSync<T extends Record<string, unknown>>({
 			}
 			const out: Record<string, unknown> = {}
 			for (const [k, entry] of pending) out[k] = entry.value
+			if (seedPins && pending.has('pins')) out.pinsMerge = true
 			storage.setItem(PREFS_DIRTY_KEY, JSON.stringify(out))
 		} catch {
 			/* private mode */
@@ -113,10 +118,13 @@ export function createPrefsSync<T extends Record<string, unknown>>({
 			sentSeqs.set(k, entry.seq)
 			if (entry.seq > sentMaxSeq) sentMaxSeq = entry.seq
 		}
+		const merging = seedPins && Object.hasOwn(patch, 'pins')
 		saving++
 		try {
-			const saved = await save(patch as Partial<T>)
+			const body = {...patch, ...(merging ? {pinsMerge: true as const} : {})} as Partial<T> & {pinsMerge?: boolean}
+			const saved = await save(body)
 			if (!saved) return false
+			if (merging) seedPins = false
 			for (const [k, s] of sentSeqs) {
 				if (pending.get(k)?.seq === s) pending.delete(k)
 			}
@@ -156,37 +164,45 @@ export function createPrefsSync<T extends Record<string, unknown>>({
 		return self
 	}
 
-	async function update(before: T, next: T): Promise<boolean> {
+	async function update(before: T, next: T, opts?: {mergePins?: boolean}): Promise<boolean> {
 		const patch = diffPrefsPatch(before, next)
 		if (!Object.keys(patch).length) return true
+		// Only the one-time copy of this browser's old list merges. A later edit replaces,
+		// so unpinning stays even when this browser has not stored a list yet.
+		if (Object.hasOwn(patch, 'pins')) seedPins = opts?.mergePins === true
 		record(patch)
 		return flush()
 	}
 
-	async function pull({force = false}: {force?: boolean} = {}): Promise<void> {
-		if (saving > 0) return
+	// True when this call read the account. False when it did not, so a caller must not
+	// guess from the copy still on this device.
+	async function pull({force = false}: {force?: boolean} = {}): Promise<boolean> {
+		if (saving > 0) return false
 		const t = now()
-		if (!force && lastPull > 0 && t - lastPull < minPullGapMs) return
+		if (!force && lastPull > 0 && t - lastPull < minPullGapMs) return false
 		lastPull = t
 		if (pending.size > 0) {
 			await flush()
-			return
+			return false
 		}
 		const seqAtStart = seq
 		const body = await load()
-		if (saving > 0 || pending.size > 0 || seq !== seqAtStart || !body) return
+		if (saving > 0 || pending.size > 0 || seq !== seqAtStart || !body) return false
 		if (body.prefs) {
 			if (Number(body.prefs.rev) !== readRev() || JSON.stringify(clean(body.prefs)) !== JSON.stringify(getCurrent())) {
 				onApply(clean(body.prefs))
 				keepRev(body.prefs.rev)
 			}
-		} else {
-			const current = getCurrent()
-			const initial: Record<string, unknown> = {}
-			for (const k of SYNCED_PREF_KEYS) initial[k] = current[k] ?? null
-			record(initial)
-			await flush()
+			return true
 		}
+		const current = getCurrent()
+		const initial: Record<string, unknown> = {}
+		// Leave pins out. This first save must not clear a list another browser just stored.
+		// The pin copy is a separate write, and it merges.
+		for (const k of SYNCED_PREF_KEYS) if (k !== 'pins') initial[k] = current[k] ?? null
+		record(initial)
+		await flush()
+		return true
 	}
 
 	return {

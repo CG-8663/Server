@@ -15,6 +15,7 @@ import {solidOf, useDeskConfig} from './desktop/config'
 import {wallpaperBlocked} from './desktop/wallpaperGate'
 import {backgroundFitClass, backgroundFitOf, tileBackgroundSize, type BackgroundFit} from './backgroundFit'
 import {resolvePrefsUpdate} from './photoPrefs'
+import {cleanPins, loadPins, PINS_KEY, pinsAfterWait, pinsToUpload, queuePinEdit, type DashboardPin} from './fleet/pins'
 import {createPrefsSync, SYNCED_PREF_KEYS} from './prefsSync'
 import {cleanTutorials, type TutorialId} from './tutorials'
 import {darkenForTextOn, darkenHslForWhite, hslToRgb, legibleMuted, parseRgbColor, pickOnAccent, resolveCssColor} from './theme/contrast'
@@ -840,6 +841,8 @@ export type Prefs = {
 	dashboardWidgets?: {on: string[]; off: string[]} | null
 	/** Order of Home's sections. Null means Performance now, Performance over time, Activity, Places, Pins. */
 	dashboardSections?: DashboardSectionId[] | null
+	/** Machines, guests, and apps pinned on Home. Null means this account has not saved pins yet. */
+	pins?: DashboardPin[] | null
 	/** Which temperature sensors this account shows. Null means each sensor's own default. */
 	tempPicks?: {on: string[]; off: string[]} | null
 	/** Fahrenheit when `f`. Null means Celsius. */
@@ -884,10 +887,11 @@ function clean(p: Partial<Prefs> | null | undefined): Prefs {
 	const statPicks = cleanStatPicks(p?.statPicks)
 	const dashboardWidgets = cleanDashboardWidgets(p?.dashboardWidgets)
 	const dashboardSections = cleanDashboardSections(p?.dashboardSections)
+	const pins = cleanPins(p?.pins)
 	const tempPicks = cleanTempPicks(p?.tempPicks)
 	const tempUnit = p?.tempUnit === 'f' ? 'f' : null
 	const dismissedTutorials = cleanTutorials(p?.dismissedTutorials)
-	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, ...cleanOmarchyApp(p), solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, tempPicks, tempUnit, dismissedTutorials}
+	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, ...cleanOmarchyApp(p), solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, pins, tempPicks, tempUnit, dismissedTutorials}
 }
 export function readPrefs(): Prefs {
 	try {
@@ -1011,13 +1015,21 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 	const now = useRef(prefs)
 	now.current = prefs
 	const syncRef = useRef<ReturnType<typeof createPrefsSync<Prefs>> | null>(null)
+	// The one-time pin copy. Taps while it is saving share one starting list and show on this device at once.
+	const pinSeedRef = useRef<Promise<void> | null>(null)
+	const pinEditRef = useRef<{seen: DashboardPin[]; wanted: DashboardPin[]} | null>(null)
+	const pinFinishRef = useRef(false)
+	const [, setPinShown] = useState(0)
 	if (!syncRef.current) {
 		syncRef.current = createPrefsSync<Prefs>({
 			storage: typeof localStorage !== 'undefined' ? localStorage : undefined,
 			load: loadPrefs,
 			save: savePrefs,
 			getCurrent: () => now.current,
-			onApply: (next) => setLocal(next),
+			onApply: (next) => {
+				now.current = next
+				setLocal(next)
+			},
 			clean,
 		})
 	}
@@ -1049,28 +1061,123 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 			/* private mode: keep in memory */
 		}
 	}, [prefs, brandHsl])
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (!signedIn) return
 		const sync = syncRef.current!
-		void sync.pull()
-		const onVisible = () => document.visibilityState === 'visible' && void sync.pull()
-		const onFocus = () => void sync.pull()
-		const onOnline = () => void sync.pull({force: true})
+		let cancel = false
+		// Pins used to live in this browser only. Once the account has answered, a device that still
+		// has them saves that list if the account has never saved one. A phone with none does not replace it.
+		// The list stays out of memory until the server answers, so a tap before then is applied to the
+		// merged list instead of replacing it.
+		const pullAndSeed = async (force = false) => {
+			const seen = await sync.pull(force ? {force: true} : {})
+			if (cancel || !seen) return
+			if (now.current.pins != null) {
+				try {
+					localStorage.removeItem(PINS_KEY)
+				} catch {
+					/* private mode */
+				}
+				return
+			}
+			let local: DashboardPin[] = []
+			try {
+				local = loadPins(localStorage.getItem(PINS_KEY))
+			} catch {
+				return
+			}
+			if (cancel) return
+			const kept = pinsToUpload(now.current.pins ?? null, local)
+			if (!kept) return
+			const before = now.current
+			if (before.pins != null) return
+			const resolved = {...before, pins: kept}
+			const ok = await sync.update(before, resolved, {mergePins: true})
+			if (!ok) return
+			try {
+				localStorage.removeItem(PINS_KEY)
+			} catch {
+				/* private mode */
+			}
+		}
+		const task = pullAndSeed(true)
+		pinSeedRef.current = task
+		void task
+		const onVisible = () => document.visibilityState === 'visible' && void pullAndSeed()
+		const onFocus = () => void pullAndSeed()
+		const onOnline = () => void pullAndSeed(true)
 		window.addEventListener('focus', onFocus)
 		window.addEventListener('online', onOnline)
 		document.addEventListener('visibilitychange', onVisible)
 		const timer = window.setInterval(onVisible, 20_000)
 		return () => {
+			cancel = true
 			window.removeEventListener('focus', onFocus)
 			window.removeEventListener('online', onOnline)
 			document.removeEventListener('visibilitychange', onVisible)
 			window.clearInterval(timer)
 		}
 	}, [signedIn])
+	const finishPinEdit = async () => {
+		if (pinFinishRef.current) return
+		pinFinishRef.current = true
+		try {
+			while (pinEditRef.current) {
+				const edit = pinEditRef.current
+				pinEditRef.current = null
+				let account = now.current
+				if (account.pins == null) {
+					await syncRef.current?.pull({force: true})
+					account = now.current
+				}
+				const decision = pinsAfterWait(account.pins ?? null, edit.seen, edit.wanted)
+				if (!decision) continue
+				if (JSON.stringify(decision.pins) === JSON.stringify(account.pins ?? null) && !decision.merge) continue
+				const after = {...account, pins: decision.pins}
+				now.current = after
+				setLocal(after)
+				if (signedIn) await syncRef.current?.update(account, after, decision.merge ? {mergePins: true} : undefined)
+			}
+		} finally {
+			pinFinishRef.current = false
+			if (pinEditRef.current) void finishPinEdit()
+		}
+	}
 	const setPrefs = useCallback(
 		(next: Prefs | ((current: Prefs) => Prefs)) => {
 			const before = now.current
 			const resolved = resolvePrefsUpdate(before, next)
+			const pinsChanged = JSON.stringify(resolved.pins ?? null) !== JSON.stringify(before.pins ?? null)
+			const seed = pinSeedRef.current
+			// A tap before the account list is in memory. Show it here immediately. When the copy
+			// finishes, apply the whole series once. An empty choice is not stored while the account
+			// list is still unknown, so it cannot lock the other device out.
+			if (pinsChanged && seed && before.pins == null) {
+				const other: Prefs = {...resolved, pins: before.pins ?? null}
+				if (JSON.stringify(other) !== JSON.stringify(before)) {
+					now.current = other
+					setLocal(other)
+					if (signedIn) void syncRef.current?.update(before, other)
+				}
+				let seen: DashboardPin[] = []
+				try {
+					seen = loadPins(localStorage.getItem(PINS_KEY))
+				} catch {
+					seen = []
+				}
+				const wanted = resolved.pins ?? []
+				const queued = queuePinEdit(pinEditRef.current, seen, wanted)
+				const starting = pinEditRef.current == null
+				pinEditRef.current = queued
+				try {
+					localStorage.setItem(PINS_KEY, JSON.stringify(queued.wanted))
+				} catch {
+					/* private mode: the button still updates from this render */
+				}
+				setPinShown((n) => n + 1)
+				if (starting) void seed.then(() => void finishPinEdit())
+				return
+			}
 			now.current = resolved
 			setLocal(resolved)
 			if (!signedIn) return
@@ -1095,9 +1202,10 @@ function loadPrefs(): Promise<{prefs?: (Prefs & {rev?: number}) | null} | null> 
 		.catch(() => null)
 		.finally(cleanup)
 }
-function savePrefs(p: Partial<Prefs>): Promise<(Prefs & {rev?: number}) | null> {
+function savePrefs(p: Partial<Prefs> & {pinsMerge?: boolean}): Promise<(Prefs & {rev?: number}) | null> {
 	const body: Record<string, unknown> = {}
 	for (const k of SYNCED_PREF_KEYS) if (k in p) body[k] = p[k] ?? null
+	if (p.pinsMerge === true) body.pinsMerge = true
 	const {signal, cleanup} = prefsTimeout()
 	return fetch('/api/prefs', {
 		method: 'POST',

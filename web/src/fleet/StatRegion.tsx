@@ -1,6 +1,7 @@
 // The stats region. A tap cycles the account's saved view. Home's aggregate gauges do not use this.
 import {createContext, useContext, useEffect, useId, useRef, useState, type ReactNode, type RefObject} from 'react'
 
+import {type DashboardPin} from './pins'
 import {Icon} from '../icons'
 import {swarmGaugeItems, type SwarmMetrics} from '../swarm/gauges'
 import {Ring, StatChip, haptic, levelColor, type Prefs} from '../ui'
@@ -16,6 +17,8 @@ type StatViewApi = {
 	setDashboardWidgets: (next: Prefs['dashboardWidgets']) => void
 	dashboardSections: Prefs['dashboardSections']
 	setDashboardSections: (next: Prefs['dashboardSections']) => void
+	pins: DashboardPin[] | null
+	setPins: (next: DashboardPin[]) => void
 	tempPicks: Prefs['tempPicks']
 	setTempPicks: (next: Prefs['tempPicks']) => void
 	tempUnit: TempUnit
@@ -46,6 +49,9 @@ export function StatViewProvider({prefs, setPrefs, children}: {prefs: Prefs; set
 	const setDashboardSections = (next: Prefs['dashboardSections']) => {
 		setPrefs((current) => ({...current, dashboardSections: next ?? null}))
 	}
+	const setPins = (next: DashboardPin[]) => {
+		setPrefs((current) => ({...current, pins: next}))
+	}
 	const setTempPicks = (next: Prefs['tempPicks']) => {
 		setPrefs((current) => ({...current, tempPicks: next ?? null}))
 	}
@@ -53,7 +59,7 @@ export function StatViewProvider({prefs, setPrefs, children}: {prefs: Prefs; set
 		setPrefs((current) => ({...current, tempUnit: unit === 'f' ? 'f' : null}))
 	}
 	return (
-		<StatViewContext.Provider value={{view, cycle, statPicks: prefs.statPicks ?? null, setStatPicks, dashboardWidgets: prefs.dashboardWidgets ?? null, setDashboardWidgets, dashboardSections: prefs.dashboardSections ?? null, setDashboardSections, tempPicks: prefs.tempPicks ?? null, setTempPicks, tempUnit: tempUnitOf(prefs.tempUnit), setTempUnit}}>
+		<StatViewContext.Provider value={{view, cycle, statPicks: prefs.statPicks ?? null, setStatPicks, dashboardWidgets: prefs.dashboardWidgets ?? null, setDashboardWidgets, dashboardSections: prefs.dashboardSections ?? null, setDashboardSections, pins: prefs.pins ?? null, setPins, tempPicks: prefs.tempPicks ?? null, setTempPicks, tempUnit: tempUnitOf(prefs.tempUnit), setTempUnit}}>
 			{children}
 			<div className="sr-only" role="status" aria-live="polite">
 				{note}

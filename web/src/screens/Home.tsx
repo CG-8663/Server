@@ -530,6 +530,10 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 		}
 		const member = members.find((m) => m.id === pin.id && (pin.kind === 'vm' ? m.kind === 'guest' : m.kind !== 'guest'))
 		if (!member) return
+		if (desk) {
+			desk.open('machine', {machine: {kind: member.kind, id: member.id}, name: member.name})
+			return
+		}
 		openFleetMember({kind: member.kind, id: member.id})
 	}
 

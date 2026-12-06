@@ -1735,16 +1735,70 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		const same = order.every((id, i) => id === DASHBOARD_SECTION_IDS[i])
 		return {ok: true, value: same ? null : order}
 	}
+	const pinText = (value, empty) => {
+		if (typeof value !== 'string' || value.length > 200 || (!empty && value.length < 1)) return false
+		for (let i = 0; i < value.length; i++) {
+			const code = value.charCodeAt(i)
+			if (code < 32 || code === 127) return false
+		}
+		return true
+	}
+	// Home pins for this account. Null means they have not been saved yet. An empty list is none.
+	const cleanAccountPins = (value) => {
+		if (value == null) return {ok: true, value: null}
+		if (!Array.isArray(value) || value.length > 40) return {ok: false}
+		const out = []
+		const seen = new Set()
+		for (const row of value) {
+			if (!row || typeof row !== 'object' || Array.isArray(row)) return {ok: false}
+			const {kind, id, computer} = row
+			if (kind !== 'machine' && kind !== 'vm' && kind !== 'app') return {ok: false}
+			if (!pinText(id, false) || !pinText(computer, true)) return {ok: false}
+			const key = `${kind}:${computer}:${id}`
+			if (seen.has(key)) continue
+			seen.add(key)
+			out.push({kind, id, computer})
+		}
+		return {ok: true, value: out}
+	}
+	// A first save from two browsers. The account's rows stay first. A chosen empty list stays empty.
+	const mergeAccountPins = (prev, incoming) => {
+		if (Array.isArray(prev) && prev.length === 0) return prev
+		if (!Array.isArray(prev)) return incoming
+		if (!Array.isArray(incoming)) return prev
+		const out = []
+		const seen = new Set()
+		for (const row of [...prev, ...incoming]) {
+			if (!row || typeof row !== 'object') continue
+			const key = `${row.kind}:${row.computer}:${row.id}`
+			if (seen.has(key)) continue
+			seen.add(key)
+			out.push({kind: row.kind, id: row.id, computer: row.computer})
+			if (out.length >= 40) break
+		}
+		return out
+	}
 	const prefsOf = (accountId) => store.getConfig().prefs?.[accountKey(accountId)] ?? null
 	const savePrefs = async (accountId, patch) => {
 		const key = accountKey(accountId)
+		const mergePins = patch.pinsMerge === true
+		const incomingPins = patch.pins
+		const stored = {...patch}
+		delete stored.pinsMerge
 		let saved
 		await store.setConfig((current) => {
 			const all = {...(current.prefs ?? {})}
 			const prev = all[key] ?? {}
+			const next = {...stored}
+			// Read the list that is already stored, inside this write, so two first saves combine.
+			// A wider first save sends pins: null with every other setting. That must not clear a list
+			// another browser already stored. A save of pins alone still can.
+			const pinsNullOnAWiderSave = Object.hasOwn(next, 'pins') && next.pins == null && Object.keys(next).some((k) => k !== 'pins')
+			if (mergePins && Object.hasOwn(stored, 'pins')) next.pins = mergeAccountPins(prev.pins, incomingPins)
+			else if (pinsNullOnAWiderSave && Array.isArray(prev.pins)) delete next.pins
 			// rev: counted here, on the server, so every browser can tell it has the latest without
 			// trusting its own clock.
-			saved = {...prev, ...patch, rev: (Number(prev.rev) || 0) + 1}
+			saved = {...prev, ...next, rev: (Number(prev.rev) || 0) + 1}
 			all[key] = saved
 			return {prefs: all}
 		})
@@ -1763,7 +1817,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	api.post('/prefs', catchSave(async (req, res) => {
 		const session = requireSession(req, res)
 		if (!session) return
-		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
+		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, pins, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
 		const patch = {}
 		// How the assistant looks for this account (character, name, motion). Appearance only: it never
 		// reaches the assistant itself. Checked field by field; anything else is dropped.
@@ -1872,6 +1926,17 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				if (!order.ok) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad dashboard order'}})
 				patch.dashboardSections = order.value
 			}
+		}
+		// Home pins. The same list on every phone and desktop signed in to this account.
+		// pinsMerge is a first copy from a browser that has never read a saved list. It adds to
+		// the list already stored. A later edit sends pins alone and replaces the list.
+		if (pins !== undefined) {
+			const list = cleanAccountPins(pins)
+			if (!list.ok) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad pins'}})
+			patch.pins = list.value
+			if (req.body?.pinsMerge === true) patch.pinsMerge = true
+		} else if (req.body?.pinsMerge === true) {
+			return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad pins'}})
 		}
 		// Which temperature sensors this account shows. Null clears the choice.
 		if (tempPicks !== undefined) {
