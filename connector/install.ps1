@@ -85,19 +85,17 @@ New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 # Download and pin the server CA certificate (verify DER SHA-256 fingerprint against -Ca).
 $CaUrl = "$Server/api/tls/ca.crt"
 Write-Host "Fetching server certificate from $CaUrl ..."
-if ($PSVersionTable.PSVersion.Major -ge 6) {
-    $CaBytes = (Invoke-WebRequest -Uri $CaUrl -SkipCertificateCheck -UseBasicParsing).Content
-    if ($CaBytes -is [string]) { $CaBytes = [System.Text.Encoding]::UTF8.GetBytes($CaBytes) }
-} else {
-    $origCallback = [System.Net.ServicePointManager]::ServerCertificateValidationCallback
-    try {
-        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
-        $wc = New-Object System.Net.WebClient
-        $CaBytes = $wc.DownloadData($CaUrl)
-    } finally {
-        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $origCallback
-    }
+# Through Python, not .NET: Windows' own TLS can fail against this server outright ("The underlying
+# connection was closed"). The certificate isn't trusted yet here; its fingerprint is checked below.
+$CaFile = Join-Path $InstallDir "server-ca.download"
+$CaFetch = "import ssl,sys,urllib.request as u; open(sys.argv[2],'wb').write(u.build_opener(u.ProxyHandler({}),u.HTTPSHandler(context=ssl._create_unverified_context())).open(sys.argv[1],timeout=30).read())"
+& $Python -c $CaFetch $CaUrl $CaFile
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $CaFile)) {
+    Write-Error "Couldn't get the server certificate from $CaUrl"
+    exit 1
 }
+$CaBytes = [System.IO.File]::ReadAllBytes($CaFile)
+Remove-Item -Force $CaFile -ErrorAction SilentlyContinue
 
 $CaPem = [System.Text.Encoding]::UTF8.GetString($CaBytes)
 $PemMatch = [regex]::Match($CaPem, "-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", [System.Text.RegularExpressions.RegexOptions]::Singleline)

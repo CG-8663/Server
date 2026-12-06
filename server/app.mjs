@@ -192,6 +192,9 @@ export const ALLOWED = {
 	'swarm.alerts': 'query',
 	'swarm.wake': 'mutation',
 	'swarm.pair': 'mutation',
+	'swarm.addMode.status': 'query',
+	'swarm.addMode.start': 'mutation',
+	'swarm.addMode.stop': 'mutation',
 	'swarm.reauthorize': 'mutation',
 	'swarm.updateConnector': 'mutation',
 	'swarm.updateAllConnectors': 'mutation',
@@ -1005,6 +1008,27 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	app.post('/connector/enroll', express.json({limit: '64kb'}), enrollBodyError, async (req, res) => {
 		try {
 			const r = await fetchImpl(`${getClient().baseUrl}/connector/enroll`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(req.body ?? {}), signal: AbortSignal.timeout(15_000)})
+			res.status(r.status).json(await r.json().catch(() => ({})))
+		} catch {
+			res.status(502).json({error: 'The server isn’t answering right now'})
+		}
+	})
+	// Add mode, for the /add page on a computer that's joining (this network only, like everything under
+	// /connector). The password is checked by omarchyd, which limits tries per address.
+	app.get('/connector/add/status', async (_req, res) => {
+		res.set('Cache-Control', 'no-store')
+		try {
+			const r = await fetchImpl(`${getClient().baseUrl}/connector/add/status`, {signal: AbortSignal.timeout(10_000)})
+			res.status(r.status).json(await r.json().catch(() => ({})))
+		} catch {
+			res.status(502).json({error: 'The server isn’t answering right now'})
+		}
+	})
+	app.post('/connector/add/claim', express.json({limit: '4kb'}), enrollBodyError, async (req, res) => {
+		res.set('Cache-Control', 'no-store')
+		const password = typeof req.body?.password === 'string' ? req.body.password : ''
+		try {
+			const r = await fetchImpl(`${getClient().baseUrl}/connector/add/claim`, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({password, client: req.socket?.remoteAddress ?? ''}), signal: AbortSignal.timeout(15_000)})
 			res.status(r.status).json(await r.json().catch(() => ({})))
 		} catch {
 			res.status(502).json({error: 'The server isn’t answering right now'})

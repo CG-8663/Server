@@ -18,6 +18,7 @@ import {type SwarmBattery} from './gauges'
 import {isContainerAgent, isGuestAgent, linuxConnectorOs} from './guestLink'
 import {connectorInstallCommand, connectorInstallCommandWindows} from './installCommand'
 import {defaultPairHost} from './pairHost'
+import {NetworkAdd} from './NetworkAdd'
 import {copyText} from '../clipboard'
 import {ConnectorTask} from './ConnectorTask'
 import {connectorTaskUrl} from '../containers/setupTask'
@@ -910,6 +911,8 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 			: {terminal: true, desktop: true, manage: true, storage: false, backup: true, services: false, files: false, vms: false, containers: false},
 	)
 	const [pairing, setPairing] = useState<Pairing | null>(null)
+	// One computer (a one-time command shown here), or many: computers open this server's /add page.
+	const [way, setWay] = useState<'one' | 'network'>('one')
 	// One set of permissions for any computer: the same one-time code works from Linux, a Mac or
 	// Windows, and each connector keeps only what it can do there. Only the command differs.
 	const [os, setOs] = useState<'unix' | 'windows'>(() => (/Windows/.test(navigator.userAgent) ? 'windows' : 'unix'))
@@ -980,9 +983,29 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 							<Row key={k} icon={ABILITY[k].icon} label={ABILITY[k].label} sub={guest || EVERYWHERE.includes(k) || NOT_MAC.includes(k) ? ABILITY[k].what : `${ABILITY[k].what} · Linux`} trailing={<Switch on={allow[k]} label={ABILITY[k].label} onChange={(v) => setAllow({...allow, [k]: v})} />} />
 						))}
 					</div>
-					<button className="btn primary" style={{width: '100%', marginTop: 18}} disabled={pair.isPending} onClick={() => pair.mutate()}>
-						{pair.isPending ? <span className="spinner" /> : <Icon name="key" size={18} />} Make the install command
-					</button>
+					{!guest && (
+						<div className="chips" role="radiogroup" aria-label="How computers join" style={{margin: '16px 4px 0'}} onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR, 'horizontal')}>
+							{(
+								[
+									['one', 'One computer'],
+									['network', 'Join from the network'],
+								] as const
+							).map(([w, label], index) => (
+								<button key={w} type="button" role="radio" aria-checked={way === w} tabIndex={rovingTabIndex(way === w, index, true)} className={`chip${way === w ? ' on' : ''}`} onClick={() => (haptic(5), setWay(w))}>
+									{label}
+								</button>
+							))}
+						</div>
+					)}
+					{way === 'network' && !guest ? (
+						<div style={{marginTop: 14}}>
+							<NetworkAdd allow={asked} agents={swarm.data ?? []} onOpenComputer={onJoined} />
+						</div>
+					) : (
+						<button className="btn primary" style={{width: '100%', marginTop: 18}} disabled={pair.isPending} onClick={() => pair.mutate()}>
+							{pair.isPending ? <span className="spinner" /> : <Icon name="key" size={18} />} Make the install command
+						</button>
+					)}
 				</>
 			) : joined ? (
 				<div className="glass empty">

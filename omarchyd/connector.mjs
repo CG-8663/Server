@@ -12,7 +12,7 @@
 //
 // Wire format on the connector's WebSocket: JSON text messages for control, and binary frames
 // starting with a 4-byte channel number for terminal, desktop, and file bytes.
-import {X509Certificate, createHash, randomBytes, timingSafeEqual} from 'node:crypto'
+import {X509Certificate, createHash, randomBytes, scrypt, timingSafeEqual} from 'node:crypto'
 import dgram from 'node:dgram'
 import {readFile, stat} from 'node:fs/promises'
 import net from 'node:net'
@@ -42,6 +42,14 @@ import {fanoutWake} from './wol.mjs'
 const ABILITIES = ['terminal', 'desktop', 'manage', 'storage', 'backup', 'services', 'files', 'vms', 'containers']
 const REMOTE_FILE_MAX = 20 * 1024 * 1024
 const PAIR_TTL = 15 * 60_000
+// Add mode: computers on this network join with a password the owner set, for a while and up to a count.
+const ADD_MINUTES = {min: 5, max: 24 * 60, default: 60}
+const ADD_MAX = {min: 1, max: 1000, default: 25}
+const ADD_PASSWORD = {min: 8, max: 128}
+const scryptKey = (password, salt) => new Promise((resolve, reject) => scrypt(String(password).normalize('NFKC'), salt, 32, (e, key) => (e ? reject(e) : resolve(key))))
+// The first 16 hex of the certificate authority's fingerprint, as XXXX-XXXX-XXXX-XXXX: what a person
+// compares between the server's screen and the add page. The install command pins the full one.
+export const shortServerId = (fingerprint) => String(fingerprint).slice(0, 16).toUpperCase().match(/.{4}/g)?.join('-') ?? ''
 // A viewer that stops reading must not queue connector frames in memory without a bound.
 const VIEWER_BUFFER_LIMIT = 1024 * 1024
 // File bytes use their own channel. Chunks stay small, and only a few are in flight, so a big
@@ -608,6 +616,92 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		pendingReauth.set(a.id, {token, ca, allow, expires})
 		return {token, ca, expiresAt: expires, abilities, source: connectorFileSource, port: webPort, addresses: serverAddresses(), agentId: a.id, name: a.name}
 	}
+	// ---- add mode ---------------------------------------------------------------------------------
+	// The owner turns it on with a password, permissions, a time limit and a count. Until it closes, a
+	// computer on this network opens /add, types the password, and gets a one-time install command (a
+	// normal pairing code with those permissions). Kept in memory only: a restart turns it off.
+	let addMode = null // {session, salt, key, abilities, startedAt, expires, max, joined}
+	const addFails = new Map() // client -> [times of wrong passwords]
+	const addTries = [] // every claim, for the global limit
+	const addOpen = () => (addMode && addMode.expires > now() && addMode.joined < addMode.max ? addMode : null)
+	async function addModeStatus() {
+		await loaded
+		const m = addOpen()
+		const serverId = shortServerId(await caFingerprint())
+		const where = {addresses: serverAddresses(), port: webPort}
+		if (!addMode) return {open: false, serverId, ...where}
+		return {
+			open: !!m,
+			serverId,
+			...where,
+			startedAt: addMode.startedAt,
+			expiresAt: addMode.expires,
+			max: addMode.max,
+			joined: addMode.joined,
+			abilities: addMode.abilities,
+			why: m ? null : addMode.joined >= addMode.max ? 'full' : 'expired',
+		}
+	}
+	async function addModeStart(input = {}) {
+		await loaded
+		const password = typeof input?.password === 'string' ? input.password : ''
+		if ([...password.normalize('NFKC')].length < ADD_PASSWORD.min) throw new RpcError('BAD_REQUEST', `The password needs at least ${ADD_PASSWORD.min} characters`)
+		if ([...password].length > ADD_PASSWORD.max) throw new RpcError('BAD_REQUEST', 'That password is too long')
+		const whole = (v, r) => {
+			const n = v == null || v === '' ? r.default : Number(v)
+			if (!Number.isInteger(n) || n < r.min || n > r.max) throw new RpcError('BAD_REQUEST', `Choose between ${r.min} and ${r.max}`)
+			return n
+		}
+		const minutes = whole(input?.minutes, ADD_MINUTES)
+		const max = whole(input?.max, ADD_MAX)
+		const abilities = Object.fromEntries(ABILITIES.map((k) => [k, input?.[k] === true]))
+		const salt = randomBytes(16)
+		const key = await scryptKey(password, salt)
+		forgetPairings((p) => p.addSession != null)
+		addMode = {session: randomBytes(8).toString('hex'), salt, key, abilities, startedAt: now(), expires: now() + minutes * 60_000, max, joined: 0}
+		addFails.clear()
+		return addModeStatus()
+	}
+	async function addModeStop() {
+		await loaded
+		addMode = null
+		// Install commands handed out but not used yet stop working too.
+		forgetPairings((p) => p.addSession != null)
+		return addModeStatus()
+	}
+	// What the add page may know: whether this server is taking computers, and its ID to compare.
+	async function addPublicStatus() {
+		const s = await addModeStatus()
+		return {status: 200, body: {open: s.open, serverId: s.serverId, name: clip(os.hostname(), 64)}}
+	}
+	// A computer's password for a one-time install command. client is its network address (for the limit).
+	async function addClaim(body) {
+		await loaded
+		if (damaged) return {status: 503, body: {error: 'swarm.json is damaged and was left unchanged.'}}
+		const t = now()
+		const client = String(body?.client ?? '').slice(0, 64) || 'unknown'
+		while (addTries.length && addTries[0] < t - 60_000) addTries.shift()
+		const fails = (addFails.get(client) ?? []).filter((x) => x > t - 60_000)
+		if (fails.length >= 5 || addTries.length >= 120) return {status: 429, body: {error: 'Too many tries. Wait a minute and try again.'}}
+		addTries.push(t)
+		const m = addOpen()
+		if (!m) return {status: 403, body: {error: 'This server isn’t adding computers right now. On the server, open Machines → Add a computer → Join from the network.'}}
+		const password = typeof body?.password === 'string' ? body.password.slice(0, 512) : ''
+		const key = await scryptKey(password, m.salt)
+		if (!timingSafeEqual(key, m.key)) {
+			fails.push(t)
+			addFails.set(client, fails)
+			if (addFails.size > 5000) addFails.clear()
+			return {status: 401, body: {error: 'That password isn’t right.'}}
+		}
+		// Codes handed out and not used yet: enough for a room full of computers at once, no more.
+		for (const [k, p] of pairings) if (p.expires < t) pairings.delete(k)
+		const waiting = [...pairings.values()].filter((p) => p.addSession === m.session).length
+		if (waiting >= Math.min(50, m.max - m.joined + 10)) return {status: 429, body: {error: 'Lots of computers are joining at once. Wait a minute and try again.'}}
+		const token = randomBytes(24).toString('base64url')
+		pairings.set(sha(token), {abilities: {...m.abilities}, expires: t + PAIR_TTL, addSession: m.session})
+		return {status: 200, body: {token, ca: await caFingerprint(), expiresAt: t + PAIR_TTL, abilities: m.abilities, source: connectorFileSource, port: webPort, addresses: serverAddresses()}}
+	}
 	function connectorBehind(a) {
 		const agentHave = a.info?.agentSha || ''
 		const agentWant = bundledShas.agentSha || ''
@@ -963,6 +1057,10 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (p.containerHost) agent.containerHost = p.containerHost
 		state.agents.push(agent)
 		await save()
+		if (p.addSession && addMode?.session === p.addSession) addMode.joined++
+		// A code from add mode was handed out after a password check; joining with it isn't guessing,
+		// so a room of computers joining at once isn't held to the per-minute limit.
+		if (p.addSession) enrollTries.pop()
 		return {status: 200, body: {id, key, name, abilities: allowed}}
 	}
 
@@ -1957,6 +2055,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 
 	return {
 		caCertificate,
+		addClaim,
+		addPublicStatus,
 		prepareAgent,
 		releaseGuests,
 		releaseContainers,
@@ -1981,6 +2081,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			'swarm.wake': {kind: 'mutation', run: wake},
 			'swarm.files.recents': {kind: 'query', run: async (input) => ({files: await recentsOn(input?.id)})},
 			'swarm.pair': {kind: 'mutation', run: pair},
+			'swarm.addMode.status': {kind: 'query', run: addModeStatus},
+			'swarm.addMode.start': {kind: 'mutation', run: addModeStart},
+			'swarm.addMode.stop': {kind: 'mutation', run: addModeStop},
 			'swarm.reauthorize': {kind: 'mutation', run: reauthorize},
 			'swarm.updateConnector': {kind: 'mutation', run: updateConnector},
 			'swarm.updateAllConnectors': {kind: 'mutation', run: updateAllConnectors},
