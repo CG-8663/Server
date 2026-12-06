@@ -2,18 +2,20 @@ import {useRef, useState, type CSSProperties} from 'react'
 import {serverPower} from '../power'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
-import {logout, query, type Wallpaper} from '../api'
+import {diskAll, logout, query, type Wallpaper} from '../api'
 import {resetAssistantTurn} from '../assistantTurn'
 import {resetDeskConfig} from '../desktop/config'
 import {queryClearsOnSignOut} from '../signOutQueries'
-import {useBootstrap, useUser} from '../data'
+import {useBootstrap, useCpu, useDisk, useMemory, useTemp, useUptime, useUser} from '../data'
+import {useStatView} from '../fleet/StatRegion'
+import {formatTemp} from '../fleet/temperatures'
 import {Icon} from '../icons'
 import {entrypointHost} from '../entrypointHost'
 import {isOwner} from '../isOwner'
 import {applyPrefsUpdate, prefsAfterPhotoUpload} from '../photoPrefs'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from '../roving'
 import {ThemeChooser} from '../ThemeChooser'
-import {ACCENTS, Card, KV, Row, VersionTag, customBackgroundUrl, haptic, preparePhoto, useConfirm, useToast, type Prefs, type ThemeId} from '../ui'
+import {ACCENTS, Card, KV, Row, VersionTag, bytes, customBackgroundUrl, duration, haptic, preparePhoto, useConfirm, useToast, type Prefs, type ThemeId} from '../ui'
 import {FactoryReset} from './machineHost'
 
 export function Appearance({prefs, setPrefs, wallpaper, onTheme}: {prefs: Prefs; setPrefs: (p: Prefs) => void; wallpaper?: Wallpaper | null; onTheme?: (id: ThemeId) => void}) {
@@ -84,6 +86,14 @@ export function Appearance({prefs, setPrefs, wallpaper, onTheme}: {prefs: Prefs;
 export function More({prefs, setPrefs, onSignedOut, onSettings, onClips, onTerminals}: {prefs: Prefs; setPrefs: (p: Prefs) => void; onSignedOut: () => void; onSettings: () => void; onClips?: () => void; onTerminals?: () => void}) {
 	const boot = useBootstrap()
 	const user = useUser()
+	const {tempUnit} = useStatView()
+	const cpu = useCpu()
+	const mem = useMemory()
+	const disk = useDisk()
+	const temp = useTemp()
+	const uptime = useUptime()
+	const space = disk.data ? diskAll(disk.data) : null
+	const diskTotal = space?.total ?? 0
 	const confirm = useConfirm()
 	const toast = useToast()
 	const qc = useQueryClient()
@@ -123,6 +133,30 @@ export function More({prefs, setPrefs, onSignedOut, onSettings, onClips, onTermi
 				<p className="subtitle">{boot.server?.device ?? 'server'}</p>
 			</div>
 			<section>
+				<div className="facts">
+					<span className="fact">
+						<Icon name="clock" size={15} />
+						Up {duration(uptime.data)}
+					</span>
+					<span className="fact">
+						<Icon name="cpu" size={15} />
+						Processor {cpu.data ? `${Math.round(cpu.data.totalUsed)}%` : '–'}
+					</span>
+					<span className="fact">
+						<Icon name="memory" size={15} />
+						Memory {mem.data ? `${bytes(mem.data.totalUsed, 1, 1024)} of ${bytes(mem.data.size, 0, 1024)}` : '–'}
+					</span>
+					<span className="fact">
+						<Icon name="disk" size={15} />
+						Disk {space ? `${bytes(space.used, 1)} of ${bytes(diskTotal, 0)}` : '–'}
+					</span>
+					{temp.data?.temperature != null && (
+						<span className="fact">
+							<Icon name="thermo" size={15} />
+							{formatTemp(temp.data.temperature, tempUnit)}
+						</span>
+					)}
+				</div>
 				<div className="section-head">
 					<h2>Your server</h2>
 				</div>
