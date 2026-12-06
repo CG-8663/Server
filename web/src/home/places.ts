@@ -1,4 +1,4 @@
-// Place rules live in omarchyd/places.mjs so the daemon can load them on Node 20.
+// Place rules live in omarchyd/placeRules.mjs. That file imports nothing from Node.
 
 export type {
 	PlaceSource,
@@ -8,6 +8,6 @@ export type {
 	GpsFix,
 	PlaceNext,
 	PlacePin,
-} from '../../../omarchyd/places.mjs'
+} from '../../../omarchyd/placeRules.mjs'
 
-export {mergePlace, savePlace, stackPlaces, unplacedCount} from '../../../omarchyd/places.mjs'
+export {mergePlace, savePlace, stackPlaces, unplacedCount} from '../../../omarchyd/placeRules.mjs'
