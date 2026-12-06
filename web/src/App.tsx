@@ -282,6 +282,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 			setTab('machines')
 			markInAppHistory((key, value) => sessionStorage.setItem(key, value))
 			history.pushState(null, '', '#/machines')
+			setMachineOnly(machineIdsFromHash('#/machines'))
 			scrollPhoneToTop()
 		}
 		window.addEventListener(OPEN_FLEET, onOpen)
@@ -293,12 +294,15 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 	const go = (t: Tab) => {
 		haptic(5)
 		const next = `#/${t}`
-		if (t === tab && location.hash === next) scrollPhoneToTop('smooth')
+		if (t === tab && location.hash === next) {
+			setMachineOnly(machineIdsFromHash(next))
+			scrollPhoneToTop('smooth')
+		}
 		else {
 			markInAppHistory((key, value) => sessionStorage.setItem(key, value))
 			history.pushState(null, '', next)
 			setTab(t)
-			if (t === 'machines') setMachineOnly(null)
+			setMachineOnly(machineIdsFromHash(next))
 			scrollPhoneToTop()
 		}
 	}

@@ -382,6 +382,26 @@ print(json.dumps({
 	assert.equal(show[0], 'show-session')
 })
 
+test('a plain phone Machines open drops a filter the address no longer carries', async () => {
+	const fleetAt = app.indexOf('addEventListener(OPEN_FLEET, onOpen)')
+	const fleet = app.slice(app.lastIndexOf('const onOpen = () => {', fleetAt), fleetAt)
+	assert.match(fleet, /history\.pushState\(null, '', '#\/machines'\)/)
+	assert.match(fleet, /setMachineOnly\(machineIdsFromHash\('#\/machines'\)\)/)
+	const go = app.slice(app.indexOf('const go = (t: Tab) => {'), app.indexOf('const openSettingsFromChrome'))
+	const early = go.slice(go.indexOf('if (t === tab && location.hash === next)'), go.indexOf('else {'))
+	assert.match(early, /setMachineOnly\(machineIdsFromHash\(next\)\)/)
+	const leaving = go.slice(go.indexOf('else {'))
+	assert.match(leaving, /setMachineOnly\(machineIdsFromHash\(next\)\)/)
+	assert.equal(leaving.includes("if (t === 'machines') setMachineOnly(null)"), false)
+	const {machineIdsFromHash, machinesOpenHash} = await import('../web/src/fleet/machineLimit.ts')
+	const members = [{id: 'a'}, {id: 'b'}, {id: 'c'}]
+	const limited = machineIdsFromHash(machinesOpenHash(['a', 'b']))
+	assert.deepEqual(machinesInSet(members, limited).map((member) => member.id), ['a', 'b'])
+	assert.equal(machineIdsFromHash('#/apps'), null)
+	assert.equal(machineIdsFromHash('#/machines'), null)
+	assert.deepEqual(machinesInSet(members, machineIdsFromHash('#/machines')).map((member) => member.id), ['a', 'b', 'c'])
+})
+
 test('a sheet row shows the reading beside the name, and the group inset is 16px', () => {
 	assert.match(dash, /\{w\.name\}/)
 	assert.match(dash, /readings\?\.\[w\.id\]/)
