@@ -80,16 +80,34 @@ print(json.dumps(results))`)
 
 test('the Windows installer adds TightVNC only with the owner’s yes, for this PC only, and leaves an existing one alone', () => {
 	const ps = readFileSync(new URL('../connector/install.ps1', import.meta.url), 'utf8')
-	assert.match(ps, /-not \(Test-Path "HKLM:\\SOFTWARE\\TightVNC\\Server"\)/, 'only when it isn’t installed')
-	assert.match(ps, /Read-Host "Install TightVNC for remote desktop\?/)
-	assert.match(ps, /winget install --id GlavSoft\.TightVNC -e --silent/)
+	assert.match(ps, /\$TvncNewer -or -not \(Test-Path "HKLM:\\SOFTWARE\\TightVNC\\Server"\)/, 'only when TightVNC 2 isn’t set up')
+	assert.match(ps, /Read-Host "Install TightVNC 2\.8 for remote desktop\?/)
 	assert.match(ps, /"LoopbackOnly"/)
 	assert.match(ps, /AcceptHttpConnections -Type DWord -Value 0/)
 	assert.match(ps, /0xe8, 0x4a, 0xd6, 0x60, 0xc4, 0x72, 0x1a, 0xe0/)
 	assert.match(ps, /-Verb RunAs/)
 	assert.doesNotMatch(ps, /-ArgumentList[^\n]*Password/, 'no password on a command line')
+	assert.doesNotMatch(ps, /VALUE_OF_(CONTROL)?PASSWORD/, 'passwords are never installer options (they’d be in its log)')
 	const agent = readFileSync(AGENT, 'utf8')
 	assert.match(agent, /obj = \(WinScreen if IS_WINDOWS else Screen\)\(self, ch\)/)
+})
+
+test('TightVNC 2.8 comes from tightvnc.com, signed by GlavSoft, not winget (which now installs TightVNC 4)', () => {
+	const ps = readFileSync(new URL('../connector/install.ps1', import.meta.url), 'utf8')
+	assert.doesNotMatch(ps, /winget install --id GlavSoft\.TightVNC/)
+	assert.match(ps, /\$TvncVersions = @\("2\.8\.\d+"(, "2\.8\.\d+")*\)/)
+	assert.match(ps, /https:\/\/www\.tightvnc\.com\/download\/\$v\/tightvnc-\$v-gpl-setup-\$Bits\.msi/)
+	// Only a download signed by GlavSoft is installed.
+	assert.match(ps, /Get-AuthenticodeSignature -FilePath \$Msi/)
+	assert.match(ps, /\$Sig\.Status -ne "Valid" -or \$Sig\.SignerCertificate\.Subject -notmatch "GlavSoft"/)
+	assert.ok(ps.indexOf('Get-AuthenticodeSignature') < ps.indexOf('-Verb RunAs -Wait -PassThru -WindowStyle Hidden'), 'checked before it runs as administrator')
+	// TightVNC's own installer, no firewall opening (it only takes connections from this PC).
+	assert.match(ps, /"ADDLOCAL=Server", "SERVER_REGISTER_AS_SERVICE=1", "SERVER_ADD_FIREWALL_EXCEPTION=0"/)
+	assert.match(ps, /"SET_LOOPBACKONLY=1", "VALUE_OF_LOOPBACKONLY=1"/)
+	// TightVNC 3 or later is offered to be replaced; a failure says why.
+	assert.match(ps, /\$TvncNewer = \$Tvnc -and \(\$Tvnc\.Version -match "\^\(\[3-9\]\|\\d\\d\)\\\."\)/)
+	assert.match(ps, /"\/x", \$Old, "\/quiet"/)
+	assert.match(ps, /Write-Warning "TightVNC wasn't set up: \$why/)
 })
 
 test('the Windows connector stays on until you turn it off on that PC', () => {

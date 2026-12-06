@@ -163,55 +163,116 @@ if ($LASTEXITCODE -ne 0) {
 # from this PC only, with a random password the connector reads from TightVNC's settings and never sends
 # anywhere. A TightVNC that is already installed is left exactly as it is.
 $WantsDesktop = (-not $Allow) -or (($Allow -split ",") -contains "desktop")
-if ($WantsDesktop -and -not (Test-Path "HKLM:\SOFTWARE\TightVNC\Server")) {
+# TightVNC 2.8 (its MSI from tightvnc.com, signed by GlavSoft). Not winget: winget now installs TightVNC
+# 4, which keeps its settings and passwords elsewhere and signs in differently, so the connector can't
+# use it; and winget often isn't usable in the administrator window Windows opens for the install.
+$TvncVersions = @("2.8.91", "2.8.88")
+function Get-TightVnc {
+    foreach ($root in "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall") {
+        foreach ($k in @(Get-ChildItem $root -ErrorAction SilentlyContinue)) {
+            $p = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue
+            if ($p.DisplayName -like "TightVNC*") { return [pscustomobject]@{Version = [string]$p.DisplayVersion; Code = $k.PSChildName} }
+        }
+    }
+    return $null
+}
+$Tvnc = if ($WantsDesktop) { Get-TightVnc } else { $null }
+$TvncNewer = $Tvnc -and ($Tvnc.Version -match "^([3-9]|\d\d)\.")
+if ($WantsDesktop -and ($TvncNewer -or -not (Test-Path "HKLM:\SOFTWARE\TightVNC\Server"))) {
     Write-Host ""
-    Write-Host "Remote desktop on Windows uses TightVNC, a free screen sharing program."
+    Write-Host "Remote desktop on Windows uses TightVNC 2.8, a free screen sharing program."
     Write-Host "It will accept connections from this PC only; the connector signs in to it and shows your screen in My Own Data Center."
-    $answer = Read-Host "Install TightVNC for remote desktop? Windows asks for permission once [Y/n]"
+    if ($TvncNewer) {
+        Write-Host "TightVNC $($Tvnc.Version) is on this PC. The connector can't use TightVNC 3 or later, so setup replaces it with TightVNC 2.8." -ForegroundColor Yellow
+    }
+    $answer = Read-Host "Install TightVNC 2.8 for remote desktop? Windows asks for permission once [Y/n]"
     if ($answer -notmatch "^(n|no)$") {
-        if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-            Write-Warning "winget isn't on this PC, so TightVNC wasn't installed. Install TightVNC from https://www.tightvnc.com, then run this command again."
+        $Bits = if ([Environment]::Is64BitOperatingSystem) { "64bit" } else { "32bit" }
+        $Msi = Join-Path $InstallDir "tightvnc-setup.msi"
+        $TvncFetch = "import sys,urllib.request as u; open(sys.argv[2],'wb').write(u.urlopen(sys.argv[1],timeout=120).read())"
+        $Got = $null
+        foreach ($v in $TvncVersions) {
+            $url = "https://www.tightvnc.com/download/$v/tightvnc-$v-gpl-setup-$Bits.msi"
+            Write-Host "Downloading TightVNC $v ..."
+            & $Python -c $TvncFetch $url $Msi 2>$null
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $Msi) -and (Get-Item $Msi).Length -gt 500KB) { $Got = $v; break }
+        }
+        $Sig = if ($Got) { Get-AuthenticodeSignature -FilePath $Msi } else { $null }
+        if (-not $Got) {
+            Write-Warning "TightVNC couldn't be downloaded from tightvnc.com. Everything else still works. Install TightVNC 2.8 from https://www.tightvnc.com/download.php, then run this command again."
+        } elseif ($Sig.Status -ne "Valid" -or $Sig.SignerCertificate.Subject -notmatch "GlavSoft") {
+            Remove-Item -Force $Msi -ErrorAction SilentlyContinue
+            Write-Warning "The TightVNC download isn't signed by GlavSoft (its maker), so it wasn't installed. Everything else still works."
         } else {
+            $SetupLog = Join-Path $InstallDir "tightvnc-setup.log"
+            $MsiLog = Join-Path $InstallDir "tightvnc-msi.log"
+            Remove-Item -Force $SetupLog -ErrorAction SilentlyContinue
             $Setup = @'
 $ErrorActionPreference = "Stop"
-winget install --id GlavSoft.TightVNC -e --silent --accept-package-agreements --accept-source-agreements --override "/quiet /norestart ADDLOCAL=Server"
-$Key = "HKLM:\SOFTWARE\TightVNC\Server"
-for ($i = 0; $i -lt 60 -and -not (Test-Path $Key); $i++) { Start-Sleep -Milliseconds 500 }
-if (-not (Test-Path $Key)) { throw "TightVNC didn't install." }
-# VNC passwords are 8 characters, stored obscured with the fixed key every VNC server uses.
-function New-Password {
-    $chars = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-    $bytes = New-Object byte[] 8
-    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
-    -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+$SetupLog = '__SETUPLOG__'
+try {
+    $Old = '__OLDCODE__'
+    if ($Old) {
+        $u = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/x", $Old, "/quiet", "/norestart"
+        if ($u.ExitCode -ne 0 -and $u.ExitCode -ne 3010) { throw "Removing the newer TightVNC stopped with code $($u.ExitCode)." }
+    }
+    # Settings that aren't secret go in through TightVNC's own installer options; the passwords are
+    # set below, so they never appear in a command line or the installer's log.
+    $msiArgs = @("/i", ('"' + '__MSI__' + '"'), "/quiet", "/norestart", "ADDLOCAL=Server", "SERVER_REGISTER_AS_SERVICE=1", "SERVER_ADD_FIREWALL_EXCEPTION=0", "SERVER_ALLOW_SAS=1",
+        "SET_LOOPBACKONLY=1", "VALUE_OF_LOOPBACKONLY=1", "SET_ALLOWLOOPBACK=1", "VALUE_OF_ALLOWLOOPBACK=1",
+        "SET_ACCEPTHTTPCONNECTIONS=1", "VALUE_OF_ACCEPTHTTPCONNECTIONS=0", "SET_USEVNCAUTHENTICATION=1", "VALUE_OF_USEVNCAUTHENTICATION=1",
+        "/l*v", ('"' + '__MSILOG__' + '"'))
+    $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $msiArgs
+    if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw ("The TightVNC installer stopped with code $($p.ExitCode). Details: " + '__MSILOG__') }
+    $Key = "HKLM:\SOFTWARE\TightVNC\Server"
+    if (-not (Test-Path $Key)) { New-Item -Path $Key -Force | Out-Null }
+    # VNC passwords are 8 characters, stored obscured with the fixed key every VNC server uses.
+    function New-Password {
+        $chars = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        $bytes = New-Object byte[] 8
+        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+    }
+    function Get-Obscured([string]$text) {
+        $des = [Security.Cryptography.DES]::Create()
+        $des.Mode = [Security.Cryptography.CipherMode]::ECB
+        $des.Padding = [Security.Cryptography.PaddingMode]::None
+        $des.Key = [byte[]](0xe8, 0x4a, 0xd6, 0x60, 0xc4, 0x72, 0x1a, 0xe0)
+        $plain = New-Object byte[] 8
+        $t = [Text.Encoding]::ASCII.GetBytes($text)
+        [Array]::Copy($t, $plain, [Math]::Min(8, $t.Length))
+        $des.CreateEncryptor().TransformFinalBlock($plain, 0, 8)
+    }
+    Set-ItemProperty -Path $Key -Name Password -Type Binary -Value (Get-Obscured (New-Password))
+    Set-ItemProperty -Path $Key -Name ControlPassword -Type Binary -Value (Get-Obscured (New-Password))
+    foreach ($n in "UseVncAuthentication", "UseControlAuthentication", "LoopbackOnly", "AllowLoopback", "AcceptRfbConnections") { Set-ItemProperty -Path $Key -Name $n -Type DWord -Value 1 }
+    Set-ItemProperty -Path $Key -Name AcceptHttpConnections -Type DWord -Value 0
+    Restart-Service -Name tvnserver -ErrorAction SilentlyContinue
+    Start-Service -Name tvnserver
+    Set-Content -Path $SetupLog -Value "ok"
+} catch {
+    Set-Content -Path $SetupLog -Value $_.Exception.Message
+    exit 1
 }
-function Get-Obscured([string]$text) {
-    $des = [Security.Cryptography.DES]::Create()
-    $des.Mode = [Security.Cryptography.CipherMode]::ECB
-    $des.Padding = [Security.Cryptography.PaddingMode]::None
-    $des.Key = [byte[]](0xe8, 0x4a, 0xd6, 0x60, 0xc4, 0x72, 0x1a, 0xe0)
-    $plain = New-Object byte[] 8
-    $t = [Text.Encoding]::ASCII.GetBytes($text)
-    [Array]::Copy($t, $plain, [Math]::Min(8, $t.Length))
-    $des.CreateEncryptor().TransformFinalBlock($plain, 0, 8)
-}
-Set-ItemProperty -Path $Key -Name Password -Type Binary -Value (Get-Obscured (New-Password))
-Set-ItemProperty -Path $Key -Name ControlPassword -Type Binary -Value (Get-Obscured (New-Password))
-foreach ($n in "UseVncAuthentication", "UseControlAuthentication", "LoopbackOnly", "AllowLoopback", "AcceptRfbConnections") { Set-ItemProperty -Path $Key -Name $n -Type DWord -Value 1 }
-Set-ItemProperty -Path $Key -Name AcceptHttpConnections -Type DWord -Value 0
-Restart-Service -Name tvnserver -ErrorAction SilentlyContinue
-Start-Service -Name tvnserver
 '@
+            # Into single-quoted text in that script: only ' needs doubling.
+            $q = { param($v) $v.Replace("'", "''") }
+            $Setup = $Setup.Replace("__SETUPLOG__", (& $q $SetupLog)).Replace("__MSILOG__", (& $q $MsiLog)).Replace("__MSI__", (& $q $Msi)).Replace("__OLDCODE__", $(if ($TvncNewer) { & $q $Tvnc.Code } else { "" }))
             $Encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Setup))
+            Write-Host "Installing TightVNC $Got (Windows asks for permission) ..."
             try {
-                $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $Encoded
-                if ($p.ExitCode -eq 0 -and (Test-Path "HKLM:\SOFTWARE\TightVNC\Server")) {
-                    Write-Host "TightVNC is installed and accepts connections from this PC only."
+                $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $Encoded
+                $why = if (Test-Path $SetupLog) { (Get-Content -Raw $SetupLog).Trim() } else { "" }
+                if ($p.ExitCode -eq 0 -and $why -eq "ok" -and (Test-Path "HKLM:\SOFTWARE\TightVNC\Server")) {
+                    Write-Host "TightVNC $Got is installed and accepts connections from this PC only."
                 } else {
-                    Write-Warning "TightVNC wasn't set up (exit $($p.ExitCode)). Everything else still works; run this command again to try remote desktop later."
+                    if (-not $why) { $why = "exit $($p.ExitCode)" }
+                    Write-Warning "TightVNC wasn't set up: $why Everything else still works; run this command again to try remote desktop later."
                 }
             } catch {
                 Write-Warning "TightVNC wasn't installed (permission wasn't given). Everything else still works; run this command again to try remote desktop later."
+            } finally {
+                Remove-Item -Force $Msi, $SetupLog -ErrorAction SilentlyContinue
             }
         }
     }
