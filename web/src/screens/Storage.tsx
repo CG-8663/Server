@@ -14,6 +14,7 @@ import {FilterBar} from '../FilterBar'
 import {poweredOnText} from '../plural'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {Icon} from '../icons'
+import {POOL_NOT_MOUNTED, poolLayoutWords} from '../poolLayout'
 import {poolCheckText, storageDrivesView, storageStatusMessage} from '../storageList'
 import {nextStorageFilter, poolUnhealthy, storageSlots, visibleStorage, type StorageFact, type StorageFilter} from '../storageFilter'
 import {ZFS_INSTALL_COMMAND, poolCreatedToast, poolImportedToast} from './storageCopy'
@@ -63,16 +64,6 @@ type FsKind = 'btrfs' | 'zfs'
 type Layout = 'single' | 'raid1' | 'raid10' | 'stripe' | 'mirror' | 'raidz1' | 'raidz2'
 
 const tb = (n?: number | null) => (n == null ? '–' : bytes(n, n >= 1e12 ? 1 : 0))
-const PROFILE: Record<string, string> = {
-	single: 'Combined · no copies',
-	raid1: 'Mirrored · every file on 2 drives',
-	raid10: 'RAID 10 · mirrored and striped',
-	dup: 'Single drive',
-	stripe: 'Combined · no copies',
-	mirror: 'Mirrored',
-	raidz1: 'RAID-Z1 · survives 1 drive failing',
-	raidz2: 'RAID-Z2 · survives 2 drives failing',
-}
 const KIND: Record<Drive['kind'], string> = {hdd: 'Hard drive', ssd: 'SSD', nvme: 'NVMe SSD'}
 
 export function driveIssues(d: Drive): string[] {
@@ -400,8 +391,8 @@ export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; tar
 											<b style={{fontWeight: 600}}>{p.name}</b>
 											<span className="muted" style={{fontSize: 13}}>
 												{p.mounted
-													? `${p.kind === 'zfs' ? 'ZFS' : 'Btrfs'} · ${PROFILE[p.profile ?? ''] ?? p.profile ?? ''} · ${p.devices.length} drive${p.devices.length === 1 ? '' : 's'}${p.health && p.health !== 'ONLINE' ? ` · ${p.health.toLowerCase()}` : ''}`
-													: 'Not mounted. Check its drives are connected, then restart.'}
+													? `${p.kind === 'zfs' ? 'ZFS' : 'Btrfs'} · ${poolLayoutWords(p.profile)} · ${p.devices.length} drive${p.devices.length === 1 ? '' : 's'}${p.health && p.health !== 'ONLINE' ? ` · ${p.health.toLowerCase()}` : ''}`
+													: POOL_NOT_MOUNTED}
 											</span>
 										</span>
 									</div>

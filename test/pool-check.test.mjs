@@ -7,6 +7,7 @@ import {join} from 'node:path'
 import {after, test} from 'node:test'
 
 import {createStorage, zfsScrub} from '../omarchyd/storage.mjs'
+import {POOL_NOT_MOUNTED, PROFILE, poolLayoutWords} from '../web/src/poolLayout.ts'
 import {poolCheckText} from '../web/src/storageList.ts'
 
 const root = await mkdtemp(join(os.tmpdir(), 'pool-check-'))
@@ -48,4 +49,31 @@ test('a ZFS pool whose scan is “none requested” was never checked', async ()
 	assert.equal(got.kind, 'zfs')
 	assert.equal(got.scrub.state, 'never')
 	assert.equal(poolCheckText(got), 'Never checked for errors')
+})
+
+test('pool layout phrases are shared, and Storage uses them', () => {
+	assert.deepEqual(PROFILE, {
+		single: 'Combined · no copies',
+		raid1: 'Mirrored · every file on 2 drives',
+		raid10: 'RAID 10 · mirrored and striped',
+		dup: 'Single drive',
+		stripe: 'Combined · no copies',
+		mirror: 'Mirrored',
+		raidz1: 'RAID-Z1 · survives 1 drive failing',
+		raidz2: 'RAID-Z2 · survives 2 drives failing',
+	})
+	assert.equal(poolLayoutWords('raid1'), 'Mirrored · every file on 2 drives')
+	assert.equal(poolLayoutWords('single'), 'Combined · no copies')
+	assert.equal(poolLayoutWords('stripe'), 'Combined · no copies')
+	assert.equal(poolLayoutWords('raidz2'), 'RAID-Z2 · survives 2 drives failing')
+	assert.equal(poolLayoutWords('raidz9'), 'raidz9')
+	assert.equal(poolLayoutWords(null), '')
+	assert.equal(poolLayoutWords(''), '')
+	assert.equal(POOL_NOT_MOUNTED, 'Not mounted. Check its drives are connected, then restart.')
+
+	const storage = readFileSync(new URL('../web/src/screens/Storage.tsx', import.meta.url), 'utf8')
+	assert.doesNotMatch(storage, /const PROFILE/)
+	assert.match(storage, /poolLayoutWords\(p\.profile\)/)
+	assert.match(storage, /POOL_NOT_MOUNTED/)
+	assert.equal((storage.match(/PROFILE/g) ?? []).length, 0)
 })
