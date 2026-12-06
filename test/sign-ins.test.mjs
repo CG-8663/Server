@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
 import {peopleCount, signInsQuery} from '../omarchyd/sign-ins.mjs'
@@ -102,4 +103,28 @@ test('the query keeps graphical and shell sessions and skips a machine that does
 	assert.ok(seen.some((call) => call[0] === 'quiet' && call[1] === 'list-sessions'))
 	assert.ok(!seen.some((call) => call[0] === 'quiet' && call[1] === 'show-session'))
 	assert.ok(seen.some((call) => call[0] === 'down'))
+})
+
+function procedure(source, name) {
+	const marker = `'${name}':`
+	const start = source.indexOf(marker)
+	assert.ok(start !== -1, name)
+	const next = source.indexOf("\n\t\t'", start + marker.length)
+	assert.ok(next !== -1, name)
+	return source.slice(start, next)
+}
+
+test('only the owner may read sign-ins, before the connector is asked', () => {
+	const daemon = readFileSync(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
+	const block = procedure(daemon, 'home.signIns')
+	assert.match(block, /run:\s*async\s*\(_input,\s*\{auth\}\)\s*=>/)
+	const ownerAt = block.indexOf("ownerOnly(auth, 'see who is signed in')")
+	const connectorAt = block.indexOf("connector.procedures['swarm.list'].run()")
+	const machinesAt = block.indexOf("machines.procedures['machines.list'].run()")
+	const readAt = block.indexOf('readSignIns(')
+	assert.ok(ownerAt !== -1)
+	assert.ok(connectorAt !== -1 && machinesAt !== -1 && readAt !== -1)
+	assert.ok(ownerAt < connectorAt)
+	assert.ok(ownerAt < machinesAt)
+	assert.ok(ownerAt < readAt)
 })

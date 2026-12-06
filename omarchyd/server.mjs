@@ -1091,7 +1091,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	Object.assign(procedures, {
 		'home.signIns': {
 			kind: 'query',
-			run: async () => {
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'see who is signed in')
 				const listed = await machines.procedures['machines.list'].run().catch(() => null)
 				const swarm = await connector.procedures['swarm.list'].run().catch(() => null)
 				if (listed == null && swarm == null) return null
