@@ -1,8 +1,12 @@
-import {StrictMode} from 'react'
+import {StrictMode, Suspense, lazy} from 'react'
 import {createRoot} from 'react-dom/client'
 import {QueryClient, QueryClientProvider} from '@tanstack/react-query'
 
 import {App} from './App'
+
+// /add: the page a computer that's joining opens (no sign-in; see AddPage).
+const AddPage = lazy(() => import('./AddPage').then((m) => ({default: m.AddPage})))
+const addPage = location.pathname === '/add' || location.pathname === '/add/'
 import {ApiError} from './api'
 import {Providers, applyPrefs, readPrefs, watchKeyboardViewport} from './ui'
 import './styles.css'
@@ -33,7 +37,13 @@ createRoot(document.getElementById('root')!).render(
 	<StrictMode>
 		<QueryClientProvider client={client}>
 			<Providers>
-				<App />
+				{addPage ? (
+					<Suspense fallback={null}>
+						<AddPage />
+					</Suspense>
+				) : (
+					<App />
+				)}
 			</Providers>
 		</QueryClientProvider>
 	</StrictMode>,

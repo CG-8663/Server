@@ -226,6 +226,16 @@ disks, temperature, updates waiting), open a terminal, see and use their desktop
      once), set to accept connections from that PC only.
 4. It appears in Machines within a few seconds.
 
+**Many computers at once:** in Add a computer, choose the permissions, then **Join from the network**.
+Set a password (one only for adding computers, not your sign-in), how long to stay open and how many
+computers, and tap **Start taking computers**. On each computer, open `https://<server address>:7780/add`,
+check the server ID matches the one on the server's screen, type the password, and paste the command it
+gives. It stops by itself when the time is up or the count is reached. Only computers on your network
+or tailnet can reach the page, and wrong passwords are limited.
+
+**To remove a computer:** Machines → open its row → **Remove**. It's cut off at once, and its connector
+forgets your server.
+
 **On Windows** the connector starts when you sign in, reconnects by itself after sleep or a network
 change, and stays on until you turn it off: Start menu → **My Own Data Center connector - Turn off**.
 It stays off, also after a restart, until you choose **Turn on**.

@@ -12910,3 +12910,93 @@ input.temp-unit-box.fallback:checked {
 	-webkit-touch-callout: default;
 	overscroll-behavior: contain;
 }
+
+/* Add mode: Add a computer → Join from the network, and the /add page */
+.netadd-field {
+	display: grid;
+	gap: 6px;
+	font-size: 14px;
+}
+.netadd-field > span:first-child {
+	font-weight: 600;
+}
+.netadd-field input,
+.netadd-field select,
+.addpage-field input {
+	min-height: 40px;
+	padding: 0 12px;
+	border-radius: 10px;
+	border: 1px solid var(--line);
+	background: var(--glass);
+	color: inherit;
+	font: inherit;
+}
+.netadd-live {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 12px 14px;
+	margin-bottom: 12px;
+}
+.netadd-live > div {
+	display: grid;
+	gap: 2px;
+}
+.netadd-dot {
+	width: 10px;
+	height: 10px;
+	border-radius: 50%;
+	background: var(--ok, #2fbf71);
+	box-shadow: 0 0 0 4px color-mix(in srgb, var(--ok, #2fbf71) 25%, transparent);
+	flex: none;
+}
+.addpage {
+	min-height: 100dvh;
+	display: grid;
+	place-items: center;
+	padding: 24px 16px;
+}
+.addpage-card {
+	width: min(520px, 100%);
+	padding: 28px 22px;
+	border-radius: 22px;
+	display: grid;
+	gap: 12px;
+}
+.addpage-card h1 {
+	margin: 4px 0 0;
+	font-size: 24px;
+}
+.addpage-card > p {
+	margin: 0;
+}
+.addpage-icon {
+	width: 56px;
+	height: 56px;
+	border-radius: 16px;
+	display: grid;
+	place-items: center;
+	background: var(--glass);
+}
+.addpage-id {
+	display: grid;
+	gap: 4px;
+	padding: 12px 14px;
+	border-radius: 14px;
+	background: var(--glass);
+}
+.addpage-id b {
+	font-size: 18px;
+	letter-spacing: 0.04em;
+}
+.addpage-field {
+	display: grid;
+	gap: 6px;
+	margin-top: 14px;
+	font-weight: 600;
+}
+.addpage-error {
+	color: var(--bad, #ff453a);
+	font-size: 14px;
+	margin: 8px 0 0;
+}
