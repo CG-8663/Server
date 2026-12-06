@@ -61,6 +61,21 @@ export function pinsToUpload(account: DashboardPin[] | null, local: readonly Das
 	return kept
 }
 
+/** Taps while the account list is still unknown share one starting list and keep the latest result. */
+export function queuePinEdit(pending: {seen: DashboardPin[]; wanted: DashboardPin[]} | null, seen: readonly DashboardPin[], wanted: readonly DashboardPin[]) {
+	if (!pending) return {seen: seen.map((pin) => ({...pin})), wanted: wanted.map((pin) => ({...pin}))}
+	return {seen: pending.seen, wanted: wanted.map((pin) => ({...pin}))}
+}
+
+/** What to save once the account has answered. No list yet, and nothing chosen, stays unsent. */
+export function pinsAfterWait(account: readonly DashboardPin[] | null, seen: readonly DashboardPin[], wanted: readonly DashboardPin[]): {pins: DashboardPin[]; merge: boolean} | null {
+	if (account == null) {
+		if (!wanted.length) return null
+		return {pins: wanted.map((pin) => ({...pin})), merge: true}
+	}
+	return {pins: rebasePins(seen, wanted, account), merge: false}
+}
+
 /** Apply one browser's pin edit onto the account list. Pins only the account had stay. */
 export function rebasePins(seen: readonly DashboardPin[], next: readonly DashboardPin[], account: readonly DashboardPin[]): DashboardPin[] {
 	const seenKeys = new Set(seen.map(pinKey))

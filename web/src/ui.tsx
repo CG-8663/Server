@@ -15,7 +15,7 @@ import {solidOf, useDeskConfig} from './desktop/config'
 import {wallpaperBlocked} from './desktop/wallpaperGate'
 import {backgroundFitClass, backgroundFitOf, tileBackgroundSize, type BackgroundFit} from './backgroundFit'
 import {resolvePrefsUpdate} from './photoPrefs'
-import {cleanPins, loadPins, PINS_KEY, pinsToUpload, rebasePins, type DashboardPin} from './fleet/pins'
+import {cleanPins, loadPins, PINS_KEY, pinsAfterWait, pinsToUpload, queuePinEdit, type DashboardPin} from './fleet/pins'
 import {createPrefsSync, SYNCED_PREF_KEYS} from './prefsSync'
 import {cleanTutorials, type TutorialId} from './tutorials'
 import {darkenForTextOn, darkenHslForWhite, hslToRgb, legibleMuted, parseRgbColor, pickOnAccent, resolveCssColor} from './theme/contrast'
@@ -1015,8 +1015,11 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 	const now = useRef(prefs)
 	now.current = prefs
 	const syncRef = useRef<ReturnType<typeof createPrefsSync<Prefs>> | null>(null)
-	// The one-time pin copy. A pin edit that happens while it is saving waits, then applies to the merged list.
+	// The one-time pin copy. Taps while it is saving share one starting list and show on this device at once.
 	const pinSeedRef = useRef<Promise<void> | null>(null)
+	const pinEditRef = useRef<{seen: DashboardPin[]; wanted: DashboardPin[]} | null>(null)
+	const pinFinishRef = useRef(false)
+	const [, setPinShown] = useState(0)
 	if (!syncRef.current) {
 		syncRef.current = createPrefsSync<Prefs>({
 			storage: typeof localStorage !== 'undefined' ? localStorage : undefined,
@@ -1115,15 +1118,47 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 			window.clearInterval(timer)
 		}
 	}, [signedIn])
+	const finishPinEdit = async () => {
+		if (pinFinishRef.current) return
+		pinFinishRef.current = true
+		try {
+			while (pinEditRef.current) {
+				const edit = pinEditRef.current
+				pinEditRef.current = null
+				let account = now.current
+				if (account.pins == null) {
+					await syncRef.current?.pull({force: true})
+					account = now.current
+				}
+				const decision = pinsAfterWait(account.pins ?? null, edit.seen, edit.wanted)
+				if (!decision) continue
+				if (JSON.stringify(decision.pins) === JSON.stringify(account.pins ?? null) && !decision.merge) continue
+				const after = {...account, pins: decision.pins}
+				now.current = after
+				setLocal(after)
+				if (signedIn) await syncRef.current?.update(account, after, decision.merge ? {mergePins: true} : undefined)
+			}
+		} finally {
+			pinFinishRef.current = false
+			if (pinEditRef.current) void finishPinEdit()
+		}
+	}
 	const setPrefs = useCallback(
 		(next: Prefs | ((current: Prefs) => Prefs)) => {
 			const before = now.current
 			const resolved = resolvePrefsUpdate(before, next)
 			const pinsChanged = JSON.stringify(resolved.pins ?? null) !== JSON.stringify(before.pins ?? null)
 			const seed = pinSeedRef.current
-			// A tap while the old list is still copying up. Wait for the merged account list, then
-			// apply that tap on top of it. The other device's pins stay, and the pin that was removed stays off.
+			// A tap before the account list is in memory. Show it here immediately. When the copy
+			// finishes, apply the whole series once. An empty choice is not stored while the account
+			// list is still unknown, so it cannot lock the other device out.
 			if (pinsChanged && seed && before.pins == null) {
+				const other: Prefs = {...resolved, pins: before.pins ?? null}
+				if (JSON.stringify(other) !== JSON.stringify(before)) {
+					now.current = other
+					setLocal(other)
+					if (signedIn) void syncRef.current?.update(before, other)
+				}
 				let seen: DashboardPin[] = []
 				try {
 					seen = loadPins(localStorage.getItem(PINS_KEY))
@@ -1131,19 +1166,16 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 					seen = []
 				}
 				const wanted = resolved.pins ?? []
-				void seed.then(() => {
-					const account = now.current
-					const pins = account.pins == null ? wanted : rebasePins(seen, wanted, account.pins)
-					const after: Prefs = {...account, pins}
-					for (const k of Object.keys(resolved) as (keyof Prefs)[]) {
-						if (k === 'pins') continue
-						if (JSON.stringify(resolved[k] ?? null) !== JSON.stringify(before[k] ?? null)) after[k] = resolved[k] as never
-					}
-					if (JSON.stringify(after) === JSON.stringify(account)) return
-					now.current = after
-					setLocal(after)
-					if (signedIn) void syncRef.current?.update(account, after)
-				})
+				const queued = queuePinEdit(pinEditRef.current, seen, wanted)
+				const starting = pinEditRef.current == null
+				pinEditRef.current = queued
+				try {
+					localStorage.setItem(PINS_KEY, JSON.stringify(queued.wanted))
+				} catch {
+					/* private mode: the button still updates from this render */
+				}
+				setPinShown((n) => n + 1)
+				if (starting) void seed.then(() => void finishPinEdit())
 				return
 			}
 			now.current = resolved
