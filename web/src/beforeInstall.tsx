@@ -4,7 +4,11 @@ import {copyText} from './clipboard'
 import {useInstallReview} from './data'
 import {Icon} from './icons'
 import {AppIcon, Field, Switch, bytes, haptic, useConfirm, useToast} from './ui'
-import {accessSignature, accessSignatureMatches, folderAccessNote, folderFieldError, folderKey, folderPathOk, folderPlaceMode, PATH_NOT_READY, PATH_READY, reviewInstallInput, type FolderPlaceMode, type ReviewInstallInput} from './installReview'
+import {accessSignature, accessSignatureMatches, folderAccessNote, folderFieldError, folderKey, folderPlaceMode, PATH_NOT_READY, PATH_READY, reviewFolderPaths, reviewInstallInput, type FolderPlaceMode, type ReviewInstallInput} from './installReview'
+
+function sameReviewPaths(a: {appId: string; id: string; path: string}[], b: {appId: string; id: string; path: string}[]) {
+	return a.length === b.length && a.every((item, i) => item.appId === b[i].appId && item.id === b[i].id && item.path === b[i].path)
+}
 
 // The store's "Before you install" body. The store sheet and the assistant both use this,
 // so an install from chat asks for the same access, folders, and one-time setup.
@@ -37,15 +41,12 @@ export function BeforeInstall({
 	const confirm = useConfirm()
 	const [consentAt, setConsentAt] = useState<string | null>(null)
 	const [placed, setPlaced] = useState<Record<string, string | null>>({})
-	const [homeHint, setHomeHint] = useState('')
-	const proposed = Object.entries(placed).flatMap(([key, value]) => {
-		if (typeof value !== 'string' || !folderPathOk(value, homeHint)) return []
-		const slash = key.indexOf('/')
-		if (slash <= 0) return []
-		const path = value.trim().replace(/\/+$/, '')
-		return path ? [{appId: key.slice(0, slash), id: key.slice(slash + 1), path}] : []
-	})
+	// The suggestion is only known once folders arrive, so the checked list trails this review by one request.
+	const [tracked, setTracked] = useState<{appId: string; paths: ReturnType<typeof reviewFolderPaths>}>({appId, paths: []})
+	const proposed = tracked.appId === appId ? tracked.paths : []
 	const review = useInstallReview(appId, proposed, target)
+	const nextPaths = reviewFolderPaths(placed, review.data?.folders, review.data?.home)
+	if (tracked.appId !== appId || !sameReviewPaths(proposed, nextPaths)) setTracked({appId, paths: nextPaths})
 	const heldNote = useRef<Record<string, string>>({})
 	const [enableOidc, setEnableOidc] = useState(false)
 	const setOidcWithConfirm = async (on: boolean) => {
@@ -66,10 +67,6 @@ export function BeforeInstall({
 		heldNote.current = {}
 	}, [appId])
 	useEffect(() => setPlaced({}), [appId])
-	useEffect(() => setHomeHint(''), [appId])
-	useEffect(() => {
-		if (review.data?.home) setHomeHint(review.data.home)
-	}, [review.data?.home])
 	// Never auto-enable OIDC from defaultOn — sharing accounts needs the same confirm as flipping the switch.
 	useEffect(() => setEnableOidc(false), [appId])
 	const data = review.data

@@ -12,6 +12,28 @@ type Placed = Record<string, string | null | undefined>
 
 export const folderKey = (f: {appId: string; id: string}) => `${f.appId}/${f.id}`
 
+// Paths the install review should check. A key left out of placed is still the suggested
+// home folder. null is inside the app, so that suggestion is not sent in its place.
+export function reviewFolderPaths(
+	placed: Placed,
+	folders: readonly {appId: string; id: string; suggest?: string | null; initial?: 'home'}[] | undefined,
+	home: string | undefined,
+) {
+	const root = home ?? ''
+	const paths: {appId: string; id: string; path: string}[] = []
+	for (const folder of folders ?? []) {
+		const key = folderKey(folder)
+		let raw: string | null | undefined
+		if (key in placed) raw = placed[key]
+		else if (folder.initial === 'home') raw = folder.suggest ?? (root ? `${root}/` : undefined)
+		if (typeof raw !== 'string' || !folderPathOk(raw, root)) continue
+		const path = raw.trim().replace(/\/+$/, '')
+		if (!path) continue
+		paths.push({appId: folder.appId, id: folder.id, path})
+	}
+	return paths
+}
+
 const OUTSIDE_REFUSED = ['/root', '/boot', '/proc', '/run/user', '/var/lib', '/usr', '/bin', '/sbin', '/etc']
 
 // A blank choice means "inside the app". A home path stays strictly inside home.

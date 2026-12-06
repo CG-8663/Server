@@ -4,7 +4,7 @@ import {test} from 'node:test'
 
 import {appPermissions, folderAllowed} from '../omarchyd/apps.mjs'
 import {cardAction} from '../web/src/assistant.ts'
-import {accessSignature, accessSignatureMatches, folderAccessNote, folderFieldError, folderPathOk, folderPlaceMode, installNeedsReview, installReviewNext, libraryLines, reviewInstallInput} from '../web/src/installReview.ts'
+import {accessSignature, accessSignatureMatches, folderAccessNote, folderFieldError, folderPathOk, folderPlaceMode, installNeedsReview, installReviewNext, libraryLines, reviewFolderPaths, reviewInstallInput} from '../web/src/installReview.ts'
 
 const home = '/home/chris'
 const perm = (id) => ({id, label: id, detail: '', what: [], appId: 'jellyfin', appName: 'Jellyfin'})
@@ -185,6 +185,24 @@ test('each folder offers On another disk, and that path is sent with the install
 	assert.match(sheet, /!review\.isPlaceholderData/)
 	const dataSrc = await readFile(new URL('../web/src/data.ts', import.meta.url), 'utf8')
 	assert.match(dataSrc, /queryKey\[1\] === appId && previousQuery\?\.queryKey\[3\] === \(target \?\? ''\) \? previous : undefined/)
+})
+
+test('an untouched home suggestion is checked, and inside or a typed path replaces it', async () => {
+	const videos = {appId: 'jellyfin', id: 'videos_dir', suggest: `${home}/Videos`, initial: 'home'}
+	const media = {appId: 'jellyfin', id: 'media', suggest: `${home}/Media`}
+	const folders = [videos, media]
+	assert.deepEqual(reviewFolderPaths({}, folders, home), [{appId: 'jellyfin', id: 'videos_dir', path: `${home}/Videos`}])
+	assert.deepEqual(reviewFolderPaths({'jellyfin/videos_dir': null}, folders, home), [])
+	assert.deepEqual(reviewFolderPaths({'jellyfin/videos_dir': `${home}/Movies/`}, folders, home), [{appId: 'jellyfin', id: 'videos_dir', path: `${home}/Movies`}])
+	assert.deepEqual(reviewFolderPaths({'jellyfin/videos_dir': `${home}/.ssh`}, folders, home), [])
+	assert.deepEqual(reviewFolderPaths({'jellyfin/media': '/mnt/media/movies'}, folders, home), [
+		{appId: 'jellyfin', id: 'videos_dir', path: `${home}/Videos`},
+		{appId: 'jellyfin', id: 'media', path: '/mnt/media/movies'},
+	])
+	assert.deepEqual(reviewFolderPaths({}, [{...videos, suggest: null}], home), [])
+	assert.deepEqual(reviewFolderPaths({}, undefined, home), [])
+	const sheet = await readFile(new URL('../web/src/beforeInstall.tsx', import.meta.url), 'utf8')
+	assert.match(sheet, /reviewFolderPaths\(placed, review\.data\?\.folders, review\.data\?\.home\)/)
 })
 
 test('a library folder starts in your home, and inside or another disk is an explicit choice', async () => {
