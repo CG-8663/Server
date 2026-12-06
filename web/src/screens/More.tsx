@@ -81,7 +81,10 @@ export function Appearance({prefs, setPrefs, wallpaper, onTheme}: {prefs: Prefs;
 	)
 }
 
-export function More({prefs, setPrefs, onSignedOut, onSettings, onClips, onTerminals}: {prefs: Prefs; setPrefs: (p: Prefs) => void; onSignedOut: () => void; onSettings: () => void; onClips?: () => void; onTerminals?: () => void}) {
+export type SystemPlace = 'settings' | 'clips' | 'terminals'
+
+// Phone and desktop both render this page. The owner sees Orchestrator.
+export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setPrefs: (p: Prefs) => void; onSignedOut: () => void; onOpen: (place: SystemPlace) => void}) {
 	const boot = useBootstrap()
 	const user = useUser()
 	const confirm = useConfirm()
@@ -139,9 +142,9 @@ export function More({prefs, setPrefs, onSignedOut, onSettings, onClips, onTermi
 					<h2>This device</h2>
 				</div>
 				<div className="glass group" style={{'--inset': '62px'} as CSSProperties}>
-					{onClips && <Row icon="clipboard" color="var(--teal)" label="Clip book" onClick={onClips} />}
-					{onTerminals && <Row icon="terminals" color="var(--green)" label="Orchestrator" onClick={onTerminals} />}
-					<Row icon="settings" color="#8e8e93" label="Settings" onClick={onSettings} />
+					<Row icon="clipboard" color="var(--teal)" label="Clip book" onClick={() => onOpen('clips')} />
+					{owner && <Row icon="terminals" color="var(--green)" label="Orchestrator" onClick={() => onOpen('terminals')} />}
+					<Row icon="settings" color="#8e8e93" label="Settings" onClick={() => onOpen('settings')} />
 					<Row icon="open" color="var(--blue)" label="Open this server" href={boot.server?.url} />
 					<Row icon="signout" color="#8e8e93" label="Sign out of this device" onClick={signOut} />
 				</div>
