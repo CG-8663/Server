@@ -4,6 +4,18 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.137',
+		date: '2026-12-05',
+		title: 'A folder on another disk',
+		added: [
+			'An app can use a folder that already exists on another disk. That asks to read and change folders on the server, and only the owner can allow it.',
+			'Moving an app, a virtual machine, or a container that is using a folder or a disk from the computer asks you to start now, copy the files, or move the disk yourself.',
+		],
+		fixed: [
+			'Use the extra space is back on Storage, on this server and on a joined computer. It grows the system drive. Nothing is erased.',
+		],
+	},
+	{
 		version: '0.9.136',
 		date: '2026-12-05',
 		title: 'This server’s own health, and ARM machines',
