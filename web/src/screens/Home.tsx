@@ -9,6 +9,7 @@ import {computerSample, fleetRings, samplePercent, serverSample, type FleetRings
 import {containerState, useContainers, useContainerStatus} from '../containers/Containers'
 import {useDesktop} from '../desktop/Desktop'
 import {computerFleetInput, containerFleetId, containerFleetInput, fleetList, guestFleetInput, SERVER_FLEET_ID, type FleetMember} from '../fleet/list'
+import {limitMachines} from '../fleet/machineLimit'
 import {openFleetMember} from '../fleet/openMember'
 import {usePins} from '../fleet/PinButton'
 import {pinKey, visiblePins, type DashboardPin} from '../fleet/pins'
@@ -16,7 +17,9 @@ import {orderDialList} from '../fleet/dayLine'
 import {swapLine} from '../fleet/dayLine'
 import {gpuGaugeItems} from '../gauges'
 import {Dashboard} from '../home/Dashboard'
+import type {SignInSession} from '../home/people'
 import {loadPerformanceHistory} from '../home/performance'
+import type {Place} from '../home/places'
 import {
 	appsWidget,
 	machinesCount,
@@ -144,6 +147,21 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 		queryKey: ['transfers.list'],
 		queryFn: () => query<TransferJob[]>('transfers.list'),
 		refetchInterval: 2_000,
+	})
+	const signIns = useQuery({
+		queryKey: ['home.signIns'],
+		queryFn: () => query<SignInSession[] | null>('home.signIns'),
+		refetchInterval: 60_000,
+	})
+	const requestEvents = useQuery({
+		queryKey: ['home.requests'],
+		queryFn: () => query<{appId: string; appName: string; at: number}[] | null>('home.requests'),
+		refetchInterval: 60_000,
+	})
+	const placesQ = useQuery({
+		queryKey: ['home.places'],
+		queryFn: () => query<Place[] | null>('home.places'),
+		refetchInterval: 60_000,
 	})
 	const containerStatus = useContainerStatus(true)
 	const containersQ = useContainers(containerStatus.data?.available === true)
@@ -277,14 +295,12 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const computers = members.filter((member) => member.kind === 'server' || member.kind === 'computer')
 	const machinesRaw = machinesCount(computers)
 	const appsRaw = appsWidget(apps.data ?? null)
-	// No session query on the client yet. Null hides People instead of counting machines that did not report.
-	const peopleRaw = peopleWidget(null)
-	const requestsRaw = requestsWidget(null)
+	const peopleRaw = peopleWidget(signIns.isSuccess ? signIns.data ?? null : null)
+	const requestsRaw = requestsWidget(requestEvents.isSuccess ? requestEvents.data ?? null : null)
 	const transfersRaw = transfersReading(jobs.data ?? null)
-	// Places are not on a query yet. Null keeps the map hidden instead of calling every machine unplaced.
 	const mapRaw = mapWidget(
 		members.map((member) => member.id),
-		null,
+		placesQ.isSuccess ? (placesQ.data ?? null) : null,
 	)
 	const machinesBox = shownReading('machines', picks, machinesRaw)
 	const appsBox = shownReading('apps', picks, appsRaw)
@@ -343,17 +359,42 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	) : null
 	const openPage = (kind: 'machines' | 'files') => {
 		haptic(6)
+		if (kind === 'machines') limitMachines(null)
 		if (desk) {
 			desk.open(kind)
 			return
 		}
 		location.hash = `#/${kind}`
 	}
+	const openMembers = (ids: readonly string[]) => {
+		haptic(6)
+		if (ids.length === 1) {
+			const member = members.find((item) => item.id === ids[0])
+			if (member) {
+				if (desk) {
+					desk.open('machine', {machine: {kind: member.kind, id: member.id}, name: member.name})
+					return
+				}
+				openFleetMember({kind: member.kind, id: member.id})
+				return
+			}
+		}
+		if (ids.length > 1) {
+			limitMachines(ids)
+			if (desk) {
+				desk.open('machines', {machineIds: [...ids]})
+				return
+			}
+			location.hash = '#/machines'
+			return
+		}
+		openPage('machines')
+	}
 	const activityRows = DASHBOARD_WIDGETS.filter((widget) => WIDGET_SECTIONS[widget.id] === 'activity')
 		.map((widget) => {
 			if (widget.id === 'machines' && machinesBox) return <Row key="machines" icon="machine" label="Machines" value={machinesBox} onClick={() => openPage('machines')} />
 			if (widget.id === 'apps' && appsBox) return <Row key="apps" icon="apps" label="Apps" value={appsBox.value} sub={appsBox.caption ?? undefined} onClick={() => (haptic(6), go('apps'))} />
-			if (widget.id === 'people' && peopleBox) return <Row key="people" icon="users" label="People" value={String(peopleBox.count)} onClick={() => openPage('machines')} />
+			if (widget.id === 'people' && peopleBox) return <Row key="people" icon="users" label="People" value={String(peopleBox.count)} onClick={() => openMembers(peopleBox.machineIds)} />
 			if (widget.id === 'requests' && requestsBox) return <Row key="requests" icon="activity" label="Requests" value={requestsBox.value} sub={requestsBox.caption ?? undefined} onClick={() => (haptic(6), go('apps'))} />
 			if (widget.id === 'transfers' && transfersBox) return <Row key="transfers" icon="move" label="Transfers" value={transfersBox.value} sub={transfersBox.caption ?? undefined} onClick={() => openPage('files')} />
 			return null
@@ -364,7 +405,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 		mapBox && WIDGET_SECTIONS.map === 'places' ? (
 			<div className="glass group">
 				{mapBox.pins.map((pin) => (
-					<Row key={`${pin.name}:${pin.lat}:${pin.lon}`} icon="pin" label={pin.name || 'Place'} value={String(pin.machineIds.length)} onClick={() => openPage('machines')} />
+					<Row key={`${pin.name}:${pin.lat}:${pin.lon}`} icon="pin" label={pin.name || 'Place'} value={String(pin.machineIds.length)} onClick={() => openMembers(pin.machineIds)} />
 				))}
 				{mapBox.caption ? (
 					<div className="row static">
@@ -477,6 +518,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 							event.preventDefault()
 							setGauge(null)
 							haptic(6)
+							limitMachines(null)
 							if (desk) {
 								desk.open('machines')
 								return

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
+import {guestCommandOut, readPlaces, readRequestEvents, readSignIns, signInTargets} from '../omarchyd/home-reads.mjs'
+import {machinesInSet} from '../web/src/fleet/machineLimit.ts'
 import {dashboardShown, DASHBOARD_WIDGETS} from '../web/src/home/widgets.ts'
 import {appsWidget, dialRows, machinesCount, mapWidget, networkListValue, performanceLines, peopleWidget, shownReading, transfersReading, WIDGET_SECTIONS} from '../web/src/home/registry.ts'
 
@@ -9,6 +11,10 @@ const dash = readFileSync(new URL('../web/src/home/Dashboard.tsx', import.meta.u
 const home = readFileSync(new URL('../web/src/screens/Home.tsx', import.meta.url), 'utf8')
 const registry = readFileSync(new URL('../web/src/home/registry.ts', import.meta.url), 'utf8')
 const region = readFileSync(new URL('../web/src/fleet/StatRegion.tsx', import.meta.url), 'utf8')
+const machinesScreen = readFileSync(new URL('../web/src/screens/Machines.tsx', import.meta.url), 'utf8')
+const desktop = readFileSync(new URL('../web/src/desktop/Desktop.tsx', import.meta.url), 'utf8')
+const daemon = readFileSync(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
+const allowed = readFileSync(new URL('../server/app.mjs', import.meta.url), 'utf8')
 
 const NAMES = ['CPU', 'Memory', 'Storage', 'Network', 'GPU', 'Battery', 'Machines', 'Apps', 'People', 'Requests', 'Transfers', 'Map']
 
@@ -203,16 +209,82 @@ test('each widget tap opens the page named for it, and activity does not open th
 	const activity = home.slice(home.indexOf('WIDGET_SECTIONS[widget.id]'), home.indexOf('const placeCards'))
 	assert.match(activity, /widget\.id === 'machines'[\s\S]*openPage\('machines'\)/)
 	assert.match(activity, /widget\.id === 'apps'[\s\S]*go\('apps'\)/)
-	assert.match(activity, /widget\.id === 'people'[\s\S]*openPage\('machines'\)/)
+	assert.match(activity, /widget\.id === 'people'[\s\S]*openMembers\(peopleBox\.machineIds\)/)
 	assert.match(activity, /widget\.id === 'requests'[\s\S]*go\('apps'\)/)
 	assert.match(activity, /widget\.id === 'transfers'[\s\S]*openPage\('files'\)/)
 	assert.equal(activity.includes('setGauge'), false)
 	assert.equal(activity.includes('orderDialList'), false)
 	const places = home.slice(home.indexOf('const placeCards'), home.indexOf('const summary'))
-	assert.match(places, /openPage\('machines'\)/)
+	assert.match(places, /openMembers\(pin\.machineIds\)/)
 	assert.match(home, /setGauge\(\{title: 'Network', kind: 'Network'\}\)/)
 	assert.match(home, /peopleWidget\(/)
+	assert.equal(home.includes('peopleWidget(null)'), false)
+	assert.equal(home.includes('requestsWidget(null)'), false)
 	assert.equal(home.includes('signInsQuery'), false)
+	assert.match(home, /query<SignInSession\[\] \| null>\('home\.signIns'\)/)
+	assert.match(home, /query<\{appId: string; appName: string; at: number\}\[\] \| null>\('home\.requests'\)/)
+	assert.match(home, /query<Place\[\] \| null>\('home\.places'\)/)
+	assert.match(home, /placesQ\.isSuccess \? \(placesQ\.data \?\? null\) : null/)
+	const opener = home.slice(home.indexOf('const openMembers'))
+	assert.match(opener, /ids\.length === 1/)
+	assert.match(opener, /desk\.open\('machine', \{machine: \{kind: member\.kind, id: member\.id\}, name: member\.name\}\)/)
+	assert.match(opener, /openFleetMember\(\{kind: member\.kind, id: member\.id\}\)/)
+	assert.match(opener, /ids\.length > 1/)
+	assert.match(opener, /limitMachines\(ids\)/)
+	assert.match(opener, /machineIds: \[\.\.\.ids\]/)
+	assert.match(machinesScreen, /machinesInSet\(members, limit\)/)
+	assert.match(desktop, /onlyIds=\{win\.payload\?\.machineIds \?\? null\}/)
+	assert.match(daemon, /'home\.signIns'/)
+	assert.match(daemon, /'home\.requests'/)
+	assert.match(daemon, /'home\.places'/)
+	assert.match(daemon, /readSignIns\(/)
+	assert.match(daemon, /readRequestEvents\(/)
+	assert.match(daemon, /readPlaces\(/)
+	assert.match(allowed, /'home\.signIns': 'query'/)
+	assert.match(allowed, /'home\.requests': 'query'/)
+	assert.match(allowed, /'home\.places': 'query'/)
+	assert.equal(allowed.includes('app-requests'), false)
+	assert.equal(daemon.includes('noteAppRequest'), false)
+})
+
+test('Home reads stored sign-ins, requests, and places, and a set of machines limits the page', async () => {
+	assert.deepEqual(
+		signInTargets({
+			guests: [{id: 'vm-1', hostId: 'server'}, {id: ''}],
+			computers: [
+				{id: 'office'},
+				{id: 'linked', guestOf: 'vm-1'},
+				{id: 'box', containerOf: 'web'},
+			],
+		}),
+		[
+			{id: 'vm-1', kind: 'guest', hostId: 'server'},
+			{id: 'office', kind: 'computer'},
+		],
+	)
+	const found = await readSignIns({
+		machines: [{id: 'vm-1', kind: 'guest'}, {id: 'quiet', kind: 'computer'}],
+		run: async (machine, cmd, args) => {
+			assert.equal(cmd, 'loginctl')
+			if (machine.id === 'quiet') return null
+			if (args[0] === 'list-sessions') return '2 0 - - -\n'
+			return 'Name=ada\nType=wayland\nClass=user\nState=active\n'
+		},
+	})
+	assert.deepEqual(found, [{machineId: 'vm-1', kind: 'guest', user: 'ada'}])
+	assert.equal(await readPlaces(null), null)
+	assert.equal(await readPlaces(async () => { throw new Error('damaged') }), null)
+	assert.deepEqual(await readPlaces(async () => []), [])
+	assert.ok(Array.isArray(readRequestEvents()))
+	const out = await guestCommandOut(
+		{exec: async () => ({pid: 4}), status: async () => ({exited: true, exitcode: 0, out: '2\n'})},
+		{path: 'loginctl', args: ['list-sessions', '--no-legend']},
+	)
+	assert.equal(out, '2\n')
+	assert.equal(await guestCommandOut({exec: async () => { throw new Error('no agent') }, status: async () => ({exited: true, exitcode: 0, out: ''})}, {path: 'loginctl', args: []}), null)
+	assert.deepEqual(machinesInSet([{id: 'a'}, {id: 'b'}, {id: 'c'}], ['c', 'a']).map((member) => member.id), ['a', 'c'])
+	assert.deepEqual(machinesInSet([{id: 'a'}], null).map((member) => member.id), ['a'])
+	assert.deepEqual(machinesInSet([{id: 'a'}], []).map((member) => member.id), ['a'])
 })
 
 test('a sheet row shows the reading beside the name, and the group inset is 16px', () => {

@@ -92,7 +92,7 @@ function WinFallback() {
 // ---- model ---------------------------------------------------------------------------------
 type RailPayload = {address: string; title: string; appId?: string; class?: string; hasIcon?: boolean}
 type Kind = 'home' | 'files' | 'apps' | 'store' | 'terminal' | 'machines' | 'machine' | 'terminals' | 'system' | 'settings' | 'personalize' | 'assistant' | 'console' | 'clips' | 'transfer' | 'section' | 'app' | 'rail'
-type Payload = {appId?: string; machineId?: string; name?: string; flat?: boolean; machine?: {kind: 'server' | 'computer' | 'guest' | 'container'; id: string}; rail?: RailPayload; path?: string; pinned?: boolean; transferId?: string; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; agent?: {id: string; name: string}; input?: string; store?: StoreBinding; section?: 'storage' | 'services' | 'backups'; host?: boolean}
+type Payload = {appId?: string; machineId?: string; name?: string; flat?: boolean; machine?: {kind: 'server' | 'computer' | 'guest' | 'container'; id: string}; machineIds?: string[]; rail?: RailPayload; path?: string; pinned?: boolean; transferId?: string; tab?: string; page?: string; pageNonce?: number; term?: {id: string; name?: string; icon?: string}; agent?: {id: string; name: string}; input?: string; store?: StoreBinding; section?: 'storage' | 'services' | 'backups'; host?: boolean}
 type Snap = 'max' | 'left' | 'right' | null
 type Rect = {x: number; y: number; w: number; h: number}
 type Win = Rect & {id: string; kind: Kind; key: string; payload?: Payload; z: number; min: boolean; snap: Snap; born: number; workspace?: number; float?: boolean; minAt?: number}
@@ -723,6 +723,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			if (existing && !(multi && opts?.newWindow)) {
 				if (kind === 'personalize' && payload?.tab) update(existing.id, {payload})
 				if (kind === 'store') update(existing.id, {payload: storedPayload})
+				if (kind === 'machines') update(existing.id, {payload: storedPayload ?? {}})
 				if (settingsPayload) update(existing.id, {payload: settingsPayload})
 				if (opener && !winElsRef.current.get(existing.id)?.contains(opener)) {
 					winOpenersRef.current.set(existing.id, opener)
@@ -3666,7 +3667,7 @@ const WindowContent = memo(
 				case 'store':
 					return <Store bound={win.payload?.store ?? null} onOpenInstalled={(a) => desk.launch(a)} />
 				case 'machines':
-					return <Machines flat={win.payload?.flat === true} windowId={win.id} prefs={prefs} setPrefs={setPrefs} onOpenApp={(a) => desk.launch(a)} onTerminal={() => openMachineTerminal(desk, {kind: 'server'})} />
+					return <Machines flat={win.payload?.flat === true} onlyIds={win.payload?.machineIds ?? null} windowId={win.id} prefs={prefs} setPrefs={setPrefs} onOpenApp={(a) => desk.launch(a)} onTerminal={() => openMachineTerminal(desk, {kind: 'server'})} />
 				case 'machine': {
 					const member = win.payload?.machine
 					if (!member?.id || !member.kind) return null

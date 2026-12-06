@@ -5304,6 +5304,36 @@ def host_logs(args):
     return {"logs": text[-400_000:]}
 
 
+_SIGN_IN_SHOW = ["-p", "Name", "-p", "Type", "-p", "Class", "-p", "State"]
+_SIGN_IN_ID = re.compile(r"^[A-Za-z0-9]+$")
+
+
+def sign_in_loginctl(args):
+    """The two loginctl lists the People read already uses. Anything else is refused."""
+    argv = args.get("args") if isinstance(args, dict) else None
+    if argv == ["list-sessions", "--no-legend"]:
+        cmd = ["loginctl", "list-sessions", "--no-legend"]
+    elif (
+        isinstance(argv, list)
+        and len(argv) == 9
+        and argv[0] == "show-session"
+        and _SIGN_IN_ID.fullmatch(str(argv[1] or ""))
+        and argv[2:] == _SIGN_IN_SHOW
+    ):
+        cmd = ["loginctl", *argv]
+    else:
+        raise RuntimeError("Unknown action")
+    if not shutil.which("loginctl"):
+        return None
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout or ""
+
+
 ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs}
 HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
 VM_HELPER = os.path.join(DATA_DIR, "vm-helper.py")
@@ -7717,6 +7747,8 @@ class Connection:
                 if not fn:
                     raise RuntimeError("Unknown action")
                 data = fn(msg.get("args") or {})
+            elif name == "sign-ins":
+                data = sign_in_loginctl(msg.get("args") or {})
             else:
                 if not self.allowed.get("manage"):
                     raise RuntimeError("This computer doesn’t allow managing")

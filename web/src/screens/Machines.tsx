@@ -14,6 +14,7 @@ import {VmMachinePage} from '../machines/page/VmMachinePage'
 import {hostedVms} from '../fleet/hostedVms'
 import {computerFleetInput, containerFleetId, containerFleetInput, fleetList, guestFleetInput, SERVER_FLEET_ID} from '../fleet/list'
 import type {ManagerFilter} from '../fleet/machineManagerLogic'
+import {LIMIT_MACHINES, machineLimit, machinesInSet} from '../fleet/machineLimit'
 import {OPEN_FLEET, takePendingFleet, type FleetOpen} from '../fleet/openMember'
 
 import {ServerSheet} from '../fleet/ServerSheet'
@@ -131,7 +132,7 @@ function MachinesSplit({list, detail, preferred, onPreferred}: {list: ReactNode;
 
 const CreateMachine = lazy(() => import('../CreateMachine').then((m) => ({default: m.CreateMachine})))
 
-export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat = false}: {onOpenApp?: (app: UserApp) => void; onTerminal?: () => void; windowId?: string; prefs?: Prefs; setPrefs?: (next: Prefs) => void; flat?: boolean} = {}) {
+export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat = false, onlyIds = null}: {onOpenApp?: (app: UserApp) => void; onTerminal?: () => void; windowId?: string; prefs?: Prefs; setPrefs?: (next: Prefs) => void; flat?: boolean; onlyIds?: readonly string[] | null} = {}) {
 	const desk = useDesktop()
 	const boot = useBootstrap()
 	const machines = useMachines()
@@ -181,12 +182,20 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 			}),
 		[serverName, agents, list, containerRows],
 	)
+	const [heard, setHeard] = useState<readonly string[] | null>(() => machineLimit())
+	useEffect(() => {
+		const onLimit = () => setHeard(machineLimit())
+		window.addEventListener(LIMIT_MACHINES, onLimit)
+		return () => window.removeEventListener(LIMIT_MACHINES, onLimit)
+	}, [])
+	const limit = onlyIds != null ? onlyIds : heard
+	const visible = machinesInSet(members, limit)
 	const selected = list.find((m) => m.id === selectedId) ?? null
 	const selectedContainer = containerRows.find((c) => containerFleetId(c) === containerId) ?? null
 	const consoleAgentId = consoleId ? agentIdFromScreen(consoleId) : null
 	const consoleAgent = consoleAgentId ? agents.find((a) => a.id === consoleAgentId) : undefined
 	const consoleMachine = consoleId === 'desktop' ? SERVER_DESKTOP : consoleAgent ? joinedComputerScreen(consoleAgent.id, consoleAgent.name) : (list.find((m) => m.id === consoleId) ?? null)
-	const online = members.filter((m) => m.online).length
+	const online = visible.filter((m) => m.online).length
 	useEffect(() => {
 		const apply = (member: FleetOpen | null | undefined) => {
 			if (!member) return
@@ -339,11 +348,11 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				owner={owner}
 				serverTerminal={!!onTerminal}
 				online={online}
-				total={members.length}
+				total={visible.length}
 				loading={machines.isLoading}
 				problem={problem}
 				swarmProblem={swarmProblem}
-				members={members}
+				members={visible}
 				machines={list}
 				containers={containerRows}
 				agents={agents}

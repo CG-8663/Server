@@ -22,6 +22,8 @@ import {createFileTransfer} from './file-transfer.mjs'
 import {installTargetId} from './install-target.mjs'
 import {fileUrl, localGitDir} from './local-source.mjs'
 import {createMachines} from './machines.mjs'
+import {createPlaces} from './places.mjs'
+import {computerLoginctl, guestLoginctl, readPlaces, readRequestEvents, readSignIns, signInTargets} from './home-reads.mjs'
 import {createContainers} from './containers.mjs'
 import {createOmarchyTheme} from './omarchy-theme.mjs'
 import {createOmarchyPlugins} from './omarchy-plugins.mjs'
@@ -1085,7 +1087,28 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			owner,
 		})
 	}
+	const placesStore = createPlaces({dataDir})
 	Object.assign(procedures, {
+		'home.signIns': {
+			kind: 'query',
+			run: async () => {
+				const listed = await machines.procedures['machines.list'].run().catch(() => null)
+				const swarm = await connector.procedures['swarm.list'].run().catch(() => null)
+				if (listed == null && swarm == null) return null
+				const running = Array.isArray(listed) ? listed.filter((row) => row?.state === 'running') : []
+				const online = Array.isArray(swarm) ? swarm.filter((row) => row?.online) : []
+				return readSignIns({
+					machines: signInTargets({guests: running, computers: online}),
+					run: async (machine, _cmd, args) => {
+						if (machine.kind === 'guest') return guestLoginctl(machine, args, (hostId, name, body, timeout) => connector.call(hostId, name, body, timeout))
+						if (machine.kind === 'computer') return computerLoginctl(machine, args, (id, name, body, timeout) => connector.call(id, name, body, timeout))
+						return null
+					},
+				})
+			},
+		},
+		'home.requests': {kind: 'query', run: () => readRequestEvents()},
+		'home.places': {kind: 'query', run: () => readPlaces(() => placesStore.list())},
 		'files.transfer': {
 			kind: 'mutation',
 			run: (input, {auth}) => {
