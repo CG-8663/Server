@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {spawnSync} from 'node:child_process'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
@@ -13,6 +14,9 @@ const registry = readFileSync(new URL('../web/src/home/registry.ts', import.meta
 const region = readFileSync(new URL('../web/src/fleet/StatRegion.tsx', import.meta.url), 'utf8')
 const machinesScreen = readFileSync(new URL('../web/src/screens/Machines.tsx', import.meta.url), 'utf8')
 const desktop = readFileSync(new URL('../web/src/desktop/Desktop.tsx', import.meta.url), 'utf8')
+const app = readFileSync(new URL('../web/src/App.tsx', import.meta.url), 'utf8')
+const signInsSrc = readFileSync(new URL('../omarchyd/sign-ins.mjs', import.meta.url), 'utf8')
+const machineLimitSrc = readFileSync(new URL('../web/src/fleet/machineLimit.ts', import.meta.url), 'utf8')
 const daemon = readFileSync(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
 const allowed = readFileSync(new URL('../server/app.mjs', import.meta.url), 'utf8')
 
@@ -248,9 +252,10 @@ test('each widget tap opens the page named for it, and activity does not open th
 	assert.match(opener, /desk\.open\('machine', \{machine: \{kind: member\.kind, id: member\.id\}, name: member\.name\}\)/)
 	assert.match(opener, /openFleetMember\(\{kind: member\.kind, id: member\.id\}\)/)
 	assert.match(opener, /ids\.length > 1/)
-	assert.match(opener, /limitMachines\(ids\)/)
+	assert.match(opener, /machinesOpenHash\(ids\)/)
+	assert.equal(opener.includes('limitMachines'), false)
 	assert.match(opener, /machineIds: \[\.\.\.ids\]/)
-	assert.match(machinesScreen, /machinesInSet\(members, limit\)/)
+	assert.match(machinesScreen, /machinesInSet\(members, onlyIds\)/)
 	assert.match(desktop, /onlyIds=\{win\.payload\?\.machineIds \?\? null\}/)
 	assert.match(daemon, /'home\.signIns'/)
 	assert.match(daemon, /'home\.requests'/)
@@ -303,6 +308,78 @@ test('Home reads stored sign-ins, requests, and places, and a set of machines li
 	assert.deepEqual(machinesInSet([{id: 'a'}, {id: 'b'}, {id: 'c'}], ['c', 'a']).map((member) => member.id), ['a', 'c'])
 	assert.deepEqual(machinesInSet([{id: 'a'}], null).map((member) => member.id), ['a'])
 	assert.deepEqual(machinesInSet([{id: 'a'}], []).map((member) => member.id), ['a'])
+})
+
+test('sign-ins accepts the loginctl list People sends, and a later Machines open is not filtered', async () => {
+	const show = ['show-session', '2', '-p', 'Name', '-p', 'Type', '-p', 'Class', '-p', 'State']
+	assert.match(signInsSrc, /'show-session', id, '-p', 'Name', '-p', 'Type', '-p', 'Class', '-p', 'State'/)
+	const script = `
+import json, sys
+sys.path.insert(0, "connector")
+from agent import Connection, sign_in_loginctl
+
+def probe(argv):
+    try:
+        out = sign_in_loginctl({"args": argv})
+        return {"accepted": True, "kind": None if out is None else "text"}
+    except Exception as e:
+        return {"accepted": False, "error": str(e)}
+
+def call(allowed, argv):
+    sent = []
+    stub = type("Stub", (), {})()
+    stub.allowed = allowed
+    stub.send = sent.append
+    Connection.call(stub, {"id": "1", "name": "sign-ins", "args": {"args": argv}})
+    return sent[0] if sent else None
+
+show = ["show-session", "2", "-p", "Name", "-p", "Type", "-p", "Class", "-p", "State"]
+print(json.dumps({
+    "list": probe(["list-sessions", "--no-legend"]),
+    "show": probe(show),
+    "swapped": probe(["show-session", "2", "-p", "Name", "-p", "Type", "-p", "State", "-p", "Class"]),
+    "bare": probe(["list-sessions"]),
+    "hyphen": probe(["show-session", "c-1", "-p", "Name", "-p", "Type", "-p", "Class", "-p", "State"]),
+    "off": call({"manage": False}, ["list-sessions", "--no-legend"]),
+    "onShow": call({"manage": True}, show),
+    "onBad": call({"manage": True}, ["lock-session", "2"]),
+}))
+`
+	const run = spawnSync('python3', ['-c', script], {encoding: 'utf8'})
+	assert.equal(run.status, 0, run.stderr)
+	const report = JSON.parse(run.stdout)
+	assert.equal(report.list.accepted, true)
+	assert.equal(report.show.accepted, true, JSON.stringify(report.show))
+	assert.equal(report.swapped.accepted, false)
+	assert.match(report.swapped.error, /Unknown action/)
+	assert.equal(report.bare.accepted, false)
+	assert.equal(report.hyphen.accepted, false)
+	assert.equal(report.off.ok, false)
+	assert.match(report.off.error, /managing/)
+	assert.equal(report.onShow.ok, true, JSON.stringify(report.onShow))
+	assert.equal(report.onBad.ok, false)
+	assert.match(report.onBad.error, /Unknown action/)
+	const {machineIdsFromHash, machinesOpenHash} = await import('../web/src/fleet/machineLimit.ts')
+	const members = [{id: 'a'}, {id: 'b'}, {id: 'c'}]
+	const filtered = machinesOpenHash(['c', 'a'])
+	assert.deepEqual(machineIdsFromHash(filtered), ['c', 'a'])
+	assert.deepEqual(machinesInSet(members, machineIdsFromHash(filtered)).map((member) => member.id), ['a', 'c'])
+	assert.equal(machineIdsFromHash('#/machines'), null)
+	assert.deepEqual(machinesInSet(members, machineIdsFromHash('#/machines')).map((member) => member.id), ['a', 'b', 'c'])
+	assert.equal(machineIdsFromHash('#/home'), null)
+	assert.equal(machineLimitSrc.includes('let pending'), false)
+	assert.equal(machinesScreen.includes('machineLimit('), false)
+	assert.equal(machinesScreen.includes('onlyIds != null ? onlyIds : heard'), false)
+	assert.match(machinesScreen, /machinesInSet\(members, onlyIds\)/)
+	assert.equal(home.includes('limitMachines'), false)
+	assert.match(home, /machinesOpenHash\(ids\)/)
+	assert.match(app, /onlyIds=\{machineOnly\}/)
+	assert.match(app, /machineIdsFromHash\(location\.hash\)/)
+	const signInsQuery = home.slice(home.indexOf("queryKey: ['home.signIns']"), home.indexOf("queryKey: ['home.requests']"))
+	assert.match(signInsQuery, /enabled: dashboardShown\('people', picks\)/)
+	assert.match(signInsQuery, /refetchInterval: dashboardShown\('people', picks\) \? 60_000 : false/)
+	assert.equal(dashboardShown('people', null), false)
+	assert.equal(show[0], 'show-session')
 })
 
 test('a sheet row shows the reading beside the name, and the group inset is 16px', () => {

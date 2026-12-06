@@ -5315,7 +5315,7 @@ def sign_in_loginctl(args):
         cmd = ["loginctl", "list-sessions", "--no-legend"]
     elif (
         isinstance(argv, list)
-        and len(argv) == 9
+        and len(argv) == 2 + len(_SIGN_IN_SHOW)
         and argv[0] == "show-session"
         and _SIGN_IN_ID.fullmatch(str(argv[1] or ""))
         and argv[2:] == _SIGN_IN_SHOW
@@ -5334,7 +5334,7 @@ def sign_in_loginctl(args):
     return result.stdout or ""
 
 
-ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs}
+ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs, "sign-ins": sign_in_loginctl}
 HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
 VM_HELPER = os.path.join(DATA_DIR, "vm-helper.py")
 LXC_HELPER = os.path.join(DATA_DIR, "lxc-helper.py")
@@ -7747,8 +7747,6 @@ class Connection:
                 if not fn:
                     raise RuntimeError("Unknown action")
                 data = fn(msg.get("args") or {})
-            elif name == "sign-ins":
-                data = sign_in_loginctl(msg.get("args") or {})
             else:
                 if not self.allowed.get("manage"):
                     raise RuntimeError("This computer doesn’t allow managing")

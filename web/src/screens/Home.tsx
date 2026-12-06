@@ -9,7 +9,7 @@ import {computerSample, fleetRings, samplePercent, serverSample, type FleetRings
 import {containerState, useContainers, useContainerStatus} from '../containers/Containers'
 import {useDesktop} from '../desktop/Desktop'
 import {computerFleetInput, containerFleetId, containerFleetInput, fleetList, guestFleetInput, SERVER_FLEET_ID, type FleetMember} from '../fleet/list'
-import {limitMachines} from '../fleet/machineLimit'
+import {machinesOpenHash} from '../fleet/machineLimit'
 import {openFleetMember} from '../fleet/openMember'
 import {usePins} from '../fleet/PinButton'
 import {pinKey, visiblePins, type DashboardPin} from '../fleet/pins'
@@ -151,7 +151,8 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const signIns = useQuery({
 		queryKey: ['home.signIns'],
 		queryFn: () => query<SignInSession[] | null>('home.signIns'),
-		refetchInterval: 60_000,
+		enabled: dashboardShown('people', picks),
+		refetchInterval: dashboardShown('people', picks) ? 60_000 : false,
 	})
 	const requestEvents = useQuery({
 		queryKey: ['home.requests'],
@@ -359,7 +360,6 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	) : null
 	const openPage = (kind: 'machines' | 'files') => {
 		haptic(6)
-		if (kind === 'machines') limitMachines(null)
 		if (desk) {
 			desk.open(kind)
 			return
@@ -380,12 +380,11 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 			}
 		}
 		if (ids.length > 1) {
-			limitMachines(ids)
 			if (desk) {
 				desk.open('machines', {machineIds: [...ids]})
 				return
 			}
-			location.hash = '#/machines'
+			location.hash = machinesOpenHash(ids)
 			return
 		}
 		openPage('machines')
@@ -518,7 +517,6 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 							event.preventDefault()
 							setGauge(null)
 							haptic(6)
-							limitMachines(null)
 							if (desk) {
 								desk.open('machines')
 								return

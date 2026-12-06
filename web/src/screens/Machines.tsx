@@ -14,7 +14,7 @@ import {VmMachinePage} from '../machines/page/VmMachinePage'
 import {hostedVms} from '../fleet/hostedVms'
 import {computerFleetInput, containerFleetId, containerFleetInput, fleetList, guestFleetInput, SERVER_FLEET_ID} from '../fleet/list'
 import type {ManagerFilter} from '../fleet/machineManagerLogic'
-import {LIMIT_MACHINES, machineLimit, machinesInSet} from '../fleet/machineLimit'
+import {machinesInSet} from '../fleet/machineLimit'
 import {OPEN_FLEET, takePendingFleet, type FleetOpen} from '../fleet/openMember'
 
 import {ServerSheet} from '../fleet/ServerSheet'
@@ -182,14 +182,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 			}),
 		[serverName, agents, list, containerRows],
 	)
-	const [heard, setHeard] = useState<readonly string[] | null>(() => machineLimit())
-	useEffect(() => {
-		const onLimit = () => setHeard(machineLimit())
-		window.addEventListener(LIMIT_MACHINES, onLimit)
-		return () => window.removeEventListener(LIMIT_MACHINES, onLimit)
-	}, [])
-	const limit = onlyIds != null ? onlyIds : heard
-	const visible = machinesInSet(members, limit)
+	const visible = machinesInSet(members, onlyIds)
 	const selected = list.find((m) => m.id === selectedId) ?? null
 	const selectedContainer = containerRows.find((c) => containerFleetId(c) === containerId) ?? null
 	const consoleAgentId = consoleId ? agentIdFromScreen(consoleId) : null

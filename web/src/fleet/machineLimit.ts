@@ -1,15 +1,19 @@
-export const LIMIT_MACHINES = 'omarchy-limit-machines'
-
-let pending: string[] | null = null
-
-/** More than one machine limits the Machines page. One machine, or none, clears that limit. */
-export function limitMachines(ids: readonly string[] | null) {
-	pending = ids && ids.length > 1 ? [...ids] : null
-	if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(LIMIT_MACHINES))
+/** Phone address for this Machines open. More than one id limits that open only. */
+export function machinesOpenHash(ids: readonly string[]): string {
+	if (ids.length < 2) return '#/machines'
+	const params = new URLSearchParams()
+	params.set('ids', ids.join(','))
+	return `#/machines?${params.toString()}`
 }
 
-export function machineLimit(): string[] | null {
-	return pending ? [...pending] : null
+/** Ids carried on this address. A plain Machines address is every machine. */
+export function machineIdsFromHash(hash: string): string[] | null {
+	const q = hash.indexOf('?')
+	if (q < 0) return null
+	const raw = new URLSearchParams(hash.slice(q + 1)).get('ids')
+	if (!raw) return null
+	const ids = raw.split(',').map((id) => id.trim()).filter((id) => id.length > 0)
+	return ids.length > 1 ? ids : null
 }
 
 /** Keep the page's own order. No ids means every machine. */
