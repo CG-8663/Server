@@ -43,7 +43,8 @@ test('Remove shows the uninstall command; the Machines row and Manage both use i
 	assert.match(swarm, /export function RemoveComputer\(/)
 	// Opened at the top of the app: the row and the page go away when the computer is removed.
 	assert.match(swarm, /openRemoveComputer\(a\)/)
-	assert.match(manager, /openRemoveComputer\(agent\)/)
+	// Remove is under the computer's Manage, not on its row in the list.
+	assert.doesNotMatch(manager, /openRemoveComputer|aria-label=\{`Remove /)
 	const app = await readFile(new URL('../web/src/App.tsx', import.meta.url), 'utf8')
 	assert.match(app, /<RemoveComputerHost \/>/)
 	assert.match(swarm, /make\(\{source: server\.source, server: origin, ca: server\.ca, token: '', allow: ''\}\)\.uninstall/)
