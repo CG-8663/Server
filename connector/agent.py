@@ -1356,6 +1356,85 @@ def net_io(read_file=read, now=time.monotonic):
     return {"rx": max(0, int(round((rx_total - prev[1]) / dt))), "tx": max(0, int(round((tx_total - prev[2]) / dt)))}
 
 
+def package_watts(prev, curr, seconds):
+    """Watts from package zones. Core and dram are inside the package and are not added. seconds is the gap between reads."""
+    if not isinstance(prev, list) or not isinstance(curr, list) or not seconds or seconds <= 0:
+        return None
+    prior = {z.get("name"): z for z in prev if isinstance(z, dict) and str(z.get("name") or "").startswith("package-")}
+    total = 0.0
+    any_zone = False
+    for zone in curr:
+        if not isinstance(zone, dict):
+            continue
+        name = zone.get("name")
+        if not isinstance(name, str) or not name.startswith("package-") or name not in prior:
+            continue
+        try:
+            energy = int(zone.get("energy"))
+            before = int(prior[name].get("energy"))
+            limit = int(zone.get("max"))
+        except (TypeError, ValueError):
+            continue
+        if energy < 0 or before < 0:
+            continue
+        delta = energy - before
+        if delta < 0:
+            if limit <= before:
+                continue
+            delta = limit - before + energy
+        if delta < 0:
+            continue
+        watts = delta / 1e6 / seconds
+        if watts < 0 or watts > 1000:
+            continue
+        total += watts
+        any_zone = True
+    if not any_zone:
+        return None
+    return round(total, 1)
+
+
+_energy_prev = None
+
+
+def forget_package_power():
+    global _energy_prev
+    _energy_prev = None
+
+
+def _read_cpu_energy(run=None):
+    if IS_WINDOWS or IS_MAC:
+        return None
+    if run is None:
+        try:
+            done = subprocess.run(["sudo", "-n", HELPER, "cpu-energy"], capture_output=True, text=True, timeout=3)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if done.returncode:
+            return None
+        text = done.stdout
+    else:
+        text = run()
+    try:
+        data = json.loads(text)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    zones = data.get("zones") if isinstance(data, dict) else None
+    return zones if isinstance(zones, list) else None
+
+
+def cpu_package_reading(now=time.monotonic, run=None):
+    """Watts since the previous read. The first read, and a helper that is not installed yet, are None."""
+    global _energy_prev
+    zones = _read_cpu_energy(run)
+    t = now()
+    prev = _energy_prev
+    _energy_prev = None if zones is None else (t, zones)
+    if zones is None or prev is None or t <= prev[0]:
+        return None
+    return package_watts(prev[1], zones, t - prev[0])
+
+
 DEFAULT_INTERVALS = {
     "cpu": 1,
     "memory": 1,
@@ -1365,6 +1444,7 @@ DEFAULT_INTERVALS = {
     "battery": 5,
     "disk": 30,
     "uptime": 60,
+    "package": 5,
 }
 _TICK = 0.25
 IDLE_S = 15
@@ -1384,6 +1464,7 @@ def empty_snapshot():
         "temp": None,
         "uptime": 0,
         "updates": None,
+        "packageWatts": None,
     }
 
 
@@ -1397,6 +1478,7 @@ def default_reads():
         "battery": batteries,
         "disk": disks,
         "uptime": _windows_uptime if IS_WINDOWS else _mac_uptime if IS_MAC else (lambda: float(read("/proc/uptime", "0").split()[0] or 0)),
+        "package": cpu_package_reading,
     }
 
 
@@ -1472,6 +1554,7 @@ class Sampler:
         self._take("temp", lambda v: self._snap.update(temp=v), t)
         self._take("battery", lambda v: self._snap.update(batteries=v), t)
         self._take("uptime", lambda v: self._snap.update(uptime=v), t)
+        self._take("package", lambda v: self._snap.update(packageWatts=v), t)
         if self._due("gpu") and "gpu" in self._read and not self._gpu_running:
             self._last["gpu"] = t
             self._gpu_running = True

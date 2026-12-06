@@ -34,7 +34,7 @@ Every line is a required feature. The plan task that owns it is in parentheses.
 - [ ] With no link speed, Home shows the rate and does not show a percent (Task 4)
 - [ ] A network dial opens the same machine list, ordered by port use. A row opens that machine the way Manage does (Task 4, Task 10)
 - [ ] GPU stays when a computer has one. Battery stays when a laptop is in the set (Task 3)
-- [ ] Power is the sum of graphics-card watts this server and joined computers report. It hides when none report. It is not a day line. Package energy is not included
+- [ ] Power adds graphics-card watts and processor package watts from the cpu-energy helper verb. A core counter is not added on top of its package. It hides when neither reports. It is not a day line
 - [ ] Machines count is computers online out of computers in the set. Tap opens Machines (Task 10)
 - [ ] Virtual machines is running out of virtual machines. Tap opens Machines
 - [ ] Containers is running out of system containers. Tap opens Machines
@@ -72,9 +72,9 @@ Widgets, each with its line for the last 24 hours:
 | Network | Busiest port, percent of its link | That computer's name, and the link size | The dial list |
 | GPU | Average of computers that have one | Busiest computer | The dial list |
 | Battery | Lowest laptop | That laptop's name | The dial list |
-| Power | Sum of graphics-card watts this server and joined computers report | Graphics cards | — |
+| Power | Graphics-card watts, plus processor package watts when the helper can read them | Processor, graphics cards, or both | — |
 
-Power has no last-day line. A card that does not report watts is left out of the sum. When every card is missing, the widget hides and stays checked. Charge and discharge watts from a battery are not added. Processor package energy is not read.
+Power has no last-day line. The `cpu-energy` verb on the root helper returns the counters and takes no path. Two reads become watts. A zone named core or dram is inside the package and is not added again. A card that does not report watts is left out. When nothing reports, the widget hides and stays checked. Charge and discharge watts from a battery are not added. A virtual machine's package is already inside the computer that hosts it, so it is not added again.
 
 ### The dial list
 
@@ -203,7 +203,6 @@ Widget names in the sheet: CPU, Memory, Storage, Network, GPU, Battery, Power, M
 - A separate switch for the day line.
 - Putting pins in the sheet.
 - A new history sampler beside `system.history` and `swarm.history`.
-- A privileged helper to read processor package energy.
 - Bumping the product version.
 
 ## Existing code the work must use

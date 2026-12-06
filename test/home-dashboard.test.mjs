@@ -6,7 +6,7 @@ import {test} from 'node:test'
 import {guestCommandOut, readPlaces, readRequestEvents, readSignIns, signInTargets} from '../omarchyd/home-reads.mjs'
 import {machinesInSet} from '../web/src/fleet/machineLimit.ts'
 import {dashboardShown, DASHBOARD_WIDGETS} from '../web/src/home/widgets.ts'
-import {appsWidget, dialRows, graphicsWatts, machinesCount, mapWidget, networkListRank, networkListValue, performanceLines, peopleWidget, shownReading, transfersReading, wattsText, WIDGET_SECTIONS} from '../web/src/home/registry.ts'
+import {addWatts, appsWidget, dialRows, graphicsWatts, machinesCount, mapWidget, networkListRank, networkListValue, performanceLines, peopleWidget, powerCaption, shownReading, transfersReading, wattsText, WIDGET_SECTIONS} from '../web/src/home/registry.ts'
 
 const dash = readFileSync(new URL('../web/src/home/Dashboard.tsx', import.meta.url), 'utf8')
 const home = readFileSync(new URL('../web/src/screens/Home.tsx', import.meta.url), 'utf8')
@@ -150,7 +150,16 @@ test('four computers online out of five render 4/5, and one failed app is the Ap
 	assert.match(home, /member\.kind === 'guest'/)
 	assert.match(home, /member\.kind === 'container'/)
 	assert.match(home, /graphicsWatts\(\[/)
-	assert.equal(home.slice(home.indexOf('graphicsWatts(['), home.indexOf('graphicsWatts([') + 220).includes('battery'), false)
+	assert.equal(home.slice(home.indexOf('graphicsWatts(['), home.indexOf('graphicsWatts([') + 400).includes('battery'), false)
+	assert.equal(addWatts([13.3, null, 20]), 33.3)
+	assert.equal(addWatts([null]), null)
+	assert.equal(powerCaption(13, 20), 'Processor and graphics cards')
+	assert.equal(powerCaption(null, 20), 'Processor')
+	assert.equal(powerCaption(13, null), 'Graphics cards')
+	assert.equal(powerCaption(null, null), null)
+	assert.match(home, /powerCaption\(gpuWatts, processorWatts\)/)
+	assert.match(home, /cpuPower\.data\?\.watts/)
+	assert.match(home, /packageWatts/)
 	const apps = appsWidget([
 		{name: 'Notes', state: 'running'},
 		{name: 'Broken', state: 'unknown'},
@@ -247,7 +256,7 @@ test('each widget tap opens the page named for it, and activity does not open th
 	assert.match(home, /<div className="k">\{label\}<\/div>/)
 	assert.match(home, /<div className="sub">Last day<\/div>/)
 	assert.match(home, /aria-label="Power"/)
-	assert.match(home, /Graphics cards/)
+	assert.match(home, /\{powerNote\}/)
 	assert.equal(home.includes("dayCard('Power'"), false)
 	assert.match(activity, /widget\.id === 'people'[\s\S]*openMembers\(peopleBox\.machineIds\)/)
 	assert.match(activity, /widget\.id === 'requests'[\s\S]*go\('apps'\)/)

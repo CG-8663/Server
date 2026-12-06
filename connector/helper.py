@@ -6,6 +6,7 @@ installed the connector run it (and nothing else) without a password. Every argu
 hostile. Verbs:
 
   ping                  is the helper installed and allowed?
+  cpu-energy            processor energy counters (microjoules). No arguments.
   incus-allow-backups   let this account export containers (a move or a backup)
   smart DEV      drive health (smartctl JSON)
   umount DEV     unmount every mountpoint on a non-system, non-pool whole disk
@@ -331,6 +332,47 @@ def _grow_system(run, user, stdin):
         fail("Growing a %s filesystem isn’t supported" % fstype)
     done.append("filesystem")
     return {"grown": done, "disk": disk.get("path"), "partition": part.get("path")}
+
+
+RAPL_ZONE = re.compile(r"^intel-rapl:\d+(?::\d+)?\Z")
+RAPL_LABEL = re.compile(r"^[a-z][a-z0-9-]{0,31}\Z")
+
+
+def _read_text(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def _microjoules(text):
+    t = str(text).strip()
+    if not re.fullmatch(r"\d{1,15}", t):
+        raise ValueError(t)
+    return int(t)
+
+
+def cpu_energy_zones(list_dir, read_file, root="/sys/class/powercap"):
+    """Zone names and counters. Only intel-rapl directories in the class folder are opened."""
+    try:
+        names = list_dir(root)
+    except OSError:
+        return []
+    zones = []
+    seen = set()
+    for entry in names:
+        if not isinstance(entry, str) or not RAPL_ZONE.match(entry):
+            continue
+        base = root + "/" + entry
+        try:
+            label = read_file(base + "/name").strip()
+            energy = _microjoules(read_file(base + "/energy_uj"))
+            limit = _microjoules(read_file(base + "/max_energy_range_uj"))
+        except (OSError, ValueError, TypeError):
+            continue
+        if not RAPL_LABEL.match(label) or label in seen or limit <= 0:
+            continue
+        seen.add(label)
+        zones.append({"name": label, "energy": energy, "max": limit})
+    return zones
 
 
 def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, files=None, chown=None, now=None, stdin=None, statvfs=None):
@@ -729,6 +771,26 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
 
     if verb == "ping":
         return "ok"
+    # Counters only. The caller turns two reads into watts. No path is taken from the caller.
+    if verb == "cpu-energy":
+        if args:
+            fail("cpu-energy takes no arguments")
+        if files is not None:
+            def list_dir(path):
+                prefix = path.rstrip("/") + "/"
+                kids = set()
+                for stored in files:
+                    if stored.startswith(prefix):
+                        kids.add(stored[len(prefix):].split("/")[0])
+                return sorted(kids)
+
+            def read_file(path):
+                if path not in files:
+                    raise OSError(path)
+                return files[path]
+
+            return json.dumps({"zones": cpu_energy_zones(list_dir, read_file)})
+        return json.dumps({"zones": cpu_energy_zones(os.listdir, _read_text)})
     # The per-user certificate cannot change its own project. This helper runs as root, on the
     # admin socket, which can. A restricted project blocks `incus export` until this is allow.
     if verb == "incus-allow-backups":

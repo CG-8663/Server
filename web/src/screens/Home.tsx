@@ -4,7 +4,7 @@ import {useQuery} from '@tanstack/react-query'
 import {diskAll, query, type UserApp} from '../api'
 import {batteryColor, batteryGaugeItem, combineBatteries} from '../battery'
 import {queryProblem, useBrowserOnline} from '../connection'
-import {useApps, useBattery, useBootstrap, useCpu, useDisk, useGpus, useMachines, useMemory, useSystemNet, useTemp, useUser} from '../data'
+import {useApps, useBattery, useBootstrap, useCpu, useCpuPower, useDisk, useGpus, useMachines, useMemory, useSystemNet, useTemp, useUser} from '../data'
 import {computerSample, fleetRings, samplePercent, serverSample, type FleetRings, type GaugeKind} from '../fleet/aggregate'
 import {containerState, useContainers, useContainerStatus} from '../containers/Containers'
 import {useDesktop} from '../desktop/Desktop'
@@ -22,6 +22,7 @@ import type {SignInSession} from '../home/people'
 import {loadPerformanceHistory} from '../home/performance'
 import type {Place} from '../home/places'
 import {
+	addWatts,
 	appsWidget,
 	graphicsWatts,
 	machinesCount,
@@ -31,6 +32,7 @@ import {
 	networkWidget,
 	peopleWidget,
 	performanceLines,
+	powerCaption,
 	performanceWidget,
 	requestsWidget,
 	shownReading,
@@ -132,6 +134,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const mem = useMemory()
 	const disk = useDisk()
 	const gpus = useGpus()
+	const cpuPower = useCpuPower()
 	const battery = useBattery()
 	const net = useSystemNet()
 	const browserOnline = useBrowserOnline()
@@ -310,7 +313,10 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const machinesRaw = machinesCount(computers)
 	const vmsRaw = machinesCount(members.filter((member) => member.kind === 'guest'))
 	const containersRaw = machinesCount(members.filter((member) => member.kind === 'container'))
-	const watts = graphicsWatts([gpus.data?.gpus, ...computerAgents.filter((agent) => agent.online).map((agent) => agent.metrics?.gpus)])
+	const gpuWatts = graphicsWatts([gpus.data?.gpus, ...computerAgents.filter((agent) => agent.online).map((agent) => agent.metrics?.gpus)])
+	const processorWatts = addWatts([cpuPower.data?.watts, ...computerAgents.filter((agent) => agent.online).map((agent) => agent.metrics?.packageWatts)])
+	const watts = addWatts([gpuWatts, processorWatts])
+	const powerNote = powerCaption(gpuWatts, processorWatts)
 	const appsRaw = appsWidget(apps.data ?? null)
 	const peopleRaw = peopleWidget(signIns.isSuccess ? signIns.data ?? null : null)
 	const requestsRaw = requestsWidget(requestEvents.isSuccess ? requestEvents.data ?? null : null)
@@ -345,7 +351,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 		network: networkRaw?.label ?? null,
 		gpu: gpuPresent ? withCaption(asPercent(gpuNow), gpuPerf?.caption) : null,
 		battery: batteryPresent ? withCaption(asPercent(batteryNow), batteryPerf?.caption) : null,
-		power: powerText == null ? null : `${powerText} W · Graphics cards`,
+		power: powerText == null || powerNote == null ? null : `${powerText} W · ${powerNote}`,
 		machines: machinesRaw,
 		vms: vmsRaw,
 		containers: containersRaw,
@@ -394,7 +400,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 						{powerBox}
 						<small>W</small>
 					</div>
-					<div className="sub">Graphics cards</div>
+					<div className="sub">{powerNote}</div>
 				</section>
 			)}
 			{dayCards.length > 0 && <div className="stack" style={{marginTop: 12}}>{dayCards}</div>}

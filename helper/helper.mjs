@@ -7,6 +7,7 @@
 // here, and each verb does one fixed thing:
 //
 //   ping                              is the helper installed and allowed?
+//   cpu-energy                        processor energy counters (microjoules). No arguments.
 //   incus-allow-backups               let this account export containers (a move or a backup)
 //   smart DEV                         drive health (smartctl JSON)
 //   sleep DEV MINUTES                 spin-down time for a hard drive (0 = never), kept across boots
@@ -45,6 +46,46 @@ import {join, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 const DEV = /^\/dev\/(sd[a-z]{1,2}|vd[a-z]{1,2}|nvme\d{1,2}n\d{1,2}|mmcblk\d{1,2}|hd[a-z])$/
+// Zone directories directly under the powercap class. No walk: a zone's subsystem link loops.
+const RAPL_ZONE = /^intel-rapl:\d+(?::\d+)?$/
+const RAPL_NAME = /^[a-z][a-z0-9-]{0,31}$/
+
+function microjoules(text) {
+	const t = String(text ?? '').trim()
+	if (!/^\d{1,15}$/.test(t)) return null
+	return Number(t)
+}
+
+/** Names and counters the kernel publishes. A path from the caller is never used. */
+export async function cpuEnergyZones(fs, root = '/sys/class/powercap') {
+	let names = []
+	try {
+		names = await fs.readdir(root)
+	} catch {
+		return []
+	}
+	const zones = []
+	const seen = new Set()
+	for (const entry of names) {
+		if (typeof entry !== 'string' || !RAPL_ZONE.test(entry)) continue
+		const dir = `${root}/${entry}`
+		let name
+		let energy
+		let max
+		try {
+			name = String(await fs.readFile(`${dir}/name`, 'utf8')).trim()
+			energy = microjoules(await fs.readFile(`${dir}/energy_uj`, 'utf8'))
+			max = microjoules(await fs.readFile(`${dir}/max_energy_range_uj`, 'utf8'))
+		} catch {
+			continue
+		}
+		if (!RAPL_NAME.test(name) || seen.has(name) || energy == null || max == null || max <= 0) continue
+		seen.add(name)
+		zones.push({name, energy, max})
+	}
+	return zones
+}
+
 const BY_ID = /^\/dev\/disk\/by-id\/[A-Za-z0-9._:+-]+$/
 const NAME = /^[a-z][a-z0-9-]{0,31}$/
 const ZFS_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/
@@ -340,6 +381,11 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 
 	const verbs = {
 		ping: async () => 'ok',
+		// Counters only. The caller turns two reads into watts. Core is reported and not treated as extra power.
+		'cpu-energy': async (args) => {
+			if (args?.length) fail('cpu-energy takes no arguments')
+			return JSON.stringify({zones: await cpuEnergyZones(fs)})
+		},
 		// The per-user certificate cannot change its own project. Root's incus, on the admin socket,
 		// can. A restricted project blocks `incus export` until this is allow.
 		'incus-allow-backups': async () => {

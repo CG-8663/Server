@@ -3,7 +3,10 @@ import {execFile} from 'node:child_process'
 import {readFile, readdir, stat, statfs} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
+import {packageWatts} from './cpu-energy.mjs'
 import {createThermalWatch, readThermalProbes, sensorsFromProbes} from './thermal.mjs'
+
+const SERVER_HELPER = '/usr/local/libexec/omarchy-server/helper.mjs'
 
 const sh = (cmd, args, timeout = 10_000) =>
 	new Promise((resolve) => execFile(cmd, args, {timeout, maxBuffer: 8 * 1024 * 1024}, (error, stdout) => resolve(error && !stdout ? '' : String(stdout))))
@@ -382,6 +385,46 @@ export async function gpuUsage({run = sh, list = readdir, read: readText = read,
 	} catch {
 		return {gpus: []}
 	}
+}
+
+// Package watts from two helper reads. The helper returns counters. Core is inside the package.
+let lastEnergy = null
+let lastEnergyAt = 0
+let lastPackageWatts = null
+export function forgetPackagePower() {
+	lastEnergy = null
+	lastEnergyAt = 0
+	lastPackageWatts = null
+}
+function defaultCpuEnergy() {
+	return new Promise((resolve, reject) => {
+		execFile('sudo', ['-n', SERVER_HELPER, 'cpu-energy'], {timeout: 3_000, env: {...process.env, LC_ALL: 'C'}}, (error, stdout, stderr) => {
+			if (error) reject(new Error((stderr || error.message || 'helper failed').toString().trim().split('\n')[0]))
+			else resolve(String(stdout))
+		})
+	}).then((text) => {
+		const data = JSON.parse(text)
+		if (!Array.isArray(data?.zones)) throw new Error('helper failed')
+		return data.zones
+	})
+}
+export async function packagePower({read = defaultCpuEnergy, now = Date.now} = {}) {
+	let zones
+	try {
+		zones = await read()
+	} catch {
+		return {watts: null}
+	}
+	if (!Array.isArray(zones)) return {watts: null}
+	const t = now()
+	const prev = lastEnergy
+	const prevAt = lastEnergyAt
+	lastEnergy = zones
+	lastEnergyAt = t
+	if (!prev || t - prevAt < 500) return {watts: lastPackageWatts}
+	const watts = packageWatts(prev, zones, (t - prevAt) / 1000)
+	if (watts != null) lastPackageWatts = watts
+	return {watts: lastPackageWatts}
 }
 
 const POWER_SUPPLY = '/sys/class/power_supply'

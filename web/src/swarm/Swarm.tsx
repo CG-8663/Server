@@ -122,6 +122,8 @@ export type Agent = {
 		temp?: number | null
 		uptime?: number
 		updates?: number | null
+		/** Processor package watts. Absent when that computer's helper cannot read them. */
+		packageWatts?: number | null
 	} | null
 }
 type Pairing = {token: string; ca: string; expiresAt: number; abilities: Abilities; source: string; port: number; addresses: {address: string; tailscale: boolean}[]}

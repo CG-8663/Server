@@ -320,6 +320,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			cpu: () => system.cpuUsage(),
 			memory: () => system.memoryUsage(),
 			gpu: () => system.gpuUsage(),
+			cpuPower: () => system.packagePower(),
 			temp: () => system.cpuTemperature(),
 			battery: () => system.batteryUsage(),
 			disk: () => system.diskUsage(home, {dataDir}),

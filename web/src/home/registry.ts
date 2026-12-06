@@ -94,6 +94,29 @@ export function wattsText(watts: number): string {
 	return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
 }
 
+/** Add the readings that exist. None at all is null. */
+export function addWatts(values: readonly (number | null | undefined)[]): number | null {
+	let sum = 0
+	let any = false
+	for (const watts of values) {
+		if (watts == null || !Number.isFinite(watts) || watts < 0) continue
+		sum += watts
+		any = true
+	}
+	if (!any) return null
+	return Math.round(sum * 10) / 10
+}
+
+/** What the Power number is made of. Processor package watts and graphics-card watts are separate. */
+export function powerCaption(gpu: number | null, processor: number | null): string | null {
+	const cards = gpu != null
+	const cpu = processor != null
+	if (cards && cpu) return 'Processor and graphics cards'
+	if (cpu) return 'Processor'
+	if (cards) return 'Graphics cards'
+	return null
+}
+
 /** Running out of installed. The caption is a failed or unknown app. */
 export function appsWidget(apps: readonly {name?: string; state?: string; error?: string | null}[] | null): {value: string; caption: string | null} | null {
 	if (!apps?.length) return null

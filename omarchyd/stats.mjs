@@ -16,6 +16,7 @@ export const DEFAULT_INTERVALS = {
 	disk: 30_000,
 	uptime: 60_000,
 	breakdown: 15_000,
+	cpuPower: 2_000,
 }
 
 const TICK_MS = 250
@@ -30,7 +31,8 @@ export function emptySnapshot() {
 		gpu: {gpus: []},
 		battery: {batteries: []},
 		uptime: 0,
-		sampledAt: {cpu: 0, memory: 0, gpu: 0, temp: 0, battery: 0, disk: 0, uptime: 0, breakdown: 0},
+		cpuPower: {watts: null},
+		sampledAt: {cpu: 0, memory: 0, gpu: 0, temp: 0, battery: 0, disk: 0, uptime: 0, breakdown: 0, cpuPower: 0},
 	}
 }
 
@@ -116,10 +118,12 @@ export function createSampler({
 		job(sample('uptime', (v) => (snap.uptime = v)))
 		job(sample('net', (v) => (snap.net = v)))
 		const gpuJob = sample('gpu', (v) => (snap.gpu = v))
+		const cpuPowerJob = sample('cpuPower', (v) => (snap.cpuPower = v ?? {watts: null}))
 		if (jobs.length) await Promise.all(jobs)
 		applyBreakdown()
 		if (gpuJob && waitGpu) await gpuJob
 		else if (gpuJob) void gpuJob
+		if (cpuPowerJob) void cpuPowerJob
 		noteHistory()
 		return snap
 	}

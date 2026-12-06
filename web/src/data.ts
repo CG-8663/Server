@@ -46,6 +46,7 @@ export const useMemory = () => useQuery({...statsQuery, select: (s) => s.memory}
 export const useDisk = () => useQuery({...statsQuery, select: (s) => s.disk})
 export const useTemp = () => useQuery({...statsQuery, select: (s) => s.temp})
 export const useGpus = () => useQuery({...statsQuery, select: (s) => s.gpu})
+export const useCpuPower = () => useQuery({...statsQuery, select: (s) => s.cpuPower ?? null})
 export const useBattery = () => useQuery({...statsQuery, select: (s) => s.battery})
 export const useUptime = () => useQuery({...statsQuery, select: (s) => s.uptime})
 export const useSystemNet = () => useQuery({...statsQuery, select: (s) => s.net ?? null})

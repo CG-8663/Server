@@ -47,6 +47,14 @@ test('cleanMetrics: a non-array gpu list is empty, not an error', () => {
 	assert.deepEqual(cleanMetrics({batteries: null}).batteries, [])
 })
 
+test('cleanMetrics: package watts stay in range, and a wild number is dropped', () => {
+	assert.equal(cleanMetrics({packageWatts: 20.24}).packageWatts, 20.2)
+	assert.equal(cleanMetrics({packageWatts: 0}).packageWatts, 0)
+	assert.equal(cleanMetrics({packageWatts: -1}).packageWatts, null)
+	assert.equal(cleanMetrics({packageWatts: 5000}).packageWatts, null)
+	assert.equal(cleanMetrics({}).packageWatts, null)
+})
+
 test('cleanMetrics: unknown GPU use stays null; 0 stays 0', () => {
 	const m = cleanMetrics({
 		gpus: [
