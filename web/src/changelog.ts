@@ -4,6 +4,19 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.143',
+		date: '2026-12-06',
+		title: 'Home pins and the Terminal clipboard',
+		added: [
+			'Home pins stay on your account. The phone and the desktop show the same list. On the desktop, a pin opens that machine.',
+			'In Terminal, ⌘C and ⌘V use the computer the browser is on. Ctrl+Shift+C and Ctrl+Shift+V use the shared clipboard, and that copy is kept in the Clip book.',
+		],
+		fixed: [
+			'A remote app keeps its dialogs and extra windows, and the shared screen stays on your monitor.',
+			'Restarting My Own Data Center leaves the desktop apps you opened running.',
+		],
+	},
+	{
 		version: '0.9.142',
 		date: '2026-12-06',
 		title: 'A map of the places in your data center',
