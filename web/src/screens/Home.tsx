@@ -25,7 +25,7 @@ import {
 	machinesCount,
 	mapWidget,
 	memoryCaption,
-	networkListValue,
+	networkListRank,
 	networkWidget,
 	peopleWidget,
 	performanceLines,
@@ -533,8 +533,9 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 								const port = ports.find((item) => item.machineId === member.id)
 								const reported = port?.reportedMegabits ?? port?.adminMegabits ?? null
 								const megabits = typeof reported === 'number' && reported > 0 ? reported : null
-								const value = gauge.kind === 'Network' ? networkListValue({rx: port?.rx ?? null, tx: port?.tx ?? null, megabits}) : sample ? samplePercent(sample, gauge.kind, gauge.gpuId) : null
-								return {id: member.id, name: member.name, value, member, megabits}
+								const rank = gauge.kind === 'Network' ? networkListRank({rx: port?.rx ?? null, tx: port?.tx ?? null, megabits}) : null
+								const value = rank ? rank.value : sample ? samplePercent(sample, gauge.kind, gauge.gpuId) : null
+								return {id: member.id, name: member.name, value, group: rank?.group, member, megabits}
 							}),
 						).map(({member, value, megabits}) => {
 							const asPercent = gauge.kind !== 'Network' || megabits != null

@@ -5,7 +5,7 @@ import {test} from 'node:test'
 import {guestCommandOut, readPlaces, readRequestEvents, readSignIns, signInTargets} from '../omarchyd/home-reads.mjs'
 import {machinesInSet} from '../web/src/fleet/machineLimit.ts'
 import {dashboardShown, DASHBOARD_WIDGETS} from '../web/src/home/widgets.ts'
-import {appsWidget, dialRows, machinesCount, mapWidget, networkListValue, performanceLines, peopleWidget, shownReading, transfersReading, WIDGET_SECTIONS} from '../web/src/home/registry.ts'
+import {appsWidget, dialRows, machinesCount, mapWidget, networkListRank, networkListValue, performanceLines, peopleWidget, shownReading, transfersReading, WIDGET_SECTIONS} from '../web/src/home/registry.ts'
 
 const dash = readFileSync(new URL('../web/src/home/Dashboard.tsx', import.meta.url), 'utf8')
 const home = readFileSync(new URL('../web/src/screens/Home.tsx', import.meta.url), 'utf8')
@@ -182,8 +182,26 @@ test('a performance dial lists 90 above 10, links to Machines, and a row opens M
 	)
 	assert.equal(networkListValue({rx: 50_000_000, tx: 0, megabits: 1000}), 40)
 	assert.equal(networkListValue({rx: null, tx: null, megabits: 1000}), null)
+	const known = networkListRank({rx: 50_000_000, tx: 0, megabits: 1000})
+	const faster = networkListRank({rx: 400_000_000, tx: 0, megabits: null})
+	const quiet = networkListRank({rx: null, tx: null, megabits: null})
+	assert.equal(known.value, 40)
+	assert.equal(known.group, 0)
+	assert.equal(faster.group, 1)
+	assert.ok(faster.value != null && faster.value > known.value)
+	assert.deepEqual(
+		dialRows([
+			{id: 'fast', name: 'Fast', value: faster.value, group: faster.group},
+			{id: 'zed', name: 'Zed', value: 40, group: 0},
+			{id: 'ada', name: 'Ada', value: 40, group: 0},
+			{id: 'nas', name: 'Nas', value: known.value, group: known.group},
+			{id: 'none', name: 'None', value: quiet.value, group: quiet.group},
+		]).map((row) => row.name),
+		['Ada', 'Nas', 'Zed', 'Fast', 'None'],
+	)
 	const sheet = home.slice(home.indexOf('{gauge &&'))
 	assert.match(sheet, /orderDialList\(/)
+	assert.match(sheet, /networkListRank\(/)
 	assert.match(sheet, />Machines</)
 	assert.match(sheet, /desk\.open\('machine', \{machine: \{kind: member\.kind, id: member\.id\}, name: member\.name\}\)/)
 	assert.match(sheet, /openFleetMember\(\{kind: member\.kind, id: member\.id\}\)/)

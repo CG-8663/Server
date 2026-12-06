@@ -157,9 +157,17 @@ export function swapLine(machines: readonly {name: string; swapUsed: number; swa
 	return {name: top.name, used: top.swapUsed}
 }
 
-/** Highest reading first. A machine with no reading goes last. A tie follows the name. */
-export function orderDialList<T extends {id: string; name: string; value: number | null}>(rows: readonly T[]): T[] {
+function dialGroup(row: {value: number | null; group?: number}): number {
+	if (typeof row.group === 'number' && Number.isFinite(row.group)) return row.group
+	return finite(row.value) ? 0 : 1
+}
+
+/** Highest reading first inside a group. An earlier group comes first. No reading goes last. A tie follows the name. */
+export function orderDialList<T extends {id: string; name: string; value: number | null; group?: number}>(rows: readonly T[]): T[] {
 	return [...rows].sort((a, b) => {
+		const ag = dialGroup(a)
+		const bg = dialGroup(b)
+		if (ag !== bg) return ag - bg
 		const av = finite(a.value) ? a.value : null
 		const bv = finite(b.value) ? b.value : null
 		if (av == null && bv == null) return a.name.localeCompare(b.name)

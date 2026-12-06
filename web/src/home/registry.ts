@@ -41,12 +41,19 @@ export function networkWidget(ports: readonly PortSample[] | null | undefined) {
 	return networkReading(ports)
 }
 
-/** Percent when the link speed is known, otherwise the byte rate. Nothing to rank is null. */
-export function networkListValue({rx, tx, megabits}: {rx: number | null; tx: number | null; megabits: number | null}): number | null {
+export type NetworkListRank = {value: number | null; group: number}
+
+/** Known speed is group 0 (percent). Unknown speed is group 1 (byte rate). Neither is group 2. */
+export function networkListRank({rx, tx, megabits}: {rx: number | null; tx: number | null; megabits: number | null}): NetworkListRank {
 	const used = linkUtilization({rx, tx, megabits})
-	if (used.percent != null) return used.percent
-	if (used.rate != null && used.rate > 0) return used.rate
-	return null
+	if (used.percent != null) return {value: used.percent, group: 0}
+	if (used.rate != null && used.rate > 0) return {value: used.rate, group: 1}
+	return {value: null, group: 2}
+}
+
+/** Percent when the link speed is known, otherwise the byte rate. Nothing to rank is null. */
+export function networkListValue(sample: {rx: number | null; tx: number | null; megabits: number | null}): number | null {
+	return networkListRank(sample).value
 }
 
 export function memoryCaption(busiest: string | null, swap: {name: string; used: number} | null): string | null {
@@ -135,6 +142,6 @@ export function performanceLines(machines: readonly DayMachine[]): FleetDayLine 
 }
 
 /** Highest value first, null last, name ascending on a tie. */
-export function dialRows<T extends {id: string; name: string; value: number | null}>(rows: readonly T[]): T[] {
+export function dialRows<T extends {id: string; name: string; value: number | null; group?: number}>(rows: readonly T[]): T[] {
 	return orderDialList(rows)
 }
