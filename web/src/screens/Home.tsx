@@ -393,8 +393,11 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	].filter((card) => card != null)
 	const powerHit = scrub?.id === 'Power' ? scrub : null
 	const powerSeries = traced.power
-	const powerWhen = powerHit?.t != null ? readingWhen(powerHit.t) : powerSeries.length >= 2 ? 'Last day' : null
+	const powerLast = powerSeries.length ? powerSeries[powerSeries.length - 1].watts : 0
 	const netHit = scrub?.id === 'Network' ? scrub : null
+	const netLast = networkBox?.line.length ? (networkBox.line[networkBox.line.length - 1] ?? 0) : 0
+	const netShown = netHit ? netHit.value : netLast
+	const netText = networkBox?.percent != null ? `${Math.round(netShown)}%` : `${Math.round(netShown)} B/s`
 	const showRings = dashboardShown('cpu', picks) || dashboardShown('memory', picks) || dashboardShown('storage', picks) || shownReading('gpu', picks, gpuPerf) != null || shownReading('battery', picks, batteryPerf) != null
 	const networkHistory = networkBox != null && networkBox.line.length >= 2
 	const powerHistory = powerBox != null && powerSeries.length >= 2
@@ -426,7 +429,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 			{networkHistory && networkBox ? (
 				<section className="glass stat" aria-label={netHit?.t != null ? `Network ${readingWhen(netHit.t)}` : 'Network last day'}>
 					<div className="k">Network</div>
-					<div className="v">{netHit ? (networkBox.percent != null ? `${Math.round(netHit.value)}%` : `${Math.round(netHit.value)} B/s`) : networkBox.label}</div>
+					<div className="v">{netText}</div>
 					<div className="sub">{netHit?.t != null ? readingWhen(netHit.t) : 'Last day'}</div>
 					<Spark series={networkBox.line} times={networkBox.times} max={networkBox.percent != null ? 100 : Math.max(...networkBox.line, 1)} color="var(--teal)" label="Network last day" onScrub={(next) => showHit('Network', next)} />
 				</section>
@@ -435,10 +438,10 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 				<section className="glass stat" aria-label={powerHit?.t != null ? `Power ${readingWhen(powerHit.t)}` : 'Power'}>
 					<div className="k">Power</div>
 					<div className="v">
-						{powerHit ? wattsText(powerHit.value) : powerBox}
+						{wattsText(powerHit ? powerHit.value : powerLast)}
 						<small>W</small>
 					</div>
-					<div className="sub">{powerHit ? (powerWhen ?? 'Last day') : [powerNote, powerWhen].filter(Boolean).join(' · ')}</div>
+					<div className="sub">{powerHit?.t != null ? readingWhen(powerHit.t) : 'Last day'}</div>
 					<Spark series={powerSeries.map((point) => point.watts)} times={powerSeries.map((point) => point.t)} max={Math.max(...powerSeries.map((point) => point.watts), 1)} color="var(--accent)" label="Power last day" onScrub={(next) => showHit('Power', next)} />
 				</section>
 			) : null}

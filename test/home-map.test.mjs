@@ -31,6 +31,23 @@ test('the opening center sits between the machines, and a pin uses that same vie
 	assert.equal(worldSize(zoom), 256 * 2 ** zoom)
 })
 
+test('machines on opposite sides of the date line open together, and a pin stays with the view', () => {
+	const points = [{lat: 0, lon: 179}, {lat: 0, lon: -179}]
+	const wide = fitZoom([{lat: 0, lon: 0}, {lat: 0, lon: 170}], 400, 400)
+	const zoom = fitZoom(points, 400, 400)
+	assert.ok(zoom > wide)
+	const center = centerOf(points, zoom)
+	const middle = unproject(center.x, center.y, zoom)
+	assert.ok(Math.abs(Math.abs(middle.lon) - 180) < 1)
+	const left = pinPosition(points[0], zoom, center.x, center.y, 400, 400)
+	const right = pinPosition(points[1], zoom, center.x, center.y, 400, 400)
+	assert.ok(left.left >= 48 && left.left <= 352)
+	assert.ok(right.left >= 48 && right.left <= 352)
+	const wrapped = project(0, 180, zoom)
+	const across = pinPosition({lat: 0, lon: -179}, zoom, wrapped.x, wrapped.y, 400, 400)
+	assert.ok(across.left > 0 && across.left < 400)
+})
+
 test('Home lists places and opens the map sheet with zoom controls', () => {
 	const home = readFileSync(new URL('../web/src/screens/Home.tsx', import.meta.url), 'utf8')
 	const map = readFileSync(new URL('../web/src/home/PlaceMap.tsx', import.meta.url), 'utf8')

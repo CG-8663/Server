@@ -37,14 +37,32 @@ export function wrapLon(lon: number): number {
 	return wrapped === -180 ? 180 : wrapped
 }
 
+/** Shift longitudes so the machines sit on the short arc, including across the date line. */
+function onShortArc(points: readonly GeoPoint[]): GeoPoint[] {
+	if (points.length <= 1) return points as GeoPoint[]
+	const lons = points.map((point) => point.lon).sort((a, b) => a - b)
+	let split = 0
+	let widest = lons[0] + 360 - lons[lons.length - 1]
+	for (let i = 1; i < lons.length; i++) {
+		const gap = lons[i] - lons[i - 1]
+		if (gap > widest) {
+			widest = gap
+			split = i
+		}
+	}
+	const cut = lons[split]
+	return points.map((point) => (point.lon < cut ? {lat: point.lat, lon: point.lon + 360} : point))
+}
+
 /** Tightest zoom that keeps every point inside the view, capped so one point stays readable. */
 export function fitZoom(points: readonly GeoPoint[], width: number, height: number, pad = 48): number {
 	if (points.length <= 1) return MAP_FIT_MAX_ZOOM
 	const roomW = width - pad * 2
 	const roomH = height - pad * 2
 	if (roomW <= 0 || roomH <= 0) return MAP_FIT_MAX_ZOOM
+	const placed = onShortArc(points)
 	for (let zoom = MAP_FIT_MAX_ZOOM; zoom >= MAP_MIN_ZOOM; zoom--) {
-		const projected = points.map((point) => project(point.lat, point.lon, zoom))
+		const projected = placed.map((point) => project(point.lat, point.lon, zoom))
 		const xs = projected.map((point) => point.x)
 		const ys = projected.map((point) => point.y)
 		if (Math.max(...xs) - Math.min(...xs) <= roomW && Math.max(...ys) - Math.min(...ys) <= roomH) return zoom
@@ -57,7 +75,7 @@ export function centerOf(points: readonly GeoPoint[], zoom: number): {x: number;
 		const size = worldSize(zoom)
 		return {x: size / 2, y: size / 2}
 	}
-	const projected = points.map((point) => project(point.lat, point.lon, zoom))
+	const projected = onShortArc(points).map((point) => project(point.lat, point.lon, zoom))
 	const xs = projected.map((point) => point.x)
 	const ys = projected.map((point) => point.y)
 	return {x: (Math.min(...xs) + Math.max(...xs)) / 2, y: (Math.min(...ys) + Math.max(...ys)) / 2}
@@ -84,6 +102,9 @@ export function visibleTiles(centerX: number, centerY: number, zoom: number, wid
 }
 
 export function pinPosition(point: GeoPoint, zoom: number, centerX: number, centerY: number, width: number, height: number): {left: number; top: number} {
+	const size = worldSize(zoom)
 	const projected = project(point.lat, point.lon, zoom)
-	return {left: projected.x - (centerX - width / 2), top: projected.y - (centerY - height / 2)}
+	const turns = Math.round((centerX - projected.x) / size)
+	const x = projected.x + turns * size
+	return {left: x - (centerX - width / 2), top: projected.y - (centerY - height / 2)}
 }
