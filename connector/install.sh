@@ -368,7 +368,16 @@ if [ "$USER_ENROLL_ONLY" != 1 ] && [ ${#pkgs[@]} -gt 0 ]; then
 		case "$pm" in
 			apt-get) as_root apt-get install -y "$p" >/dev/null || warn "Couldn't install $p" ;;
 			dnf) as_root dnf install -y "$p" >/dev/null || warn "Couldn't install $p" ;;
-			pacman) if command -v omarchy >/dev/null; then omarchy pkg add "$p" || warn "Couldn't install $p"; else as_root pacman -S --needed --noconfirm "$p" >/dev/null || warn "Couldn't install $p"; fi ;;
+			pacman)
+				# A fresh install can have no package lists yet (or old ones): then refresh them and update
+				# the system with it (-Syu), the only safe way on Arch; -Sy alone can leave a partial upgrade.
+				if command -v omarchy >/dev/null && omarchy pkg add "$p"; then :
+				elif ls /var/lib/pacman/sync/*.db >/dev/null 2>&1 && as_root pacman -S --needed --noconfirm "$p" >/dev/null; then :
+				else
+					say "Refreshing the package lists and updating this computer first (pacman -Syu)"
+					as_root pacman -Syu --needed --noconfirm "$p" >/dev/null || warn "Couldn't install $p"
+				fi
+				;;
 			zypper) as_root zypper --non-interactive install "$p" >/dev/null || warn "Couldn't install $p" ;;
 			apk) as_root apk add --no-cache "$p" >/dev/null || warn "Couldn't install $p" ;;
 			mac) ;;
