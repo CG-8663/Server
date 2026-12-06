@@ -1,25 +1,46 @@
 import {useMemo, useState, type CSSProperties} from 'react'
+import {useQuery} from '@tanstack/react-query'
 
-import {diskAll, type UserApp} from '../api'
+import {diskAll, query, type UserApp} from '../api'
 import {batteryColor, batteryGaugeItem, combineBatteries} from '../battery'
 import {queryProblem, useBrowserOnline} from '../connection'
-import {useApps, useBattery, useBootstrap, useCpu, useDisk, useGpus, useMachines, useMemory, useTemp, useUptime, useUser} from '../data'
+import {useApps, useBattery, useBootstrap, useCpu, useDisk, useGpus, useMachines, useMemory, useSystemNet, useTemp, useUser} from '../data'
 import {computerSample, fleetRings, samplePercent, serverSample, type FleetRings, type GaugeKind} from '../fleet/aggregate'
 import {containerState, useContainers, useContainerStatus} from '../containers/Containers'
+import {useDesktop} from '../desktop/Desktop'
 import {computerFleetInput, containerFleetId, containerFleetInput, fleetList, guestFleetInput, SERVER_FLEET_ID, type FleetMember} from '../fleet/list'
 import {openFleetMember} from '../fleet/openMember'
 import {usePins} from '../fleet/PinButton'
 import {pinKey, visiblePins, type DashboardPin} from '../fleet/pins'
+import {orderDialList} from '../fleet/dayLine'
+import {swapLine} from '../fleet/dayLine'
 import {gpuGaugeItems} from '../gauges'
 import {Dashboard} from '../home/Dashboard'
-import {dashboardShown, type DashboardWidgetId} from '../home/widgets'
-import {Icon, type IconName} from '../icons'
+import {loadPerformanceHistory} from '../home/performance'
+import {
+	appsWidget,
+	machinesCount,
+	mapWidget,
+	memoryCaption,
+	networkListValue,
+	networkWidget,
+	peopleWidget,
+	performanceLines,
+	performanceWidget,
+	requestsWidget,
+	shownReading,
+	transfersReading,
+	WIDGET_SECTIONS,
+} from '../home/registry'
+import {DASHBOARD_WIDGETS, dashboardShown, type DashboardWidgetId} from '../home/widgets'
+import type {IconName} from '../icons'
 import {containerAgent, guestAgent, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
 import {useSwarm} from '../swarm/Swarm'
 import {useStatView} from '../fleet/StatRegion'
-import {formatTemp} from '../fleet/temperatures'
 import {GaugeCluster, type GaugeModel} from '../fleet/serverGauges'
-import {AppIcon, Ring, Row, Sheet, SheetHeader, appStatus, bytes, duration, greeting, haptic, levelColor, pct, today} from '../ui'
+import type {TransferJob} from '../transfers/TransferJobs'
+import type {PortSample} from '../home/network'
+import {AppIcon, Ring, Row, Sheet, SheetHeader, Spark, bytes, greeting, haptic, levelColor, pct, today} from '../ui'
 
 function percentSub(p: number, ready: boolean) {
 	return ready ? `${Math.round(p)}%` : '–'
@@ -34,7 +55,7 @@ function ringId(k: string): DashboardWidgetId | null {
 	return null
 }
 
-export function Gauges({onOpen, fleet}: {onOpen?: (gauge: {title: string; kind: GaugeKind; gpuId?: string}) => void; fleet?: FleetRings | null}) {
+export function Gauges({onOpen, fleet, captions}: {onOpen?: (gauge: {title: string; kind: GaugeKind; gpuId?: string}) => void; fleet?: FleetRings | null; captions?: {CPU?: string | null; Memory?: string | null; Storage?: string | null; GPU?: string | null; Battery?: string | null}}) {
 	const {dashboardWidgets} = useStatView()
 	const cpu = useCpu()
 	const mem = useMemory()
@@ -45,12 +66,12 @@ export function Gauges({onOpen, fleet}: {onOpen?: (gauge: {title: string; kind: 
 	const diskTotal = space?.total ?? 0
 	const items: GaugeModel[] = fleet
 		? [
-				{k: 'CPU', icon: 'cpu', p: fleet.cpu.percent, sub: percentSub(fleet.cpu.percent, fleet.cpu.ready), ready: fleet.cpu.ready},
-				{k: 'Memory', icon: 'memory', p: fleet.memory.percent, sub: fleet.memory.ready ? `${bytes(fleet.memory.used, 1, 1024)} of ${bytes(fleet.memory.total, 0, 1024)}` : '–', ready: fleet.memory.ready},
-				{k: 'Storage', icon: 'disk', p: fleet.storage.percent, sub: fleet.storage.ready ? `${bytes(fleet.storage.used, 1)} of ${bytes(fleet.storage.total, 0)}` : '–', ready: fleet.storage.ready},
-				...(fleet.gpu ? [{k: 'GPU', icon: 'gpu' as const, p: fleet.gpu.percent, sub: percentSub(fleet.gpu.percent, fleet.gpu.ready), ready: fleet.gpu.ready}] : []),
+				{k: 'CPU', icon: 'cpu', p: fleet.cpu.percent, sub: captions?.CPU || percentSub(fleet.cpu.percent, fleet.cpu.ready), ready: fleet.cpu.ready},
+				{k: 'Memory', icon: 'memory', p: fleet.memory.percent, sub: captions?.Memory || (fleet.memory.ready ? `${bytes(fleet.memory.used, 1, 1024)} of ${bytes(fleet.memory.total, 0, 1024)}` : '–'), ready: fleet.memory.ready},
+				{k: 'Storage', icon: 'disk', p: fleet.storage.percent, sub: captions?.Storage || (fleet.storage.ready ? `${bytes(fleet.storage.used, 1)} of ${bytes(fleet.storage.total, 0)}` : '–'), ready: fleet.storage.ready},
+				...(fleet.gpu ? [{k: 'GPU', icon: 'gpu' as const, p: fleet.gpu.percent, sub: captions?.GPU || percentSub(fleet.gpu.percent, fleet.gpu.ready), ready: fleet.gpu.ready}] : []),
 				...(fleet.battery
-					? [{k: 'Battery', icon: 'battery' as const, p: fleet.battery.lowest.percent, sub: percentSub(fleet.battery.lowest.percent, true), ready: true, color: batteryColor(fleet.battery.lowest.percent), battery: fleet.battery}]
+					? [{k: 'Battery', icon: 'battery' as const, p: fleet.battery.lowest.percent, sub: captions?.Battery || percentSub(fleet.battery.lowest.percent, true), ready: true, color: batteryColor(fleet.battery.lowest.percent), battery: fleet.battery}]
 					: []),
 			]
 		: [
@@ -92,8 +113,9 @@ function machineIcon(member: FleetMember): IconName {
 	return 'devices'
 }
 
-export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 'apps' | 'more' | 'store') => void; onTerminal?: () => void; onAssistant?: () => void}) {
-	const {tempUnit} = useStatView()
+export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (tab: 'apps' | 'more' | 'store') => void; onTerminal?: () => void; onAssistant?: () => void}) {
+	const {dashboardWidgets} = useStatView()
+	const picks = dashboardWidgets ?? null
 	const user = useUser()
 	const apps = useApps()
 	const boot = useBootstrap()
@@ -104,18 +126,29 @@ export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 
 	const disk = useDisk()
 	const gpus = useGpus()
 	const battery = useBattery()
+	const net = useSystemNet()
 	const browserOnline = useBrowserOnline()
 	const problem = queryProblem(apps, browserOnline)
 	const temp = useTemp()
-	const uptime = useUptime()
+	const desk = useDesktop()
 	const {pins: savedPins} = usePins()
-	const [gauge, setGauge] = useState<{title: string; kind: GaugeKind; gpuId?: string} | null>(null)
-	const swarmList = (swarm.data ?? []).filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
+	const [gauge, setGauge] = useState<{title: string; kind: GaugeKind | 'Network'; gpuId?: string} | null>(null)
+	const computerAgents = (swarm.data ?? []).filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
+	const historyIds = computerAgents.map((agent) => agent.id)
+	const history = useQuery({
+		queryKey: ['home.day', historyIds],
+		queryFn: () => loadPerformanceHistory(historyIds),
+		refetchInterval: 60_000,
+	})
+	const jobs = useQuery({
+		queryKey: ['transfers.list'],
+		queryFn: () => query<TransferJob[]>('transfers.list'),
+		refetchInterval: 2_000,
+	})
 	const containerStatus = useContainerStatus(true)
 	const containersQ = useContainers(containerStatus.data?.available === true)
 	const containerRows = containersQ.data ?? []
 	const list = apps.data ?? []
-	const running = list.filter((a) => appStatus(a.state).kind === 'running').length
 	const problems = list.filter((a) => a.error || a.state === 'unknown')
 	const serverName = boot.server?.device || 'This server'
 	const samples = useMemo(
@@ -171,6 +204,177 @@ export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 
 	const shownPins = visiblePins(savedPins, fleetReady ? new Set(members.map((m) => m.id)) : null, containersListed)
 	const machinePins = shownPins.filter((p) => p.kind === 'machine' || p.kind === 'vm')
 	const appPins = shownPins.filter((p) => p.kind === 'app')
+	const day = useMemo(() => {
+		const swarmPoints = new Map((history.data?.swarm ?? []).map((row) => [row.id, row.points]))
+		const server = samples.find((sample) => sample.id === SERVER_FLEET_ID)
+		return performanceLines([
+			{
+				id: SERVER_FLEET_ID,
+				name: serverName,
+				cores: server?.cores ?? cpu.data?.threads ?? 0,
+				online: true,
+				kind: 'server',
+				memTotal: server?.memTotal ?? mem.data?.size ?? null,
+				diskTotal: server?.diskTotal ?? (disk.data ? diskAll(disk.data).total : null),
+				points: history.data?.system ?? [],
+			},
+			...computerAgents.map((agent) => {
+				const sample = samples.find((row) => row.id === agent.id)
+				return {
+					id: agent.id,
+					name: agent.name,
+					cores: sample?.cores ?? agent.metrics?.cores ?? 0,
+					online: agent.online,
+					kind: 'computer' as const,
+					memTotal: sample?.memTotal ?? agent.metrics?.mem?.total ?? null,
+					diskTotal: sample?.diskTotal ?? null,
+					points: swarmPoints.get(agent.id) ?? [],
+				}
+			}),
+		])
+	}, [computerAgents, cpu.data, disk.data, history.data, mem.data, samples, serverName])
+	const ports = useMemo(() => {
+		const rows: PortSample[] = [
+			{
+				machineId: SERVER_FLEET_ID,
+				name: serverName,
+				rx: net.data?.rx ?? null,
+				tx: net.data?.tx ?? null,
+				points: history.data?.system ?? [],
+			},
+		]
+		for (const agent of computerAgents) {
+			rows.push({
+				machineId: agent.id,
+				name: agent.name,
+				rx: agent.metrics?.net?.rx ?? null,
+				tx: agent.metrics?.net?.tx ?? null,
+				points: history.data?.swarm.find((row) => row.id === agent.id)?.points ?? [],
+			})
+		}
+		return rows
+	}, [computerAgents, history.data, net.data, serverName])
+	const swap = swapLine([
+		{name: serverName, swapUsed: mem.data?.swap?.used ?? 0, swapTotal: mem.data?.swap?.total ?? 0},
+		...computerAgents.map((agent) => ({name: agent.name, swapUsed: agent.metrics?.swap?.used ?? 0, swapTotal: agent.metrics?.swap?.total ?? 0})),
+	])
+	const gpuPresent = !!(rings ? rings.gpu : (gpus.data?.gpus ?? []).length)
+	const batteryPresent = !!(rings ? rings.battery : (battery.data?.batteries ?? []).some((item) => item.percent != null))
+	const captions = {
+		CPU: rings?.cpu.busiest ?? null,
+		Memory: memoryCaption(rings?.memory.busiest ?? null, swap),
+		Storage: rings?.storage.busiest ?? null,
+		GPU: rings?.gpu?.busiest ?? null,
+		Battery: rings?.battery?.lowest.name ?? (batteryPresent ? serverName : null),
+	}
+	const cpuPerf = performanceWidget('cpu', captions.CPU, true)
+	const memoryPerf = performanceWidget('memory', captions.Memory, true)
+	const storagePerf = performanceWidget('storage', captions.Storage, true)
+	const gpuPerf = performanceWidget('gpu', captions.GPU, gpuPresent)
+	const batteryPerf = performanceWidget('battery', captions.Battery, batteryPresent)
+	const networkRaw = networkWidget(ports)
+	const networkBox = shownReading('network', picks, networkRaw)
+	const computers = members.filter((member) => member.kind === 'server' || member.kind === 'computer')
+	const machinesRaw = machinesCount(computers)
+	const appsRaw = appsWidget(apps.data ?? null)
+	// No session query on the client yet. Null hides People instead of counting machines that did not report.
+	const peopleRaw = peopleWidget(null)
+	const requestsRaw = requestsWidget(null)
+	const transfersRaw = transfersReading(jobs.data ?? null)
+	// Places are not on a query yet. Null keeps the map hidden instead of calling every machine unplaced.
+	const mapRaw = mapWidget(
+		members.map((member) => member.id),
+		null,
+	)
+	const machinesBox = shownReading('machines', picks, machinesRaw)
+	const appsBox = shownReading('apps', picks, appsRaw)
+	const peopleBox = shownReading('people', picks, peopleRaw)
+	const requestsBox = shownReading('requests', picks, requestsRaw)
+	const transfersBox = shownReading('transfers', picks, transfersRaw)
+	const mapBox = shownReading('map', picks, mapRaw)
+	const asPercent = (value: number | null | undefined) => (value == null || !Number.isFinite(value) ? null : `${Math.round(value)}%`)
+	const withCaption = (value: string | null, caption: string | null | undefined) => (value ? (caption ? `${value} · ${caption}` : value) : null)
+	const cpuNow = rings?.cpu.ready ? rings.cpu.percent : cpu.data ? cpu.data.totalUsed : null
+	const memoryNow = rings?.memory.ready ? rings.memory.percent : mem.data ? pct(mem.data.totalUsed, mem.data.size) : null
+	const diskSpace = disk.data ? diskAll(disk.data) : null
+	const storageNow = rings?.storage.ready ? rings.storage.percent : diskSpace && diskSpace.total > 0 ? (100 * diskSpace.used) / diskSpace.total : null
+	const gpuUsed = (gpus.data?.gpus ?? []).map((gpu) => gpu.used).filter((value): value is number => value != null)
+	const gpuNow = rings?.gpu?.ready ? rings.gpu.percent : gpuUsed.length ? gpuUsed.reduce((sum, value) => sum + value, 0) / gpuUsed.length : null
+	const batteryNow = rings?.battery ? rings.battery.lowest.percent : (combineBatteries(battery.data?.batteries ?? [])?.percent ?? null)
+	const readings = {
+		cpu: withCaption(asPercent(cpuNow), cpuPerf?.caption),
+		memory: withCaption(asPercent(memoryNow), memoryPerf?.caption),
+		storage: withCaption(asPercent(storageNow), storagePerf?.caption),
+		network: networkRaw?.label ?? null,
+		gpu: gpuPresent ? withCaption(asPercent(gpuNow), gpuPerf?.caption) : null,
+		battery: batteryPresent ? withCaption(asPercent(batteryNow), batteryPerf?.caption) : null,
+		machines: machinesRaw,
+		apps: appsRaw ? (appsRaw.caption ? `${appsRaw.value} · ${appsRaw.caption}` : appsRaw.value) : null,
+		people: peopleRaw ? String(peopleRaw.count) : null,
+		requests: requestsRaw ? (requestsRaw.caption ? `${requestsRaw.value} · ${requestsRaw.caption}` : requestsRaw.value) : null,
+		transfers: transfersRaw ? (transfersRaw.caption ? `${transfersRaw.value} · ${transfersRaw.caption}` : transfersRaw.value) : null,
+		map: mapRaw ? (mapRaw.caption ?? mapRaw.pins.map((pin) => `${pin.name} · ${pin.machineIds.length}`).join(', ')) : null,
+	}
+	const dayCard = (label: string, series: number[]) =>
+		series.length < 2 ? null : (
+			<section className="glass stat" aria-label={`${label} last day`} key={label}>
+				<Spark series={series} color={levelColor(series[series.length - 1] ?? 0)} label={`${label} last day`} />
+			</section>
+		)
+	const dayCards = [
+		shownReading('cpu', picks, cpuPerf) ? dayCard('CPU', day.cpu) : null,
+		shownReading('memory', picks, memoryPerf) ? dayCard('Memory', day.memory) : null,
+		shownReading('storage', picks, storagePerf) ? dayCard('Storage', day.storage) : null,
+	].filter((card) => card != null)
+	const showPerf = dashboardShown('cpu', picks) || dashboardShown('memory', picks) || dashboardShown('storage', picks) || shownReading('gpu', picks, gpuPerf) != null || shownReading('battery', picks, batteryPerf) != null || networkBox != null || dayCards.length > 0
+	const performance = showPerf ? (
+		<>
+			<Gauges fleet={rings} onOpen={setGauge} captions={captions} />
+			{networkBox && (
+				<button type="button" className="glass stat" onClick={() => (haptic(6), setGauge({title: 'Network', kind: 'Network'}))} style={{width: '100%', marginTop: 12, textAlign: 'left', color: 'inherit'}}>
+					<div className="k">Network</div>
+					<div className="v">{networkBox.label}</div>
+					<div className="sub">{networkBox.caption}</div>
+					{networkBox.line.length >= 2 && <Spark series={networkBox.line} max={networkBox.percent != null ? 100 : Math.max(...networkBox.line, 1)} color="var(--teal)" label="Network last day" />}
+				</button>
+			)}
+			{dayCards.length > 0 && <div className="stack">{dayCards}</div>}
+		</>
+	) : null
+	const openPage = (kind: 'machines' | 'files') => {
+		haptic(6)
+		if (desk) {
+			desk.open(kind)
+			return
+		}
+		location.hash = `#/${kind}`
+	}
+	const activityRows = DASHBOARD_WIDGETS.filter((widget) => WIDGET_SECTIONS[widget.id] === 'activity')
+		.map((widget) => {
+			if (widget.id === 'machines' && machinesBox) return <Row key="machines" icon="machine" label="Machines" value={machinesBox} onClick={() => openPage('machines')} />
+			if (widget.id === 'apps' && appsBox) return <Row key="apps" icon="apps" label="Apps" value={appsBox.value} sub={appsBox.caption ?? undefined} onClick={() => (haptic(6), go('apps'))} />
+			if (widget.id === 'people' && peopleBox) return <Row key="people" icon="users" label="People" value={String(peopleBox.count)} onClick={() => openPage('machines')} />
+			if (widget.id === 'requests' && requestsBox) return <Row key="requests" icon="activity" label="Requests" value={requestsBox.value} sub={requestsBox.caption ?? undefined} onClick={() => (haptic(6), go('apps'))} />
+			if (widget.id === 'transfers' && transfersBox) return <Row key="transfers" icon="move" label="Transfers" value={transfersBox.value} sub={transfersBox.caption ?? undefined} onClick={() => openPage('files')} />
+			return null
+		})
+		.filter((row) => row != null)
+	const activity = activityRows.length ? <div className="glass group">{activityRows}</div> : null
+	const placeCards =
+		mapBox && WIDGET_SECTIONS.map === 'places' ? (
+			<div className="glass group">
+				{mapBox.pins.map((pin) => (
+					<Row key={`${pin.name}:${pin.lat}:${pin.lon}`} icon="pin" label={pin.name || 'Place'} value={String(pin.machineIds.length)} onClick={() => openPage('machines')} />
+				))}
+				{mapBox.caption ? (
+					<div className="row static">
+						<span className="main">
+							<span>{mapBox.caption}</span>
+						</span>
+					</div>
+				) : null}
+			</div>
+		) : null
 
 	const summary = apps.isLoading
 		? 'Checking on your apps…'
@@ -261,46 +465,38 @@ export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 
 			</header>
 
 			<div className="home-meters">
-				<Dashboard performance={<Gauges fleet={rings} onOpen={setGauge} />} pins={pins}>
-					<div className="facts">
-						{rings?.temp ? (
-							<span className="fact">
-								<Icon name="thermo" size={15} />
-								{formatTemp(rings.temp.celsius, tempUnit)}
-							</span>
-						) : (
-							temp.data?.temperature != null && (
-								<span className="fact">
-									<Icon name="thermo" size={15} />
-									{formatTemp(temp.data.temperature, tempUnit)}
-								</span>
-							)
-						)}
-						<span className="fact">
-							<Icon name="clock" size={15} />
-							Up {duration(uptime.data)}
-						</span>
-						<span className="fact">
-							<Icon name="apps" size={15} />
-							{running}/{list.length} apps running
-						</span>
-						{swarmList.length > 0 && (
-							<span className="fact">
-								<Icon name="devices" size={15} />
-								{swarmList.filter((a) => a.online).length}/{swarmList.length} swarm online
-							</span>
-						)}
-					</div>
-				</Dashboard>
+				<Dashboard performance={performance} activity={activity} places={placeCards} pins={pins} readings={readings} />
 			</div>
 			{gauge && (
 				<Sheet open onClose={() => setGauge(null)} label={gauge.title} tall>
 					<SheetHeader title={gauge.title} onClose={() => setGauge(null)} />
+					<a
+						className="row"
+						href="#/machines"
+						onClick={(event) => {
+							event.preventDefault()
+							setGauge(null)
+							haptic(6)
+							if (desk) {
+								desk.open('machines')
+								return
+							}
+							location.hash = '#/machines'
+						}}
+					>Machines</a>
 					<div className="glass group gauge-machines" style={{marginTop: 12, '--inset': '62px'} as CSSProperties}>
-						{members.map((member) => {
-							const sample = samples.find((s) => s.id === member.id)
-							const value = sample ? samplePercent(sample, gauge.kind, gauge.gpuId) : null
-							const color = value == null ? 'var(--muted)' : gauge.kind === 'Battery' ? batteryColor(value) : levelColor(value)
+						{orderDialList(
+							members.map((member) => {
+								const sample = samples.find((s) => s.id === member.id)
+								const port = ports.find((item) => item.machineId === member.id)
+								const reported = port?.reportedMegabits ?? port?.adminMegabits ?? null
+								const megabits = typeof reported === 'number' && reported > 0 ? reported : null
+								const value = gauge.kind === 'Network' ? networkListValue({rx: port?.rx ?? null, tx: port?.tx ?? null, megabits}) : sample ? samplePercent(sample, gauge.kind, gauge.gpuId) : null
+								return {id: member.id, name: member.name, value, member, megabits}
+							}),
+						).map(({member, value, megabits}) => {
+							const asPercent = gauge.kind !== 'Network' || megabits != null
+							const color = value == null ? 'var(--muted)' : gauge.kind === 'Battery' ? batteryColor(value) : asPercent ? levelColor(value) : 'var(--teal)'
 							return (
 								<Row
 									key={member.id}
@@ -308,15 +504,23 @@ export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 
 									label={member.name}
 									sub={member.meta}
 									trailing={
-										<Ring value={value ?? 0} size={52} color={color} label={`${gauge.title} on ${member.name}`}>
-											<span className="pct">
-												{value == null ? '–' : Math.round(value)}
-												{value != null && <small>%</small>}
-											</span>
-										</Ring>
+										asPercent ? (
+											<Ring value={value ?? 0} size={52} color={color} label={`${gauge.title} on ${member.name}`}>
+												<span className="pct">
+													{value == null ? '–' : Math.round(value)}
+													{value != null && <small>%</small>}
+												</span>
+											</Ring>
+										) : (
+											<span className="muted">{value == null ? '–' : `${bytes(value, 1)}/s`}</span>
+										)
 									}
 									onClick={() => {
 										setGauge(null)
+										if (desk) {
+											desk.open('machine', {machine: {kind: member.kind, id: member.id}, name: member.name})
+											return
+										}
 										openFleetMember({kind: member.kind, id: member.id})
 									}}
 								/>

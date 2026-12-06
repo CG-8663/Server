@@ -2,10 +2,12 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {DASHBOARD_WIDGETS} from '../web/src/home/widgets.ts'
+import {dashboardShown, DASHBOARD_WIDGETS} from '../web/src/home/widgets.ts'
+import {appsWidget, dialRows, machinesCount, mapWidget, networkListValue, performanceLines, peopleWidget, shownReading, transfersReading, WIDGET_SECTIONS} from '../web/src/home/registry.ts'
 
 const dash = readFileSync(new URL('../web/src/home/Dashboard.tsx', import.meta.url), 'utf8')
 const home = readFileSync(new URL('../web/src/screens/Home.tsx', import.meta.url), 'utf8')
+const registry = readFileSync(new URL('../web/src/home/registry.ts', import.meta.url), 'utf8')
 const region = readFileSync(new URL('../web/src/fleet/StatRegion.tsx', import.meta.url), 'utf8')
 
 const NAMES = ['CPU', 'Memory', 'Storage', 'Network', 'GPU', 'Battery', 'Machines', 'Apps', 'People', 'Requests', 'Transfers', 'Map']
@@ -50,7 +52,7 @@ test('every widget forced off says Nothing shown and does not draw the rings', (
 	assert.equal(offBranch.includes('GaugeCluster'), false)
 })
 
-test('the shell has four slots in order and Home still authors the pins and the fact row', () => {
+test('the shell has four slots in order and Home still authors the pins', () => {
 	const perf = dash.indexOf('<h2>Performance</h2>')
 	const act = dash.indexOf('<h2>Activity</h2>')
 	const places = dash.indexOf('<h2>Places</h2>')
@@ -58,18 +60,15 @@ test('the shell has four slots in order and Home still authors the pins and the 
 	assert.ok(perf !== -1 && act !== -1 && places !== -1 && pins !== -1)
 	assert.ok(perf < act && act < places && places < pins)
 	assert.match(dash, /aria-label="Pins">\{pins\}/)
-	assert.match(home, /className="facts"/)
-	assert.match(home, /Up \{duration\(uptime\.data\)\}/)
-	assert.match(home, /apps running/)
-	assert.match(home, /swarm online/)
-	assert.match(home, /formatTemp\(/)
+	assert.equal(home.includes('Up {duration'), false)
+	assert.equal(home.includes('apps running'), false)
+	assert.equal(home.includes('className="facts"'), false)
+	assert.equal(home.includes('swarm online'), false)
+	assert.equal(home.includes('formatTemp('), false)
 	assert.match(home, /Nothing is pinned/)
 	assert.match(home, /machinePins\.length > 0 && \([\s\S]*<h2>Pinned machines<\/h2>/)
-	assert.match(home, /<Dashboard performance=\{<Gauges fleet=\{rings\} onOpen=\{setGauge\} \/>\} pins=\{pins\}>/)
-	const gaugeSheet = home.slice(home.indexOf('{gauge &&'))
-	assert.match(gaugeSheet, /members\.map\(\(member\) =>/)
-	assert.equal(gaugeSheet.includes('.sort('), false)
-	assert.match(gaugeSheet, /openFleetMember\(\{kind: member\.kind, id: member\.id\}\)/)
+	assert.match(home, /<Gauges fleet=\{rings\} onOpen=\{setGauge\}/)
+	assert.match(home, /pins=\{pins\}/)
 })
 
 test("today's rings hide when that widget is off, and the percents stay", () => {
@@ -98,4 +97,128 @@ test('the unpinned card keeps an 18px gap and Nothing shown does not', () => {
 	const pinsAt = dash.indexOf('aria-label="Pins"')
 	assert.ok(shownAt !== -1 && pinsAt !== -1 && shownAt < pinsAt)
 	assert.equal(dash.slice(pinsAt, dash.indexOf('</section>', pinsAt)).includes('Nothing shown'), false)
+})
+
+test('the registry maps every widget onto performance, activity, or places', () => {
+	for (const widget of DASHBOARD_WIDGETS) {
+		assert.ok(WIDGET_SECTIONS[widget.id] === 'performance' || WIDGET_SECTIONS[widget.id] === 'activity' || WIDGET_SECTIONS[widget.id] === 'places', widget.id)
+	}
+	assert.deepEqual(
+		DASHBOARD_WIDGETS.filter((widget) => WIDGET_SECTIONS[widget.id] === 'places').map((widget) => widget.id),
+		['map'],
+	)
+	assert.equal(WIDGET_SECTIONS.people, 'activity')
+	assert.match(registry, /peopleReading|peopleWidget/)
+	assert.equal(registry.includes('signInsQuery'), false)
+	assert.match(registry, /transferWidget/)
+	assert.match(registry, /fleetDayLine/)
+	assert.match(registry, /memTotal/)
+	assert.match(registry, /diskTotal/)
+	assert.match(registry, /cores/)
+	assert.match(registry, /guest/)
+})
+
+test('a forced-off CPU does not render its label, and an on empty widget stays checked without a box', () => {
+	assert.equal(shownReading('cpu', {on: [], off: ['cpu']}, {label: 'CPU'}), null)
+	assert.equal(dashboardShown('cpu', {on: [], off: ['cpu']}), false)
+	assert.equal(shownReading('cpu', null, null), null)
+	assert.equal(dashboardShown('cpu', null), true)
+	assert.equal(shownReading('transfers', {on: ['transfers'], off: []}, transfersReading([])), null)
+	assert.equal(dashboardShown('transfers', {on: ['transfers'], off: []}), true)
+})
+
+test('four computers online out of five render 4/5, and one failed app is the Apps caption', () => {
+	assert.equal(machinesCount([{online: true}, {online: true}, {online: true}, {online: true}, {online: false}]), '4/5')
+	assert.equal(machinesCount([]), null)
+	const apps = appsWidget([
+		{name: 'Notes', state: 'running'},
+		{name: 'Broken', state: 'unknown'},
+	])
+	assert.equal(apps?.value, '1/2')
+	assert.equal(apps?.caption, 'Broken')
+	assert.equal(appsWidget([]), null)
+})
+
+test('two machines in one place render one pin, and two with none use the unplaced caption', () => {
+	const stacked = mapWidget(
+		['a', 'b'],
+		[
+			{machineId: 'a', name: 'home', lat: 37.774, lon: -122.419, source: 'admin'},
+			{machineId: 'b', name: 'home', lat: 37.771, lon: -122.416, source: 'gps'},
+		],
+	)
+	assert.equal(stacked?.pins.length, 1)
+	assert.deepEqual(stacked?.pins[0].machineIds, ['a', 'b'])
+	const missing = mapWidget(['a', 'b'], [])
+	assert.equal(missing?.pins.length, 0)
+	assert.equal(missing?.caption, '2 machines have no place')
+	assert.equal(mapWidget([], []), null)
+	assert.equal(mapWidget(['a'], null), null)
+})
+
+test('a performance dial lists 90 above 10, links to Machines, and a row opens Manage', () => {
+	const ordered = dialRows([
+		{id: 'low', name: 'Ten', value: 10},
+		{id: 'high', name: 'Ninety', value: 90},
+		{id: 'none', name: 'None', value: null},
+	])
+	assert.deepEqual(ordered.map((row) => row.name), ['Ninety', 'Ten', 'None'])
+	const fast = networkListValue({rx: 90, tx: 0, megabits: null})
+	const slow = networkListValue({rx: 10, tx: 0, megabits: null})
+	assert.equal(fast, 90)
+	assert.equal(slow, 10)
+	assert.deepEqual(
+		dialRows([
+			{id: 'slow', name: 'Slow', value: slow},
+			{id: 'fast', name: 'Fast', value: fast},
+		]).map((row) => row.name),
+		['Fast', 'Slow'],
+	)
+	assert.equal(networkListValue({rx: 50_000_000, tx: 0, megabits: 1000}), 40)
+	assert.equal(networkListValue({rx: null, tx: null, megabits: 1000}), null)
+	const sheet = home.slice(home.indexOf('{gauge &&'))
+	assert.match(sheet, /orderDialList\(/)
+	assert.match(sheet, />Machines</)
+	assert.match(sheet, /desk\.open\('machine', \{machine: \{kind: member\.kind, id: member\.id\}, name: member\.name\}\)/)
+	assert.match(sheet, /openFleetMember\(\{kind: member\.kind, id: member\.id\}\)/)
+	assert.equal(sheet.includes('.sort('), false)
+	assert.match(home, /import \{orderDialList\} from '\.\.\/fleet\/dayLine'/)
+})
+
+test('the day line attaches totals and a guest flag, and GPU and battery have no line', () => {
+	const line = performanceLines([
+		{id: 'host', name: 'Den', cores: 4, online: true, kind: 'server', memTotal: 100, diskTotal: 100, points: [{t: 1, cpu: 50, memPct: 50, diskPct: 25}]},
+		{id: 'guest', name: 'Ubuntu', cores: 2, online: true, kind: 'guest', memTotal: 10, diskTotal: 10, points: [{t: 1, cpu: 100, memPct: 100, diskPct: 100}]},
+	])
+	assert.deepEqual(line.cpu, [50])
+	assert.deepEqual(line.memory, [50])
+	assert.deepEqual(line.storage, [25])
+	assert.equal(Object.hasOwn(line, 'gpu'), false)
+	assert.equal(Object.hasOwn(line, 'battery'), false)
+	assert.equal(peopleWidget([{machineId: 'vm-1', kind: 'guest', user: 'ada'}])?.count, 1)
+	assert.equal(peopleWidget(null), null)
+})
+
+test('each widget tap opens the page named for it, and activity does not open the dial list', () => {
+	const activity = home.slice(home.indexOf('WIDGET_SECTIONS[widget.id]'), home.indexOf('const placeCards'))
+	assert.match(activity, /widget\.id === 'machines'[\s\S]*openPage\('machines'\)/)
+	assert.match(activity, /widget\.id === 'apps'[\s\S]*go\('apps'\)/)
+	assert.match(activity, /widget\.id === 'people'[\s\S]*openPage\('machines'\)/)
+	assert.match(activity, /widget\.id === 'requests'[\s\S]*go\('apps'\)/)
+	assert.match(activity, /widget\.id === 'transfers'[\s\S]*openPage\('files'\)/)
+	assert.equal(activity.includes('setGauge'), false)
+	assert.equal(activity.includes('orderDialList'), false)
+	const places = home.slice(home.indexOf('const placeCards'), home.indexOf('const summary'))
+	assert.match(places, /openPage\('machines'\)/)
+	assert.match(home, /setGauge\(\{title: 'Network', kind: 'Network'\}\)/)
+	assert.match(home, /peopleWidget\(/)
+	assert.equal(home.includes('signInsQuery'), false)
+})
+
+test('a sheet row shows the reading beside the name, and the group inset is 16px', () => {
+	assert.match(dash, /\{w\.name\}/)
+	assert.match(dash, /readings\?\.\[w\.id\]/)
+	assert.match(dash, /'--inset': '16px'/)
+	const sheet = dash.slice(dash.indexOf('<Sheet'))
+	assert.match(sheet, /readings\?\.\[w\.id\]/)
 })
