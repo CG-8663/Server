@@ -1,4 +1,4 @@
-// Storage and System share these words. An unknown code stays as the code.
+// Words Storage uses for a pool layout. An unknown code stays as the code.
 export const PROFILE: Record<string, string> = {
 	single: 'Combined · no copies',
 	raid1: 'Mirrored · every file on 2 drives',
@@ -15,11 +15,4 @@ export const POOL_NOT_MOUNTED = 'Not mounted. Check its drives are connected, th
 export function poolLayoutWords(profile: string | null | undefined): string {
 	if (!profile) return ''
 	return PROFILE[profile] ?? profile
-}
-
-// System lists the drive count, then the layout. No profile omits the layout.
-export function poolDriveLine(count: number, profile: string | null | undefined): string {
-	const drives = `${count} drive${count === 1 ? '' : 's'}`
-	const words = poolLayoutWords(profile)
-	return words ? `${drives} · ${words}` : drives
 }

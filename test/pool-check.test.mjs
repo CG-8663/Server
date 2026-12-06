@@ -7,7 +7,7 @@ import {join} from 'node:path'
 import {after, test} from 'node:test'
 
 import {createStorage, zfsScrub} from '../omarchyd/storage.mjs'
-import {POOL_NOT_MOUNTED, PROFILE, poolDriveLine, poolLayoutWords} from '../web/src/poolLayout.ts'
+import {POOL_NOT_MOUNTED, PROFILE, poolLayoutWords} from '../web/src/poolLayout.ts'
 import {poolCheckText} from '../web/src/storageList.ts'
 
 const root = await mkdtemp(join(os.tmpdir(), 'pool-check-'))
@@ -70,12 +70,6 @@ test('pool layout phrases are shared, and Storage uses them', () => {
 	assert.equal(poolLayoutWords(null), '')
 	assert.equal(poolLayoutWords(''), '')
 	assert.equal(POOL_NOT_MOUNTED, 'Not mounted. Check its drives are connected, then restart.')
-	assert.equal(poolDriveLine(2, 'raid1'), '2 drives · Mirrored · every file on 2 drives')
-	assert.equal(poolDriveLine(1, 'single'), '1 drive · Combined · no copies')
-	assert.equal(poolDriveLine(3, 'stripe'), '3 drives · Combined · no copies')
-	assert.equal(poolDriveLine(4, 'raidz2'), '4 drives · RAID-Z2 · survives 2 drives failing')
-	assert.equal(poolDriveLine(2, 'custom'), '2 drives · custom')
-	assert.equal(poolDriveLine(1, null), '1 drive')
 
 	const storage = readFileSync(new URL('../web/src/screens/Storage.tsx', import.meta.url), 'utf8')
 	assert.doesNotMatch(storage, /const PROFILE/)
