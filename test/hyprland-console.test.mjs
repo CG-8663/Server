@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {describe, test} from 'node:test'
 
-import {injectConsoleKey, keysymFromEvent, lastMinimizedOn, releaseConsoleSuper, setConsoleKeyHandler, topVisibleWindow} from '../web/src/desktop/hyprland/consoleBridge.ts'
+import {guestHasKeyboard, injectConsoleKey, keysymFromEvent, lastMinimizedOn, releaseConsoleSuper, setConsoleKeyHandler, topVisibleWindow} from '../web/src/desktop/hyprland/consoleBridge.ts'
 
 describe('hyprland console inject', () => {
 	test('routes keys only to the registered window id', () => {
@@ -33,6 +33,15 @@ describe('hyprland console inject', () => {
 		assert.deepEqual(keysymFromEvent({code: 'F5', key: 'F5'}), {keysym: 0xffc2, code: 'F5'})
 		assert.deepEqual(keysymFromEvent({code: 'KeyA', key: 'a'}), {keysym: 97, code: 'KeyA'})
 		assert.equal(keysymFromEvent({code: 'Unidentified', key: 'Unidentified'}), null)
+	})
+
+	test('Super stays with the desktop unless the guest picture has the keyboard', () => {
+		const top = {id: 'vm', kind: 'console'}
+		assert.equal(guestHasKeyboard(top, {winId: 'vm', inGuest: true}), true)
+		assert.equal(guestHasKeyboard(top, {winId: 'vm', inGuest: false}), false)
+		assert.equal(guestHasKeyboard(top, {winId: null, inGuest: false}), false)
+		assert.equal(guestHasKeyboard({id: 'term', kind: 'terminal'}, {winId: 'term', inGuest: false}), false)
+		assert.equal(guestHasKeyboard(undefined, {winId: null, inGuest: false}), false)
 	})
 
 	test('topVisibleWindow ignores other workspaces and minimized windows', () => {

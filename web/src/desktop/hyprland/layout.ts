@@ -90,6 +90,27 @@ export function hitDivider(list: Divider[], x: number, y: number): Divider | nul
 	return null
 }
 
+/** The tile whose box contains the point. */
+export function tileAt(boxes: Record<string, Rect>, x: number, y: number): string | null {
+	for (const [id, r] of Object.entries(boxes)) {
+		if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return id
+	}
+	return null
+}
+
+export type PlaceHit = {id: string | null; z: number; rect: Rect}
+
+/** The topmost tile at the point. A float or a maximized window stacked above it hides that tile. */
+export function placeTarget(hits: PlaceHit[], x: number, y: number): string | null {
+	let best: PlaceHit | null = null
+	for (const hit of hits) {
+		const r = hit.rect
+		if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) continue
+		if (!best || hit.z >= best.z) best = hit
+	}
+	return best?.id ?? null
+}
+
 export function rects(tree: Node | null, area: Rect, gap = GAP): Record<string, Rect> {
 	const out: Record<string, Rect> = {}
 	if (!tree) return out

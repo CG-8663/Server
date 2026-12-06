@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {describe, test} from 'node:test'
 
-import {DIVIDER_HIT, GAP, MIN_PANE, collapse, contains, dividers, flipSplit, focusDir, hitDivider, insert, isNode, leafIds, moveWorkspace, ratioAt, rebuild, reconcile, rects, remove, setRatio, swapDir} from '../web/src/desktop/hyprland/layout.ts'
+import {DIVIDER_HIT, GAP, MIN_PANE, collapse, contains, dividers, flipSplit, focusDir, hitDivider, insert, isNode, leafIds, moveWorkspace, placeTarget, ratioAt, rebuild, reconcile, rects, remove, setRatio, swapDir, tileAt} from '../web/src/desktop/hyprland/layout.ts'
 
 const area = {x: 0, y: 0, w: 1000, h: 800}
 
@@ -22,6 +22,22 @@ describe('hyprland layout', () => {
 		assert.equal(r.b.w, 500)
 		assert.equal(r.a.x, 0)
 		assert.equal(r.b.x, 500)
+	})
+
+	test('a point lands on the tile that contains it', () => {
+		const tree = insert(insert(null, null, 'a', area), 'a', 'b', area, 0)
+		const boxes = rects(tree, area, 0)
+		assert.equal(tileAt(boxes, 10, 10), 'a')
+		assert.equal(tileAt(boxes, 900, 10), 'b')
+		assert.equal(tileAt(boxes, -1, 10), null)
+		const tile = (id, z) => ({id, z, rect: boxes[id]})
+		const cover = (rect, z) => ({id: null, z, rect})
+		const float = cover({x: 400, y: 0, w: 200, h: 800}, 2)
+		assert.equal(placeTarget([tile('a', 1), tile('b', 1), float], 10, 10), 'a')
+		assert.equal(placeTarget([tile('a', 1), tile('b', 1), float], 450, 10), null)
+		assert.equal(placeTarget([tile('a', 1), tile('b', 1), float], 900, 10), 'b')
+		assert.equal(placeTarget([tile('a', 3), cover({x: 0, y: 0, w: 1000, h: 800}, 2)], 10, 10), 'a')
+		assert.equal(placeTarget([tile('a', 1), cover({x: 0, y: 0, w: 1000, h: 800}, 2)], 10, 10), null)
 	})
 
 	test('close leaves the sibling filling the space', () => {
