@@ -70,6 +70,9 @@ export const useInstallReview = (appId: string | null, folders: {appId: string; 
 		queryFn: () => query<InstallReview>('apps.installReview', {appId, ...(folders.length ? {folders} : {})}),
 		enabled: !!appId,
 		retry: false,
+		// Keep this app's last review while the next folder path is checked. Clearing it
+		// unmounts the path field, so focus leaves the box on every key.
+		placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === appId ? previous : undefined),
 		// Waiting for a one-time setup you run in a terminal: notice as soon as it's done.
 		refetchInterval: (q) => (q.state.data?.setup?.length ? 3000 : false),
 	})

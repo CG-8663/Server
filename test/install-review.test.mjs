@@ -169,6 +169,13 @@ test('each folder offers On another disk, and that path is sent with the install
 	assert.match(sheet, /folderPlaceMode\(/)
 	assert.match(sheet, /folderFieldError\(/)
 	assert.doesNotMatch(sheet, /checked=\{value != null\}/)
+	const folderAt = sheet.indexOf('On another disk')
+	const askAt = sheet.indexOf('className="access-ask"')
+	const installAt = sheet.indexOf('className="btn primary block"')
+	assert.ok(folderAt > 0 && askAt > folderAt && installAt > askAt, 'the extra-access warning sits above Install, after the path')
+	assert.match(sheet, /!review\.isPlaceholderData/)
+	const dataSrc = await readFile(new URL('../web/src/data.ts', import.meta.url), 'utf8')
+	assert.match(dataSrc, /queryKey\[1\] === appId \? previous : undefined/)
 })
 
 test('a library folder starts in your home, and inside or another disk is an explicit choice', async () => {

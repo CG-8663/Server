@@ -70,7 +70,8 @@ export function BeforeInstall({
 	const setup = data?.setup ?? []
 	const folders = data?.folders ?? []
 	const home = data?.home ?? ''
-	const choice = data ? reviewInstallInput(data, allowed, placed, enableOidc) : null
+	// The last review stays visible while a new path is checked. Install waits for this path.
+	const choice = data && !review.isPlaceholderData ? reviewInstallInput(data, allowed, placed, enableOidc) : null
 	const copy = async (text: string) => {
 		if (await copyText(text)) toast('Copied')
 		else toast('Couldn’t copy here: select the command and copy it', true)
@@ -142,32 +143,6 @@ export function BeforeInstall({
 								<span>hardware acceleration</span>
 							</span>
 						</div>
-					)}
-				</div>
-			)}
-			{access.length > 0 && (
-				<div className="access-ask">
-					<div className="access-head">
-						<Icon name="alert" size={18} />
-						<b>{appName} asks for extra access</b>
-					</div>
-					{access.map((p) => (
-						<div className="access-item" key={`${p.appId}-${p.id}`}>
-							<b>
-								{p.label}
-								{access.some((x) => x.appId !== appId) ? ` · ${p.appName}` : ''}
-							</b>
-							<span>{p.detail}</span>
-							{['low-ports', 'devices', 'host-files', 'system', 'system-software', 'refused'].includes(p.id) && p.what?.length ? <span className="access-what">{p.what.join(', ')}</span> : null}
-						</div>
-					))}
-					{access.some((p) => p.id === 'refused') ? (
-						<p className="access-refused">{appName} asks for folders this server never gives an app (your whole home, its hidden folders, or system folders), so it can’t be installed.</p>
-					) : (
-						<label className="access-allow">
-							<input type="checkbox" checked={allowed} onChange={(e) => setAllowed(e.target.checked)} />
-							<span>I understand. Allow this for {appName}.</span>
-						</label>
 					)}
 				</div>
 			)}
@@ -279,6 +254,32 @@ export function BeforeInstall({
 						<Icon name="shield" size={18} />
 					</span>
 					<span style={{fontSize: 14.5}}>No access to your files or hardware needed.</span>
+				</div>
+			)}
+			{access.length > 0 && (
+				<div className="access-ask">
+					<div className="access-head">
+						<Icon name="alert" size={18} />
+						<b>{appName} asks for extra access</b>
+					</div>
+					{access.map((p) => (
+						<div className="access-item" key={`${p.appId}-${p.id}`}>
+							<b>
+								{p.label}
+								{access.some((x) => x.appId !== appId) ? ` · ${p.appName}` : ''}
+							</b>
+							<span>{p.detail}</span>
+							{['low-ports', 'devices', 'host-files', 'system', 'system-software', 'refused'].includes(p.id) && p.what?.length ? <span className="access-what">{p.what.join(', ')}</span> : null}
+						</div>
+					))}
+					{access.some((p) => p.id === 'refused') ? (
+						<p className="access-refused">{appName} asks for folders this server never gives an app (your whole home, its hidden folders, or system folders), so it can’t be installed.</p>
+					) : (
+						<label className="access-allow">
+							<input type="checkbox" checked={allowed} onChange={(e) => setAllowed(e.target.checked)} />
+							<span>I understand. Allow this for {appName}.</span>
+						</label>
+					)}
 				</div>
 			)}
 			<div className="stack">
