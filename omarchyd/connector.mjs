@@ -343,6 +343,8 @@ function cleanInfo(i = {}) {
 		themes: Array.isArray(i.themes) ? i.themes.slice(0, 200).map((t) => clip(t, 80)) : [],
 		theme: clip(i.theme, 80),
 		desktop: {kind: clip(i.desktop?.kind, 32), ok: !!i.desktop?.ok, why: clip(i.desktop?.why, 200)},
+		// How the connector is kept running there: from boot, from sign-in, or only while signed in.
+		startsAt: ['boot', 'sign-in', 'session'].includes(i.startsAt) ? i.startsAt : '',
 		libvirt: i.libvirt === true,
 	}
 }
@@ -2082,6 +2084,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			'swarm.files.recents': {kind: 'query', run: async (input) => ({files: await recentsOn(input?.id)})},
 			'swarm.pair': {kind: 'mutation', run: pair},
 			'swarm.addMode.status': {kind: 'query', run: addModeStatus},
+			// What an uninstall command needs: where the installer is, and the certificate to pin.
+			'swarm.serverInfo': {kind: 'query', run: async () => ({ca: await caFingerprint(), source: connectorFileSource, port: webPort, addresses: serverAddresses()})},
 			'swarm.addMode.start': {kind: 'mutation', run: addModeStart},
 			'swarm.addMode.stop': {kind: 'mutation', run: addModeStop},
 			'swarm.reauthorize': {kind: 'mutation', run: reauthorize},

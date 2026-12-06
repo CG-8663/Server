@@ -12,6 +12,7 @@ import {useDesktop} from '../desktop/Desktop'
 import {MachineScreen} from '../desktop/MachineScreen'
 import {joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {agentMay, useSwarmAction, type Agent} from '../swarm/Swarm'
+import {openRemoveComputer} from '../swarm/removeHost'
 import {FilterBar} from '../FilterBar'
 import {StatusPill, haptic, useConfirm} from '../ui'
 import {MACHINES_FILTER_TIP, type TutorialId} from '../tutorials'
@@ -417,16 +418,7 @@ function ComputerRow({
 					<button type="button" className="btn small" onClick={() => (haptic(6), onManage())}>
 						Manage
 					</button>
-					<button
-						type="button"
-						className="btn small danger"
-						aria-label={`Remove ${agent.name}`}
-						disabled={act.isPending}
-						onClick={async () => {
-							haptic(6)
-							if (await confirm({title: `Remove ${agent.name}?`, body: removeComputerBody(agent.online), confirm: 'Remove', icon: 'trash'})) act.mutate({path: 'swarm.remove', input: {id: agent.id}, done: `${agent.name} removed`})
-						}}
-					>
+					<button type="button" className="btn small danger" aria-label={`Remove ${agent.name}`} onClick={() => (haptic(6), openRemoveComputer(agent))}>
 						<Icon name="trash" size={15} /> Remove
 					</button>
 				</div>
@@ -434,12 +426,6 @@ function ComputerRow({
 		</RowFrame>
 	)
 }
-
-// What Remove does to a joined computer, for the confirm.
-export const removeComputerBody = (online: boolean) =>
-	online
-		? 'It’s cut off from this server straight away, and its connector forgets this server and stops. You can add it again any time.'
-		: 'It’s cut off from this server. It’s offline now, so if it comes back it’s refused. To join it again, run a new install command on it.'
 
 function GuestRow({
 	machine,

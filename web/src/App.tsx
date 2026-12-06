@@ -20,6 +20,7 @@ import {Connect, Login} from './screens/Auth'
 import {Home} from './screens/Home'
 import {Desktop} from './desktop/Desktop'
 import {TransferDetailHost} from './transfers/TransferJobs'
+import {RemoveComputerHost} from './swarm/removeHost'
 import {MovePinSettle} from './fleet/MovePinSettle'
 import {resetDeskConfig} from './desktop/config'
 import {OPEN_SETTINGS} from './desktop/settingsPage'
@@ -158,6 +159,7 @@ export function App() {
 				{layout.desktop ? <Desktop boot={b} prefs={prefs} setPrefs={setPrefs} onSignedOut={refresh} reopenAssistant={reopenAssistant} /> : <Shell boot={b} prefs={prefs} setPrefs={setPrefs} onSignedOut={refresh} reopenAssistant={reopenAssistant} />}
 				{askLayout ? <WelcomeForUser prefs={prefs} setPrefs={setPrefs} onDone={() => setAskLayout(false)} /> : <WhatsNewOnUpdate version={b.touch.version} onDone={() => setWhatsNewDone(true)} />}
 				<InstallerPrompt ready={whatsNewDone} />
+				<RemoveComputerHost />
 			</StatViewProvider>
 			</AssistantLookContext.Provider>
 			</BootstrapContext.Provider>

@@ -195,6 +195,7 @@ export const ALLOWED = {
 	'swarm.addMode.status': 'query',
 	'swarm.addMode.start': 'mutation',
 	'swarm.addMode.stop': 'mutation',
+	'swarm.serverInfo': 'query',
 	'swarm.reauthorize': 'mutation',
 	'swarm.updateConnector': 'mutation',
 	'swarm.updateAllConnectors': 'mutation',
