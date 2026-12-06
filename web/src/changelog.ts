@@ -4,6 +4,19 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.140',
+		date: '2026-12-06',
+		title: 'Connectors that stay on, and a clean way to remove them',
+		added: [
+			'Removing a computer shows the command that deletes the connector from it, with Copy.',
+			'A computer’s page says when its connector stops at sign-out, with the one command that keeps it running from startup. Manage → About shows how it runs.',
+		],
+		fixed: [
+			'Install screen sharing works on a fresh Omarchy or Arch install: it downloads the package lists first, with a full update.',
+			'Task output no longer shows ]3008;… markers from sudo.',
+		],
+	},
+	{
 		version: '0.9.139',
 		date: '2026-12-05',
 		title: 'Windows remote desktop, and machine pages on the desktop',
