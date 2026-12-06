@@ -6,6 +6,7 @@ installed the connector run it (and nothing else) without a password. Every argu
 hostile. Verbs:
 
   ping                  is the helper installed and allowed?
+  cpu-energy            processor package energy counters (microjoules). No arguments.
   incus-allow-backups   let this account export containers (a move or a backup)
   smart DEV      drive health (smartctl JSON)
   umount DEV     unmount every mountpoint on a non-system, non-pool whole disk
@@ -331,6 +332,117 @@ def _grow_system(run, user, stdin):
         fail("Growing a %s filesystem isn’t supported" % fstype)
     done.append("filesystem")
     return {"grown": done, "disk": disk.get("path"), "partition": part.get("path")}
+
+
+ZONE_DIR = re.compile(r"^[a-z][a-z0-9:_-]{0,63}\Z")
+ZONE_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9-]{0,31}\Z")
+HWMON_DIR = re.compile(r"^hwmon\d{1,4}\Z")
+ENERGY_N = re.compile(r"^energy(\d{1,2})_(input|label)\Z")
+PACKAGE_PART = re.compile(r"(?:core|dram|uncore|psys|gpu|ccd|dimm)(?:-?\d+)?|(?:ecore|eccd|edram)\d*")
+PACKAGE_ZONE = re.compile(r"package(?:-?\d+)?|e?socket\d*|(?:cpu|processor)(?:-?\d+)?")
+
+
+def is_package_zone(name):
+    """True when this label is a whole processor package, on any vendor."""
+    n = str(name or "").strip().lower()
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", n):
+        return False
+    if re.fullmatch(PACKAGE_PART, n):
+        return False
+    return re.fullmatch(PACKAGE_ZONE, n) is not None
+
+
+def _read_text(path):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def _microjoules(text):
+    t = str(text).strip()
+    if not re.fullmatch(r"\d{1,15}", t):
+        raise ValueError(t)
+    return int(t)
+
+
+def _powercap_zones(list_dir, read_file, root):
+    try:
+        names = list_dir(root)
+    except OSError:
+        return []
+    zones = []
+    seen = set()
+    for entry in names:
+        if not isinstance(entry, str) or not ZONE_DIR.match(entry):
+            continue
+        base = root + "/" + entry
+        try:
+            label = read_file(base + "/name").strip()
+            energy = _microjoules(read_file(base + "/energy_uj"))
+        except (OSError, ValueError, TypeError):
+            continue
+        limit = None
+        try:
+            limit = _microjoules(read_file(base + "/max_energy_range_uj"))
+        except (OSError, ValueError, TypeError):
+            limit = None
+        if not ZONE_NAME.match(label) or label in seen:
+            continue
+        if limit is not None and limit <= 0:
+            limit = None
+        seen.add(label)
+        zones.append({"name": label, "energy": energy, "max": limit})
+    return zones
+
+
+def _hwmon_zones(list_dir, read_file, root):
+    try:
+        names = list_dir(root)
+    except OSError:
+        return []
+    zones = []
+    seen = set()
+    for entry in names:
+        if not isinstance(entry, str) or not HWMON_DIR.match(entry):
+            continue
+        base = root + "/" + entry
+        try:
+            files = list_dir(base)
+        except OSError:
+            continue
+        labels = {}
+        inputs = {}
+        for name in files:
+            if not isinstance(name, str):
+                continue
+            match = ENERGY_N.match(name)
+            if not match:
+                continue
+            try:
+                text = read_file(base + "/" + name)
+            except (OSError, TypeError):
+                continue
+            if match.group(2) == "label":
+                labels[match.group(1)] = str(text).strip()
+            else:
+                try:
+                    inputs[match.group(1)] = _microjoules(text)
+                except (ValueError, TypeError):
+                    continue
+        for index, energy in inputs.items():
+            label = labels.get(index)
+            if not label or not ZONE_NAME.match(label) or label in seen:
+                continue
+            seen.add(label)
+            zones.append({"name": label, "energy": energy, "max": None})
+    return zones
+
+
+def cpu_energy_zones(list_dir, read_file, root="/sys/class/powercap", hwmon_root="/sys/class/hwmon"):
+    """Package-category counters. Directory names are not tied to one brand. No walk, no caller path."""
+    powercap = _powercap_zones(list_dir, read_file, root)
+    if any(is_package_zone(zone["name"]) for zone in powercap):
+        return powercap
+    return powercap + _hwmon_zones(list_dir, read_file, hwmon_root)
 
 
 def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, files=None, chown=None, now=None, stdin=None, statvfs=None):
@@ -729,6 +841,26 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
 
     if verb == "ping":
         return "ok"
+    # Counters only. The caller turns two reads into watts. No path is taken from the caller.
+    if verb == "cpu-energy":
+        if args:
+            fail("cpu-energy takes no arguments")
+        if files is not None:
+            def list_dir(path):
+                prefix = path.rstrip("/") + "/"
+                kids = set()
+                for stored in files:
+                    if stored.startswith(prefix):
+                        kids.add(stored[len(prefix):].split("/")[0])
+                return sorted(kids)
+
+            def read_file(path):
+                if path not in files:
+                    raise OSError(path)
+                return files[path]
+
+            return json.dumps({"zones": cpu_energy_zones(list_dir, read_file)})
+        return json.dumps({"zones": cpu_energy_zones(os.listdir, _read_text)})
     # The per-user certificate cannot change its own project. This helper runs as root, on the
     # admin socket, which can. A restricted project blocks `incus export` until this is allow.
     if verb == "incus-allow-backups":

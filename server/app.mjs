@@ -102,6 +102,12 @@ export const ALLOWED = {
 	'system.cpuTemperature': 'query',
 	'system.stats': 'query',
 	'system.history': 'query',
+	'home.signIns': 'query',
+	'home.requests': 'query',
+	'home.places': 'query',
+	'home.setPlace': 'mutation',
+	'home.linkSpeeds': 'query',
+	'home.setLinkSpeed': 'mutation',
 	'system.posture': 'query',
 	'system.bootStart': 'query',
 	'system.enableBootStart': 'mutation',
@@ -1705,6 +1711,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	}
 	const cleanTempPicks = (value) => cleanPicks(value, TEMP_ID)
 	const cleanStatPicks = (value) => cleanPicks(value, STAT_ID)
+	const cleanDashboardWidgets = (value) => cleanPicks(value, STAT_ID)
 	const prefsOf = (accountId) => store.getConfig().prefs?.[accountKey(accountId)] ?? null
 	const savePrefs = async (accountId, patch) => {
 		const key = accountKey(accountId)
@@ -1733,7 +1740,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	api.post('/prefs', catchSave(async (req, res) => {
 		const session = requireSession(req, res)
 		if (!session) return
-		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
+		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
 		const patch = {}
 		// How the assistant looks for this account (character, name, motion). Appearance only: it never
 		// reaches the assistant itself. Checked field by field; anything else is dropped.
@@ -1823,6 +1830,15 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				const picks = cleanStatPicks(statPicks)
 				if (!picks.ok) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad stat choice'}})
 				patch.statPicks = picks.value
+			}
+		}
+		// Which Home widgets this account shows. Null means the defaults. Not the machine gauge list.
+		if (dashboardWidgets !== undefined) {
+			if (dashboardWidgets === null) patch.dashboardWidgets = null
+			else {
+				const picks = cleanDashboardWidgets(dashboardWidgets)
+				if (!picks.ok) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad dashboard choice'}})
+				patch.dashboardWidgets = picks.value
 			}
 		}
 		// Which temperature sensors this account shows. Null clears the choice.

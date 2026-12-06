@@ -38,6 +38,8 @@ import {storageRowSub} from './storageHint'
 import {wakeOffer} from './wake'
 import {StoragePage} from '../screens/Storage'
 import {FilesSection} from '../machines/page/FilesSection'
+import {useMachineAdmin} from '../machines/page/machineAdmin'
+import {OptionsSection} from '../machines/page/OptionsSection'
 import {HostStatus} from '../machines/page/HostStatus'
 import {LogsCard} from '../machines/page/LogsCard'
 import {ComputerLogs} from '../screens/machineHost'
@@ -114,12 +116,14 @@ export type Agent = {
 		mem?: {total: number; used: number}
 		swap?: {total: number; used: number}
 		disks?: {mount: string; total: number; used: number}[]
-		gpus?: {id: string; index: number; name: string; used: number | null}[]
+		gpus?: {id: string; index: number; name: string; used: number | null; power?: number | null}[]
 		batteries?: SwarmBattery[]
 		net?: {rx: number | null; tx: number | null} | null
 		temp?: number | null
 		uptime?: number
 		updates?: number | null
+		/** Processor package watts. Absent when that computer's helper cannot read them. */
+		packageWatts?: number | null
 	} | null
 }
 type Pairing = {token: string; ca: string; expiresAt: number; abilities: Abilities; source: string; port: number; addresses: {address: string; tailscale: boolean}[]}
@@ -520,6 +524,7 @@ export function ComputerMachinePage({
 	const confirm = useConfirm()
 	const user = useUser()
 	const owner = isOwner(user.data)
+	const admin = useMachineAdmin(a.id)
 	const [name, setName] = useState(a.name)
 	const [services, setServices] = useState(false)
 	const [logsOpen, setLogsOpen] = useState(false)
@@ -669,6 +674,7 @@ export function ComputerMachinePage({
 			label: 'Manage',
 			body: (
 				<>
+					<OptionsSection place={admin.place} linkSpeed={admin.linkSpeed} />
 					<ConnectorControls a={a} onTerminal={onTerminal} power={false} />
 					<SheetGroup title="About">
 						<div className="row static" style={{minHeight: 56, gap: 10}}>

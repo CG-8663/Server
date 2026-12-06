@@ -8,6 +8,7 @@ import {AppSheet} from './AppSheet'
 import {AppViewer} from './AppViewer'
 import {VIEW_APP} from './openApp'
 import {OPEN_TERMINAL, terminalRequest} from './terminalEvent'
+import {machineIdsFromHash} from './fleet/machineLimit'
 import {OPEN_FLEET} from './fleet/openMember'
 import {OPEN_STORE, type StoreBinding} from './fleet/openStore'
 import {BootstrapContext, useAction, useApps, useNotifications, useUpdates, useUser} from './data'
@@ -72,7 +73,7 @@ function dockTabs(_owner: boolean) {
 	return TABS
 }
 const tabFromHash = (allowTerminals: boolean): Tab => {
-	const h = location.hash.replace('#/', '') as Tab
+	const h = location.hash.replace(/^#\//, '').split('?')[0] as Tab
 	if (h === 'terminals') return allowTerminals ? 'terminals' : 'home'
 	return h === 'settings' || h === 'store' || h === 'clips' || TABS.some((t) => t.id === h) ? h : 'home'
 }
@@ -178,6 +179,7 @@ export function App() {
 
 function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Bootstrap; prefs: Prefs; setPrefs: (p: Prefs) => void; onSignedOut: () => void; reopenAssistant?: boolean}) {
 	const [tab, setTab] = useState<Tab>(() => tabFromHash(false))
+	const [machineOnly, setMachineOnly] = useState<readonly string[] | null>(() => machineIdsFromHash(location.hash))
 	const [storeBound, setStoreBound] = useState<StoreBinding | null>(null)
 	const [appId, setAppId] = useState<string | null>(null)
 	// An app open inside My Own Data Center (full screen, back button returns here).
@@ -227,7 +229,10 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 		}
 	}, [tab])
 	useEffect(() => {
-		const onHash = () => setTab(tabFromHash(owner))
+		const onHash = () => {
+			setTab(tabFromHash(owner))
+			setMachineOnly(machineIdsFromHash(location.hash))
+		}
 		window.addEventListener('hashchange', onHash)
 		return () => window.removeEventListener('hashchange', onHash)
 	}, [owner])
@@ -277,6 +282,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 			setTab('machines')
 			markInAppHistory((key, value) => sessionStorage.setItem(key, value))
 			history.pushState(null, '', '#/machines')
+			setMachineOnly(machineIdsFromHash('#/machines'))
 			scrollPhoneToTop()
 		}
 		window.addEventListener(OPEN_FLEET, onOpen)
@@ -287,11 +293,16 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 	}, [tab])
 	const go = (t: Tab) => {
 		haptic(5)
-		if (t === tab) scrollPhoneToTop('smooth')
+		const next = `#/${t}`
+		if (t === tab && location.hash === next) {
+			setMachineOnly(machineIdsFromHash(next))
+			scrollPhoneToTop('smooth')
+		}
 		else {
 			markInAppHistory((key, value) => sessionStorage.setItem(key, value))
-			history.pushState(null, '', `#/${t}`)
+			history.pushState(null, '', next)
 			setTab(t)
+			setMachineOnly(machineIdsFromHash(next))
 			scrollPhoneToTop()
 		}
 	}
@@ -377,7 +388,7 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 						{tab === 'apps' && <Apps onOpenApp={(a) => setAppId(a.id)} onStore={() => go('store')} />}
 						{tab === 'files' && <Files />}
 						{tab === 'store' && <Store bound={storeBound} onOpenInstalled={(a) => setAppId(a.id)} onBack={backInApp} onTerminal={openTerminal && ((input) => openTerminal(undefined, input))} />}
-						{tab === 'machines' && <Machines prefs={prefs} setPrefs={setPrefs} onOpenApp={(a) => setAppId(a.id)} onTerminal={openTerminal} />}
+						{tab === 'machines' && <Machines prefs={prefs} setPrefs={setPrefs} onOpenApp={(a) => setAppId(a.id)} onTerminal={openTerminal} onlyIds={machineOnly} />}
 						{tab === 'terminals' && owner && <Terminals />}
 						{tab === 'more' && <More prefs={prefs} setPrefs={setPrefs} onSignedOut={onSignedOut} onOpen={(place) => go(place)} />}
 						{tab === 'clips' && <Clips onBack={backInApp} />}

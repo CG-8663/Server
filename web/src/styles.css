@@ -799,7 +799,8 @@ html.desk-mode .group.screen-list {
 	flex-wrap: wrap;
 	margin-top: 12px;
 }
-.home-meters + .empty {
+/* The unpinned card sits inside the Pins slot, not after the meters. Nothing shown is a different card. */
+.home-dashboard [aria-label="Pins"] > .empty {
 	margin-top: 18px;
 }
 .fact {
@@ -2916,6 +2917,11 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	width: calc(100% + 32px);
 	height: 54px;
 	margin: 10px -16px -12px;
+}
+.spark.scrub {
+	touch-action: none;
+	cursor: crosshair;
+	user-select: none;
 }
 .legend {
 	display: flex;

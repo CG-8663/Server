@@ -19,6 +19,7 @@ import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
 import {vmHostName} from '../machines/page/kindLabel'
 import {MachinePage} from '../machines/page/MachinePage'
 import {NetworkSection} from '../machines/page/NetworkSection'
+import {useMachineAdmin} from '../machines/page/machineAdmin'
 import {OptionsSection} from '../machines/page/OptionsSection'
 import {SnapshotsSection} from '../machines/page/SnapshotsSection'
 import {autostartHint} from '../machines/page/sections'
@@ -216,6 +217,7 @@ function Backups({c, busy, all, folderBackups}: {c: Container; busy: boolean; al
 
 export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBack = true}: {c: Container; all: Container[]; onBack: () => void; onOpen: (name: string) => void; page?: boolean; headerBack?: boolean}) {
 	const action = useContainerAction()
+	const admin = useMachineAdmin(containerFleetId(c))
 	const pins = usePins()
 	const confirm = useConfirm()
 	const toast = useToast()
@@ -553,6 +555,8 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 										.filter(Boolean),
 								}),
 						}}
+						place={admin.place}
+						linkSpeed={admin.linkSpeed}
 						autostart={{
 							on: c.autostart,
 							order: String(c.bootOrder),

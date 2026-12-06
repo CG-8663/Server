@@ -22,6 +22,9 @@ import {createFileTransfer} from './file-transfer.mjs'
 import {installTargetId} from './install-target.mjs'
 import {fileUrl, localGitDir} from './local-source.mjs'
 import {createMachines} from './machines.mjs'
+import {createLinkSpeeds} from './link-speeds.mjs'
+import {createPlaces} from './places.mjs'
+import {computerLoginctl, guestLoginctl, readPlaces, readRequestEvents, readSignIns, signInTargets} from './home-reads.mjs'
 import {createContainers} from './containers.mjs'
 import {createOmarchyTheme} from './omarchy-theme.mjs'
 import {createOmarchyPlugins} from './omarchy-plugins.mjs'
@@ -317,6 +320,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			cpu: () => system.cpuUsage(),
 			memory: () => system.memoryUsage(),
 			gpu: () => system.gpuUsage(),
+			cpuPower: () => system.packagePower(),
 			temp: () => system.cpuTemperature(),
 			battery: () => system.batteryUsage(),
 			disk: () => system.diskUsage(home, {dataDir}),
@@ -1085,7 +1089,76 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			owner,
 		})
 	}
+	const placesStore = createPlaces({dataDir})
+	const linkSpeedStore = createLinkSpeeds({dataDir})
 	Object.assign(procedures, {
+		'home.signIns': {
+			kind: 'query',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'see who is signed in')
+				const listed = await machines.procedures['machines.list'].run().catch(() => null)
+				const swarm = await connector.procedures['swarm.list'].run().catch(() => null)
+				if (listed == null && swarm == null) return null
+				const running = Array.isArray(listed) ? listed.filter((row) => row?.state === 'running') : []
+				const online = Array.isArray(swarm) ? swarm.filter((row) => row?.online) : []
+				return readSignIns({
+					machines: signInTargets({guests: running, computers: online}),
+					run: async (machine, _cmd, args) => {
+						if (machine.kind === 'guest') return guestLoginctl(machine, args, (hostId, name, body, timeout) => connector.call(hostId, name, body, timeout))
+						if (machine.kind === 'computer') return computerLoginctl(machine, args, (id, name, body, timeout) => connector.call(id, name, body, timeout))
+						return null
+					},
+				})
+			},
+		},
+		'home.requests': {kind: 'query', run: () => readRequestEvents()},
+		'home.places': {kind: 'query', run: () => readPlaces(() => placesStore.list())},
+		'home.setPlace': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'set a place')
+				const machineId = typeof input?.machineId === 'string' ? input.machineId : ''
+				const name = typeof input?.name === 'string' ? input.name : ''
+				const hasLat = input?.lat != null && input?.lat !== ''
+				const hasLon = input?.lon != null && input?.lon !== ''
+				if (hasLat !== hasLon) throw new RpcError('BAD_REQUEST', 'Give both latitude and longitude, or neither.')
+				const admin = {name}
+				if (hasLat) {
+					const lat = input.lat
+					const lon = input.lon
+					if (typeof lat !== 'number' || typeof lon !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+						throw new RpcError('BAD_REQUEST', 'Latitude is from -90 to 90 and longitude is from -180 to 180.')
+					}
+					admin.lat = lat
+					admin.lon = lon
+				}
+				const saved = await placesStore.remember({machineId, admin})
+				if (!saved) throw new RpcError('BAD_REQUEST', 'That place could not be saved.')
+				return saved
+			},
+		},
+		'home.linkSpeeds': {
+			kind: 'query',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'see link speeds')
+				try {
+					return await linkSpeedStore.list()
+				} catch {
+					return null
+				}
+			},
+		},
+		'home.setLinkSpeed': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'set a link speed')
+				const megabits = input?.megabits
+				if (megabits !== null && (typeof megabits !== 'number' || !Number.isInteger(megabits) || megabits < 1)) {
+					throw new RpcError('BAD_REQUEST', 'Link speed is a whole number of megabits, or empty to clear it.')
+				}
+				return linkSpeedStore.set({machineId: input?.machineId, megabits})
+			},
+		},
 		'files.transfer': {
 			kind: 'mutation',
 			run: (input, {auth}) => {

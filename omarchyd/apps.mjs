@@ -37,6 +37,7 @@ import {SYSTEM_PERMISSIONS} from './system-apps.mjs'
 import {appSessionCookie, deploymentHttps} from './cookies.mjs'
 import {dualProtocolServer, tlsContext, wantsUpgrade} from './tls.mjs'
 import {linkProxy} from './proxy-link.mjs'
+import {noteAppRequest} from './app-requests.mjs'
 import {appMoveId, archiveOwnerMode, composeFacts, envForArchive, loopbackPort, outsideBinds, packOwnedArchive, readChunk, relayFile, unpackArchive, writeChunk} from './appMove.mjs'
 import {previewStorage} from './moveWalk.mjs'
 import {applyMovedApp, archiveMembers, copyFolderInto, deviceReport, folderRead, lentEnvNames, packFolderArchive, probePlace, storagePlan, storageQueries, unpackFolderArchive} from './moveReady.mjs'
@@ -1746,6 +1747,12 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				const headers = {...r.headers}
 				if (headers['set-cookie']) headers['set-cookie'] = [].concat(headers['set-cookie']).filter((c) => !OWN_COOKIE.test(String(c).trim().split('=')[0]))
 				res.writeHead(r.statusCode ?? 502, frameable(headers, hostOnly(req)))
+				// Home counts a request once the app's response has been sent. A page this gateway writes itself is not one.
+				// A remote app is not a request this server receives.
+				res.on('finish', () => {
+					if (key.startsWith('remote:')) return
+					noteAppRequest({appId: app.id, appName: app.name || app.id, at: Date.now()})
+				})
 				r.pipe(res)
 			})
 			up.on('timeout', () => up.destroy(new Error('timeout')))

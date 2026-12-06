@@ -7,6 +7,8 @@
 // step of the wall clock does not freeze the gauges. The wall clock is only the
 // sampledAt time shown to the user.
 
+import {sumWatts} from './cpu-energy.mjs'
+
 export const DEFAULT_INTERVALS = {
 	cpu: 1_000,
 	memory: 1_000,
@@ -16,6 +18,7 @@ export const DEFAULT_INTERVALS = {
 	disk: 30_000,
 	uptime: 60_000,
 	breakdown: 15_000,
+	cpuPower: 2_000,
 }
 
 const TICK_MS = 250
@@ -30,7 +33,8 @@ export function emptySnapshot() {
 		gpu: {gpus: []},
 		battery: {batteries: []},
 		uptime: 0,
-		sampledAt: {cpu: 0, memory: 0, gpu: 0, temp: 0, battery: 0, disk: 0, uptime: 0, breakdown: 0},
+		cpuPower: {watts: null},
+		sampledAt: {cpu: 0, memory: 0, gpu: 0, temp: 0, battery: 0, disk: 0, uptime: 0, breakdown: 0, cpuPower: 0},
 	}
 }
 
@@ -116,10 +120,12 @@ export function createSampler({
 		job(sample('uptime', (v) => (snap.uptime = v)))
 		job(sample('net', (v) => (snap.net = v)))
 		const gpuJob = sample('gpu', (v) => (snap.gpu = v))
+		const cpuPowerJob = sample('cpuPower', (v) => (snap.cpuPower = v ?? {watts: null}))
 		if (jobs.length) await Promise.all(jobs)
 		applyBreakdown()
 		if (gpuJob && waitGpu) await gpuJob
 		else if (gpuJob) void gpuJob
+		if (cpuPowerJob) void cpuPowerJob
 		noteHistory()
 		return snap
 	}
@@ -136,6 +142,7 @@ export function createSampler({
 		const memPct = mem && mem.size > 0 ? Math.round((1000 * mem.totalUsed) / mem.size) / 10 : null
 		const diskTotal = disk ? disk.totalUsed + disk.available : 0
 		const diskPct = disk && diskTotal > 0 && !disk.measuring ? Math.round((1000 * disk.totalUsed) / diskTotal) / 10 : null
+		const gpus = Array.isArray(snap.gpu?.gpus) ? snap.gpu.gpus : []
 		history.push({
 			t,
 			cpu: cpu.totalUsed,
@@ -143,6 +150,7 @@ export function createSampler({
 			diskPct,
 			netRx: snap.net?.rx ?? null,
 			netTx: snap.net?.tx ?? null,
+			power: sumWatts([snap.cpuPower?.watts, ...gpus.map((gpu) => gpu?.power)]),
 		})
 		const cutoff = t - 26 * 3600_000
 		if (history.length > 3000) history = history.filter((p) => p.t >= cutoff)

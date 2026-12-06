@@ -2,18 +2,23 @@ import {useRef, useState, type CSSProperties} from 'react'
 import {serverPower} from '../power'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
-import {logout, query, type Wallpaper} from '../api'
+import {diskAll, logout, query, type Wallpaper} from '../api'
 import {resetAssistantTurn} from '../assistantTurn'
 import {resetDeskConfig} from '../desktop/config'
 import {queryClearsOnSignOut} from '../signOutQueries'
-import {useBootstrap, useUser} from '../data'
+import {useBootstrap, useCpu, useDisk, useMemory, useTemp, useUptime, useUser} from '../data'
+import {useStatView} from '../fleet/StatRegion'
+import {formatTemp} from '../fleet/temperatures'
 import {Icon} from '../icons'
 import {entrypointHost} from '../entrypointHost'
+import {SERVER_FLEET_ID} from '../fleet/list'
 import {isOwner} from '../isOwner'
+import {useMachineAdmin} from '../machines/page/machineAdmin'
+import {OptionsSection} from '../machines/page/OptionsSection'
 import {applyPrefsUpdate, prefsAfterPhotoUpload} from '../photoPrefs'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from '../roving'
 import {ThemeChooser} from '../ThemeChooser'
-import {ACCENTS, Card, KV, Row, VersionTag, customBackgroundUrl, haptic, preparePhoto, useConfirm, useToast, type Prefs, type ThemeId} from '../ui'
+import {ACCENTS, Card, KV, Row, VersionTag, bytes, customBackgroundUrl, duration, haptic, preparePhoto, useConfirm, useToast, type Prefs, type ThemeId} from '../ui'
 import {FactoryReset} from './machineHost'
 
 export function Appearance({prefs, setPrefs, wallpaper, onTheme}: {prefs: Prefs; setPrefs: (p: Prefs) => void; wallpaper?: Wallpaper | null; onTheme?: (id: ThemeId) => void}) {
@@ -87,10 +92,19 @@ export type SystemPlace = 'settings' | 'clips' | 'terminals'
 export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setPrefs: (p: Prefs) => void; onSignedOut: () => void; onOpen: (place: SystemPlace) => void}) {
 	const boot = useBootstrap()
 	const user = useUser()
+	const {tempUnit} = useStatView()
+	const cpu = useCpu()
+	const mem = useMemory()
+	const disk = useDisk()
+	const temp = useTemp()
+	const uptime = useUptime()
+	const space = disk.data ? diskAll(disk.data) : null
+	const diskTotal = space?.total ?? 0
 	const confirm = useConfirm()
 	const toast = useToast()
 	const qc = useQueryClient()
 	const owner = isOwner(user.data)
+	const admin = useMachineAdmin(SERVER_FLEET_ID)
 	const update = useQuery({
 		queryKey: ['system.checkUpdate'],
 		queryFn: () => query<{available: boolean; name: string; version: string}>('system.checkUpdate'),
@@ -126,6 +140,30 @@ export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setP
 				<p className="subtitle">{boot.server?.device ?? 'server'}</p>
 			</div>
 			<section>
+				<div className="facts">
+					<span className="fact">
+						<Icon name="clock" size={15} />
+						Up {duration(uptime.data)}
+					</span>
+					<span className="fact">
+						<Icon name="cpu" size={15} />
+						Processor {cpu.data ? `${Math.round(cpu.data.totalUsed)}%` : '–'}
+					</span>
+					<span className="fact">
+						<Icon name="memory" size={15} />
+						Memory {mem.data ? `${bytes(mem.data.totalUsed, 1, 1024)} of ${bytes(mem.data.size, 0, 1024)}` : '–'}
+					</span>
+					<span className="fact">
+						<Icon name="disk" size={15} />
+						Disk {space ? `${bytes(space.used, 1)} of ${bytes(diskTotal, 0)}` : '–'}
+					</span>
+					{temp.data?.temperature != null && (
+						<span className="fact">
+							<Icon name="thermo" size={15} />
+							{formatTemp(temp.data.temperature, tempUnit)}
+						</span>
+					)}
+				</div>
 				<div className="section-head">
 					<h2>Your server</h2>
 				</div>
@@ -138,6 +176,7 @@ export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setP
 						['Signed in as', `${user.data?.name ?? '–'}${user.data?.role ? ` (${user.data.role})` : ''}`],
 					]}
 				/>
+				<OptionsSection place={admin.place} linkSpeed={admin.linkSpeed} />
 				<div className="section-head" style={{marginTop: 18}}>
 					<h2>This device</h2>
 				</div>

@@ -26,6 +26,7 @@ import {readJsonState, writeAtomic} from './atomic.mjs'
 import {GUEST_PAIR_TTL} from './guest-install.mjs'
 import {createKeyedLock} from './locks.mjs'
 import {updateNics} from './nics.mjs'
+import {sumWatts} from './cpu-energy.mjs'
 import {RpcError} from './rpc.mjs'
 import {TAB_NAME, parseResize} from './terminal.mjs'
 import {cleanAddressList} from './fleet-addresses.mjs'
@@ -118,6 +119,11 @@ function closeLiveChannel(l, ch, reason) {
 	if (l.ws.readyState === l.ws.OPEN) l.ws.send(JSON.stringify({op: 'close', ch}))
 }
 const num = (v) => (v == null || v === '' ? null : Number.isFinite(Number(v)) ? Number(v) : null)
+const packageWattsOf = (v) => {
+	const n = num(v)
+	if (n == null || n < 0 || n > 1000) return null
+	return Math.round(n * 10) / 10
+}
 // A dropped connection, a slow answer, or a reconnect is not a reason to reinstall.
 // Only a connector that doesn't know the call, or a helper that isn't there, is.
 function storageReadError(e, name) {
@@ -182,6 +188,7 @@ export function cleanMetrics(m = {}) {
 		temp: num(m.temp),
 		uptime: num(m.uptime),
 		updates: num(m.updates),
+		packageWatts: packageWattsOf(m.packageWatts),
 	}
 }
 const cleanSha = (v) => (/^[0-9a-f]{64}$/i.test(String(v ?? '')) ? String(v).toLowerCase() : '')
@@ -472,6 +479,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			temp: m.temp,
 			netRx: m.net?.rx ?? null,
 			netTx: m.net?.tx ?? null,
+			power: sumWatts([m.packageWatts, ...(Array.isArray(m.gpus) ? m.gpus.map((gpu) => gpu?.power) : [])]),
 		}
 		let ring = history.get(agentId)
 		if (!ring) {
