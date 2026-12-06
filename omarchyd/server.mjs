@@ -1864,9 +1864,9 @@ WantedBy=graphical-session.target
 	// Your shell runs in tmux, when it's installed, so it survives omarchyd restarts and updates.
 	const terminals = createTerminalSessions({
 		tmux: terminalTmux === undefined ? createTmux({conf: join(dataDir, 'terminal', 'tmux.conf')}) : terminalTmux,
-		// The shared clipboard is one tmux buffer. Save it once, not once per open terminal.
+		// The shared clipboard is one tmux buffer. Save it once, at the clip book’s own size.
 		onSharedClip: (userId, text) => {
-			clips.procedures['clips.addText'].run({text, where: 'terminal'}, {auth: {userId}}).catch(() => {})
+			clips.keepText(userId, text, {where: 'terminal'}).catch(() => {})
 		},
 	})
 	// Which shells the tab bar lists. A joined computer asks its connector; everything else is a shell here.
