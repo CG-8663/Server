@@ -739,12 +739,23 @@ export async function checkPlacedFolder(path, home) {
 	if (!create && (!there || !(await stat(clean)).isDirectory())) return {ok: false, create: false, path: clean, reason: 'missing'}
 	return {ok: true, create, path: clean}
 }
-// True only when this user can open the folder. A missing path and a path this user
-// cannot read or enter look the same: both are not usable.
-export async function pathUsable(path) {
+// True only when this user can open the folder. A missing path, a path this user
+// cannot read or enter, and a link to a refused place look the same: not usable.
+export async function pathUsable(path, home) {
 	const clean = String(path ?? '').replace(/\/+$/, '')
 	if (!clean.startsWith('/') || clean.includes('\0')) return false
+	if (!folderAllowed(clean, home)) return false
 	try {
+		let probe = clean
+		while (!(await exists(probe))) {
+			const parent = probe.slice(0, probe.lastIndexOf('/')) || '/'
+			if (parent === probe) break
+			probe = parent
+		}
+		const real = await realpath(probe).catch(() => probe)
+		const target = placementTarget(real, probe, clean)
+		// Follow the link, then the same refusal rules as checkPlacedFolder.
+		if (real !== probe && !folderAllowed(target, home)) return false
 		const info = await stat(clean)
 		if (!info.isDirectory()) return false
 		await access(clean, constants.R_OK | constants.X_OK)
@@ -5308,7 +5319,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 							if (typeof f?.path !== 'string' || f.appId == null || f.id == null) continue
 							const path = f.path.trim().replace(/\/+$/, '')
 							if (!folderAllowed(path, home)) continue
-							folderChecks.push({appId: String(f.appId), id: String(f.id), path, ok: await pathUsable(path)})
+							folderChecks.push({appId: String(f.appId), id: String(f.id), path, ok: await pathUsable(path, home)})
 						}
 					}
 					return {requiredFolders: [], gpuAccess: false, alsoInstalls: also, permissions: access, setup, folders, home, ...(onThisServer ? {folderChecks} : {}), ...(oidcInfo ? {oidc: oidcInfo} : {})}
