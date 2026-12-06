@@ -4,6 +4,22 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.142',
+		date: '2026-12-06',
+		title: 'A map of the places in your data center',
+		added: [
+			'Home lists a place by its name even when it has no latitude and longitude. Machines that share that name are one row.',
+			'Map shows the machines that have a latitude and longitude. It opens with every one of them in view, and it can zoom in and out. A pin opens those machines.',
+			'The pencil lists Home’s sections. Drag a section, or use Move up and Move down, including Pins. Performance now is the current reading. Performance over time is the last day.',
+			'On Square, hold Super and drag a tile onto another tile. The number pad moves a window the same way the number row does.',
+		],
+		fixed: [
+			'A wrong password or a wrong sign-in code leaves the page where it is.',
+			'Memory under 1024 MiB stays in MiB. Larger memory is shown in GiB, such as 1.5 GiB.',
+			'A pool’s layout uses the same words on Storage.',
+		],
+	},
+	{
 		version: '0.9.141',
 		date: '2026-12-06',
 		title: 'Home shows the whole data center',
