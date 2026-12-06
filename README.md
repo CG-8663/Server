@@ -222,8 +222,9 @@ disks, temperature, updates waiting), open a terminal, see and use their desktop
    - **Mac:** open Terminal, paste the command and press Enter. No password: it runs as a
      LaunchAgent while you're signed in.
    - **Windows:** open PowerShell (no Administrator needed), paste the command and press Enter. It
-     prints each step. For remote desktop it offers to install TightVNC (Windows asks for permission
-     once), set to accept connections from that PC only.
+     prints each step. For remote desktop it offers to install TightVNC 2.8 from tightvnc.com (checked
+     to be signed by its maker; Windows asks for permission once), set to accept connections from that
+     PC only. TightVNC 4 doesn't work with the connector, so setup offers to replace it.
 4. It appears in Machines within a few seconds.
 
 **Many computers at once:** in Add a computer, choose the permissions, then **Join from the network**.
