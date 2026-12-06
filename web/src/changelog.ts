@@ -4,6 +4,23 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.141',
+		date: '2026-12-06',
+		title: 'Home shows the whole data center',
+		added: [
+			'Home is the data center. It shows last-day lines, counts for machines, virtual machines, containers, and apps, and a pencil to choose what is shown.',
+			'Touch a last-day graph to read that moment. Power adds graphics-card watts and processor watts when they can be read.',
+			'This server’s own uptime, processor, memory, disk, and temperature are on System.',
+			'Orchestrator is on System for the owner, on the phone and on the desktop.',
+			'The assistant includes this server in its machine list, with its name and how long it has been up.',
+		],
+		fixed: [
+			'Choosing an install folder keeps the cursor in the path. Install continues only when that folder can be opened.',
+			'On Omarchy, screen sharing installs through Omarchy’s own update. Remove is under Manage, not on the machines list.',
+			'An expired Google Drive connection asks you to connect Drive again. It does not sign you out of My Own Data Center.',
+		],
+	},
+	{
 		version: '0.9.140',
 		date: '2026-12-06',
 		title: 'Connectors that stay on, and a clean way to remove them',
