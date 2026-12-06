@@ -12,6 +12,28 @@ type Placed = Record<string, string | null | undefined>
 
 export const folderKey = (f: {appId: string; id: string}) => `${f.appId}/${f.id}`
 
+// Paths the install review should check. A key left out of placed is still the suggested
+// home folder. null is inside the app, so that suggestion is not sent in its place.
+export function reviewFolderPaths(
+	placed: Placed,
+	folders: readonly {appId: string; id: string; suggest?: string | null; initial?: 'home'}[] | undefined,
+	home: string | undefined,
+) {
+	const root = home ?? ''
+	const paths: {appId: string; id: string; path: string}[] = []
+	for (const folder of folders ?? []) {
+		const key = folderKey(folder)
+		let raw: string | null | undefined
+		if (key in placed) raw = placed[key]
+		else if (folder.initial === 'home') raw = folder.suggest ?? (root ? `${root}/` : undefined)
+		if (typeof raw !== 'string' || !folderPathOk(raw, root)) continue
+		const path = raw.trim().replace(/\/+$/, '')
+		if (!path) continue
+		paths.push({appId: folder.appId, id: folder.id, path})
+	}
+	return paths
+}
+
 const OUTSIDE_REFUSED = ['/root', '/boot', '/proc', '/run/user', '/var/lib', '/usr', '/bin', '/sbin', '/etc']
 
 // A blank choice means "inside the app". A home path stays strictly inside home.
@@ -67,6 +89,16 @@ export function folderFieldError(mode: FolderPlaceMode, path: string | null | un
 	return 'Type a folder that already exists. System folders are not allowed.'
 }
 
+export const PATH_READY = 'path exists and is accessible'
+export const PATH_NOT_READY = 'path does not exist or is not accessible'
+
+// Under the path box. A folder this user cannot open uses the same line as a missing one.
+export function folderAccessNote(ok: boolean | undefined) {
+	if (ok === true) return PATH_READY
+	if (ok === false) return PATH_NOT_READY
+	return undefined
+}
+
 // The green "nothing extra" review can install straight from Approve. Anything the person has to
 // allow, place, or set up first uses the store's Before you install sheet.
 export function installNeedsReview(review: InstallReview | null | undefined) {
@@ -95,6 +127,34 @@ export function installReviewNext(
 	return {next: 'ask', appName}
 }
 
+const textOrder = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+
+// Same access when the permission ids, the paths those permissions name, and the typed folder paths match.
+// Order does not, so a refetch of the same access stays the same signature.
+export function accessSignature(
+	permissions: {id: string; what?: readonly string[]}[] | null | undefined,
+	folders: Placed | null | undefined,
+): string {
+	const access = (Array.isArray(permissions) ? permissions : []).map((p) => {
+		const named = Array.isArray(p.what) ? p.what.map((item) => String(item)) : []
+		named.sort(textOrder)
+		return {id: String(p.id), what: named}
+	})
+	access.sort((a, b) => textOrder(a.id, b.id) || textOrder(JSON.stringify(a.what), JSON.stringify(b.what)))
+	const paths = Object.keys(folders ?? {})
+		.sort(textOrder)
+		.map((key) => {
+			const value = folders?.[key]
+			return [key, typeof value === 'string' ? value : null] as const
+		})
+	return JSON.stringify([access, paths])
+}
+
+// The signature remembered when the box was checked. A missing one is not consent.
+export function accessSignatureMatches(remembered: string | null | undefined, current: string): boolean {
+	return remembered != null && remembered === current
+}
+
 export function reviewInstallInput(review: InstallReview, allowed: boolean, placed: Placed, enableOidc = false): ReviewInstallInput | null {
 	const access = review.permissions ?? []
 	if (access.some((p) => p.id === 'refused')) return null
@@ -103,6 +163,16 @@ export function reviewInstallInput(review: InstallReview, allowed: boolean, plac
 	const home = review.home ?? ''
 	const folders = review.folders ?? []
 	if (!folders.every((f) => folderPathOk(placed[folderKey(f)], home) && placed[folderKey(f)] !== '')) return null
+	// A folder on another disk has to be here and openable. One under home can be created.
+	if (Array.isArray(review.folderChecks)) {
+		for (const f of folders) {
+			const value = placed[folderKey(f)]
+			if (typeof value !== 'string' || folderPlaceMode(value, home) !== 'disk') continue
+			const path = value.trim().replace(/\/+$/, '')
+			const hit = review.folderChecks.find((c) => c.appId === f.appId && c.id === f.id && c.path === path)
+			if (hit?.ok !== true) return null
+		}
+	}
 	const grant = [...new Set(access.map((p) => p.id))]
 	const chosen: NonNullable<ReviewInstallInput['folders']> = []
 	for (const f of folders) {

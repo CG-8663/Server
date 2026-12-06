@@ -19,7 +19,7 @@ import {virtualInterface} from './system.mjs'
 import {movedGithubUrl} from './moved.mjs'
 import {execFile} from 'node:child_process'
 import {createHash, createHmac, randomBytes, timingSafeEqual} from 'node:crypto'
-import {lstatSync, readlinkSync, realpathSync} from 'node:fs'
+import {constants, lstatSync, readlinkSync, realpathSync} from 'node:fs'
 import {access, chmod, copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, rmdir, stat, symlink, writeFile} from 'node:fs/promises'
 import http from 'node:http'
 import https from 'node:https'
@@ -738,6 +738,31 @@ export async function checkPlacedFolder(path, home) {
 	const create = folderNeedsCreate(clean, home)
 	if (!create && (!there || !(await stat(clean)).isDirectory())) return {ok: false, create: false, path: clean, reason: 'missing'}
 	return {ok: true, create, path: clean}
+}
+// True only when this user can open the folder. A missing path, a path this user
+// cannot read or enter, and a link to a refused place look the same: not usable.
+export async function pathUsable(path, home) {
+	const clean = String(path ?? '').replace(/\/+$/, '')
+	if (!clean.startsWith('/') || clean.includes('\0')) return false
+	if (!folderAllowed(clean, home)) return false
+	try {
+		let probe = clean
+		while (!(await exists(probe))) {
+			const parent = probe.slice(0, probe.lastIndexOf('/')) || '/'
+			if (parent === probe) break
+			probe = parent
+		}
+		const real = await realpath(probe).catch(() => probe)
+		const target = placementTarget(real, probe, clean)
+		// Follow the link, then the same refusal rules as checkPlacedFolder.
+		if (real !== probe && !folderAllowed(target, home)) return false
+		const info = await stat(clean)
+		if (!info.isDirectory()) return false
+		await access(clean, constants.R_OK | constants.X_OK)
+		return true
+	} catch {
+		return false
+	}
 }
 const LOAD_CONCURRENCY = 16
 
@@ -5286,7 +5311,18 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 								defaultOn: oidcSpec.mode === 'auto',
 							}
 						: null
-					return {requiredFolders: [], gpuAccess: false, alsoInstalls: also, permissions: access, setup, folders, home, ...(oidcInfo ? {oidc: oidcInfo} : {})}
+					// This server's own disk. Another computer's folder is not looked at from here.
+					const onThisServer = installTargetId(input?.target) === null
+					const folderChecks = []
+					if (onThisServer) {
+						for (const f of Array.isArray(input?.folders) ? input.folders : []) {
+							if (typeof f?.path !== 'string' || f.appId == null || f.id == null) continue
+							const path = f.path.trim().replace(/\/+$/, '')
+							if (!folderAllowed(path, home)) continue
+							folderChecks.push({appId: String(f.appId), id: String(f.id), path, ok: await pathUsable(path, home)})
+						}
+					}
+					return {requiredFolders: [], gpuAccess: false, alsoInstalls: also, permissions: access, setup, folders, home, ...(onThisServer ? {folderChecks} : {}), ...(oidcInfo ? {oidc: oidcInfo} : {})}
 				},
 			},
 			'apps.uninstall': {kind: 'mutation', run: uninstall},

@@ -865,6 +865,7 @@ function StoreSheet({
 					pending={action.isPending}
 					cancelLabel="Back"
 					openTerminal={openTerminal}
+					target={chosen?.id}
 					onInstall={(input) => {
 						const target = confirmInstallTarget(chosen)
 						if (!target) {

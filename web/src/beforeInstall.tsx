@@ -1,10 +1,14 @@
-import {useEffect, useState, type CSSProperties} from 'react'
+import {useEffect, useRef, useState, type CSSProperties} from 'react'
 
 import {copyText} from './clipboard'
 import {useInstallReview} from './data'
 import {Icon} from './icons'
 import {AppIcon, Field, Switch, bytes, haptic, useConfirm, useToast} from './ui'
-import {folderFieldError, folderKey, folderPathOk, folderPlaceMode, reviewInstallInput, type ReviewInstallInput} from './installReview'
+import {accessSignature, accessSignatureMatches, folderAccessNote, folderFieldError, folderKey, folderPlaceMode, PATH_NOT_READY, PATH_READY, reviewFolderPaths, reviewInstallInput, type FolderPlaceMode, type ReviewInstallInput} from './installReview'
+
+function sameReviewPaths(a: {appId: string; id: string; path: string}[], b: {appId: string; id: string; path: string}[]) {
+	return a.length === b.length && a.every((item, i) => item.appId === b[i].appId && item.id === b[i].id && item.path === b[i].path)
+}
 
 // The store's "Before you install" body. The store sheet and the assistant both use this,
 // so an install from chat asks for the same access, folders, and one-time setup.
@@ -18,6 +22,7 @@ export function BeforeInstall({
 	onInstall,
 	onCancel,
 	openTerminal,
+	target,
 }: {
 	appId: string
 	appName: string
@@ -29,20 +34,20 @@ export function BeforeInstall({
 	onInstall: (input: ReviewInstallInput) => void
 	onCancel: () => void
 	openTerminal?: (command: string) => void
+	/** Where the app will be installed. Omitted, or "server", checks folders on this server. */
+	target?: string
 }) {
 	const toast = useToast()
 	const confirm = useConfirm()
-	const [allowed, setAllowed] = useState(false)
+	const [consentAt, setConsentAt] = useState<string | null>(null)
 	const [placed, setPlaced] = useState<Record<string, string | null>>({})
-	const [homeHint, setHomeHint] = useState('')
-	const proposed = Object.entries(placed).flatMap(([key, value]) => {
-		if (typeof value !== 'string' || !folderPathOk(value, homeHint)) return []
-		const slash = key.indexOf('/')
-		if (slash <= 0) return []
-		const path = value.trim().replace(/\/+$/, '')
-		return path ? [{appId: key.slice(0, slash), id: key.slice(slash + 1), path}] : []
-	})
-	const review = useInstallReview(appId, proposed)
+	// The suggestion is only known once folders arrive, so the checked list trails this review by one request.
+	const [tracked, setTracked] = useState<{appId: string; paths: ReturnType<typeof reviewFolderPaths>}>({appId, paths: []})
+	const proposed = tracked.appId === appId ? tracked.paths : []
+	const review = useInstallReview(appId, proposed, target)
+	const nextPaths = reviewFolderPaths(placed, review.data?.folders, review.data?.home)
+	if (tracked.appId !== appId || !sameReviewPaths(proposed, nextPaths)) setTracked({appId, paths: nextPaths})
+	const heldNote = useRef<Record<string, string>>({})
 	const [enableOidc, setEnableOidc] = useState(false)
 	const setOidcWithConfirm = async (on: boolean) => {
 		if (on) {
@@ -57,12 +62,11 @@ export function BeforeInstall({
 		}
 		setEnableOidc(on)
 	}
-	useEffect(() => setAllowed(false), [appId])
-	useEffect(() => setPlaced({}), [appId])
-	useEffect(() => setHomeHint(''), [appId])
+	useEffect(() => setConsentAt(null), [appId])
 	useEffect(() => {
-		if (review.data?.home) setHomeHint(review.data.home)
-	}, [review.data?.home])
+		heldNote.current = {}
+	}, [appId])
+	useEffect(() => setPlaced({}), [appId])
 	// Never auto-enable OIDC from defaultOn — sharing accounts needs the same confirm as flipping the switch.
 	useEffect(() => setEnableOidc(false), [appId])
 	const data = review.data
@@ -70,7 +74,26 @@ export function BeforeInstall({
 	const setup = data?.setup ?? []
 	const folders = data?.folders ?? []
 	const home = data?.home ?? ''
-	const choice = data ? reviewInstallInput(data, allowed, placed, enableOidc) : null
+	// The last review stays visible while a new path is checked. Install waits for this path.
+	// A tick counts only for the permissions and typed paths it was made on.
+	const signature = accessSignature(access, placed)
+	const allowed = accessSignatureMatches(consentAt, signature)
+	const choice = data && !review.isPlaceholderData ? reviewInstallInput(data, allowed, placed, enableOidc) : null
+	// The line under a path box. While the next check is on its way, a "not there" line stays put
+	// so the box does not lose focus. A path this user cannot open uses that same line.
+	const pathMessage = (key: string, folderAppId: string, id: string, value: string | null | undefined, mode: FolderPlaceMode) => {
+		const syntax = folderFieldError(mode, value, home)
+		if (syntax) return {error: syntax, hint: undefined as string | undefined}
+		const path = typeof value === 'string' ? value.trim().replace(/\/+$/, '') : ''
+		const hit = path ? data?.folderChecks?.find((c) => c.appId === folderAppId && c.id === id && c.path === path) : undefined
+		let note = folderAccessNote(hit ? hit.ok : undefined)
+		if (!note && path && heldNote.current[key] === PATH_NOT_READY) note = PATH_NOT_READY
+		if (note) heldNote.current[key] = note
+		else delete heldNote.current[key]
+		if (note === PATH_READY) return {error: undefined as string | undefined, hint: note}
+		if (note === PATH_NOT_READY) return {error: note, hint: undefined as string | undefined}
+		return {error: undefined as string | undefined, hint: undefined as string | undefined}
+	}
 	const copy = async (text: string) => {
 		if (await copyText(text)) toast('Copied')
 		else toast('Couldn’t copy here: select the command and copy it', true)
@@ -145,36 +168,11 @@ export function BeforeInstall({
 					)}
 				</div>
 			)}
-			{access.length > 0 && (
-				<div className="access-ask">
-					<div className="access-head">
-						<Icon name="alert" size={18} />
-						<b>{appName} asks for extra access</b>
-					</div>
-					{access.map((p) => (
-						<div className="access-item" key={`${p.appId}-${p.id}`}>
-							<b>
-								{p.label}
-								{access.some((x) => x.appId !== appId) ? ` · ${p.appName}` : ''}
-							</b>
-							<span>{p.detail}</span>
-							{['low-ports', 'devices', 'host-files', 'system', 'system-software', 'refused'].includes(p.id) && p.what?.length ? <span className="access-what">{p.what.join(', ')}</span> : null}
-						</div>
-					))}
-					{access.some((p) => p.id === 'refused') ? (
-						<p className="access-refused">{appName} asks for folders this server never gives an app (your whole home, its hidden folders, or system folders), so it can’t be installed.</p>
-					) : (
-						<label className="access-allow">
-							<input type="checkbox" checked={allowed} onChange={(e) => setAllowed(e.target.checked)} />
-							<span>I understand. Allow this for {appName}.</span>
-						</label>
-					)}
-				</div>
-			)}
 			{folders.map((f) => {
 				const k = folderKey(f)
 				const value = k in placed ? placed[k] : f.initial === 'home' ? (f.suggest ?? `${home}/`) : undefined
 				const mode = folderPlaceMode(value, home)
+				const message = pathMessage(k, f.appId, f.id, value, mode)
 				return (
 					<div key={k} className="glass card" style={{marginBottom: 16, borderRadius: 18}}>
 						<div style={{display: 'flex', gap: 12, alignItems: 'center', marginBottom: 6}}>
@@ -215,7 +213,8 @@ export function BeforeInstall({
 									autoCapitalize="off"
 									autoCorrect="off"
 									onChange={(e) => setPlaced((p) => ({...p, [k]: e.target.value}))}
-									error={folderFieldError(mode, value, home)}
+									error={message.error}
+									hint={message.hint}
 								/>
 							</div>
 						)}
@@ -279,6 +278,32 @@ export function BeforeInstall({
 						<Icon name="shield" size={18} />
 					</span>
 					<span style={{fontSize: 14.5}}>No access to your files or hardware needed.</span>
+				</div>
+			)}
+			{access.length > 0 && (
+				<div className="access-ask">
+					<div className="access-head">
+						<Icon name="alert" size={18} />
+						<b>{appName} asks for extra access</b>
+					</div>
+					{access.map((p) => (
+						<div className="access-item" key={`${p.appId}-${p.id}`}>
+							<b>
+								{p.label}
+								{access.some((x) => x.appId !== appId) ? ` · ${p.appName}` : ''}
+							</b>
+							<span>{p.detail}</span>
+							{['low-ports', 'devices', 'host-files', 'system', 'system-software', 'refused'].includes(p.id) && p.what?.length ? <span className="access-what">{p.what.join(', ')}</span> : null}
+						</div>
+					))}
+					{access.some((p) => p.id === 'refused') ? (
+						<p className="access-refused">{appName} asks for folders this server never gives an app (your whole home, its hidden folders, or system folders), so it can’t be installed.</p>
+					) : (
+						<label className="access-allow">
+							<input type="checkbox" checked={allowed} onChange={(e) => setConsentAt(e.target.checked ? signature : null)} />
+							<span>I understand. Allow this for {appName}.</span>
+						</label>
+					)}
 				</div>
 			)}
 			<div className="stack">
