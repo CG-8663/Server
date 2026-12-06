@@ -126,7 +126,7 @@ export const NIC_LABEL: Record<string, string> = {virtio: 'VirtIO (paravirtualiz
 export const BUS_LABEL: Record<string, string> = {virtio: 'VirtIO Block', sata: 'SATA', scsi: 'SCSI (VirtIO SCSI)', ide: 'IDE'}
 export const CACHE_LABEL: Record<string, string> = {default: 'Default (no cache)', none: 'No cache', writeback: 'Write back', writethrough: 'Write through', directsync: 'Direct sync', unsafe: 'Write back (unsafe)'}
 
-export const mib = (mb: number) => (mb >= 1024 ? `${Math.round((mb / 1024) * 100) / 100} GiB` : `${mb} MiB`)
+export {mib} from '../mib'
 export const rate = (bps: number) => (bps >= 1e6 ? `${(bps / 1e6).toFixed(1)} MB/s` : bps >= 1e3 ? `${(bps / 1e3).toFixed(1)} kB/s` : `${Math.round(bps)} B/s`)
 export const when = (t?: number) => (t ? new Date(t).toLocaleString(undefined, {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'}) : '–')
 export const driveName = (d: Drive) => (d.role === 'seed' ? 'Cloud-init drive' : d.role === 'answer' ? 'Windows answer file' : d.device === 'cdrom' ? `CD/DVD drive (${d.target})` : `Hard disk (${d.target})`)
