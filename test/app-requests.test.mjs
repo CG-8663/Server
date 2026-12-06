@@ -54,3 +54,15 @@ test('only an installed app proxy records a finished request', () => {
 	assert.equal(web.includes('noteAppRequest'), false)
 	assert.equal(web.includes('app-requests'), false)
 })
+
+test('a remote app key is not recorded', () => {
+	const gateway = readFileSync(new URL('../omarchyd/apps.mjs', import.meta.url), 'utf8')
+	const start = gateway.indexOf('async function openGateway')
+	const open = gateway.slice(start, gateway.indexOf('async function viewPortFor', start))
+	const finishAt = open.indexOf("res.on('finish'")
+	assert.ok(finishAt !== -1)
+	const finish = open.slice(finishAt, open.indexOf('r.pipe(res)', finishAt))
+	const guard = finish.search(/if\s*\(\s*key\.startsWith\('remote:'\)\s*\)\s*return/)
+	const note = finish.indexOf('noteAppRequest(')
+	assert.ok(guard !== -1 && note !== -1 && guard < note)
+})

@@ -1723,7 +1723,11 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 				if (headers['set-cookie']) headers['set-cookie'] = [].concat(headers['set-cookie']).filter((c) => !OWN_COOKIE.test(String(c).trim().split('=')[0]))
 				res.writeHead(r.statusCode ?? 502, frameable(headers, hostOnly(req)))
 				// Home counts a request once the app's response has been sent. A page this gateway writes itself is not one.
-				res.on('finish', () => noteAppRequest({appId: app.id, appName: app.name || app.id, at: Date.now()}))
+				// A remote app is not a request this server receives.
+				res.on('finish', () => {
+					if (key.startsWith('remote:')) return
+					noteAppRequest({appId: app.id, appName: app.name || app.id, at: Date.now()})
+				})
 				r.pipe(res)
 			})
 			up.on('timeout', () => up.destroy(new Error('timeout')))
