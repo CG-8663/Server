@@ -147,6 +147,88 @@ export function createTmux({conf, socket = 'omarchy', exec = execFile} = {}) {
 }
 
 const CLIP_MAX = 128 * 1024
+const OSC_CAP = 200 * 1024
+
+// The text an OSC 52 set carries. A query, or a payload that is not text, is empty.
+export function osc52SetText(body) {
+	const semi = String(body).indexOf(';')
+	if (semi <= 0) return ''
+	const targets = body.slice(0, semi)
+	if (!/^[cps01234567]+$/.test(targets)) return ''
+	const payload = body.slice(semi + 1).replace(/\s/g, '')
+	if (payload === '' || payload === '?') return ''
+	if (!/^[A-Za-z0-9+/]+={0,2}$/.test(payload)) return ''
+	const text = Buffer.from(payload, 'base64').toString('utf8')
+	if (!text.trim() || Buffer.byteLength(text) > CLIP_MAX) return ''
+	return text
+}
+
+// OSC 52 can arrive split across reads. One scanner per shell, so every open view shares it.
+export function createOsc52ClipScanner() {
+	let pending = Buffer.alloc(0)
+	return {
+		push(chunk) {
+			const found = []
+			let buf = pending.length ? Buffer.concat([pending, Buffer.from(chunk)]) : Buffer.from(chunk)
+			pending = Buffer.alloc(0)
+			while (buf.length) {
+				const esc = buf.indexOf(0x1b)
+				if (esc < 0) return found
+				if (esc > 0) buf = buf.subarray(esc)
+				if (buf.length < 5) {
+					pending = buf
+					return found
+				}
+				if (buf[1] !== 0x5d || buf.subarray(2, 5).toString('utf8') !== '52;') {
+					buf = buf.subarray(1)
+					continue
+				}
+				let end = -1
+				let term = 0
+				for (let i = 5; i < buf.length; i++) {
+					if (buf[i] === 0x07) {
+						end = i
+						term = 1
+						break
+					}
+					if (buf[i] === 0x1b && buf[i + 1] === 0x5c) {
+						end = i
+						term = 2
+						break
+					}
+					if (buf[i] === 0x1b && i + 1 === buf.length) {
+						pending = buf
+						return found
+					}
+					if (i > OSC_CAP) {
+						buf = buf.subarray(i)
+						end = -2
+						break
+					}
+				}
+				if (end === -2) continue
+				if (end < 0) {
+					pending = buf.length > OSC_CAP ? Buffer.alloc(0) : buf
+					return found
+				}
+				const text = osc52SetText(buf.subarray(5, end).toString('utf8'))
+				if (text) found.push(text)
+				buf = buf.subarray(end + term)
+			}
+			return found
+		},
+	}
+}
+
+// The same copy can be seen twice (the set, then tmux repeating it). One clip.
+export function noteSharedClip(state, userId, text, now) {
+	if (typeof text !== 'string' || !text.trim()) return false
+	if (state.userId === userId && state.text === text && now - state.at < 1000) return false
+	state.userId = userId
+	state.text = text
+	state.at = now
+	return true
+}
 
 // A binary frame from the browser that is about MODC's clipboard, not a keystroke.
 // Resize frames stay with parseResize. Text frames are what the person typed, so these are never those.
@@ -358,8 +440,15 @@ export function createReplayHistory(keep = KEEP) {
 }
 
 // Persistent shells, one per person and place (your own shell, or one per app).
-export function createTerminalSessions({exec = execFile, tmux = null} = {}) {
+export function createTerminalSessions({exec = execFile, tmux = null, onSharedClip = null} = {}) {
 	const sessions = new Map() // `${userId}:${appId || ''}` -> session
+	const shared = {userId: '', text: '', at: 0}
+	// One write into the Clip book, whoever is watching this shell.
+	const keepShared = (userId, text) => {
+		if (typeof onSharedClip !== 'function') return
+		if (!noteSharedClip(shared, userId, text, Date.now())) return
+		onSharedClip(userId, text)
+	}
 
 	// Resize to the latest size asked for, one at a time (a window being dragged asks many times).
 	const resizeTo = (s, cols, rows) => {
@@ -407,7 +496,10 @@ export function createTerminalSessions({exec = execFile, tmux = null} = {}) {
 		// Nothing else listens for that EPIPE, and it would take the whole daemon down.
 		child.stdin.on('error', () => {})
 		const s = {child, cols, rows, history: createReplayHistory(), sockets: new Set(), used: Date.now(), pty: null}
+		const userId = key.split(':')[0]
+		const osc = createOsc52ClipScanner()
 		const out = (d) => {
+			for (const text of osc.push(d)) keepShared(userId, text)
 			s.history.push(d)
 			for (const ws of s.sockets) {
 				if (ws.readyState !== ws.OPEN) continue
@@ -502,7 +594,11 @@ export function createTerminalSessions({exec = execFile, tmux = null} = {}) {
 				} else if (clip?.type === 'clipboard-set') {
 					const fail = () => tell(ws, {type: 'clipboard', ok: false})
 					if (!tmux) fail()
-					else tmux.setBuffer(clip.text).then((ok) => (ok ? publishClipboard(clip.text) : fail()), fail)
+					else tmux.setBuffer(clip.text).then((ok) => {
+						if (!ok) return fail()
+						keepShared(userId, clip.text)
+						publishClipboard(clip.text)
+					}, fail)
 				}
 				return
 			}

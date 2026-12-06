@@ -189,13 +189,9 @@ export function TerminalScreen({
 		// the browser's own menu opens instead, and its Paste works (the terminal puts its input
 		// under the pointer for that). MODC's clipboard is separate: Ctrl+Shift+C / Ctrl+Shift+V.
 		// A copy that arrived from tmux. It stays off this computer's pasteboard.
-		// Reading the buffer (another tab, or this one opening) only remembers it. A new copy is kept.
+		// Reading the buffer (another tab, or this one opening) only remembers it. The server keeps the Clip book.
 		const rememberClip = (text: string) => {
 			sessionClip.current = text ? {text} : null
-		}
-		// The shared clipboard is also a clip in the Clip book. The same text again within a moment stays one clip.
-		const keepSharedClip = (text: string) => {
-			clipText(text, 'terminal').catch((err: Error) => toast(err.message, true))
 		}
 		// Put the selection on MODC's clipboard (the tmux buffer every terminal tab shares).
 		const copyModc = (text: string) => {
@@ -203,7 +199,6 @@ export function TerminalScreen({
 			const ws = wsRef.current
 			if (ws?.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({type: 'clipboard-set', text})))
 			toast('Copied to MODC')
-			keepSharedClip(text)
 		}
 		// Ask tmux for the buffer now, so a copy made in another tab is the one that lands.
 		let awaitingModcPaste = false
@@ -242,7 +237,6 @@ export function TerminalScreen({
 			}
 			if (replaying > 0) return true
 			rememberClip(action.text)
-			keepSharedClip(action.text)
 			return true
 		})
 		const onContextMenu = (e: MouseEvent) => {
