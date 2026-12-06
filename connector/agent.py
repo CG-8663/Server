@@ -5609,16 +5609,27 @@ def task_screen_share_command(pkg, desktop):
     if not pkg_name:
         why = str((desktop or {}).get("why") or "").strip()
         raise RuntimeError(why or "Screen sharing can’t be installed on this computer.")
+    root = hasattr(os, "geteuid") and os.geteuid() == 0
+    s = "" if root else "sudo "
+    if pkg == "pacman":
+        # A fresh install (Omarchy's included) can have no package lists yet ("database file for 'core'
+        # does not exist", then "target not found"), or old ones. Then: refresh the lists and update
+        # the system with it (-Syu), Arch's only safe way; -Sy alone can leave a partial upgrade.
+        return (
+            f"if ls /var/lib/pacman/sync/*.db >/dev/null 2>&1 && {s}pacman -S --needed --noconfirm {pkg_name}; then :; else\n"
+            f"  echo 'Refreshing the package lists and updating this computer first (pacman -Syu). This can take a while.'\n"
+            f"  {s}pacman -Syu --needed --noconfirm {pkg_name}\n"
+            "fi"
+        )
     commands = {
-        "pacman": f"sudo pacman -S --needed --noconfirm {pkg_name}",
-        "apt": f"sudo DEBIAN_FRONTEND=noninteractive apt-get install -y {pkg_name}",
+        "apt": f"sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y {pkg_name}",
         "dnf": f"sudo dnf install -y {pkg_name}",
         "zypper": f"sudo zypper --non-interactive install {pkg_name}",
     }
     command = commands.get(pkg or "")
     if not command:
         raise RuntimeError("This computer’s package manager can’t install screen sharing from here.")
-    return without_sudo(command)
+    return without_sudo(command, root)
 
 
 def _bash_task(command):

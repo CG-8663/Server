@@ -59,6 +59,25 @@ class NamedTaskScripts(unittest.TestCase):
         self.assertIn(b"x11vnc", x11["body"])
         self.assertNotIn(b"wayvnc", x11["body"])
 
+    def test_screen_share_on_arch_refreshes_missing_or_old_package_lists_safely(self):
+        # A fresh install has no package lists ("database file for 'core' does not exist"): plain
+        # pacman -S fails with "target not found". Refresh with a full update (-Syu), never -Sy alone.
+        with mock.patch.object(agent.os, "geteuid", return_value=1000):
+            cmd = agent.task_screen_share_command("pacman", {"kind": "wlroots"})
+        self.assertIn("ls /var/lib/pacman/sync/*.db", cmd)
+        self.assertIn("sudo pacman -S --needed --noconfirm wayvnc", cmd)
+        self.assertIn("sudo pacman -Syu --needed --noconfirm wayvnc", cmd)
+        self.assertNotRegex(cmd, r"pacman -Sy(?!u)")
+        with mock.patch.object(agent.os, "geteuid", return_value=0):
+            root = agent.task_screen_share_command("pacman", {"kind": "wlroots"})
+        self.assertNotIn("sudo", root)
+        # apt refreshes its lists first too.
+        with mock.patch.object(agent.os, "geteuid", return_value=1000):
+            self.assertEqual(agent.task_screen_share_command("apt", {"kind": "x11"}), "sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y x11vnc")
+        # It still runs under bash -euo pipefail without stopping at the first failed try.
+        body = agent._bash_task(cmd).decode()
+        self.assertTrue(body.startswith("#!/usr/bin/env bash\nset -euo pipefail\nif "))
+
     def test_screen_share_refuses_when_it_cannot_name_a_package(self):
         with mock.patch.object(agent, "desktop_kind", return_value={"kind": "none", "ok": False, "why": "Nobody is signed in to a desktop on this computer."}):
             with self.assertRaisesRegex(RuntimeError, "signed in"):

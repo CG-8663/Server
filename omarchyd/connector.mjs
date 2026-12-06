@@ -1310,6 +1310,19 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				})()
 				return
 			}
+			// Screen sharing's install command lives in the connector: bring an older one up to date first
+			// (when Manage allows it), so it runs this server's fixes. If it can't be updated, run it as is.
+			if (task === 'screen-share') {
+				void (async () => {
+					try {
+						if (may(a, 'manage')) await prepareAgent(a.id)
+					} catch {}
+					const liveAgent = live.get(a.id)
+					if (!liveAgent) return closeSocket(browserWs, 1011, 'That computer is offline')
+					attach(liveAgent, {})
+				})()
+				return
+			}
 			return attach(l, {})
 		}
 		// A shell in an app container on this computer. The server names the app. The browser does not choose the command.

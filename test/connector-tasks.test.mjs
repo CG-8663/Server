@@ -445,3 +445,13 @@ test('an old connector is updated once before a container console opens', async 
 		await rm(root, {recursive: true, force: true})
 	}
 })
+
+test('task output hides OSC markers (sudo and systemd print \\e]3008;… around a session)', async () => {
+	const {appendTaskOutput, sudoPromptWaiting} = await import('../web/src/containers/setupTask.ts')
+	const chunk = "[sudo] password for chris: \r\n\u001b]3008;start=4711;user=chris;type=session\u001b\\warning: database file for 'core' does not exist\r\n\u001b]3008;end=4711\u001b\\\r\n"
+	const out = appendTaskOutput('', chunk)
+	assert.doesNotMatch(out, /3008/)
+	assert.match(out, /^\[sudo\] password for chris: \nwarning: database file for 'core' does not exist\n/)
+	// A prompt still counts with an OSC right after it.
+	assert.equal(sudoPromptWaiting(appendTaskOutput('', '\u001b]3008;start=1\u0007[sudo] password for chris: ')), true)
+})

@@ -1,7 +1,8 @@
 // A joined computer's Incus setup. The page counts sudo's password prompts in the task output and
 // sends the password only then, as one line, into that task's terminal.
 
-const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]/g
+// Colour and cursor codes, and OSC markers (newer sudo and systemd print \e]3008;start=…\e\\ around a session).
+const ANSI = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b\[[0-?]*[ -/]*[@-~]/g
 const SUDO_PROMPT = /(?:\[sudo\] password for \S+:[ \t]*|Password:[ \t]*)(?=\r|\n|$)/gi
 
 export function sudoPromptCount(text: string): number {
