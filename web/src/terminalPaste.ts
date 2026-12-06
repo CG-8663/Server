@@ -16,6 +16,73 @@ export function terminalPasteDecision(clipboardText: string | null): {prevent: b
 	return {prevent: true, text: clipboardText}
 }
 
+// MODC's clipboard: what tmux last stored (OSC 52, or a copy from another terminal tab).
+export type SessionClip = {text: string} | null
+
+// Which clipboard a copy or paste means. Ctrl+Shift picks MODC. Cmd+Shift is left to the
+// browser: Chrome opens the developer console on Cmd+Shift+C. Without Shift, the computer
+// the browser is on (the Mac, when that is where the page is open).
+export type ClipTarget = 'local' | 'modc'
+
+export function terminalClipTarget(e: {key: string; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; altKey?: boolean}): ClipTarget | null {
+	if (e.altKey) return null
+	const k = e.key.toLowerCase()
+	if (k !== 'c' && k !== 'v') return null
+	if (e.metaKey && e.shiftKey) return null
+	if (e.ctrlKey && e.shiftKey) return 'modc'
+	if (!e.ctrlKey && !e.metaKey) return null
+	return 'local'
+}
+
+// ⌘C (no Shift) must not be cancelled. The browser then fires `copy`, and the terminal puts the
+// selection on this computer's clipboard. That works on http://. preventDefault skips that event,
+// and this computer's clipboard stays as it was. Ctrl+C does not fire `copy` on a Mac.
+export function terminalLocalCopyUsesBrowser(e: {metaKey?: boolean; ctrlKey?: boolean; shiftKey?: boolean; altKey?: boolean}): boolean {
+	return !!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey
+}
+
+// `local` is the browser clipboard. `modc` is the tmux paste buffer, shared by every terminal tab.
+export function terminalPasteText(browserText: string | null, session: SessionClip, source: ClipTarget = 'local'): string {
+	if (source === 'modc') return session?.text ?? ''
+	return browserText ?? ''
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+	let bin = ''
+	for (const b of bytes) bin += String.fromCharCode(b)
+	return btoa(bin)
+}
+
+function base64ToText(payload: string): string {
+	const clean = payload.replace(/\s/g, '')
+	if (clean === '') return ''
+	if (!/^[A-Za-z0-9+/]+={0,2}$/.test(clean)) throw new Error('bad base64')
+	const bin = atob(clean)
+	const bytes = new Uint8Array(bin.length)
+	for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+	return new TextDecoder().decode(bytes)
+}
+
+// OSC 52 payload after the "52;" (for example "c;aGVsbG8=" or "c;?").
+export function osc52Action(data: string): {type: 'set'; text: string} | {type: 'query'} | null {
+	const semi = data.indexOf(';')
+	if (semi <= 0) return null
+	const targets = data.slice(0, semi)
+	if (!/^[cps01234567]+$/.test(targets)) return null
+	const payload = data.slice(semi + 1)
+	if (payload === '?') return {type: 'query'}
+	try {
+		return {type: 'set', text: base64ToText(payload)}
+	} catch {
+		return null
+	}
+}
+
+// Reply a terminal sends when a program asks for the clipboard (OSC 52 query).
+export function osc52Reply(text: string): string {
+	return `\x1b]52;c;${bytesToBase64(new TextEncoder().encode(text))}\x07`
+}
+
 // What a terminal sends back on its own when the screen asks: device attributes (ESC[?…c, ESC[>…c),
 // cursor position and status (ESC[…R, ESC[0n), mode reports (ESC[?…$y), its name (DCS >|…), and
 // colour answers (OSC 4/10/11/12 …rgb:…). Never something a person types.

@@ -14,7 +14,8 @@ import {Icon} from './icons'
 import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
 import {terminalCloseOutcome, terminalStatusLabel} from './terminalClose'
 import {forwardTerminalInput, ignoreOpeningFocus} from './terminalInput'
-import {isTerminalReply, pasteInto, selectableLines, terminalPasteDecision} from './terminalPaste'
+import {isTerminalReply, osc52Action, osc52Reply, pasteInto, selectableLines, terminalClipTarget, terminalLocalCopyUsesBrowser, terminalPasteDecision, terminalPasteText} from './terminalPaste'
+import type {SessionClip} from './terminalPaste'
 import {SEQ, applyTerminalModifiers} from './terminalKeys'
 import {AppIcon, haptic, useConfirm, usePortalRoot, useScreenLock, useToast} from './ui'
 
@@ -106,6 +107,8 @@ export function TerminalScreen({
 	const [selecting, setSelecting] = useState<{lines: string[]; at: number} | null>(null)
 	const selectAt = useRef<HTMLDivElement>(null)
 	const pasteRef = useRef<() => void>(() => {})
+	// MODC's clipboard: tmux's paste buffer. This computer's clipboard is the browser's, and the two stay separate.
+	const sessionClip = useRef<SessionClip>(null)
 	const [pasteText, setPasteText] = useState('')
 	const pasteField = useRef<HTMLTextAreaElement>(null)
 	const pasteCaret = useRef<number | null>(null)
@@ -181,45 +184,79 @@ export function TerminalScreen({
 		termRef.current = term
 		term.open(el)
 
-		// Right-click, as in most terminals: with text selected it copies it; otherwise it pastes.
-		// Reading the clipboard needs https://; on http:// the browser's own menu opens instead,
-		// and its Paste works (the terminal puts its input under the pointer for that).
-		const copyText = (text: string) => {
-			if (window.isSecureContext && navigator.clipboard?.writeText) return navigator.clipboard.writeText(text)
-			const t = document.createElement('textarea')
-			t.value = text
-			t.style.cssText = 'position:fixed;opacity:0;pointer-events:none'
-			document.body.appendChild(t)
-			t.select()
-			document.execCommand('copy')
-			t.remove()
-			return Promise.resolve()
+		// Right-click, as in most terminals: with text selected it copies it to this computer;
+		// otherwise it pastes from this computer. Reading the clipboard needs https://; on http://
+		// the browser's own menu opens instead, and its Paste works (the terminal puts its input
+		// under the pointer for that). MODC's clipboard is separate: Ctrl+Shift+C / Ctrl+Shift+V.
+		// A copy that arrived from tmux. It stays off this computer's pasteboard.
+		const rememberClip = (text: string) => {
+			sessionClip.current = text ? {text} : null
 		}
+		// Put the selection on MODC's clipboard (the tmux buffer every terminal tab shares).
+		const copyModc = (text: string) => {
+			sessionClip.current = {text}
+			const ws = wsRef.current
+			if (ws?.readyState === WebSocket.OPEN) ws.send(new TextEncoder().encode(JSON.stringify({type: 'clipboard-set', text})))
+			toast('Copied to MODC')
+		}
+		// Ask tmux for the buffer now, so a copy made in another tab is the one that lands.
+		let awaitingModcPaste = false
+		// Ctrl+Shift+V is also a browser paste. Drop that paste from this computer for a moment.
+		let suppressLocalPaste = false
+		let suppressTimer = 0
+		const pasteModc = () => {
+			suppressLocalPaste = true
+			window.clearTimeout(suppressTimer)
+			suppressTimer = window.setTimeout(() => {
+				suppressLocalPaste = false
+			}, 150)
+			const ws = wsRef.current
+			if (!ws || ws.readyState !== WebSocket.OPEN) {
+				const text = terminalPasteText(null, sessionClip.current, 'modc')
+				if (text) term.paste(text)
+				else toast('MODC clipboard is empty', true)
+				return
+			}
+			awaitingModcPaste = true
+			ws.send(new TextEncoder().encode(JSON.stringify({type: 'clipboard-get'})))
+		}
+		// Set before the clipboard handler: a resumed screen replays old copies, which are not the buffer now.
+		let replaying = 0
+		// A program in the shell copies with OSC 52. tmux stores that in its paste buffer, so a copy
+		// from inside the shell (Grok's copy command, for example) always addresses MODC's clipboard.
+		// That key never reaches the browser, so ⌘C and Ctrl+Shift+C cannot steer it.
+		const oscDispose = term.parser.registerOscHandler(52, (data) => {
+			const action = osc52Action(data)
+			if (!action) return false
+			if (action.type === 'query') {
+				if (replaying > 0) return true
+				const ws = wsRef.current
+				if (ws?.readyState === WebSocket.OPEN) ws.send(osc52Reply(sessionClip.current?.text ?? ''))
+				return true
+			}
+			if (replaying > 0) return true
+			rememberClip(action.text)
+			return true
+		})
 		const onContextMenu = (e: MouseEvent) => {
 			// A long-press on a phone keeps its own behaviour.
 			if ((e as PointerEvent).pointerType === 'touch' || !matchMedia('(any-pointer: fine)').matches) return
 			const selected = term.getSelection()
 			if (selected) {
 				e.preventDefault()
-				copyText(selected).then(
-					() => {
-						toast('Copied')
-						clipText(selected, 'terminal').catch((err: Error) => toast(err.message, true))
-					},
-					() => toast('Couldn’t copy', true),
-				)
-				term.clearSelection()
+				// Fires `copy`. The terminal writes the selection to this computer's clipboard, on http:// too.
+				document.execCommand('copy')
 				term.focus()
 				return
 			}
-			// Paste, like a terminal on the machine: straight from the clipboard where the browser
-			// allows reading it (https://). On http:// browsers never let a page read the clipboard, so
-			// their own menu opens with Paste (xterm puts its input under the pointer for that).
+			// Paste from this computer, where the browser allows reading the clipboard (https://).
+			// On http:// that read is refused, so the browser's own menu opens with Paste.
 			if (!window.isSecureContext || !navigator.clipboard?.readText) return
 			e.preventDefault()
 			navigator.clipboard.readText().then(
 				(text) => {
-					if (text) term.paste(text)
+					const chosen = terminalPasteText(text, null, 'local')
+					if (chosen) term.paste(chosen)
 					term.focus()
 				},
 				() => pasteRef.current(),
@@ -227,8 +264,15 @@ export function TerminalScreen({
 		}
 		el.addEventListener('contextmenu', onContextMenu)
 		// Take a clipboard paste once. Otherwise the browser also drops it into xterm's hidden
-		// field and keeps sending the last character.
+		// field and keeps sending the last character. This event is this computer's clipboard
+		// (⌘V / Ctrl+V). MODC's buffer is requested on its own, with Ctrl+Shift held.
 		const onPaste = (e: ClipboardEvent) => {
+			if (suppressLocalPaste) {
+				suppressLocalPaste = false
+				e.preventDefault()
+				e.stopPropagation()
+				return
+			}
 			const decision = terminalPasteDecision(e.clipboardData ? e.clipboardData.getData('text/plain') : null)
 			if (!decision.prevent) return
 			e.preventDefault()
@@ -236,33 +280,49 @@ export function TerminalScreen({
 			if (decision.text) term.paste(decision.text)
 		}
 		el.addEventListener('paste', onPaste, true)
-		// Keyboard copy and paste as on a desktop: Ctrl+V and Ctrl+Shift+V paste (the browser's own
-		// paste, which works on http:// too), Ctrl+Shift+C copies, and Ctrl+C copies when text is
-		// selected (otherwise it interrupts, as always). Without this Ctrl+V sent ^V to the shell.
+		// ⌘C / ⌘V and Ctrl+V use this computer's clipboard. Ctrl+Shift+C / Ctrl+Shift+V use MODC's,
+		// the tmux buffer shared by every terminal tab. Cmd+Shift+C stays with the browser: Chrome
+		// opens the developer console on that chord. Ctrl+C still interrupts when nothing is selected.
+		// Returning false lets the browser fire paste for this computer's clipboard.
 		term.attachCustomKeyEventHandler((e) => {
-			if (e.type !== 'keydown' || !matchMedia('(any-pointer: fine)').matches || e.altKey || e.metaKey) return true
+			if (e.type !== 'keydown' || !matchMedia('(any-pointer: fine)').matches) return true
+			const target = terminalClipTarget(e)
+			// Cmd+Shift+C/V is the browser's. Returning true would let the terminal eat the key.
+			if (!target) return e.metaKey && e.shiftKey ? false : true
 			const k = e.key.toLowerCase()
-			if (e.ctrlKey && k === 'v') return false
-			if (e.ctrlKey && k === 'c' && (e.shiftKey || term.hasSelection())) {
-				const selected = term.getSelection()
-				if (!selected) return false
-				e.preventDefault()
-				copyText(selected).then(
-					() => {
-						toast('Copied')
-						clipText(selected, 'terminal').catch((err: Error) => toast(err.message, true))
-					},
-					() => toast('Couldn’t copy', true),
-				)
-				term.clearSelection()
+			if (k === 'v') {
+				if (target === 'modc') {
+					e.preventDefault()
+					pasteModc()
+				}
 				return false
 			}
-			return true
+			// Plain Ctrl+C with no selection stops the program. ⌘C and a selection copy locally.
+			if (target === 'local' && e.ctrlKey && !e.metaKey && !term.hasSelection()) return true
+			const selected = term.getSelection()
+			// Ctrl+Shift+C is MODC's even when nothing is selected, so the browser does not take the chord.
+			if (!selected) {
+				if (target === 'modc') e.preventDefault()
+				return false
+			}
+			// ⌘C: do not cancel the key. The browser fires `copy` afterwards, and the terminal puts
+			// the selection on this computer's clipboard. Cancelling it left that clipboard unchanged.
+			if (target === 'local' && terminalLocalCopyUsesBrowser(e)) return false
+			e.preventDefault()
+			if (target === 'modc') {
+				copyModc(selected)
+				term.clearSelection()
+			} else document.execCommand('copy')
+			return false
 		})
 		const onClip = (e: ClipboardEvent) => {
 			const selected = term.getSelection()
 			const target = e.target
 			if (!selected || !(target instanceof Node) || !el.contains(target)) return
+			if (e.type === 'copy') {
+				toast('Copied')
+				term.clearSelection()
+			}
 			clipText(selected, 'terminal', e.type === 'cut').catch((err: Error) => toast(err.message, true))
 		}
 		document.addEventListener('copy', onClip)
@@ -334,7 +394,6 @@ export function TerminalScreen({
 			}
 		}
 
-		let replaying = 0
 		let replayNext = false
 		const send = (data: string) => {
 			const ws = wsRef.current
@@ -448,7 +507,7 @@ export function TerminalScreen({
 				}
 				// Text frames are about the session: resumed (what was on screen follows, drawn at the
 				// size it was), and the size it's now at. Resize in order with the output around it.
-				let m: {type?: string; resumed?: boolean; cols?: number; rows?: number}
+				let m: {type?: string; resumed?: boolean; cols?: number; rows?: number; text?: string; reply?: boolean; ok?: boolean}
 				try {
 					m = JSON.parse(e.data)
 				} catch {
@@ -457,6 +516,18 @@ export function TerminalScreen({
 				if (m.type === 'session') {
 					setResumed(!!m.resumed)
 					replayNext = !!m.resumed
+				}
+				if (m.type === 'clipboard') {
+					if (m.ok === false) toast('Couldn’t copy to MODC', true)
+					else if (typeof m.text === 'string') {
+						rememberClip(m.text)
+						if (m.reply && awaitingModcPaste) {
+							awaitingModcPaste = false
+							if (m.text) term.paste(m.text)
+							else toast('MODC clipboard is empty', true)
+							term.focus()
+						}
+					}
 				}
 				if ((m.type === 'session' || m.type === 'size') && m.cols && m.rows) {
 					// In order with the output around it: a resumed screen replays at the size it was
@@ -592,6 +663,8 @@ export function TerminalScreen({
 			ta?.removeEventListener('focus', onFocus)
 			ta?.removeEventListener('blur', onBlur)
 			wsRef.current?.close()
+			oscDispose.dispose()
+			window.clearTimeout(suppressTimer)
 			el.removeEventListener('contextmenu', onContextMenu)
 			el.removeEventListener('paste', onPaste, true)
 			document.removeEventListener('copy', onClip)
@@ -785,7 +858,7 @@ export function TerminalScreen({
 				<button className="round-btn" aria-label="New session" title="New session" onClick={newSession} disabled={!live}>
 					<Icon name="reset" size={19} />
 				</button>
-				<button className="round-btn" aria-label="Paste" onClick={paste} disabled={!live}>
+				<button className="round-btn" aria-label="Paste" title="Paste from this computer. Ctrl+Shift+V pastes MODC’s clipboard." onClick={paste} disabled={!live}>
 					<Icon name="clipboard" size={19} />
 				</button>
 			</header>
