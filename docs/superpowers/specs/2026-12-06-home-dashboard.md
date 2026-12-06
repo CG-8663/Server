@@ -12,7 +12,7 @@
 
 Every line is a required feature. The plan task that owns it is in parentheses.
 
-- [ ] Four sections, in order: Performance, Activity, Places, Pins (Task 2, Task 10)
+- [ ] Four sections. The default order is Performance, Activity, Places, then Pins. The account can reorder Performance, Activity, and Places. Pins stay last (Task 2, Task 10)
 - [ ] One pencil for the whole dashboard opens a sheet titled Dashboard (Task 2)
 - [ ] Sheet rows: CPU, Memory, Storage, Network, GPU, Battery, Power, Machines, Virtual machines, Containers, Apps, People, Requests, Transfers, Map (Task 1)
 - [ ] Choice saved on the account and synced, so the phone and the desktop match (Task 1)
@@ -149,6 +149,8 @@ One pencil on the dashboard. Its accessible name is `Choose what Home shows`.
 
 The sheet title is `Dashboard`. Each row is one widget: the name, the current reading, and a switch. The order in the sheet is the order in the compaction checklist: CPU, Memory, Storage, Network, GPU, Battery, Power, Machines, Virtual machines, Containers, Apps, People, Requests, Transfers, Map.
 
+Above those switches, the sheet lists the sections Performance, Activity, and Places. The account can change that order. Each row can be dragged. Each row also has Move up and Move down, and the drag handle takes Arrow up, Arrow down, Home, and End. The accessible name of each control includes the section name. Pins stay last and are not in the list. The saved field is `dashboardSections`: the three ids, or null for Performance, then Activity, then Places. An empty section is still left out. The others keep the saved order.
+
 The choice is a preference on the account, synced the way `statPicks` is synced (`SYNCED_PREF_KEYS` in `web/src/prefsSync.ts`). It is a new field, `dashboardWidgets`. It does not reuse `statPicks`. Machine gauge choices and Home choices are different lists.
 
 Shape: `{on: string[], off: string[]} | null`, same cleaning rules as stat picks (strings, unique, cap 40).
@@ -190,6 +192,10 @@ Use these words. Do not rename them in implementation.
 | --- | --- |
 | Pencil | Choose what Home shows |
 | Sheet title | Dashboard |
+| Section list | Sections |
+| Move a section earlier | Move {name} up |
+| Move a section later | Move {name} down |
+| Drag handle | Reorder {name} |
 | Empty dashboard | Nothing shown |
 | Unplaced machines | 2 machines have no place |
 | Failed transfers | 1 failed |

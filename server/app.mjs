@@ -1712,6 +1712,18 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const cleanTempPicks = (value) => cleanPicks(value, TEMP_ID)
 	const cleanStatPicks = (value) => cleanPicks(value, STAT_ID)
 	const cleanDashboardWidgets = (value) => cleanPicks(value, STAT_ID)
+	// Home section order. The same three ids as web/src/home/sections.ts. Pins are not included.
+	const DASHBOARD_SECTION_IDS = ['performance', 'activity', 'places']
+	const cleanDashboardSections = (value) => {
+		if (!Array.isArray(value) || value.length !== DASHBOARD_SECTION_IDS.length) return {ok: false}
+		const out = []
+		for (const id of value) {
+			if (typeof id !== 'string' || !DASHBOARD_SECTION_IDS.includes(id) || out.includes(id)) return {ok: false}
+			out.push(id)
+		}
+		const same = out.every((id, i) => id === DASHBOARD_SECTION_IDS[i])
+		return {ok: true, value: same ? null : out}
+	}
 	const prefsOf = (accountId) => store.getConfig().prefs?.[accountKey(accountId)] ?? null
 	const savePrefs = async (accountId, patch) => {
 		const key = accountKey(accountId)
@@ -1740,7 +1752,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	api.post('/prefs', catchSave(async (req, res) => {
 		const session = requireSession(req, res)
 		if (!session) return
-		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
+		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
 		const patch = {}
 		// How the assistant looks for this account (character, name, motion). Appearance only: it never
 		// reaches the assistant itself. Checked field by field; anything else is dropped.
@@ -1839,6 +1851,15 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				const picks = cleanDashboardWidgets(dashboardWidgets)
 				if (!picks.ok) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad dashboard choice'}})
 				patch.dashboardWidgets = picks.value
+			}
+		}
+		// Order of Home's sections. Null is Performance, Activity, Places. Pins stay last and are not in this list.
+		if (dashboardSections !== undefined) {
+			if (dashboardSections === null) patch.dashboardSections = null
+			else {
+				const order = cleanDashboardSections(dashboardSections)
+				if (!order.ok) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad dashboard order'}})
+				patch.dashboardSections = order.value
 			}
 		}
 		// Which temperature sensors this account shows. Null clears the choice.

@@ -803,6 +803,36 @@ html.desk-mode .group.screen-list {
 .home-dashboard [aria-label="Pins"] > .empty {
 	margin-top: 18px;
 }
+.dash-kicker {
+	margin: 16px 4px 8px;
+	font-size: 13px;
+	font-weight: 650;
+	color: var(--fg-2);
+}
+ol.dash-order {
+	list-style: none;
+	margin: 0;
+	padding: 4px 0;
+	touch-action: none;
+	user-select: none;
+}
+ol.dash-order .row {
+	touch-action: none;
+	cursor: grab;
+}
+ol.dash-order .dash-handle {
+	touch-action: none;
+	cursor: grab;
+}
+ol.dash-order .icon-btn {
+	align-self: center;
+}
+ol.dash-order .row[data-over='true'] {
+	background: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+ol.dash-order .row[data-dragging='true'] {
+	opacity: 0.55;
+}
 .fact {
 	display: inline-flex;
 	align-items: center;
