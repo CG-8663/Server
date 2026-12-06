@@ -19,7 +19,10 @@ export const WIDGET_SECTIONS: Record<DashboardWidgetId, HomeSection> = {
 	network: 'performance',
 	gpu: 'performance',
 	battery: 'performance',
+	power: 'performance',
 	machines: 'activity',
+	vms: 'activity',
+	containers: 'activity',
 	apps: 'activity',
 	people: 'activity',
 	requests: 'activity',
@@ -62,11 +65,33 @@ export function memoryCaption(busiest: string | null, swap: {name: string; used:
 	return busiest
 }
 
-/** Computers online, out of computers in the set. An empty set is not a box. */
+/** Online out of the set. An empty set is not a box. Computers, virtual machines, and containers each use their own set. */
 export function machinesCount(computers: readonly {online: boolean}[] | null | undefined): string | null {
 	if (!computers?.length) return null
 	const online = computers.filter((computer) => computer.online).length
 	return `${online}/${computers.length}`
+}
+
+/** Watts the graphics cards report. A missing reading is left out. None at all is null. */
+export function graphicsWatts(groups: readonly (readonly {power?: number | null}[] | null | undefined)[]): number | null {
+	let sum = 0
+	let any = false
+	for (const group of groups) {
+		for (const gpu of group ?? []) {
+			const watts = gpu?.power
+			if (watts == null || !Number.isFinite(watts) || watts < 0) continue
+			sum += watts
+			any = true
+		}
+	}
+	if (!any) return null
+	return Math.round(sum * 10) / 10
+}
+
+/** The number beside W. A whole watt stays a whole number. */
+export function wattsText(watts: number): string {
+	const rounded = Math.round(watts * 10) / 10
+	return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1)
 }
 
 /** Running out of installed. The caption is a failed or unknown app. */

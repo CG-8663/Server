@@ -256,6 +256,7 @@ function nvidiaGpu(line) {
 		return n == null ? null : Math.round(n * 1024 * 1024)
 	}
 	const t = num(temp)
+	const draw = parts.length >= 8 ? num(parts[7]) : null
 	return {
 		id: uuid || `nvidia-${i}`,
 		index: i,
@@ -264,11 +265,12 @@ function nvidiaGpu(line) {
 		memoryUsed: mib(memUsed),
 		memoryTotal: mib(memTotal),
 		temperature: t == null ? null : Math.round(t),
+		power: draw == null ? null : Math.round(draw * 10) / 10,
 	}
 }
 
 async function nvidiaGpus(run) {
-	const out = await run('nvidia-smi', ['--query-gpu=index,name,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu', '--format=csv,noheader,nounits'], 8_000)
+	const out = await run('nvidia-smi', ['--query-gpu=index,name,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw', '--format=csv,noheader,nounits'], 8_000)
 	const gpus = []
 	for (const line of String(out).split('\n')) {
 		if (!line.trim()) continue
@@ -313,11 +315,15 @@ async function drmGpus(list, readText, {skipVendors = new Set()} = {}) {
 			}
 		}
 		let temperature = null
+		let power = null
 		for (const hw of await list(`${dir}/hwmon`).catch(() => [])) {
-			const t = num(await readText(`${dir}/hwmon/${hw}/temp1_input`))
-			if (t != null) {
-				temperature = Math.round(t / 1000)
-				break
+			if (temperature == null) {
+				const t = num(await readText(`${dir}/hwmon/${hw}/temp1_input`))
+				if (t != null) temperature = Math.round(t / 1000)
+			}
+			if (power == null) {
+				const p = num(await readText(`${dir}/hwmon/${hw}/power1_average`))
+				if (p != null) power = Math.round((p / 1e6) * 10) / 10
 			}
 		}
 		const product = (await readText(`${dir}/product_name`)).trim()
@@ -326,7 +332,7 @@ async function drmGpus(list, readText, {skipVendors = new Set()} = {}) {
 		// and no utilisation. Intel is listed anyway: its busy file is often absent.
 		const reading = used != null || memoryUsed != null || memoryTotal != null
 		if (!reading && vendor !== VENDOR_INTEL) continue
-		gpus.push({id: `drm-${card}`, index: Number(card.slice(4)), name, used, memoryUsed, memoryTotal, temperature})
+		gpus.push({id: `drm-${card}`, index: Number(card.slice(4)), name, used, memoryUsed, memoryTotal, temperature, power})
 	}
 	return gpus
 }
@@ -359,7 +365,7 @@ export async function gpuUsage({run = sh, list = readdir, read: readText = read,
 		const t = now()
 		let nvidia
 		if (lastNvidia && (await nvidiaAsleep({list, read: readText}))) {
-			nvidia = lastNvidia.map((g) => ({...g, used: 0, memoryUsed: 0, temperature: null}))
+			nvidia = lastNvidia.map((g) => ({...g, used: 0, memoryUsed: 0, temperature: null, power: null}))
 			lastNvidiaAt = -Infinity
 		} else if (lastNvidia && t - lastNvidiaAt < NVIDIA_SMI_MS) {
 			nvidia = lastNvidia

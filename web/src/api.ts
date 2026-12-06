@@ -337,6 +337,8 @@ export type GpuInfo = {
 	memoryUsed: number | null
 	memoryTotal: number | null
 	temperature: number | null
+	/** Watts the card is drawing. Null when the card does not report it. */
+	power?: number | null
 }
 export type GpuUsage = {gpus: GpuInfo[]}
 export type BatteryStatus = 'charging' | 'discharging' | 'full' | 'not-charging' | 'unknown'

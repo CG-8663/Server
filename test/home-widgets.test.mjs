@@ -5,12 +5,12 @@ import {test} from 'node:test'
 import {SYNCED_PREF_KEYS} from '../web/src/prefsSync.ts'
 import {cleanDashboardWidgets, dashboardShown, toggleDashboardWidget, DASHBOARD_WIDGETS, DASHBOARD_DEFAULT_ON} from '../web/src/home/widgets.ts'
 
-const DEFAULT_ON = ['cpu', 'memory', 'storage', 'gpu', 'battery', 'machines', 'apps']
+const DEFAULT_ON = ['cpu', 'memory', 'storage', 'gpu', 'battery', 'power', 'machines', 'vms', 'containers', 'apps']
 const DEFAULT_OFF = ['network', 'people', 'requests', 'transfers', 'map']
 
 test('defaults', () => {
-	assert.deepEqual(DASHBOARD_WIDGETS.map((w) => w.id), ['cpu', 'memory', 'storage', 'network', 'gpu', 'battery', 'machines', 'apps', 'people', 'requests', 'transfers', 'map'])
-	assert.deepEqual(DASHBOARD_WIDGETS.map((w) => w.name), ['CPU', 'Memory', 'Storage', 'Network', 'GPU', 'Battery', 'Machines', 'Apps', 'People', 'Requests', 'Transfers', 'Map'])
+	assert.deepEqual(DASHBOARD_WIDGETS.map((w) => w.id), ['cpu', 'memory', 'storage', 'network', 'gpu', 'battery', 'power', 'machines', 'vms', 'containers', 'apps', 'people', 'requests', 'transfers', 'map'])
+	assert.deepEqual(DASHBOARD_WIDGETS.map((w) => w.name), ['CPU', 'Memory', 'Storage', 'Network', 'GPU', 'Battery', 'Power', 'Machines', 'Virtual machines', 'Containers', 'Apps', 'People', 'Requests', 'Transfers', 'Map'])
 	assert.equal(dashboardShown('cpu', null), true)
 	assert.equal(dashboardShown('map', null), false)
 	assert.equal(DASHBOARD_DEFAULT_ON.has('gpu'), true)

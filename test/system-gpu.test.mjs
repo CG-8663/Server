@@ -23,6 +23,7 @@ test('nvidia-smi: one entry per GPU with utilization, VRAM and temperature', asy
 		memoryUsed: 1477 * 1024 * 1024,
 		memoryTotal: 12288 * 1024 * 1024,
 		temperature: 39,
+		power: null,
 	})
 	assert.equal(gpus[1].id, 'GPU-bbb')
 	assert.equal(gpus[1].index, 1)
@@ -39,6 +40,43 @@ test('nvidia-smi: [N/A] readings are null, the GPU still appears', async () => {
 	assert.equal(gpus[0].memoryUsed, null)
 	assert.equal(gpus[0].memoryTotal, 12288 * 1024 * 1024)
 	assert.equal(gpus[0].temperature, null)
+	assert.equal(gpus[0].power, null)
+})
+
+test('nvidia-smi power.draw is watts on the card', async () => {
+	let query = ''
+	const csv = '0, NVIDIA GeForce RTX 3060, GPU-aaa, 32, 1477, 12288, 39, 13.34\n'
+	const {gpus} = await gpuUsage({
+		run: async (cmd, args) => {
+			if (cmd === 'nvidia-smi') query = args[0]
+			return cmd === 'nvidia-smi' ? csv : ''
+		},
+		list: async () => [],
+		read: async () => '',
+	})
+	assert.match(query, /power\.draw/)
+	assert.equal(gpus[0].power, 13.3)
+})
+
+test('DRM power1_average is microwatts, stored as watts', async () => {
+	const files = {
+		'/sys/class/drm/card0/device/vendor': '0x1002\n',
+		'/sys/class/drm/card0/device/gpu_busy_percent': '41\n',
+		'/sys/class/drm/card0/device/hwmon/hwmon5/temp1_input': '62000\n',
+		'/sys/class/drm/card0/device/hwmon/hwmon5/power1_average': '13340000\n',
+		'/sys/class/drm/card0/device/product_name': 'AMD Radeon RX 7900 XTX\n',
+	}
+	const {gpus} = await gpuUsage({
+		run: async () => '',
+		list: async (dir) => {
+			if (dir === '/sys/class/drm') return ['card0']
+			if (dir === '/sys/class/drm/card0/device/hwmon') return ['hwmon5']
+			return []
+		},
+		read: async (p) => files[p] ?? '',
+	})
+	assert.equal(gpus[0].power, 13.3)
+	assert.equal(gpus[0].temperature, 62)
 })
 
 test('no GPUs: empty list, not an error', async () => {
@@ -241,7 +279,10 @@ test('a sleeping NVIDIA card is not woken: the last reading shows as idle', asyn
 	const {nvidiaAsleep} = await import('../omarchyd/system.mjs')
 	let status = 'active'
 	let smi = 0
-	const run = async (cmd) => (cmd === 'nvidia-smi' ? (smi++, nvidiaCsv) : '')
+	const csv = `0, NVIDIA GeForce RTX 3060, GPU-aaa, 32, 1477, 12288, 39, 13.34
+1, NVIDIA GeForce RTX 3060, GPU-bbb, 0, 2, 12288, 36, 11.2
+`
+	const run = async (cmd) => (cmd === 'nvidia-smi' ? (smi++, csv) : '')
 	const files = {
 		'/sys/bus/pci/devices/0000:01:00.0/vendor': '0x10de\n',
 		'/sys/bus/pci/devices/0000:01:00.0/class': '0x030000\n',
@@ -251,13 +292,15 @@ test('a sleeping NVIDIA card is not woken: the last reading shows as idle', asyn
 	const read = async (p) => (p.endsWith('runtime_status') && p.includes('01:00.0') ? status : (files[p] ?? ''))
 	const list = async (p) => (p === '/sys/bus/pci/devices' ? ['0000:00:02.0', '0000:01:00.0'] : [])
 	assert.equal(await nvidiaAsleep({list, read}), false)
-	assert.equal((await gpuUsage({run, list, read})).gpus[0].used, 32)
+	const awake = await gpuUsage({run, list, read})
+	assert.equal(awake.gpus[0].used, 32)
+	assert.equal(awake.gpus[0].power, 13.3)
 	assert.equal(smi, 1)
 	status = 'suspended'
 	assert.equal(await nvidiaAsleep({list, read}), true)
 	const asleep = await gpuUsage({run, list, read})
 	assert.equal(smi, 1, 'nvidia-smi not run while the card sleeps')
-	assert.deepEqual(asleep.gpus.map((g) => [g.id, g.used, g.temperature]), [['GPU-aaa', 0, null], ['GPU-bbb', 0, null]])
+	assert.deepEqual(asleep.gpus.map((g) => [g.id, g.used, g.temperature, g.power]), [['GPU-aaa', 0, null, null], ['GPU-bbb', 0, null, null]])
 	status = 'active'
 	await gpuUsage({run, list, read})
 	assert.equal(smi, 2)

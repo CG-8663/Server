@@ -14,14 +14,15 @@ Every line is a required feature. The plan task that owns it is in parentheses.
 
 - [ ] Four sections, in order: Performance, Activity, Places, Pins (Task 2, Task 10)
 - [ ] One pencil for the whole dashboard opens a sheet titled Dashboard (Task 2)
-- [ ] Sheet rows: CPU, Memory, Storage, Network, GPU, Battery, Machines, Apps, People, Requests, Transfers, Map (Task 1)
+- [ ] Sheet rows: CPU, Memory, Storage, Network, GPU, Battery, Power, Machines, Virtual machines, Containers, Apps, People, Requests, Transfers, Map (Task 1)
 - [ ] Choice saved on the account and synced, so the phone and the desktop match (Task 1)
 - [ ] Pins are not in the sheet (Task 2)
-- [ ] Default on: CPU, Memory, Storage, GPU, Battery, Machines, Apps (Task 1)
+- [ ] Default on: CPU, Memory, Storage, GPU, Battery, Power, Machines, Virtual machines, Containers, Apps (Task 1)
 - [ ] Default off: Network, People, Requests, Transfers, Map (Task 1)
 - [ ] A widget that is on but has nothing to say hides, and stays checked (Task 10)
 - [ ] Every switch off shows the words `Nothing shown` (Task 2)
 - [ ] CPU, memory, and storage are fleet totals, with a line for the last day (Task 3)
+- [ ] Each last-day graph shows its name, the latest reading, and the words Last day
 - [ ] A guest's processor is not counted on top of its host (Task 3, existing `fleetRings` rule)
 - [ ] Memory shows a swap line only while some machine is swapping (Task 3)
 - [ ] The caption under a performance widget names the busiest machine (Task 3)
@@ -33,7 +34,10 @@ Every line is a required feature. The plan task that owns it is in parentheses.
 - [ ] With no link speed, Home shows the rate and does not show a percent (Task 4)
 - [ ] A network dial opens the same machine list, ordered by port use. A row opens that machine the way Manage does (Task 4, Task 10)
 - [ ] GPU stays when a computer has one. Battery stays when a laptop is in the set (Task 3)
+- [ ] Power is the sum of graphics-card watts this server and joined computers report. It hides when none report. It is not a day line. Package energy is not included
 - [ ] Machines count is computers online out of computers in the set. Tap opens Machines (Task 10)
+- [ ] Virtual machines is running out of virtual machines. Tap opens Machines
+- [ ] Containers is running out of system containers. Tap opens Machines
 - [ ] Apps count is running out of installed. A failed app is the caption. Tap opens Apps (Task 10)
 - [ ] People counts sign-ins on virtual machines and joined computers, not on this server (Task 5)
 - [ ] One person at two machines counts as two. Tap opens Machines on the ones with someone there (Task 5)
@@ -68,6 +72,9 @@ Widgets, each with its line for the last 24 hours:
 | Network | Busiest port, percent of its link | That computer's name, and the link size | The dial list |
 | GPU | Average of computers that have one | Busiest computer | The dial list |
 | Battery | Lowest laptop | That laptop's name | The dial list |
+| Power | Sum of graphics-card watts this server and joined computers report | Graphics cards | — |
+
+Power has no last-day line. A card that does not report watts is left out of the sum. When every card is missing, the widget hides and stays checked. Charge and discharge watts from a battery are not added. Processor package energy is not read.
 
 ### The dial list
 
@@ -84,7 +91,7 @@ The sheet also has a link named `Machines`. It closes the sheet and opens the Ma
 
 Activity counts and the map do not open this list. Their taps still go straight to the page named in the tables below.
 
-The day line is part of the widget. There is no separate switch for the line. Turning CPU on brings CPU's line.
+The day line is part of the widget. There is no separate switch for the line. Turning CPU on brings CPU's line. The graph shows the widget name, the latest reading, and the words `Last day`. Network's graph uses the same words.
 
 Network is a percent only when a link speed is known. The speed comes from the machine when the operating system reports it. When it does not, the admin sets the speed in megabits, the same kind of fact as a place. Until a speed exists, a turned-on Network widget shows the fastest rate in bytes per second and does not call the port saturated. A fleet with no traffic and no speed hides the widget.
 
@@ -99,11 +106,13 @@ Do not add a second sampler. Add the fleet total across those points, using the 
 
 ### 2. Activity
 
-Five counts. Each is one widget.
+Counts. Each is one widget.
 
 | Widget | Number | Caption | Tap |
 | --- | --- | --- | --- |
 | Machines | Computers online, out of computers in the set | — | Machines |
+| Virtual machines | Virtual machines running, out of virtual machines | — | Machines |
+| Containers | System containers running, out of system containers | — | Machines |
 | Apps | Apps running, out of apps installed | A failed or unknown app, when there is one | Apps |
 | People | Sign-ins on virtual machines and joined computers | — | Machines, limited to the ones with someone signed in |
 | Requests | App requests in the last hour | The busiest app's name | Apps |
@@ -136,7 +145,7 @@ Pinned machines, then pinned applications, as Home shows them today. The pencil 
 
 One pencil on the dashboard. Its accessible name is `Choose what Home shows`.
 
-The sheet title is `Dashboard`. Each row is one widget: the name, the current reading, and a switch. The order in the sheet is the order in the compaction checklist: CPU, Memory, Storage, Network, GPU, Battery, Machines, Apps, People, Requests, Transfers, Map.
+The sheet title is `Dashboard`. Each row is one widget: the name, the current reading, and a switch. The order in the sheet is the order in the compaction checklist: CPU, Memory, Storage, Network, GPU, Battery, Power, Machines, Virtual machines, Containers, Apps, People, Requests, Transfers, Map.
 
 The choice is a preference on the account, synced the way `statPicks` is synced (`SYNCED_PREF_KEYS` in `web/src/prefsSync.ts`). It is a new field, `dashboardWidgets`. It does not reuse `statPicks`. Machine gauge choices and Home choices are different lists.
 
@@ -150,7 +159,7 @@ function dashboardShown(id: DashboardWidgetId, picks: {on: string[]; off: string
 - Id in `off` → hidden.
 - Otherwise → shown only if the id is in the default-on set.
 
-Default on: `cpu`, `memory`, `storage`, `gpu`, `battery`, `machines`, `apps`.
+Default on: `cpu`, `memory`, `storage`, `gpu`, `battery`, `power`, `machines`, `vms`, `containers`, `apps`.
 
 Default off: `network`, `people`, `requests`, `transfers`, `map`.
 
@@ -184,7 +193,7 @@ Use these words. Do not rename them in implementation.
 | Failed transfers | 1 failed |
 | No link speed | the rate in bytes per second, no percent and no word "saturated" |
 
-Widget names in the sheet: CPU, Memory, Storage, Network, GPU, Battery, Machines, Apps, People, Requests, Transfers, Map.
+Widget names in the sheet: CPU, Memory, Storage, Network, GPU, Battery, Power, Machines, Virtual machines, Containers, Apps, People, Requests, Transfers, Map.
 
 ## Out of scope
 
@@ -194,6 +203,7 @@ Widget names in the sheet: CPU, Memory, Storage, Network, GPU, Battery, Machines
 - A separate switch for the day line.
 - Putting pins in the sheet.
 - A new history sampler beside `system.history` and `swarm.history`.
+- A privileged helper to read processor package energy.
 - Bumping the product version.
 
 ## Existing code the work must use

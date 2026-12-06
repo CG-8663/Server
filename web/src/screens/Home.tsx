@@ -23,6 +23,7 @@ import {loadPerformanceHistory} from '../home/performance'
 import type {Place} from '../home/places'
 import {
 	appsWidget,
+	graphicsWatts,
 	machinesCount,
 	mapWidget,
 	memoryCaption,
@@ -34,6 +35,7 @@ import {
 	requestsWidget,
 	shownReading,
 	transfersReading,
+	wattsText,
 	WIDGET_SECTIONS,
 } from '../home/registry'
 import {DASHBOARD_WIDGETS, dashboardShown, type DashboardWidgetId} from '../home/widgets'
@@ -306,6 +308,9 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const networkBox = shownReading('network', picks, networkRaw)
 	const computers = members.filter((member) => member.kind === 'server' || member.kind === 'computer')
 	const machinesRaw = machinesCount(computers)
+	const vmsRaw = machinesCount(members.filter((member) => member.kind === 'guest'))
+	const containersRaw = machinesCount(members.filter((member) => member.kind === 'container'))
+	const watts = graphicsWatts([gpus.data?.gpus, ...computerAgents.filter((agent) => agent.online).map((agent) => agent.metrics?.gpus)])
 	const appsRaw = appsWidget(apps.data ?? null)
 	const peopleRaw = peopleWidget(signIns.isSuccess ? signIns.data ?? null : null)
 	const requestsRaw = requestsWidget(requestEvents.isSuccess ? requestEvents.data ?? null : null)
@@ -315,6 +320,10 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 		placesQ.isSuccess ? (placesQ.data ?? null) : null,
 	)
 	const machinesBox = shownReading('machines', picks, machinesRaw)
+	const vmsBox = shownReading('vms', picks, vmsRaw)
+	const containersBox = shownReading('containers', picks, containersRaw)
+	const powerText = watts == null ? null : wattsText(watts)
+	const powerBox = shownReading('power', picks, powerText)
 	const appsBox = shownReading('apps', picks, appsRaw)
 	const peopleBox = shownReading('people', picks, peopleRaw)
 	const requestsBox = shownReading('requests', picks, requestsRaw)
@@ -336,25 +345,37 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 		network: networkRaw?.label ?? null,
 		gpu: gpuPresent ? withCaption(asPercent(gpuNow), gpuPerf?.caption) : null,
 		battery: batteryPresent ? withCaption(asPercent(batteryNow), batteryPerf?.caption) : null,
+		power: powerText == null ? null : `${powerText} W · Graphics cards`,
 		machines: machinesRaw,
+		vms: vmsRaw,
+		containers: containersRaw,
 		apps: appsRaw ? (appsRaw.caption ? `${appsRaw.value} · ${appsRaw.caption}` : appsRaw.value) : null,
 		people: peopleRaw ? String(peopleRaw.count) : null,
 		requests: requestsRaw ? (requestsRaw.caption ? `${requestsRaw.value} · ${requestsRaw.caption}` : requestsRaw.value) : null,
 		transfers: transfersRaw ? (transfersRaw.caption ? `${transfersRaw.value} · ${transfersRaw.caption}` : transfersRaw.value) : null,
 		map: mapRaw ? (mapRaw.caption ?? mapRaw.pins.map((pin) => `${pin.name} · ${pin.machineIds.length}`).join(', ')) : null,
 	}
-	const dayCard = (label: string, series: number[]) =>
-		series.length < 2 ? null : (
+	const dayCard = (label: string, series: number[]) => {
+		if (series.length < 2) return null
+		const last = series[series.length - 1] ?? 0
+		return (
 			<section className="glass stat" aria-label={`${label} last day`} key={label}>
-				<Spark series={series} color={levelColor(series[series.length - 1] ?? 0)} label={`${label} last day`} />
+				<div className="k">{label}</div>
+				<div className="v">
+					{Math.round(last)}
+					<small>%</small>
+				</div>
+				<div className="sub">Last day</div>
+				<Spark series={series} color={levelColor(last)} label={`${label} last day`} />
 			</section>
 		)
+	}
 	const dayCards = [
 		shownReading('cpu', picks, cpuPerf) ? dayCard('CPU', day.cpu) : null,
 		shownReading('memory', picks, memoryPerf) ? dayCard('Memory', day.memory) : null,
 		shownReading('storage', picks, storagePerf) ? dayCard('Storage', day.storage) : null,
 	].filter((card) => card != null)
-	const showPerf = dashboardShown('cpu', picks) || dashboardShown('memory', picks) || dashboardShown('storage', picks) || shownReading('gpu', picks, gpuPerf) != null || shownReading('battery', picks, batteryPerf) != null || networkBox != null || dayCards.length > 0
+	const showPerf = dashboardShown('cpu', picks) || dashboardShown('memory', picks) || dashboardShown('storage', picks) || shownReading('gpu', picks, gpuPerf) != null || shownReading('battery', picks, batteryPerf) != null || networkBox != null || powerBox != null || dayCards.length > 0
 	const performance = showPerf ? (
 		<>
 			<Gauges fleet={rings} onOpen={setGauge} captions={captions} />
@@ -362,11 +383,21 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 				<button type="button" className="glass stat" onClick={() => (haptic(6), setGauge({title: 'Network', kind: 'Network'}))} style={{width: '100%', marginTop: 12, textAlign: 'left', color: 'inherit'}}>
 					<div className="k">Network</div>
 					<div className="v">{networkBox.label}</div>
-					<div className="sub">{networkBox.caption}</div>
+					{(networkBox.caption || networkBox.line.length >= 2) && <div className="sub">{[networkBox.caption, networkBox.line.length >= 2 ? 'Last day' : null].filter(Boolean).join(' · ')}</div>}
 					{networkBox.line.length >= 2 && <Spark series={networkBox.line} max={networkBox.percent != null ? 100 : Math.max(...networkBox.line, 1)} color="var(--teal)" label="Network last day" />}
 				</button>
 			)}
-			{dayCards.length > 0 && <div className="stack">{dayCards}</div>}
+			{powerBox && (
+				<section className="glass stat" aria-label="Power" style={{marginTop: 12}}>
+					<div className="k">Power</div>
+					<div className="v">
+						{powerBox}
+						<small>W</small>
+					</div>
+					<div className="sub">Graphics cards</div>
+				</section>
+			)}
+			{dayCards.length > 0 && <div className="stack" style={{marginTop: 12}}>{dayCards}</div>}
 		</>
 	) : null
 	const openPage = (kind: 'machines' | 'files') => {
@@ -403,6 +434,8 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const activityRows = DASHBOARD_WIDGETS.filter((widget) => WIDGET_SECTIONS[widget.id] === 'activity')
 		.map((widget) => {
 			if (widget.id === 'machines' && machinesBox) return <Row key="machines" icon="machine" label="Machines" value={machinesBox} onClick={() => openPage('machines')} />
+			if (widget.id === 'vms' && vmsBox) return <Row key="vms" icon="machine" label="Virtual machines" value={vmsBox} onClick={() => openPage('machines')} />
+			if (widget.id === 'containers' && containersBox) return <Row key="containers" icon="category" label="Containers" value={containersBox} onClick={() => openPage('machines')} />
 			if (widget.id === 'apps' && appsBox) return <Row key="apps" icon="apps" label="Apps" value={appsBox.value} sub={appsBox.caption ?? undefined} onClick={() => (haptic(6), go('apps'))} />
 			if (widget.id === 'people' && peopleBox) return <Row key="people" icon="users" label="People" value={String(peopleBox.count)} onClick={() => openMembers(peopleBox.machineIds)} />
 			if (widget.id === 'requests' && requestsBox) return <Row key="requests" icon="activity" label="Requests" value={requestsBox.value} sub={requestsBox.caption ?? undefined} onClick={() => (haptic(6), go('apps'))} />

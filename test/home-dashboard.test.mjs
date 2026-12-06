@@ -6,7 +6,7 @@ import {test} from 'node:test'
 import {guestCommandOut, readPlaces, readRequestEvents, readSignIns, signInTargets} from '../omarchyd/home-reads.mjs'
 import {machinesInSet} from '../web/src/fleet/machineLimit.ts'
 import {dashboardShown, DASHBOARD_WIDGETS} from '../web/src/home/widgets.ts'
-import {appsWidget, dialRows, machinesCount, mapWidget, networkListRank, networkListValue, performanceLines, peopleWidget, shownReading, transfersReading, WIDGET_SECTIONS} from '../web/src/home/registry.ts'
+import {appsWidget, dialRows, graphicsWatts, machinesCount, mapWidget, networkListRank, networkListValue, performanceLines, peopleWidget, shownReading, transfersReading, wattsText, WIDGET_SECTIONS} from '../web/src/home/registry.ts'
 
 const dash = readFileSync(new URL('../web/src/home/Dashboard.tsx', import.meta.url), 'utf8')
 const home = readFileSync(new URL('../web/src/screens/Home.tsx', import.meta.url), 'utf8')
@@ -20,7 +20,7 @@ const machineLimitSrc = readFileSync(new URL('../web/src/fleet/machineLimit.ts',
 const daemon = readFileSync(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
 const allowed = readFileSync(new URL('../server/app.mjs', import.meta.url), 'utf8')
 
-const NAMES = ['CPU', 'Memory', 'Storage', 'Network', 'GPU', 'Battery', 'Machines', 'Apps', 'People', 'Requests', 'Transfers', 'Map']
+const NAMES = ['CPU', 'Memory', 'Storage', 'Network', 'GPU', 'Battery', 'Power', 'Machines', 'Virtual machines', 'Containers', 'Apps', 'People', 'Requests', 'Transfers', 'Map']
 
 test('the pencil opens a Dashboard sheet that lists every widget by name', () => {
 	assert.match(dash, /aria-label="Choose what Home shows"/)
@@ -140,6 +140,17 @@ test('a forced-off CPU does not render its label, and an on empty widget stays c
 test('four computers online out of five render 4/5, and one failed app is the Apps caption', () => {
 	assert.equal(machinesCount([{online: true}, {online: true}, {online: true}, {online: true}, {online: false}]), '4/5')
 	assert.equal(machinesCount([]), null)
+	assert.equal(machinesCount([{online: true}, {online: false}]), '1/2')
+	assert.equal(graphicsWatts([[{power: 13.3}, {power: 13.9}], [{power: null}, {power: 2}]]), 29.2)
+	assert.equal(graphicsWatts([[{power: null}], []]), null)
+	assert.equal(graphicsWatts([[{power: 0}]]), 0)
+	assert.equal(graphicsWatts([[{power: -1}]]), null)
+	assert.equal(wattsText(27), '27')
+	assert.equal(wattsText(13.34), '13.3')
+	assert.match(home, /member\.kind === 'guest'/)
+	assert.match(home, /member\.kind === 'container'/)
+	assert.match(home, /graphicsWatts\(\[/)
+	assert.equal(home.slice(home.indexOf('graphicsWatts(['), home.indexOf('graphicsWatts([') + 220).includes('battery'), false)
 	const apps = appsWidget([
 		{name: 'Notes', state: 'running'},
 		{name: 'Broken', state: 'unknown'},
@@ -230,7 +241,14 @@ test('the day line attaches totals and a guest flag, and GPU and battery have no
 test('each widget tap opens the page named for it, and activity does not open the dial list', () => {
 	const activity = home.slice(home.indexOf('WIDGET_SECTIONS[widget.id]'), home.indexOf('const placeCards'))
 	assert.match(activity, /widget\.id === 'machines'[\s\S]*openPage\('machines'\)/)
+	assert.match(activity, /widget\.id === 'vms'[\s\S]*label="Virtual machines"[\s\S]*openPage\('machines'\)/)
+	assert.match(activity, /widget\.id === 'containers'[\s\S]*label="Containers"[\s\S]*openPage\('machines'\)/)
 	assert.match(activity, /widget\.id === 'apps'[\s\S]*go\('apps'\)/)
+	assert.match(home, /<div className="k">\{label\}<\/div>/)
+	assert.match(home, /<div className="sub">Last day<\/div>/)
+	assert.match(home, /aria-label="Power"/)
+	assert.match(home, /Graphics cards/)
+	assert.equal(home.includes("dayCard('Power'"), false)
 	assert.match(activity, /widget\.id === 'people'[\s\S]*openMembers\(peopleBox\.machineIds\)/)
 	assert.match(activity, /widget\.id === 'requests'[\s\S]*go\('apps'\)/)
 	assert.match(activity, /widget\.id === 'transfers'[\s\S]*openPage\('files'\)/)

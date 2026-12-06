@@ -9,7 +9,10 @@ export const DASHBOARD_WIDGETS = [
 	{id: 'network', name: 'Network'},
 	{id: 'gpu', name: 'GPU'},
 	{id: 'battery', name: 'Battery'},
+	{id: 'power', name: 'Power'},
 	{id: 'machines', name: 'Machines'},
+	{id: 'vms', name: 'Virtual machines'},
+	{id: 'containers', name: 'Containers'},
 	{id: 'apps', name: 'Apps'},
 	{id: 'people', name: 'People'},
 	{id: 'requests', name: 'Requests'},
@@ -22,7 +25,7 @@ export type DashboardWidgetId = (typeof DASHBOARD_WIDGETS)[number]['id']
 /** Sheet choices this account has made. Null means every widget keeps its default. */
 export type DashboardWidgets = {on: string[]; off: string[]} | null
 
-export const DASHBOARD_DEFAULT_ON: ReadonlySet<DashboardWidgetId> = new Set(['cpu', 'memory', 'storage', 'gpu', 'battery', 'machines', 'apps'])
+export const DASHBOARD_DEFAULT_ON: ReadonlySet<DashboardWidgetId> = new Set(['cpu', 'memory', 'storage', 'gpu', 'battery', 'power', 'machines', 'vms', 'containers', 'apps'])
 
 const WIDGET_ID = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,79}$/
 

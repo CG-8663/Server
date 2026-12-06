@@ -116,7 +116,7 @@ export type Agent = {
 		mem?: {total: number; used: number}
 		swap?: {total: number; used: number}
 		disks?: {mount: string; total: number; used: number}[]
-		gpus?: {id: string; index: number; name: string; used: number | null}[]
+		gpus?: {id: string; index: number; name: string; used: number | null; power?: number | null}[]
 		batteries?: SwarmBattery[]
 		net?: {rx: number | null; tx: number | null} | null
 		temp?: number | null
