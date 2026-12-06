@@ -11,6 +11,8 @@ import {openFleetMember} from '../fleet/openMember'
 import {usePins} from '../fleet/PinButton'
 import {pinKey, visiblePins, type DashboardPin} from '../fleet/pins'
 import {gpuGaugeItems} from '../gauges'
+import {Dashboard} from '../home/Dashboard'
+import {dashboardShown, type DashboardWidgetId} from '../home/widgets'
 import {Icon, type IconName} from '../icons'
 import {containerAgent, guestAgent, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
 import {useSwarm} from '../swarm/Swarm'
@@ -23,7 +25,17 @@ function percentSub(p: number, ready: boolean) {
 	return ready ? `${Math.round(p)}%` : '–'
 }
 
+function ringId(k: string): DashboardWidgetId | null {
+	if (k === 'CPU') return 'cpu'
+	if (k === 'Memory') return 'memory'
+	if (k === 'Storage') return 'storage'
+	if (k === 'GPU' || k.startsWith('GPU ')) return 'gpu'
+	if (k === 'Battery') return 'battery'
+	return null
+}
+
 export function Gauges({onOpen, fleet}: {onOpen?: (gauge: {title: string; kind: GaugeKind; gpuId?: string}) => void; fleet?: FleetRings | null}) {
+	const {dashboardWidgets} = useStatView()
 	const cpu = useCpu()
 	const mem = useMemory()
 	const disk = useDisk()
@@ -66,7 +78,11 @@ export function Gauges({onOpen, fleet}: {onOpen?: (gauge: {title: string; kind: 
 				...gpuGaugeItems(gpus.data?.gpus ?? []).map((g) => ({...g, sub: percentSub(g.p, g.ready)})),
 				...batteryGaugeItem(battery.data?.batteries ?? []).map((g) => ({...g, sub: percentSub(g.p, g.ready)})),
 			]
-	return <GaugeCluster items={items} interactive onOpen={onOpen} />
+	const shown = items.filter((item) => {
+		const id = ringId(item.k)
+		return !id || dashboardShown(id, dashboardWidgets ?? null)
+	})
+	return <GaugeCluster items={shown} interactive onOpen={onOpen} />
 }
 
 function machineIcon(member: FleetMember): IconName {
@@ -92,7 +108,7 @@ export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 
 	const problem = queryProblem(apps, browserOnline)
 	const temp = useTemp()
 	const uptime = useUptime()
-	const {pins} = usePins()
+	const {pins: savedPins} = usePins()
 	const [gauge, setGauge] = useState<{title: string; kind: GaugeKind; gpuId?: string} | null>(null)
 	const swarmList = (swarm.data ?? []).filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
 	const containerStatus = useContainerStatus(true)
@@ -152,7 +168,7 @@ export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 
 	)
 	const containersListed = containerStatus.isSuccess && containerStatus.data?.available === true && containersQ.isSuccess
 	const fleetReady = swarm.isSuccess && machines.isSuccess && containerStatus.isSuccess
-	const shownPins = visiblePins(pins, fleetReady ? new Set(members.map((m) => m.id)) : null, containersListed)
+	const shownPins = visiblePins(savedPins, fleetReady ? new Set(members.map((m) => m.id)) : null, containersListed)
 	const machinePins = shownPins.filter((p) => p.kind === 'machine' || p.kind === 'vm')
 	const appPins = shownPins.filter((p) => p.kind === 'app')
 
@@ -178,6 +194,61 @@ export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 
 		openFleetMember({kind: member.kind, id: member.id})
 	}
 
+	const pins =
+		machinePins.length === 0 && appPins.length === 0 ? (
+			<div className="glass empty">
+				<b>Nothing is pinned</b>
+				<span>Pin a machine, a guest, or an app and it stays on this page.</span>
+			</div>
+		) : (
+			<>
+				{machinePins.length > 0 && (
+					<section>
+						<div className="section-head">
+							<h2>Pinned machines</h2>
+						</div>
+						<div className="glass group">
+							{machinePins.map((pin) => {
+								const member = members.find((m) => m.id === pin.id)
+								const host = member?.hostId ? (members.find((m) => m.id === member.hostId)?.name ?? serverName) : ''
+								return (
+									<button key={pinKey(pin)} type="button" className="row" onClick={() => openPin(pin)}>
+										<span className="main">
+											<b>{member?.name ?? pin.id}</b>
+											<span>{pin.kind === 'vm' ? `Pinned virtual machine${host ? ` · ${host}` : ''}${member ? ` · ${member.online ? 'Online' : 'Offline'}` : ''}` : 'Pinned machine'}</span>
+										</span>
+										<span className="muted">Pinned</span>
+									</button>
+								)
+							})}
+						</div>
+					</section>
+				)}
+				{appPins.length > 0 && (
+					<section>
+						<div className="section-head">
+							<h2>Pinned applications</h2>
+						</div>
+						<div className="glass group" style={{'--inset': '74px'} as CSSProperties}>
+							{appPins.map((pin) => {
+								const app = list.find((a) => a.id === pin.id)
+								const where = pin.computer === 'server' || pin.computer === '' ? serverName : (members.find((m) => m.id === pin.computer)?.name ?? pin.computer)
+								return (
+									<button key={pinKey(pin)} type="button" className="row" onClick={() => openPin(pin)}>
+										<AppIcon src={app?.icon} name={app?.name ?? pin.id} size={46} />
+										<span className="main">
+											<b>{app?.name ?? pin.id}</b>
+											<span>Pinned application · {where}</span>
+										</span>
+									</button>
+								)
+							})}
+						</div>
+					</section>
+				)}
+			</>
+		)
+
 	return (
 		<div className="stagger">
 			<header className="hero">
@@ -190,91 +261,38 @@ export function Home({onOpenApp}: {onOpenApp: (app: UserApp) => void; go: (tab: 
 			</header>
 
 			<div className="home-meters">
-				<Gauges fleet={rings} onOpen={setGauge} />
-				<div className="facts">
-					{rings?.temp ? (
-						<span className="fact">
-							<Icon name="thermo" size={15} />
-							{formatTemp(rings.temp.celsius, tempUnit)}
-						</span>
-					) : (
-						temp.data?.temperature != null && (
+				<Dashboard performance={<Gauges fleet={rings} onOpen={setGauge} />} pins={pins}>
+					<div className="facts">
+						{rings?.temp ? (
 							<span className="fact">
 								<Icon name="thermo" size={15} />
-								{formatTemp(temp.data.temperature, tempUnit)}
+								{formatTemp(rings.temp.celsius, tempUnit)}
 							</span>
-						)
-					)}
-					<span className="fact">
-						<Icon name="clock" size={15} />
-						Up {duration(uptime.data)}
-					</span>
-					<span className="fact">
-						<Icon name="apps" size={15} />
-						{running}/{list.length} apps running
-					</span>
-					{swarmList.length > 0 && (
+						) : (
+							temp.data?.temperature != null && (
+								<span className="fact">
+									<Icon name="thermo" size={15} />
+									{formatTemp(temp.data.temperature, tempUnit)}
+								</span>
+							)
+						)}
 						<span className="fact">
-							<Icon name="devices" size={15} />
-							{swarmList.filter((a) => a.online).length}/{swarmList.length} swarm online
+							<Icon name="clock" size={15} />
+							Up {duration(uptime.data)}
 						</span>
-					)}
-				</div>
+						<span className="fact">
+							<Icon name="apps" size={15} />
+							{running}/{list.length} apps running
+						</span>
+						{swarmList.length > 0 && (
+							<span className="fact">
+								<Icon name="devices" size={15} />
+								{swarmList.filter((a) => a.online).length}/{swarmList.length} swarm online
+							</span>
+						)}
+					</div>
+				</Dashboard>
 			</div>
-
-			{machinePins.length === 0 && appPins.length === 0 ? (
-				<div className="glass empty">
-					<b>Nothing is pinned</b>
-					<span>Pin a machine, a guest, or an app and it stays on this page.</span>
-				</div>
-			) : (
-				<>
-					{machinePins.length > 0 && (
-						<section>
-							<div className="section-head">
-								<h2>Pinned machines</h2>
-							</div>
-							<div className="glass group">
-								{machinePins.map((pin) => {
-									const member = members.find((m) => m.id === pin.id)
-									const host = member?.hostId ? (members.find((m) => m.id === member.hostId)?.name ?? serverName) : ''
-									return (
-										<button key={pinKey(pin)} type="button" className="row" onClick={() => openPin(pin)}>
-											<span className="main">
-												<b>{member?.name ?? pin.id}</b>
-												<span>{pin.kind === 'vm' ? `Pinned virtual machine${host ? ` · ${host}` : ''}${member ? ` · ${member.online ? 'Online' : 'Offline'}` : ''}` : 'Pinned machine'}</span>
-											</span>
-											<span className="muted">Pinned</span>
-										</button>
-									)
-								})}
-							</div>
-						</section>
-					)}
-					{appPins.length > 0 && (
-						<section>
-							<div className="section-head">
-								<h2>Pinned applications</h2>
-							</div>
-							<div className="glass group" style={{'--inset': '74px'} as CSSProperties}>
-								{appPins.map((pin) => {
-									const app = list.find((a) => a.id === pin.id)
-									const where = pin.computer === 'server' || pin.computer === '' ? serverName : (members.find((m) => m.id === pin.computer)?.name ?? pin.computer)
-									return (
-										<button key={pinKey(pin)} type="button" className="row" onClick={() => openPin(pin)}>
-											<AppIcon src={app?.icon} name={app?.name ?? pin.id} size={46} />
-											<span className="main">
-												<b>{app?.name ?? pin.id}</b>
-												<span>Pinned application · {where}</span>
-											</span>
-										</button>
-									)
-								})}
-							</div>
-						</section>
-					)}
-				</>
-			)}
 			{gauge && (
 				<Sheet open onClose={() => setGauge(null)} label={gauge.title} tall>
 					<SheetHeader title={gauge.title} onClose={() => setGauge(null)} />
