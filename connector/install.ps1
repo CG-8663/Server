@@ -36,6 +36,7 @@ if ($Uninstall) {
         Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue
     }
     Write-Host "My Own Data Center connector removed."
+    if (Test-Path "HKLM:\SOFTWARE\TightVNC\Server") { Write-Host "TightVNC stays installed (it accepts connections from this PC only). Remove it in Settings > Apps if you don't use it." }
     exit 0
 }
 

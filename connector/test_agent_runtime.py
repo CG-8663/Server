@@ -8,6 +8,31 @@ sys.path.insert(0, os.path.dirname(__file__))
 import agent  # noqa: E402
 
 
+class StartsAtReported(unittest.TestCase):
+    """The server shows whether the connector runs from startup, from sign-in, or only while signed in."""
+
+    def run_with(self, *, windows=False, mac=False, initd=False, systemd=True, linger=True):
+        paths = {"/etc/init.d/omarchy-connector": initd, os.path.join("/var/lib/systemd/linger", "chris"): linger}
+        with mock.patch.object(agent, "IS_WINDOWS", windows), mock.patch.object(agent, "IS_MAC", mac), mock.patch.object(agent, "_user_name", return_value="chris"), mock.patch("os.path.exists", side_effect=lambda p: paths.get(p, False)), mock.patch("os.path.isdir", side_effect=lambda p: systemd if p == "/run/systemd/system" else False):
+            return agent.starts_at()
+
+    def test_systemd_with_linger_runs_from_startup(self):
+        self.assertEqual(self.run_with(), "boot")
+
+    def test_systemd_without_linger_runs_only_while_signed_in(self):
+        self.assertEqual(self.run_with(linger=False), "session")
+
+    def test_a_system_service_runs_from_startup(self):
+        self.assertEqual(self.run_with(initd=True, systemd=False, linger=False), "boot")
+
+    def test_windows_and_mac_run_from_sign_in(self):
+        self.assertEqual(self.run_with(windows=True), "sign-in")
+        self.assertEqual(self.run_with(mac=True), "sign-in")
+
+    def test_unknown_init_says_nothing(self):
+        self.assertEqual(self.run_with(systemd=False, linger=False), "")
+
+
 class ReportHelloInterval(unittest.TestCase):
     # #432: refresh hello once every 5 minutes, not 3-4 times per 10s window.
     def test_hello_sent_once_per_300_seconds(self):

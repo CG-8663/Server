@@ -717,6 +717,23 @@ def _mac_batteries(out=None):
     return rows[:2]
 
 
+def starts_at():
+    """How this connector is kept running: "boot" (started with the computer, and running while
+    nobody is signed in or the screen is locked), "sign-in" (from sign-in, as the Windows task and the
+    Mac LaunchAgent are), or "session" (a systemd user service without linger: it stops at sign-out
+    and waits for the next sign-in). "" when it can't tell."""
+    if IS_WINDOWS or IS_MAC:
+        return "sign-in"
+    if os.path.exists("/etc/init.d/omarchy-connector"):
+        return "boot"  # Alpine OpenRC or Devuan SysV: a system service
+    try:
+        if os.path.isdir("/run/systemd/system"):
+            return "boot" if os.path.exists(os.path.join("/var/lib/systemd/linger", _user_name())) else "session"
+    except (OSError, KeyError):
+        pass
+    return ""
+
+
 def _user_name():
     if pwd is not None:
         return pwd.getpwuid(os.getuid()).pw_name
@@ -863,6 +880,7 @@ def info(abilities=None, environment=None):
         "pkg": pkg,
         "updateCommand": update_command(pkg, om.get("omarchy")),
         "desktop": desktop_kind(),
+        "startsAt": starts_at(),
         **om,
         "libvirt": _info_libvirt(abilities),
     }

@@ -19,6 +19,7 @@ import {isContainerAgent, isGuestAgent, linuxConnectorOs} from './guestLink'
 import {connectorInstallCommand, connectorInstallCommandWindows} from './installCommand'
 import {defaultPairHost} from './pairHost'
 import {NetworkAdd} from './NetworkAdd'
+import {openRemoveComputer} from './removeHost'
 import {copyText} from '../clipboard'
 import {ConnectorTask} from './ConnectorTask'
 import {connectorTaskUrl} from '../containers/setupTask'
@@ -96,6 +97,8 @@ export type Agent = {
 		posture?: {rebootRequired: boolean; rebootReason?: string; securityUpdates?: number | null; listeningPorts?: {port: number; proto: string; addr: string}[]; failedUnits?: number} | null
 		pkg?: string
 		updateCommand?: string
+		/** How the connector is kept running there: from boot, from sign-in, or only while signed in. */
+		startsAt?: 'boot' | 'sign-in' | 'session' | ''
 		omarchy?: boolean
 		plugins?: string[]
 		themes?: string[]
@@ -687,22 +690,9 @@ export function ComputerMachinePage({
 							</>
 						)}
 						<Row icon="history" color="#8e8e93" label="Joined" sub={new Date(a.enrolledAt).toLocaleString()} />
+						{a.info?.startsAt ? <Row icon="power" color="#8e8e93" label="Connector runs" sub={STARTS_AT[a.info.startsAt]} /> : null}
 					</SheetGroup>
-					<button
-						className="btn danger"
-						style={{width: '100%', marginTop: 20}}
-						onClick={async () => {
-							if (
-								await confirm({
-									title: `Remove ${a.name}?`,
-									body: 'It’s cut off from this server straight away. If it’s online, its connector forgets this server and stops; if it’s offline, it’s refused when it comes back. To remove the connector from that computer too, run the uninstall command shown in Add a computer.',
-									confirm: 'Remove',
-									icon: 'trash',
-								})
-							)
-								act.mutate({path: 'swarm.remove', input: {id: a.id}, done: `${a.name} removed`}, {onSuccess: onClose})
-						}}
-					>
+					<button className="btn danger" style={{width: '100%', marginTop: 20}} onClick={() => (haptic(6), openRemoveComputer(a))}>
 						<Icon name="trash" size={18} /> Remove from swarm
 					</button>
 				</>
@@ -754,7 +744,12 @@ export function ComputerMachinePage({
 			terminal={{enabled: !offline && may(a, 'terminal'), onOpen: () => onTerminal()}}
 			desktop={{enabled: !offline && may(a, 'desktop') && desk?.ok !== false, onOpen: onDesktop}}
 			pin={<PinButton pin={{kind: 'machine', id: a.id, computer: ''}} name={a.name} />}
-			install={<DesktopHelp a={a} onTerminal={onTerminal} />}
+			install={
+				<>
+					<KeepRunningHelp a={a} />
+					<DesktopHelp a={a} onTerminal={onTerminal} />
+				</>
+			}
 			stats={<LiveBand metrics={a.online ? m : null} temp={typeof m?.temp === 'number' ? m.temp : null} posture={a.info?.posture} machineName={a.name} online={a.online} />}
 			facts={<LiveFacts online={a.online} uptime={m?.uptime} lastSeen={a.lastSeen} rx={m?.net?.rx} tx={m?.net?.tx} address={a.info?.hostname ? <AddressList addresses={[a.info.hostname]} /> : null} />}
 			onBack={onBack}
@@ -1260,6 +1255,109 @@ export function desktopFix(a: Agent): {why: string; install?: string; switchedOf
 	const cmd = missing && a.info?.pkg ? INSTALL[a.info.pkg] : undefined
 	return {why: d.why ?? 'Its screen can’t be shared right now.', install: cmd && pkg ? `${cmd} ${pkg}` : undefined}
 }
+export const STARTS_AT: Record<'boot' | 'sign-in' | 'session', string> = {
+	boot: 'From startup, also while signed out or locked',
+	'sign-in': 'From sign-in, also while locked',
+	session: 'Only while someone is signed in',
+}
+
+// A Linux computer whose connector is a user service without linger stops when you sign out of it and
+// waits for the next sign-in. One command keeps it on from startup.
+function KeepRunningHelp({a}: {a: Agent}) {
+	const toast = useToast()
+	const [copied, setCopied] = useState(false)
+	if (!a.online || a.info?.startsAt !== 'session') return null
+	const cmd = `sudo loginctl enable-linger ${a.info?.user || '$USER'}`
+	return (
+		<div className="desk-help keep-help" role="status">
+			<Icon name="power" size={18} />
+			<span>
+				{a.name}’s connector stops when you sign out of it, and doesn’t start after a restart until someone signs in. To keep it running from startup, run this on {a.name}:
+				<code className="swarm-cmd mono">{cmd}</code>
+			</span>
+			<button type="button" className="btn small" onClick={async () => ((await copyText(cmd)) ? (setCopied(true), haptic(8), setTimeout(() => setCopied(false), 2000)) : toast('Couldn’t copy. Select the text and copy it yourself.', true))}>
+				<Icon name={copied ? 'check' : 'copy'} size={15} /> {copied ? 'Copied' : 'Copy'}
+			</button>
+		</div>
+	)
+}
+
+// The uninstall command for that computer: the same installer, with --uninstall (or -Uninstall).
+export function uninstallFor(a: Pick<Agent, 'info'>, server: {ca: string; source: string; port: number; addresses: {address: string; tailscale: boolean}[]}, here = location.hostname): {windows: boolean; command: string} {
+	const windows = /windows/i.test(a.info?.os ?? '') || a.info?.osId === 'windows'
+	const host = defaultPairHost(here, server.addresses)
+	const origin = `https://${host.includes(':') && !host.startsWith('[') ? `[${host}]` : host}:${server.port}`
+	const make = windows ? connectorInstallCommandWindows : connectorInstallCommand
+	return {windows, command: make({source: server.source, server: origin, ca: server.ca, token: '', allow: ''}).uninstall}
+}
+
+// Remove a joined computer: it's cut off here at once; then the command that deletes the connector
+// (its files, background service and helpers) from that computer.
+export function RemoveComputer({a, onClose, onRemoved}: {a: Agent; onClose: () => void; onRemoved?: () => void}) {
+	const qc = useQueryClient()
+	const toast = useToast()
+	const [done, setDone] = useState(false)
+	const [copied, setCopied] = useState(false)
+	const info = useQuery({queryKey: ['swarm.serverInfo'], queryFn: () => query<{ca: string; source: string; port: number; addresses: {address: string; tailscale: boolean}[]}>('swarm.serverInfo'), staleTime: 60_000})
+	const remove = useMutation({
+		mutationFn: () => mutate('swarm.remove', {id: a.id}),
+		onSuccess: () => (setDone(true), haptic(10), qc.invalidateQueries({queryKey: ['swarm.list']})),
+		onError: (e) => toast((e as Error).message, true),
+	})
+	const un = info.data ? uninstallFor(a, info.data) : null
+	const close = () => (done ? (onClose(), onRemoved?.()) : onClose())
+	return (
+		<Sheet open onClose={close} label={`Remove ${a.name}`}>
+			<SheetHeader icon={<Icon name="trash" size={28} />} title={done ? `${a.name} removed` : `Remove ${a.name}?`} subtitle={done ? 'It’s cut off from this server.' : undefined} onClose={close} />
+			{!done ? (
+				<>
+					<p className="muted" style={{fontSize: 14, margin: '0 4px 14px'}}>
+						{a.online
+							? 'It’s cut off from this server straight away, and its connector stops and forgets this server. Next you get the command that deletes the connector from that computer.'
+							: 'It’s cut off from this server. It’s offline, so if it comes back it’s refused. Next you get the command that deletes the connector from that computer.'}
+					</p>
+					<button className="btn danger" style={{width: '100%'}} disabled={remove.isPending} onClick={() => remove.mutate()}>
+						{remove.isPending ? <span className="spinner" /> : <Icon name="trash" size={18} />} Remove
+					</button>
+					<button className="btn" style={{width: '100%', marginTop: 10}} onClick={onClose}>
+						Cancel
+					</button>
+				</>
+			) : (
+				<ol className="swarm-steps">
+					<li>
+						<b>{un?.windows ? `On ${a.name}, open PowerShell` : `On ${a.name}, open a terminal`}</b>
+						<span>{un?.windows ? 'Signed in as the person who uses it.' : 'Signed in as the person who uses it, not root. It asks for your password to remove the helpers.'}</span>
+					</li>
+					<li>
+						<b>Paste this and press Enter</b>
+						{un ? (
+							<>
+								<code className="swarm-cmd mono">{un.command}</code>
+								<span style={{display: 'flex', alignItems: 'center', gap: 10, marginTop: 8}}>
+									<button className="btn small primary" onClick={async () => ((await copyText(un.command)) ? (setCopied(true), haptic(8), setTimeout(() => setCopied(false), 2000)) : toast('Couldn’t copy. Select the text and copy it yourself.', true))}>
+										<Icon name={copied ? 'check' : 'copy'} size={15} /> {copied ? 'Copied' : 'Copy'}
+									</button>
+								</span>
+							</>
+						) : info.isError ? (
+							<span className="muted">Couldn’t get the command: {(info.error as Error).message}. Add a computer shows the uninstall command too, under How it stays safe.</span>
+						) : (
+							<span className="muted">
+								<span className="spinner" /> Getting the command…
+							</span>
+						)}
+					</li>
+					<li>
+						<b>That’s all</b>
+						<span>{un?.windows ? 'It removes the connector, its background task and its Start menu items. TightVNC stays; remove it in Settings → Apps if you don’t use it.' : 'It removes the connector, its background service, and its helpers.'}</span>
+					</li>
+				</ol>
+			)}
+		</Sheet>
+	)
+}
+
 function DesktopHelp({a, onTerminal}: {a: Agent; onTerminal: (input?: string) => void}) {
 	const [reauth, setReauth] = useState(false)
 	const [share, setShare] = useState(0)

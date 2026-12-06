@@ -581,8 +581,10 @@ systemctl --user daemon-reload
 systemctl --user enable --now omarchy-connector.service
 systemctl --user restart omarchy-connector.service
 # Run even while nobody is signed in. Privileged linger already ran, or was skipped for --user-enroll-only.
-if ! loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q 'Linger=yes'; then
-	warn "It only runs while you're signed in. To keep it running, run: sudo loginctl enable-linger $USER"
+if loginctl show-user "$USER" -p Linger 2>/dev/null | grep -q 'Linger=yes'; then
+	say "It starts when this computer starts, and keeps running while you're signed out or the screen is locked."
+else
+	warn "It only runs while you're signed in, and stops when you sign out. To keep it running from startup, run: sudo loginctl enable-linger $USER"
 fi
 
 say "Done. \"$name\" is now in your server's Machines → Local swarm."
