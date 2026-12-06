@@ -58,7 +58,7 @@ export function actionOf(e: KeyLike, opts: {consoleFocused: boolean} = {consoleF
 	const dir = ARROW[e.code]
 	if (dir) return e.shiftKey ? {type: 'swap', dir} : {type: 'focus', dir}
 
-	const digit = e.code.match(/^Digit([1-9])$/)
+	const digit = e.code.match(/^(?:Digit|Numpad)([1-9])$/)
 	if (digit) {
 		const n = Number(digit[1])
 		return e.shiftKey ? {type: 'move-workspace', n} : {type: 'workspace', n}

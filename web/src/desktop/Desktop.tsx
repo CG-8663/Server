@@ -1,7 +1,7 @@
 // Desktop mode: Ubuntu (GNOME) by default — top bar, dock, icons, floating windows, Activities.
 // Square tiles those same windows over the dock. Omarchy Super chords stay off until enabled.
 import {serverPower} from '../power'
-import {createContext, lazy, memo, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode} from 'react'
+import {createContext, lazy, memo, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode} from 'react'
 import {useAppTab} from '../appTab'
 import {createPortal} from 'react-dom'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
@@ -45,11 +45,11 @@ import {ignoreRepeatedDesktopShortcut} from './shortcutRepeat'
 import {nextStarting, type StartingWatch} from './startingWatch'
 import {LockChip, WorkspacePills} from './hyprland/Bar'
 import {Cheatsheet} from './hyprland/Cheatsheet'
-import {injectConsoleKey, keysymFromEvent, lastMinimizedOn, releaseConsoleSuper, topVisibleWindow} from './hyprland/consoleBridge'
+import {guestHasKeyboard, injectConsoleKey, keysymFromEvent, lastMinimizedOn, releaseConsoleSuper, topVisibleWindow} from './hyprland/consoleBridge'
 import {CAPTURE_KEY, ONBOARDING_KEY, canUseKeyboardLock, chipIntent, grabToggleReleasesKeyboardLock, keyboardLockApi, onCaptureModeChange, onFullscreenChange, releaseKeyboardLock, resolveMode, toggleLock, type GrabState} from './hyprland/grab'
 import {isSuper, resolveHyprKey, type Action} from './hyprland/keymap'
 import {Launcher} from './hyprland/Launcher'
-import {GAP, MIN_PANE, collapse, contains, dividers, firstLeaf, flipSplit, focusDir, insert as insertTile, isNode, moveWorkspace, ratioAt, reconcile, rects as tileRectsOf, remove as removeTile, setRatio, swapDir, type Divider, type Node, type Path} from './hyprland/layout'
+import {GAP, MIN_PANE, collapse, contains, dividers, firstLeaf, flipSplit, focusDir, insert as insertTile, isNode, moveWorkspace, ratioAt, reconcile, rects as tileRectsOf, remove as removeTile, setRatio, swapDir, swapIds, tileAt, type Divider, type Node, type Path} from './hyprland/layout'
 import {Onboarding} from './hyprland/Onboarding'
 import {restoreWindows} from './restoreWindows'
 import {loadWallpaper} from './wallpaperLoader'
@@ -421,6 +421,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	const [shareFor, setShareFor] = useState<{path: string; name: string} | null>(null)
 	const [preview, setPreview] = useState<Rect | null>(null)
 	const [dragging, setDragging] = useState(false)
+	const [placeOver, setPlaceOver] = useState<string | null>(null)
 	const [starting, setStarting] = useState<StartingWatch[]>([])
 	const startingRef = useRef(starting)
 	startingRef.current = starting
@@ -545,6 +546,39 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	const active = visible.length ? visible.reduce((a, b) => (b.z > a.z ? b : a)) : null
 	const hiddenIds = (workspace: number, list = winsRef.current) => new Set(list.filter((w) => (w.min || w.float) && (w.workspace ?? 1) === workspace).map((w) => w.id))
 	const tiled = hypr ? tileRectsOf(collapse(isNode(trees[hyprWs]) ? trees[hyprWs] : null, hiddenIds(hyprWs, wins)), usable()) : {}
+	const tileBoxes = () => {
+		const ws = hyprWsRef.current
+		return tileRectsOf(collapse(isNode(treesRef.current[ws]) ? treesRef.current[ws] : null, hiddenIds(ws)), usable())
+	}
+	const beginPlace = (id: string, e: ReactPointerEvent) => {
+		if (!superKeys || e.button !== 0) return
+		e.preventDefault()
+		const origin = {x: e.clientX, y: e.clientY}
+		let moved = false
+		setDragging(true)
+		const move = (ev: PointerEvent) => {
+			if (Math.abs(ev.clientX - origin.x) + Math.abs(ev.clientY - origin.y) > 4) moved = true
+			const onto = tileAt(tileBoxes(), ev.clientX, ev.clientY)
+			setPlaceOver(onto && onto !== id ? onto : null)
+		}
+		const up = (ev: PointerEvent) => {
+			window.removeEventListener('pointermove', move)
+			window.removeEventListener('pointerup', up)
+			setDragging(false)
+			setPlaceOver(null)
+			if (!moved) return
+			const onto = tileAt(tileBoxes(), ev.clientX, ev.clientY)
+			if (!onto || onto === id) return
+			const ws = hyprWsRef.current
+			setTrees((ts) => {
+				const next = swapIds(ts[ws] ?? null, id, onto)
+				return next === (ts[ws] ?? null) ? ts : {...ts, [ws]: next}
+			})
+			focus(id)
+		}
+		window.addEventListener('pointermove', move)
+		window.addEventListener('pointerup', up)
+	}
 
 	// -- window operations --
 	const registerWinEl = useCallback((id: string, node: HTMLDivElement | null) => {
@@ -1051,7 +1085,12 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			}
 			if (superKeys) {
 				const top = topVisibleWindow(winsRef.current, hyprWsRef.current, true)
-				const consoleFocused = top?.kind === 'console'
+				const activeEl = document.activeElement
+				const activeWin = activeEl instanceof Element ? activeEl.closest('.win') : null
+				const consoleFocused = guestHasKeyboard(top, {
+					winId: activeWin instanceof HTMLElement ? (activeWin.dataset.id ?? null) : null,
+					inGuest: activeEl instanceof Element && !!activeEl.closest('.console-canvas, canvas'),
+				})
 				const res = resolveHyprKey(e, {consoleFocused: !!consoleFocused})
 				const act = res?.kind === 'grab-toggle' ? {type: 'grab-toggle' as const} : res?.kind === 'action' ? res.action : null
 				const forwardsToConsole = !!(res?.kind === 'console-forward' && top && keysymFromEvent(e))
@@ -1665,6 +1704,8 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 						muted={railAudioMuted}
 						onToggleMute={toggleRailMute}
 						onOpenProfiles={w.kind === 'rail' ? () => setStreamProfilerOpen(true) : undefined}
+						placeTarget={placeOver === w.id}
+						onPlaceTile={superKeys ? (ev) => beginPlace(w.id, ev) : undefined}
 					>
 						<WindowContent win={w} prefs={prefs} setPrefs={setPrefs} onSignedOut={onSignedOut} owner={owner} muted={railAudioMuted || w.id !== primaryRailAudioId} onToggleMute={toggleRailMute} />
 					</WindowFrame>
@@ -2999,6 +3040,8 @@ function WindowFrame({
 	muted,
 	onToggleMute,
 	onOpenProfiles,
+	placeTarget,
+	onPlaceTile,
 	children,
 }: {
 	win: Win
@@ -3020,6 +3063,8 @@ function WindowFrame({
 	muted?: boolean
 	onToggleMute?: () => void
 	onOpenProfiles?: () => void
+	placeTarget?: boolean
+	onPlaceTile?: (e: ReactPointerEvent) => void
 	children: ReactNode
 }) {
 	const el = useRef<HTMLDivElement>(null)
@@ -3134,13 +3179,18 @@ function WindowFrame({
 		<div
 			ref={el}
 			data-id={win.id}
-			className={`win${seamless ? ' rail-seamless' : ''}${active ? ' active' : ''}${win.snap ? ` snapped snap-${win.snap}` : ''}${win.min ? ' minimized' : ''}${overviewSlot ? ' in-overview' : ''}${tile ? ' tiled' : ''}${hidden ? ' off-workspace' : ''}${win.float ? ' floated' : ''}`}
+			className={`win${seamless ? ' rail-seamless' : ''}${active ? ' active' : ''}${win.snap ? ` snapped snap-${win.snap}` : ''}${win.min ? ' minimized' : ''}${overviewSlot ? ' in-overview' : ''}${tile ? ' tiled' : ''}${placeTarget ? ' place-target' : ''}${hidden ? ' off-workspace' : ''}${win.float ? ' floated' : ''}`}
 			style={style}
 			role="dialog"
 			aria-label={title}
 			tabIndex={-1}
 			onPointerDownCapture={(e) => {
 				onFocus(win.id)
+				if (tile && e.metaKey && e.button === 0 && onPlaceTile && !(e.target as HTMLElement).closest('button, a, input, textarea, select')) {
+					e.stopPropagation()
+					onPlaceTile(e)
+					return
+				}
 				if (seamless && e.altKey && e.button === 0 && !tile) startMove(e)
 			}}
 		>

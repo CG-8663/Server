@@ -82,6 +82,11 @@ export function keysymFromEvent(e: {code: string; key: string}): {keysym: number
 
 export type WinLike = {id: string; kind: string; min: boolean; z: number; workspace?: number; minAt?: number}
 
+/** Super chords go to the guest only while its picture has the keyboard, not because that window is on top. */
+export function guestHasKeyboard(top: {id: string; kind: string} | undefined, active: {winId: string | null; inGuest: boolean}): boolean {
+	return !!top && top.kind === 'console' && active.inGuest && active.winId === top.id
+}
+
 export function topVisibleWindow<T extends WinLike>(wins: T[], workspace: number, hypr: boolean): T | undefined {
 	return wins.filter((w) => !w.min && (!hypr || (w.workspace ?? 1) === workspace)).sort((a, b) => b.z - a.z)[0]
 }

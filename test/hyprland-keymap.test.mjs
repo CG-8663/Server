@@ -36,6 +36,11 @@ describe('hyprland keymap', () => {
 		assert.deepEqual(actionOf(superE('Digit1', {shift: true, key: '!'})), {type: 'move-workspace', n: 1})
 	})
 
+	test('the number pad moves and switches workspaces the same way as the digit row', () => {
+		assert.deepEqual(actionOf(superE('Numpad2')), {type: 'workspace', n: 2})
+		assert.deepEqual(actionOf(superE('Numpad9', {shift: true})), {type: 'move-workspace', n: 9})
+	})
+
 	test('console-focused Super+Q is not close; Scroll Lock and Super+F12 still grab', () => {
 		assert.equal(actionOf(superE('KeyQ'), {consoleFocused: true}), null)
 		assert.deepEqual(actionOf(e('ScrollLock'), {consoleFocused: true}), {type: 'grab-toggle'})
@@ -62,5 +67,9 @@ describe('hyprland keymap', () => {
 		assert.ok(hyprIdx !== -1, 'Desktop.tsx must use resolveHyprKey')
 		assert.ok(escIdx !== -1, 'Desktop.tsx must retain generic Escape handler')
 		assert.ok(hyprIdx < escIdx, 'Hyprland shortcuts must be handled before generic Escape cleanup')
+		assert.match(src, /guestHasKeyboard\(top/)
+		assert.equal(src.includes("const consoleFocused = top?.kind === 'console'"), false)
+		assert.match(src, /onPlaceTile/)
+		assert.match(src, /swapIds\(/)
 	})
 })
