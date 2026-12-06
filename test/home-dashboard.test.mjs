@@ -88,3 +88,14 @@ test("today's rings hide when that widget is off, and the percents stay", () => 
 	assert.equal(dash.includes('netRx'), false)
 	assert.equal(dash.includes('system.history'), false)
 })
+
+test('the unpinned card keeps an 18px gap and Nothing shown does not', () => {
+	const css = readFileSync(new URL('../web/src/styles.css', import.meta.url), 'utf8')
+	assert.match(css, /\.home-dashboard \[aria-label="Pins"\] > \.empty \{\n\tmargin-top: 18px;\n\}/)
+	assert.match(home, /<div className="glass empty">\s*<b>Nothing is pinned<\/b>/)
+	assert.match(dash, /aria-label="Pins">\{pins\}/)
+	const shownAt = dash.indexOf('<b>Nothing shown</b>')
+	const pinsAt = dash.indexOf('aria-label="Pins"')
+	assert.ok(shownAt !== -1 && pinsAt !== -1 && shownAt < pinsAt)
+	assert.equal(dash.slice(pinsAt, dash.indexOf('</section>', pinsAt)).includes('Nothing shown'), false)
+})
