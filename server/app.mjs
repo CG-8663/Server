@@ -1761,16 +1761,40 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 		return {ok: true, value: out}
 	}
+	// A first save from two browsers. The account's rows stay first. A chosen empty list stays empty.
+	const mergeAccountPins = (prev, incoming) => {
+		if (Array.isArray(prev) && prev.length === 0) return prev
+		if (!Array.isArray(prev)) return incoming
+		if (!Array.isArray(incoming)) return prev
+		const out = []
+		const seen = new Set()
+		for (const row of [...prev, ...incoming]) {
+			if (!row || typeof row !== 'object') continue
+			const key = `${row.kind}:${row.computer}:${row.id}`
+			if (seen.has(key)) continue
+			seen.add(key)
+			out.push({kind: row.kind, id: row.id, computer: row.computer})
+			if (out.length >= 40) break
+		}
+		return out
+	}
 	const prefsOf = (accountId) => store.getConfig().prefs?.[accountKey(accountId)] ?? null
 	const savePrefs = async (accountId, patch) => {
 		const key = accountKey(accountId)
+		const mergePins = patch.pinsMerge === true
+		const incomingPins = patch.pins
+		const stored = {...patch}
+		delete stored.pinsMerge
 		let saved
 		await store.setConfig((current) => {
 			const all = {...(current.prefs ?? {})}
 			const prev = all[key] ?? {}
+			const next = {...stored}
+			// Read the list that is already stored, inside this write, so two first saves combine.
+			if (mergePins && Object.hasOwn(stored, 'pins')) next.pins = mergeAccountPins(prev.pins, incomingPins)
 			// rev: counted here, on the server, so every browser can tell it has the latest without
 			// trusting its own clock.
-			saved = {...prev, ...patch, rev: (Number(prev.rev) || 0) + 1}
+			saved = {...prev, ...next, rev: (Number(prev.rev) || 0) + 1}
 			all[key] = saved
 			return {prefs: all}
 		})
@@ -1900,10 +1924,15 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			}
 		}
 		// Home pins. The same list on every phone and desktop signed in to this account.
+		// pinsMerge is a first copy from a browser that has never read a saved list. It adds to
+		// the list already stored. A later edit sends pins alone and replaces the list.
 		if (pins !== undefined) {
 			const list = cleanAccountPins(pins)
 			if (!list.ok) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad pins'}})
 			patch.pins = list.value
+			if (req.body?.pinsMerge === true) patch.pinsMerge = true
+		} else if (req.body?.pinsMerge === true) {
+			return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad pins'}})
 		}
 		// Which temperature sensors this account shows. Null clears the choice.
 		if (tempPicks !== undefined) {

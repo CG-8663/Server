@@ -434,6 +434,21 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		assert.deepEqual(r.body.prefs.pins, [])
 		r = await touch.req('POST', '/api/prefs', {pins: null})
 		assert.equal(r.body.prefs.pins, null)
+		// Two browsers that have never read a saved list add their pins. Neither replaces the other.
+		r = await touch.req('POST', '/api/prefs', {pins: [{kind: 'app', id: 'jellyfin', computer: 'server'}], pinsMerge: true})
+		assert.deepEqual(r.body.prefs.pins, [{kind: 'app', id: 'jellyfin', computer: 'server'}])
+		assert.equal(r.body.prefs.pinsMerge, undefined)
+		r = await touch.req('POST', '/api/prefs', {pins: [{kind: 'machine', id: 'kitchen', computer: ''}], pinsMerge: true})
+		assert.deepEqual(r.body.prefs.pins, [{kind: 'app', id: 'jellyfin', computer: 'server'}, {kind: 'machine', id: 'kitchen', computer: ''}])
+		// An empty list is a choice. A later first-copy does not fill it back in.
+		r = await touch.req('POST', '/api/prefs', {pins: []})
+		r = await touch.req('POST', '/api/prefs', {pins: [{kind: 'app', id: 'jellyfin', computer: 'server'}], pinsMerge: true})
+		assert.deepEqual(r.body.prefs.pins, [])
+		// A normal edit still replaces the list, so unpinning stays.
+		r = await touch.req('POST', '/api/prefs', {pins: [{kind: 'app', id: 'jellyfin', computer: 'server'}]})
+		assert.deepEqual(r.body.prefs.pins, [{kind: 'app', id: 'jellyfin', computer: 'server'}])
+		r = await touch.req('POST', '/api/prefs', {pins: null})
+		assert.equal(r.body.prefs.pins, null)
 		r = await touch.req('POST', '/api/prefs', {machinesCompact: true})
 		assert.equal(r.body.prefs.machinesCompact, true)
 		assert.equal(r.body.prefs.theme, 'tokyo')

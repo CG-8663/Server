@@ -229,6 +229,33 @@ test('clean steady-state pull applies newer remote rev, but ignores stale GET if
 	assert.equal(current.accent, 'mauve')
 })
 
+test('a first pin list is marked to merge and a later edit replaces', async () => {
+	const storage = memoryStorage()
+	let current = clean({})
+	const saved = []
+	const sync = createPrefsSync({
+		storage,
+		clean,
+		getCurrent: () => current,
+		onApply: (p) => {
+			current = p
+		},
+		load: async () => ({prefs: {...current, rev: 1}}),
+		save: async (patch) => {
+			saved.push(patch)
+			return {...current, ...patch, rev: 2}
+		},
+	})
+	const first = {...current, pins: [{kind: 'app', id: 'jellyfin', computer: 'server'}]}
+	assert.equal(await sync.update(current, first), true)
+	assert.equal(saved.at(-1).pinsMerge, true)
+	current = first
+	const edited = {...current, pins: []}
+	assert.equal(await sync.update(current, edited), true)
+	assert.equal(Object.hasOwn(saved.at(-1), 'pinsMerge'), false)
+	assert.deepEqual(saved.at(-1).pins, [])
+})
+
 test('pull reports whether the account was read', async () => {
 	let body = null
 	const sync = createPrefsSync({

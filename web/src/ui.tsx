@@ -1139,9 +1139,10 @@ function loadPrefs(): Promise<{prefs?: (Prefs & {rev?: number}) | null} | null> 
 		.catch(() => null)
 		.finally(cleanup)
 }
-function savePrefs(p: Partial<Prefs>): Promise<(Prefs & {rev?: number}) | null> {
+function savePrefs(p: Partial<Prefs> & {pinsMerge?: boolean}): Promise<(Prefs & {rev?: number}) | null> {
 	const body: Record<string, unknown> = {}
 	for (const k of SYNCED_PREF_KEYS) if (k in p) body[k] = p[k] ?? null
+	if (p.pinsMerge === true) body.pinsMerge = true
 	const {signal, cleanup} = prefsTimeout()
 	return fetch('/api/prefs', {
 		method: 'POST',
