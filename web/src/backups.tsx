@@ -1197,7 +1197,7 @@ function GdriveSetupSheet({current, onClose, onDone}: {current: BackupStatus; on
 							onChange={setRedirectKind}
 						/>
 					</div>
-					<div className="glass group bk-oauth-steps" style={{marginBottom: 14}}>
+					<div className="glass group bk-oauth-steps wrap-sub" style={{marginBottom: 14}}>
 						<a className="row" href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noopener noreferrer">
 							<span className="row-ico" style={{'--c': 'var(--accent)'} as CSSProperties}>
 								<Icon name="open" size={16} />
@@ -1213,8 +1213,8 @@ function GdriveSetupSheet({current, onClose, onDone}: {current: BackupStatus; on
 								<Icon name="user" size={16} />
 							</span>
 							<span className="main">
-								<b>2. Add yourself as a Test User</b>
-								<span>Configure OAuth consent (External) and add your Gmail under Test users</span>
+								<b>2. Publish your OAuth app</b>
+								<span>Set up the consent screen as External, then on Audience click Publish app so the status reads In production. Testing mode signs you out every 7 days</span>
 							</span>
 							<Icon name="arrow" size={16} className="chev" />
 						</a>
@@ -1291,8 +1291,8 @@ function GdriveSetupSheet({current, onClose, onDone}: {current: BackupStatus; on
 								label="Paste callback URL or authorization code"
 								hint={
 									redirectKind === 'web'
-										? 'If the sign-in tab redirects automatically, this window advances on its own. Otherwise paste the full URL here.'
-										: 'After approving access, your browser will jump to http://127.0.0.1/?code=…, then paste that entire address bar URL here.'
+										? 'If Google shows an unverified app screen, click Advanced and continue. If the sign-in tab redirects automatically, this window advances on its own; otherwise paste the full URL here.'
+										: 'If Google shows an unverified app screen, click Advanced and continue. After approving access, your browser will jump to http://127.0.0.1/?code=…, then paste that entire address bar URL here.'
 								}
 								placeholder="http://127.0.0.1/?state=…&code=4/0A…"
 								value={codeInput}
