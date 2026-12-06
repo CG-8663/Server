@@ -37,12 +37,13 @@ export type PlaceNext = {
 
 export type PlacePin = {
 	name: string
-	lat: number
-	lon: number
+	lat: number | null
+	lon: number | null
 	machineIds: string[]
 }
 
 export function mergePlace(current: Place | PlaceDraft | null, next: PlaceNext | null): PlaceDraft | null
 export function savePlace(current: Place | PlaceDraft | null, next: PlaceNext): Place | null
 export function stackPlaces(places: readonly Place[]): PlacePin[]
+export function namedPlaces(places: readonly Place[]): PlacePin[]
 export function unplacedCount(machineIds: readonly string[], places: readonly {machineId?: string, name?: string, lat?: number | null, lon?: number | null}[]): number

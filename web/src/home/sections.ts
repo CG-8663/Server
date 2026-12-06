@@ -1,0 +1,88 @@
+// The order of Home's sections for one account. Null means the default order below.
+// An older saved list used one Performance section and left Pins off the list. That list still applies:
+// Performance becomes Performance now, then Performance over time, and Pins stays at the end.
+
+export const DASHBOARD_SECTIONS = [
+	{id: 'now', name: 'Performance now'},
+	{id: 'over-time', name: 'Performance over time'},
+	{id: 'activity', name: 'Activity'},
+	{id: 'places', name: 'Places'},
+	{id: 'pins', name: 'Pins'},
+] as const
+
+const LEGACY_SECTIONS = ['performance', 'activity', 'places'] as const
+
+export type DashboardSectionId = (typeof DASHBOARD_SECTIONS)[number]['id']
+
+const DEFAULT_ORDER: readonly DashboardSectionId[] = DASHBOARD_SECTIONS.map((section) => section.id)
+
+export function isDashboardSection(id: string): id is DashboardSectionId {
+	return (DEFAULT_ORDER as readonly string[]).includes(id)
+}
+
+/** The order to draw. A missing or broken value uses the default. */
+export function sectionOrder(saved: readonly string[] | null | undefined): DashboardSectionId[] {
+	const cleaned = cleanDashboardSections(saved)
+	return cleaned ? [...cleaned] : [...DEFAULT_ORDER]
+}
+
+/** A permutation of the sections, or null when it is missing, broken, or the default. */
+export function cleanDashboardSections(value: unknown): DashboardSectionId[] | null {
+	const order = readOrder(value)
+	if (!order) return null
+	return sameOrder(order) ? null : order
+}
+
+function readOrder(value: unknown): DashboardSectionId[] | null {
+	if (!Array.isArray(value)) return null
+	const ids: string[] = []
+	for (const id of value) {
+		if (typeof id !== 'string' || ids.includes(id)) return null
+		ids.push(id)
+	}
+	if (ids.length === DEFAULT_ORDER.length && ids.every((id) => isDashboardSection(id))) return ids as DashboardSectionId[]
+	if (ids.length !== LEGACY_SECTIONS.length || !ids.every((id) => (LEGACY_SECTIONS as readonly string[]).includes(id))) return null
+	const order: DashboardSectionId[] = []
+	for (const id of ids) {
+		if (id === 'performance') order.push('now', 'over-time')
+		else order.push(id as DashboardSectionId)
+	}
+	order.push('pins')
+	return order
+}
+
+function sameOrder(list: readonly DashboardSectionId[]): boolean {
+	return list.length === DEFAULT_ORDER.length && list.every((id, i) => id === DEFAULT_ORDER[i])
+}
+
+function stored(list: readonly DashboardSectionId[]): DashboardSectionId[] | null {
+	return sameOrder(list) ? null : [...list]
+}
+
+function rearrange(list: readonly DashboardSectionId[], from: number, to: number): DashboardSectionId[] | null {
+	if (from < 0 || to < 0 || from >= list.length || to >= list.length || from === to) return stored(list)
+	const next = [...list]
+	const [item] = next.splice(from, 1)
+	next.splice(to, 0, item)
+	return stored(next)
+}
+
+/** Swap a section with its neighbour. The default order is stored as null. */
+export function moveDashboardSection(saved: readonly string[] | null | undefined, id: DashboardSectionId, by: -1 | 1): DashboardSectionId[] | null {
+	const list = sectionOrder(saved)
+	const from = list.indexOf(id)
+	return rearrange(list, from, from + by)
+}
+
+/** Put `id` in the slot `overId` currently occupies. */
+export function placeDashboardSection(saved: readonly string[] | null | undefined, id: DashboardSectionId, overId: DashboardSectionId): DashboardSectionId[] | null {
+	const list = sectionOrder(saved)
+	return rearrange(list, list.indexOf(id), list.indexOf(overId))
+}
+
+/** Move a section to an index. The default order is stored as null. */
+export function moveDashboardSectionTo(saved: readonly string[] | null | undefined, id: DashboardSectionId, index: number): DashboardSectionId[] | null {
+	const list = sectionOrder(saved)
+	const to = Math.max(0, Math.min(list.length - 1, index))
+	return rearrange(list, list.indexOf(id), to)
+}

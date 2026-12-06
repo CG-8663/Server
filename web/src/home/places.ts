@@ -10,4 +10,4 @@ export type {
 	PlacePin,
 } from '../../../omarchyd/placeRules.mjs'
 
-export {mergePlace, savePlace, stackPlaces, unplacedCount} from '../../../omarchyd/placeRules.mjs'
+export {mergePlace, namedPlaces, savePlace, stackPlaces, unplacedCount} from '../../../omarchyd/placeRules.mjs'

@@ -8,7 +8,7 @@ import {test} from 'node:test'
 import {createPlaces} from '../omarchyd/places.mjs'
 import {SYSTEM_DOCK} from '../web/src/desktop/config.ts'
 import {placeableKeys} from '../web/src/desktop/places.ts'
-import {savePlace, stackPlaces, unplacedCount} from '../web/src/home/places.ts'
+import {namedPlaces, savePlace, stackPlaces, unplacedCount} from '../web/src/home/places.ts'
 
 test('clip book can be pinned or placed on the desktop, and it is not on the default dock', () => {
 	assert.equal(SYSTEM_DOCK.includes('clips'), false)
@@ -76,6 +76,7 @@ test('an admin name without coordinates is a place, not a pin, until a GPS fix a
 	const named = savePlace(null, {machineId: 'm1', admin: {name: 'home'}})
 	assert.deepEqual(named, {machineId: 'm1', name: 'home', lat: null, lon: null, source: 'admin'})
 	assert.deepEqual(stackPlaces([named]), [])
+	assert.deepEqual(namedPlaces([named, {machineId: 'm3', name: 'home', lat: null, lon: null, source: 'admin'}]), [{name: 'home', lat: null, lon: null, machineIds: ['m1', 'm3']}])
 	assert.equal(unplacedCount(['m1', 'm2'], [named]), 1)
 	const pinned = savePlace(named, {machineId: 'm1', gps: {lat: 30, lon: 40, at: 5}})
 	assert.deepEqual(pinned, {machineId: 'm1', name: 'home', lat: 30, lon: 40, source: 'gps'})

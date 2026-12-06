@@ -14,6 +14,8 @@ type StatViewApi = {
 	setStatPicks: (next: Prefs['statPicks']) => void
 	dashboardWidgets: Prefs['dashboardWidgets']
 	setDashboardWidgets: (next: Prefs['dashboardWidgets']) => void
+	dashboardSections: Prefs['dashboardSections']
+	setDashboardSections: (next: Prefs['dashboardSections']) => void
 	tempPicks: Prefs['tempPicks']
 	setTempPicks: (next: Prefs['tempPicks']) => void
 	tempUnit: TempUnit
@@ -41,6 +43,9 @@ export function StatViewProvider({prefs, setPrefs, children}: {prefs: Prefs; set
 	const setDashboardWidgets = (next: Prefs['dashboardWidgets']) => {
 		setPrefs((current) => ({...current, dashboardWidgets: next ?? null}))
 	}
+	const setDashboardSections = (next: Prefs['dashboardSections']) => {
+		setPrefs((current) => ({...current, dashboardSections: next ?? null}))
+	}
 	const setTempPicks = (next: Prefs['tempPicks']) => {
 		setPrefs((current) => ({...current, tempPicks: next ?? null}))
 	}
@@ -48,7 +53,7 @@ export function StatViewProvider({prefs, setPrefs, children}: {prefs: Prefs; set
 		setPrefs((current) => ({...current, tempUnit: unit === 'f' ? 'f' : null}))
 	}
 	return (
-		<StatViewContext.Provider value={{view, cycle, statPicks: prefs.statPicks ?? null, setStatPicks, dashboardWidgets: prefs.dashboardWidgets ?? null, setDashboardWidgets, tempPicks: prefs.tempPicks ?? null, setTempPicks, tempUnit: tempUnitOf(prefs.tempUnit), setTempUnit}}>
+		<StatViewContext.Provider value={{view, cycle, statPicks: prefs.statPicks ?? null, setStatPicks, dashboardWidgets: prefs.dashboardWidgets ?? null, setDashboardWidgets, dashboardSections: prefs.dashboardSections ?? null, setDashboardSections, tempPicks: prefs.tempPicks ?? null, setTempPicks, tempUnit: tempUnitOf(prefs.tempUnit), setTempUnit}}>
 			{children}
 			<div className="sr-only" role="status" aria-live="polite">
 				{note}

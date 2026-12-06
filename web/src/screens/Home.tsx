@@ -17,6 +17,7 @@ import {orderDialList, powerLine} from '../fleet/dayLine'
 import {swapLine} from '../fleet/dayLine'
 import {gpuGaugeItems} from '../gauges'
 import {Dashboard} from '../home/Dashboard'
+import {PlaceMap} from '../home/PlaceMap'
 import type {LinkSpeeds} from '../home/adminSave'
 import type {SignInSession} from '../home/people'
 import {loadPerformanceHistory} from '../home/performance'
@@ -145,6 +146,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const {pins: savedPins} = usePins()
 	const [gauge, setGauge] = useState<{title: string; kind: GaugeKind | 'Network'; gpuId?: string} | null>(null)
 	const [scrub, setScrub] = useState<{id: string; value: number; t: number | null} | null>(null)
+	const [mapOpen, setMapOpen] = useState(false)
 	const computerAgents = (swarm.data ?? []).filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
 	const historyIds = computerAgents.map((agent) => agent.id)
 	const history = useQuery({
@@ -363,7 +365,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 		people: peopleRaw ? String(peopleRaw.count) : null,
 		requests: requestsRaw ? (requestsRaw.caption ? `${requestsRaw.value} · ${requestsRaw.caption}` : requestsRaw.value) : null,
 		transfers: transfersRaw ? (transfersRaw.caption ? `${transfersRaw.value} · ${transfersRaw.caption}` : transfersRaw.value) : null,
-		map: mapRaw ? (mapRaw.caption ?? mapRaw.pins.map((pin) => `${pin.name} · ${pin.machineIds.length}`).join(', ')) : null,
+		map: mapRaw ? [mapRaw.pins.map((pin) => `${pin.name || 'Place'} · ${pin.machineIds.length}`).join(', '), mapRaw.caption].filter(Boolean).join(' · ') || null : null,
 	}
 	const showHit = (id: string, hit: SparkHit | null) => setScrub(hit ? {id, value: hit.value, t: hit.t} : null)
 	const dayCard = (label: string, series: number[], times: number[]) => {
@@ -391,37 +393,59 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	].filter((card) => card != null)
 	const powerHit = scrub?.id === 'Power' ? scrub : null
 	const powerSeries = traced.power
-	const powerWhen = powerHit?.t != null ? readingWhen(powerHit.t) : powerSeries.length >= 2 ? 'Last day' : null
+	const powerLast = powerSeries.length ? powerSeries[powerSeries.length - 1].watts : 0
 	const netHit = scrub?.id === 'Network' ? scrub : null
-	const showPerf = dashboardShown('cpu', picks) || dashboardShown('memory', picks) || dashboardShown('storage', picks) || shownReading('gpu', picks, gpuPerf) != null || shownReading('battery', picks, batteryPerf) != null || networkBox != null || powerBox != null || dayCards.length > 0
-	const performance = showPerf ? (
-		<>
-			<Gauges fleet={rings} onOpen={setGauge} captions={captions} />
-			{networkBox && (
-				<button type="button" className="glass stat" onClick={(event) => {
-					if ((event.target as HTMLElement).closest?.('.spark')) return
-					haptic(6)
-					setGauge({title: 'Network', kind: 'Network'})
-				}} style={{width: '100%', marginTop: 12, textAlign: 'left', color: 'inherit'}}>
+	const netLast = networkBox?.line.length ? (networkBox.line[networkBox.line.length - 1] ?? 0) : 0
+	const netShown = netHit ? netHit.value : netLast
+	const netText = networkBox?.percent != null ? `${Math.round(netShown)}%` : `${Math.round(netShown)} B/s`
+	const showRings = dashboardShown('cpu', picks) || dashboardShown('memory', picks) || dashboardShown('storage', picks) || shownReading('gpu', picks, gpuPerf) != null || shownReading('battery', picks, batteryPerf) != null
+	const networkHistory = networkBox != null && networkBox.line.length >= 2
+	const powerHistory = powerBox != null && powerSeries.length >= 2
+	const now = showRings || networkBox || powerBox ? (
+		<div className="stack">
+			{showRings ? <Gauges fleet={rings} onOpen={setGauge} captions={captions} /> : null}
+			{networkBox ? (
+				<button type="button" className="glass stat" onClick={() => (haptic(6), setGauge({title: 'Network', kind: 'Network'}))} style={{width: '100%', textAlign: 'left', color: 'inherit'}}>
 					<div className="k">Network</div>
-					<div className="v">{netHit ? (networkBox.percent != null ? `${Math.round(netHit.value)}%` : `${Math.round(netHit.value)} B/s`) : networkBox.label}</div>
-					{(networkBox.caption || networkBox.line.length >= 2 || netHit) && <div className="sub">{[netHit ? null : networkBox.caption, netHit?.t != null ? readingWhen(netHit.t) : networkBox.line.length >= 2 ? 'Last day' : null].filter(Boolean).join(' · ')}</div>}
-					{networkBox.line.length >= 2 && <Spark series={networkBox.line} times={networkBox.times} max={networkBox.percent != null ? 100 : Math.max(...networkBox.line, 1)} color="var(--teal)" label="Network last day" onScrub={(next) => showHit('Network', next)} />}
+					<div className="v">{networkBox.label}</div>
+					{networkBox.caption ? <div className="sub">{networkBox.caption}</div> : null}
 				</button>
-			)}
-			{powerBox && (
-				<section className="glass stat" aria-label={powerHit?.t != null ? `Power ${readingWhen(powerHit.t)}` : 'Power'} style={{marginTop: 12}}>
+			) : null}
+			{powerBox ? (
+				<section className="glass stat" aria-label="Power">
 					<div className="k">Power</div>
 					<div className="v">
-						{powerHit ? wattsText(powerHit.value) : powerBox}
+						{powerBox}
 						<small>W</small>
 					</div>
-					<div className="sub">{powerHit ? (powerWhen ?? 'Last day') : [powerNote, powerWhen].filter(Boolean).join(' · ')}</div>
-					{powerSeries.length >= 2 && <Spark series={powerSeries.map((point) => point.watts)} times={powerSeries.map((point) => point.t)} max={Math.max(...powerSeries.map((point) => point.watts), 1)} color="var(--accent)" label="Power last day" onScrub={(next) => showHit('Power', next)} />}
+					{powerNote ? <div className="sub">{powerNote}</div> : null}
 				</section>
-			)}
-			{dayCards.length > 0 && <div className="stack" style={{marginTop: 12}}>{dayCards}</div>}
-		</>
+			) : null}
+		</div>
+	) : null
+	const overTime = dayCards.length > 0 || networkHistory || powerHistory ? (
+		<div className="stack">
+			{dayCards}
+			{networkHistory && networkBox ? (
+				<section className="glass stat" aria-label={netHit?.t != null ? `Network ${readingWhen(netHit.t)}` : 'Network last day'}>
+					<div className="k">Network</div>
+					<div className="v">{netText}</div>
+					<div className="sub">{netHit?.t != null ? readingWhen(netHit.t) : 'Last day'}</div>
+					<Spark series={networkBox.line} times={networkBox.times} max={networkBox.percent != null ? 100 : Math.max(...networkBox.line, 1)} color="var(--teal)" label="Network last day" onScrub={(next) => showHit('Network', next)} />
+				</section>
+			) : null}
+			{powerHistory ? (
+				<section className="glass stat" aria-label={powerHit?.t != null ? `Power ${readingWhen(powerHit.t)}` : 'Power'}>
+					<div className="k">Power</div>
+					<div className="v">
+						{wattsText(powerHit ? powerHit.value : powerLast)}
+						<small>W</small>
+					</div>
+					<div className="sub">{powerHit?.t != null ? readingWhen(powerHit.t) : 'Last day'}</div>
+					<Spark series={powerSeries.map((point) => point.watts)} times={powerSeries.map((point) => point.t)} max={Math.max(...powerSeries.map((point) => point.watts), 1)} color="var(--accent)" label="Power last day" onScrub={(next) => showHit('Power', next)} />
+				</section>
+			) : null}
+		</div>
 	) : null
 	const openPage = (kind: 'machines' | 'files') => {
 		haptic(6)
@@ -469,18 +493,22 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const activity = activityRows.length ? <div className="glass group">{activityRows}</div> : null
 	const placeCards =
 		mapBox && WIDGET_SECTIONS.map === 'places' ? (
-			<div className="glass group">
-				{mapBox.pins.map((pin) => (
-					<Row key={`${pin.name}:${pin.lat}:${pin.lon}`} icon="pin" label={pin.name || 'Place'} value={String(pin.machineIds.length)} onClick={() => openMembers(pin.machineIds)} />
-				))}
-				{mapBox.caption ? (
-					<div className="row static">
-						<span className="main">
-							<span>{mapBox.caption}</span>
-						</span>
-					</div>
-				) : null}
-			</div>
+			<>
+				<div className="glass group">
+					<Row icon="pin" label="Map" onClick={() => (haptic(6), setMapOpen(true))} />
+					{mapBox.pins.map((pin) => (
+						<Row key={`${pin.name}:${pin.lat}:${pin.lon}`} icon="pin" label={pin.name || 'Place'} value={String(pin.machineIds.length)} onClick={() => openMembers(pin.machineIds)} />
+					))}
+					{mapBox.caption ? (
+						<div className="row static">
+							<span className="main">
+								<span>{mapBox.caption}</span>
+							</span>
+						</div>
+					) : null}
+				</div>
+				{mapOpen && <PlaceMap pins={mapBox.pins} onClose={() => setMapOpen(false)} onOpen={(ids) => (setMapOpen(false), openMembers(ids))} />}
+			</>
 		) : null
 
 	const summary = apps.isLoading
@@ -572,7 +600,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 			</header>
 
 			<div className="home-meters">
-				<Dashboard performance={performance} activity={activity} places={placeCards} pins={pins} readings={readings} />
+				<Dashboard now={now} overTime={overTime} activity={activity} places={placeCards} pins={pins} readings={readings} />
 			</div>
 			{gauge && (
 				<Sheet open onClose={() => setGauge(null)} label={gauge.title} tall>

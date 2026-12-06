@@ -35,6 +35,29 @@ test('the pencil opens a Dashboard sheet that lists every widget by name', () =>
 		NAMES,
 	)
 	assert.equal(dash.includes('Pinned'), false)
+	const sectionsAt = dash.indexOf('<SectionOrder')
+	assert.ok(sectionsAt > sheetAt && mapAt > sectionsAt)
+})
+
+test('the pencil lists sections with named move buttons and a drag handle', () => {
+	assert.match(dash, /id="dash-sections-label"/)
+	assert.match(dash, />\s*Sections\s*</)
+	assert.match(dash, /aria-labelledby="dash-sections-label"/)
+	assert.match(dash, /aria-label=\{`Move \$\{section\.name\} up`\}/)
+	assert.match(dash, /aria-label=\{`Move \$\{section\.name\} down`\}/)
+	assert.match(dash, /aria-label=\{`Reorder \$\{section\.name\}`\}/)
+	assert.match(dash, /disabled=\{i === 0\}/)
+	assert.match(dash, /disabled=\{i === order\.length - 1\}/)
+	assert.match(dash, /moveDashboardSection/)
+	assert.match(dash, /placeDashboardSection/)
+	assert.match(dash, /onPointerDown/)
+	assert.match(dash, /ArrowUp/)
+	assert.match(dash, /ArrowDown/)
+	assert.match(dash, /role="status"/)
+	assert.match(dash, /aria-setsize=\{order\.length\}/)
+	assert.match(dash, /pointercancel/)
+	assert.match(dash, /setDashboardSections/)
+	assert.equal(dash.includes('Pinned'), false)
 })
 
 test('the pencil writes dashboardWidgets through toggleDashboardWidget', () => {
@@ -50,26 +73,28 @@ test('the pencil writes dashboardWidgets through toggleDashboardWidget', () => {
 
 test('every widget forced off says Nothing shown and does not draw the rings', () => {
 	assert.match(dash, /const allOff = DASHBOARD_WIDGETS\.every\(\(w\) => !dashboardShown\(w\.id, dashboardWidgets \?\? null\)\)/)
-	const shown = dash.indexOf('Nothing shown')
-	const performance = dash.indexOf('{performance}')
-	const activity = dash.indexOf('{activity}')
-	const places = dash.indexOf('{places}')
-	const pins = dash.indexOf('{pins}')
-	assert.ok(shown !== -1 && performance !== -1 && activity !== -1 && places !== -1 && pins !== -1)
-	assert.ok(shown < performance && performance < activity && activity < places && places < pins)
-	const offBranch = dash.slice(shown, performance)
-	assert.equal(offBranch.includes('{performance}'), false)
+	assert.match(dash, /const metersOff = allOff \|\| \(now == null && overTime == null && activity == null && places == null\)/)
+	const shown = dash.indexOf('<b>Nothing shown</b>')
+	const pins = dash.indexOf('aria-label="Pins"')
+	assert.ok(shown !== -1 && pins > shown)
+	const offBranch = dash.slice(shown, pins)
+	assert.equal(offBranch.includes('sectionBody'), false)
+	assert.equal(offBranch.includes('<h2>'), false)
+	assert.equal(offBranch.includes('{now}'), false)
 	assert.equal(offBranch.includes('GaugeCluster'), false)
 })
 
-test('the shell has four slots in order and Home still authors the pins', () => {
-	const perf = dash.indexOf('<h2>Performance</h2>')
-	const act = dash.indexOf('<h2>Activity</h2>')
-	const places = dash.indexOf('<h2>Places</h2>')
+test('the shell draws the saved section order and Home still authors the pins', () => {
+	assert.match(dash, /<h2>\{section\.name\}<\/h2>/)
+	assert.match(dash, /const order = sectionOrder\(dashboardSections\)/)
+	assert.match(dash, /return sectionBody\(id\)/)
+	const mapAt = dash.indexOf('order.map')
 	const pins = dash.indexOf('aria-label="Pins"')
-	assert.ok(perf !== -1 && act !== -1 && places !== -1 && pins !== -1)
-	assert.ok(perf < act && act < places && places < pins)
+	assert.ok(mapAt !== -1 && pins !== -1 && mapAt < pins)
 	assert.match(dash, /aria-label="Pins">\{pins\}/)
+	assert.match(home, /const now =/)
+	assert.match(home, /const overTime =/)
+	assert.match(home, /<Dashboard now=\{now\} overTime=\{overTime\}/)
 	assert.equal(home.includes('Up {duration'), false)
 	assert.equal(home.includes('apps running'), false)
 	assert.equal(home.includes('className="facts"'), false)
@@ -182,6 +207,17 @@ test('two machines in one place render one pin, and two with none use the unplac
 	const missing = mapWidget(['a', 'b'], [])
 	assert.equal(missing?.pins.length, 0)
 	assert.equal(missing?.caption, '2 machines have no place')
+	const named = mapWidget(
+		['a', 'b', 'c'],
+		[
+			{machineId: 'a', name: 'home', lat: null, lon: null, source: 'admin'},
+			{machineId: 'b', name: 'home', lat: null, lon: null, source: 'admin'},
+			{machineId: 'c', name: 'office', lat: null, lon: null, source: 'admin'},
+		],
+	)
+	assert.deepEqual(named?.pins.map((pin) => pin.name), ['home', 'office'])
+	assert.deepEqual(named?.pins[0].machineIds, ['a', 'b'])
+	assert.equal(named?.caption, null)
 	assert.equal(mapWidget([], []), null)
 	assert.equal(mapWidget(['a'], null), null)
 })
