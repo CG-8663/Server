@@ -599,7 +599,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 								const reported = port?.reportedMegabits ?? port?.adminMegabits ?? null
 								const megabits = typeof reported === 'number' && reported > 0 ? reported : null
 								const rank = gauge.kind === 'Network' ? networkListRank({rx: port?.rx ?? null, tx: port?.tx ?? null, megabits}) : null
-								const value = rank ? rank.value : sample ? samplePercent(sample, gauge.kind, gauge.gpuId) : null
+								const value = gauge.kind === 'Network' ? (rank?.value ?? null) : sample ? samplePercent(sample, gauge.kind, gauge.gpuId) : null
 								return {id: member.id, name: member.name, value, group: rank?.group, member, megabits}
 							}),
 						).map(({member, value, megabits}) => {
