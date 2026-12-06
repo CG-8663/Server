@@ -1,14 +1,15 @@
 // One current place for a machine. A GPS fix replaces the stored one. Past fixes are not kept.
 // A pin groups machines only when the name matches and the position matches to two decimal degrees.
 // An admin name stays. The GPS fix, when there is one, is the position.
+// A name with no coordinates is still that machine's place. It is not a pin, and it is not unplaced.
 
 export type PlaceSource = 'admin' | 'gps'
 
 export type Place = {
 	machineId: string
 	name: string
-	lat: number
-	lon: number
+	lat: number | null
+	lon: number | null
 	source: PlaceSource
 }
 
@@ -93,7 +94,7 @@ function asDraft(current: Place | PlaceDraft | null, machineId: string): PlaceDr
 		name,
 		lat: coords ? coords.lat : null,
 		lon: coords ? coords.lon : null,
-		source: coords ? source : null,
+		source: coords ? source : (name && source === 'admin' ? 'admin' : null),
 		at: coords && source === 'gps' ? rememberedAt(current) : null,
 	}
 }
@@ -117,6 +118,7 @@ export function mergePlace(current: Place | PlaceDraft | null, next: PlaceNext |
 				at = null
 			}
 		}
+		if (name && lat == null && source !== 'gps') source = 'admin'
 	}
 	const gps = next?.gps && typeof next.gps === 'object' && !Array.isArray(next.gps) ? next.gps : null
 	if (gps) {
@@ -130,12 +132,18 @@ export function mergePlace(current: Place | PlaceDraft | null, next: PlaceNext |
 		}
 	}
 	if (!name && lat == null) return null
+	if (name && lat == null && source !== 'gps') source = 'admin'
 	return {machineId, name, lat, lon, source, at}
 }
 
 export function savePlace(current: Place | PlaceDraft | null, next: PlaceNext): Place | null {
 	const draft = mergePlace(current, next)
-	if (!draft || draft.lat == null || draft.lon == null || (draft.source !== 'admin' && draft.source !== 'gps')) return null
+	if (!draft) return null
+	if (draft.lat == null || draft.lon == null) {
+		if (!draft.name) return null
+		return {machineId: draft.machineId, name: draft.name, lat: null, lon: null, source: 'admin'}
+	}
+	if (draft.source !== 'admin' && draft.source !== 'gps') return null
 	const place: Place = {machineId: draft.machineId, name: draft.name, lat: draft.lat, lon: draft.lon, source: draft.source}
 	if (draft.at != null) fixAt.set(place, draft.at)
 	return place
@@ -162,11 +170,15 @@ export function stackPlaces(places: readonly Place[]): PlacePin[] {
 	return [...groups.values()]
 }
 
-export function unplacedCount(machineIds: readonly string[], places: readonly {machineId?: string, lat?: number | null, lon?: number | null}[]): number {
+function namedPlace(place: {name?: unknown}): boolean {
+	return typeof place.name === 'string' && place.name.trim() !== ''
+}
+
+export function unplacedCount(machineIds: readonly string[], places: readonly {machineId?: string, name?: string, lat?: number | null, lon?: number | null}[]): number {
 	const placed = new Set<string>()
 	for (const place of places ?? []) {
 		if (!place || typeof place.machineId !== 'string') continue
-		if (!pair(place.lat, place.lon)) continue
+		if (!namedPlace(place) && !pair(place.lat, place.lon)) continue
 		placed.add(place.machineId)
 	}
 	const seen = new Set<string>()

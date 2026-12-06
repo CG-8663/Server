@@ -67,15 +67,34 @@ test('a machine in neither list adds one to unplacedCount', () => {
 	assert.equal(unplacedCount(['a', 'b'], places), 1)
 	assert.equal(unplacedCount(['a'], places), 0)
 	assert.equal(unplacedCount(['b', 'c'], []), 2)
-	assert.equal(unplacedCount(['m1'], [{machineId: 'm1', name: 'home', lat: null, lon: null}]), 1)
+	assert.equal(unplacedCount(['m1'], [{machineId: 'm1', name: 'home', lat: null, lon: null}]), 0)
+	assert.equal(unplacedCount(['m1'], [{machineId: 'm1', name: '', lat: null, lon: null}]), 1)
+})
+
+test('an admin name without coordinates is a place, not a pin, until a GPS fix arrives', () => {
+	const named = savePlace(null, {machineId: 'm1', admin: {name: 'home'}})
+	assert.deepEqual(named, {machineId: 'm1', name: 'home', lat: null, lon: null, source: 'admin'})
+	assert.deepEqual(stackPlaces([named]), [])
+	assert.equal(unplacedCount(['m1', 'm2'], [named]), 1)
+	const pinned = savePlace(named, {machineId: 'm1', gps: {lat: 30, lon: 40, at: 5}})
+	assert.deepEqual(pinned, {machineId: 'm1', name: 'home', lat: 30, lon: 40, source: 'gps'})
+	assert.deepEqual(stackPlaces([pinned]), [{name: 'home', lat: 30, lon: 40, machineIds: ['m1']}])
+	assert.equal(unplacedCount(['m1'], [pinned]), 0)
 })
 
 test('the place file stores one position and does not write past fixes', async () => {
 	const dataDir = await mkdtemp(join(tmpdir(), 'places-'))
 	try {
 		const store = createPlaces({dataDir})
-		assert.equal(await store.remember({machineId: 'm1', admin: {name: 'home'}}), null)
-		assert.equal(unplacedCount(['m1'], await store.list()), 1)
+		assert.deepEqual(await store.remember({machineId: 'm1', admin: {name: 'home'}}), {
+			machineId: 'm1',
+			name: 'home',
+			lat: null,
+			lon: null,
+			source: 'admin',
+		})
+		assert.equal(unplacedCount(['m1'], await store.list()), 0)
+		assert.deepEqual(stackPlaces(await store.list()), [])
 		assert.deepEqual(await store.remember({machineId: 'm1', gps: {lat: 10, lon: 20, at: 1}}), {
 			machineId: 'm1',
 			name: 'home',

@@ -13,9 +13,9 @@ function validRow(row) {
 	const latOk = row.lat == null || (typeof row.lat === 'number' && Number.isFinite(row.lat))
 	const lonOk = row.lon == null || (typeof row.lon === 'number' && Number.isFinite(row.lon))
 	if (!latOk || !lonOk || (row.lat == null) !== (row.lon == null)) return false
-	if ((row.lat == null) !== (row.source == null)) return false
-	if (row.at != null && (typeof row.at !== 'number' || !Number.isFinite(row.at))) return false
-	return true
+	if (row.at != null && (typeof row.at !== 'number' || !Number.isFinite(row.at) || row.source !== 'gps')) return false
+	if (row.lat == null) return row.source === 'admin' && row.name !== ''
+	return row.source === 'admin' || row.source === 'gps'
 }
 
 function validFile(value) {
@@ -27,7 +27,12 @@ function validFile(value) {
 }
 
 function toPlace(row) {
-	if (!row || typeof row.lat !== 'number' || typeof row.lon !== 'number') return null
+	if (!row || typeof row.name !== 'string') return null
+	const coords = typeof row.lat === 'number' && typeof row.lon === 'number'
+	if (!coords) {
+		if (row.name === '' || row.source !== 'admin') return null
+		return {machineId: row.machineId, name: row.name, lat: null, lon: null, source: 'admin'}
+	}
 	if (row.source !== 'admin' && row.source !== 'gps') return null
 	return {machineId: row.machineId, name: row.name, lat: row.lat, lon: row.lon, source: row.source}
 }
