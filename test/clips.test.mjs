@@ -363,6 +363,20 @@ test('text and screenshots arrive over HTTP with a hard cap', async () => {
 	}
 })
 
+test('a shared terminal copy larger than an RPC body still goes in the clip book', async () => {
+	const b = await boot()
+	try {
+		const text = 'z'.repeat(60 * 1024)
+		await assert.rejects(() => b.clips.procedures['clips.addText'].run({text, where: 'terminal'}, b.ctx(owner)), /too big to send this way/)
+		const row = await b.clips.keepText(owner.userId, text, {where: 'terminal'})
+		assert.equal(row.where, 'terminal')
+		assert.equal((await readFile(join(b.data, 'clips', 'owner', `${row.id}.blob`))).length, 60 * 1024)
+		await assert.rejects(() => b.clips.keepText(owner.userId, 'q'.repeat(CLIP_LIMITS.text + 1), {where: 'terminal'}), /too big/)
+	} finally {
+		await rm(b.root, {recursive: true, force: true})
+	}
+})
+
 test('a large text clip uses the raw route, and paste into a terminal stops at the short cap', async () => {
 	const b = await boot()
 	try {

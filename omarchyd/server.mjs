@@ -1862,7 +1862,13 @@ WantedBy=graphical-session.target
 	// VM screens: /machines/console?machineId=…&ticket=… (subprotocol "binary") <-> the machine's
 	// VNC unix socket. Only reachable on localhost, and only with a fresh ticket.
 	// Your shell runs in tmux, when it's installed, so it survives omarchyd restarts and updates.
-	const terminals = createTerminalSessions({tmux: terminalTmux === undefined ? createTmux({conf: join(dataDir, 'terminal', 'tmux.conf')}) : terminalTmux})
+	const terminals = createTerminalSessions({
+		tmux: terminalTmux === undefined ? createTmux({conf: join(dataDir, 'terminal', 'tmux.conf')}) : terminalTmux,
+		// The shared clipboard is one tmux buffer. Save it once, at the clip book’s own size.
+		onSharedClip: (userId, text) => {
+			clips.keepText(userId, text, {where: 'terminal'}).catch(() => {})
+		},
+	})
 	// Which shells the tab bar lists. A joined computer asks its connector; everything else is a shell here.
 	async function tabsFor(auth, input) {
 		const place = terminalPlace(input)

@@ -189,6 +189,7 @@ export function TerminalScreen({
 		// the browser's own menu opens instead, and its Paste works (the terminal puts its input
 		// under the pointer for that). MODC's clipboard is separate: Ctrl+Shift+C / Ctrl+Shift+V.
 		// A copy that arrived from tmux. It stays off this computer's pasteboard.
+		// Reading the buffer (another tab, or this one opening) only remembers it. The server keeps the Clip book.
 		const rememberClip = (text: string) => {
 			sessionClip.current = text ? {text} : null
 		}

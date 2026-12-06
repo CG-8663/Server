@@ -7,7 +7,7 @@ import os from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 
-import {TMUX_CONF, createTerminalSessions, createTmux, parseClientControl} from '../omarchyd/terminal.mjs'
+import {TMUX_CONF, createOsc52ClipScanner, createTerminalSessions, createTmux, noteSharedClip, parseClientControl} from '../omarchyd/terminal.mjs'
 
 let hasTmux = true
 try {
@@ -119,6 +119,19 @@ test('opening the terminal sends tmux’s paste buffer', {skip: !hasTmux && 'tmu
 	}
 })
 
+test('a program copy is one clip even when the bytes arrive in pieces', () => {
+	const scan = createOsc52ClipScanner()
+	const hello = Buffer.from('\x1b]52;c;aGVsbG8=\x07')
+	assert.deepEqual(scan.push(hello.subarray(0, 4)), [])
+	assert.deepEqual(scan.push(hello.subarray(4)), ['hello'])
+	assert.deepEqual(scan.push(Buffer.from('\x1b]52;c;?\x07')), [])
+	const state = {userId: '', text: '', at: 0}
+	assert.equal(noteSharedClip(state, 'owner', 'hello', 1000), true)
+	assert.equal(noteSharedClip(state, 'owner', 'hello', 1500), false)
+	assert.equal(noteSharedClip(state, 'owner', 'hello', 2000), true)
+	assert.equal(noteSharedClip(state, 'owner', 'other', 2000), true)
+})
+
 test('a clipboard frame is not a keystroke', () => {
 	assert.deepEqual(parseClientControl(Buffer.from(JSON.stringify({type: 'clipboard-get'})), true), {type: 'clipboard-get'})
 	assert.deepEqual(parseClientControl(Buffer.from(JSON.stringify({type: 'clipboard-set', text: 'hi'})), true), {type: 'clipboard-set', text: 'hi'})
@@ -149,7 +162,8 @@ test('a copy on one terminal tab is MODC’s clipboard on the other', {skip: !ha
 		return {ws, messages}
 	}
 	try {
-		const sessions = createTerminalSessions({tmux})
+		const saved = []
+		const sessions = createTerminalSessions({tmux, onSharedClip: (userId, text) => saved.push({userId, text})})
 		const a = listen()
 		const b = listen()
 		await sessions.attach(a.ws, {userId: 'owner', cols: 80, rows: 24, shell})
@@ -160,6 +174,7 @@ test('a copy on one terminal tab is MODC’s clipboard on the other', {skip: !ha
 		a.ws.emit('message', Buffer.from(JSON.stringify({type: 'clipboard-set', text})), true)
 		await until(() => b.messages.some((m) => m.type === 'clipboard' && m.text === text))
 		assert.equal(execFileSync('tmux', ['-L', socket, 'show-buffer'], {encoding: 'utf8'}), text)
+		assert.deepEqual(saved, [{userId: 'owner', text}])
 		b.ws.emit('message', Buffer.from(JSON.stringify({type: 'clipboard-get'})), true)
 		await until(() => b.messages.some((m) => m.reply === true && m.text === text))
 		sessions.close()

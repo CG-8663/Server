@@ -1244,6 +1244,13 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		}
 	}
 
+	// The terminal’s shared clipboard is larger than an RPC body. This writes the book directly.
+	async function keepText(userId, text, meta) {
+		const buf = Buffer.from(String(text ?? ''), 'utf8')
+		if (buf.length > limits.text) throw new RpcError('BAD_REQUEST', 'That clip is too big.')
+		return addTextBuffer(actor({userId}), buf, meta ?? {})
+	}
+
 	const procedures = {
 		'clips.list': {kind: 'query', run: list},
 		'clips.addText': {kind: 'mutation', run: async (input, ctx) => {
@@ -1258,5 +1265,5 @@ export function createClips({dataDir, files, fleet, incus = null, readers = {}, 
 		'clips.fleetList': {kind: 'query', run: fleetList},
 	}
 
-	return {procedures, resetAll, forgetGuestMachines, forgetGuestContainers, httpText, httpImage, httpItem}
+	return {procedures, keepText, resetAll, forgetGuestMachines, forgetGuestContainers, httpText, httpImage, httpItem}
 }
