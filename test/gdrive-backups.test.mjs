@@ -8,7 +8,7 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 
 import {createBackups} from '../omarchyd/backups.mjs'
-import {GdriveQuotaError, cleanFolderName, createGdriveClient, pkceChallenge} from '../omarchyd/gdrive.mjs'
+import {GdriveAuthError, GdriveQuotaError, cleanFolderName, createGdriveClient, pkceChallenge} from '../omarchyd/gdrive.mjs'
 
 const FOLDER_MIME = 'application/vnd.google-apps.folder'
 
@@ -674,4 +674,87 @@ test('Google Drive 3-2-1 mirror uploads in restic safety order, prunes deleted p
 test('Google Drive default folder name uses My Own Data Center', () => {
 	assert.equal(cleanFolderName(''), 'My Own Data Center Backups')
 	assert.equal(cleanFolderName('   '), 'My Own Data Center Backups')
+})
+
+test('Google Drive refresh classifies invalid_grant, description-only expiry, transient 503, and malformed payloads safely without returning 401 UNAUTHORIZED', async () => {
+	let mockStatus = 400
+	let mockBody = JSON.stringify({error: 'invalid_grant'})
+	const client = createGdriveClient({
+		getCredentials: async () => ({clientId: 'cid', clientSecret: 'sec', refreshToken: 'bad-refresh'}),
+		tokenUrl: 'http://127.0.0.1/oauth/token',
+		fetchImpl: async () => ({
+			ok: false,
+			status: mockStatus,
+			text: async () => mockBody,
+		}),
+	})
+
+	// 1. Code-only invalid_grant -> PRECONDITION_FAILED (GdriveAuthError, never 401 UNAUTHORIZED) with Testing-mode 7-day hint
+	await assert.rejects(
+		() => client.accessToken({force: true}),
+		(err) => {
+			assert.ok(err instanceof GdriveAuthError)
+			assert.equal(err.code, 'PRECONDITION_FAILED')
+			assert.match(err.message, /Google Drive sign-in expired \(invalid_grant\)/)
+			assert.match(err.message, /Testing mode/)
+			assert.match(err.message, /7 days/)
+			return true
+		},
+	)
+
+	// 2. Description-only expired/revoked -> PRECONDITION_FAILED with Testing-mode 7-day hint
+	mockBody = JSON.stringify({error_description: 'Token has been expired or revoked.'})
+	await assert.rejects(
+		() => client.accessToken({force: true}),
+		(err) => {
+			assert.ok(err instanceof GdriveAuthError)
+			assert.equal(err.code, 'PRECONDITION_FAILED')
+			assert.match(err.message, /Testing mode/)
+			return true
+		},
+	)
+
+	// 3. Other 400 credential rejection -> PRECONDITION_FAILED without Testing-mode hint
+	mockBody = JSON.stringify({error: 'invalid_client', error_description: 'Unauthorized'})
+	await assert.rejects(
+		() => client.accessToken({force: true}),
+		(err) => {
+			assert.ok(err instanceof GdriveAuthError)
+			assert.equal(err.code, 'PRECONDITION_FAILED')
+			assert.match(err.message, /Google Drive sign-in expired \(Unauthorized\)\. Connect Google Drive again\.$/)
+			assert.doesNotMatch(err.message, /Testing mode/)
+			return true
+		},
+	)
+
+	// 4. Transient 503 with empty body -> BAD_GATEWAY without Testing-mode hint and without logging user out
+	mockStatus = 503
+	mockBody = ''
+	await assert.rejects(
+		() => client.accessToken({force: true}),
+		(err) => {
+			assert.equal(err instanceof GdriveAuthError, false)
+			assert.equal(err.code, 'BAD_GATEWAY')
+			assert.match(err.message, /temporarily \(HTTP 503\)/)
+			assert.doesNotMatch(err.message, /Testing mode/)
+			return true
+		},
+	)
+
+	// 5. Malformed JSON payloads (null, nested object error, array-valued error) never throw TypeError or trigger false hints
+	mockStatus = 400
+	for (const payload of ['null', JSON.stringify({error: {nested: true}}), JSON.stringify({error: ['invalid_grant']})]) {
+		mockBody = payload
+		await assert.rejects(
+			() => client.accessToken({force: true}),
+			(err) => {
+				assert.ok(err instanceof GdriveAuthError)
+				assert.equal(err.code, 'PRECONDITION_FAILED')
+				assert.doesNotMatch(err.message, /\[object Object\]/)
+				assert.doesNotMatch(err.message, /Testing mode/)
+				assert.match(err.message, /HTTP 400/)
+				return true
+			},
+		)
+	}
 })

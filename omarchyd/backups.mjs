@@ -27,6 +27,7 @@ import {removeAtomic, writeAtomic} from './atomic.mjs'
 import {fetchErrorMessage, httpDownloadErrorMessage} from './fetch-error.mjs'
 import {
 	GDRIVE_SCOPE,
+	GdriveAuthError,
 	GdriveQuotaError,
 	buildGdriveAuthUrl,
 	cleanClientId,
@@ -741,8 +742,9 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 						}
 						n++
 					}
-					const bridgeQuotaErr = bridge?.stats?.().quotaError
-					if (bridgeQuotaErr) throw bridgeQuotaErr
+					const bridgeStats = bridge?.stats?.()
+					if (bridgeStats?.quotaError) throw bridgeStats.quotaError
+					if (bridgeStats?.authError) throw bridgeStats.authError
 					job = {...job, step: 'Tidying old backups', progress: direct ? 0.9 : 0.72}
 					const k = config.keep
 					await restic(['forget', ...packSizeArgs(), '--group-by', 'host,tags', '--keep-daily', String(k.daily), '--keep-weekly', String(k.weekly), '--keep-monthly', String(k.monthly), '--keep-last', '1', '--prune'], {inside: !direct, repo: repoUrl})
@@ -755,6 +757,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 					if (direct && bridge) {
 						const st = bridge.stats()
 						if (st.quotaError) throw st.quotaError
+						if (st.authError) throw st.authError
 						entry.gdrive = {ok: true, mode: 'direct', uploaded: st.uploadedFiles, uploadedBytes: st.uploadedBytes}
 						if (config.gdrive.quotaPausedUntil) {
 							config.gdrive.quotaPausedUntil = 0
@@ -1803,7 +1806,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				const info = await gdrive.about()
 				config.gdrive = {...config.gdrive, email: info.email, displayName: info.displayName, quota: info.quota}
 				await saveConfig().catch(() => {})
-			} catch {
+			} catch (e) {
+				if (e instanceof GdriveAuthError) throw e
 				/* keep cached quota if temporarily offline */
 			}
 		}

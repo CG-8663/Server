@@ -10516,6 +10516,11 @@ select.field {
 	min-height: 40px !important;
 	color: var(--fg-2);
 }
+.bk-item .main span {
+	white-space: normal;
+	overflow: visible;
+	text-overflow: clip;
+}
 .bk-found {
 	display: flex;
 	flex-direction: column;
