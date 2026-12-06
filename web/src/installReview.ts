@@ -105,6 +105,34 @@ export function installReviewNext(
 	return {next: 'ask', appName}
 }
 
+const textOrder = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
+
+// Same access when the permission ids, the paths those permissions name, and the typed folder paths match.
+// Order does not, so a refetch of the same access stays the same signature.
+export function accessSignature(
+	permissions: {id: string; what?: readonly string[]}[] | null | undefined,
+	folders: Placed | null | undefined,
+): string {
+	const access = (Array.isArray(permissions) ? permissions : []).map((p) => {
+		const named = Array.isArray(p.what) ? p.what.map((item) => String(item)) : []
+		named.sort(textOrder)
+		return {id: String(p.id), what: named}
+	})
+	access.sort((a, b) => textOrder(a.id, b.id) || textOrder(JSON.stringify(a.what), JSON.stringify(b.what)))
+	const paths = Object.keys(folders ?? {})
+		.sort(textOrder)
+		.map((key) => {
+			const value = folders?.[key]
+			return [key, typeof value === 'string' ? value : null] as const
+		})
+	return JSON.stringify([access, paths])
+}
+
+// The signature remembered when the box was checked. A missing one is not consent.
+export function accessSignatureMatches(remembered: string | null | undefined, current: string): boolean {
+	return remembered != null && remembered === current
+}
+
 export function reviewInstallInput(review: InstallReview, allowed: boolean, placed: Placed, enableOidc = false): ReviewInstallInput | null {
 	const access = review.permissions ?? []
 	if (access.some((p) => p.id === 'refused')) return null

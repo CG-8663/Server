@@ -4,7 +4,7 @@ import {test} from 'node:test'
 
 import {appPermissions, folderAllowed} from '../omarchyd/apps.mjs'
 import {cardAction} from '../web/src/assistant.ts'
-import {folderAccessNote, folderFieldError, folderPathOk, folderPlaceMode, installNeedsReview, installReviewNext, libraryLines, reviewInstallInput} from '../web/src/installReview.ts'
+import {accessSignature, accessSignatureMatches, folderAccessNote, folderFieldError, folderPathOk, folderPlaceMode, installNeedsReview, installReviewNext, libraryLines, reviewInstallInput} from '../web/src/installReview.ts'
 
 const home = '/home/chris'
 const perm = (id) => ({id, label: id, detail: '', what: [], appId: 'jellyfin', appName: 'Jellyfin'})
@@ -215,6 +215,37 @@ test('a bound store names its machine, and the confirmation waits for a choice',
 	assert.match(review, /will be installed on \{machineName \|\| 'your server'\}/)
 	assert.match(review, /Install \$\{appName\}\$\{machineName \? ` on \$\{machineName\}` : ''\}/)
 	assert.match(desk, /return name \? `App Store for \$\{name\}` : SYS\.store\.title/)
+})
+
+test('extra access stays checked only for the same permissions and typed paths', async () => {
+	const host = (what) => ({id: 'host-files', label: 'Files', what, appId: 'jellyfin'})
+	const devices = {id: 'devices', what: ['/dev/dri'], appName: 'Jellyfin'}
+	const folders = {'jellyfin/media': '/mnt/media/movies'}
+	const signed = accessSignature([host(['/mnt/media/movies']), devices], folders)
+	assert.equal(accessSignatureMatches(null, signed), false)
+	assert.equal(accessSignatureMatches(undefined, signed), false)
+	assert.equal(accessSignatureMatches(signed, accessSignature([devices, host(['/mnt/media/movies'])], {'jellyfin/media': '/mnt/media/movies'})), true)
+	assert.equal(accessSignatureMatches(accessSignature([host(['/b', '/a'])], {}), accessSignature([{id: 'host-files', what: ['/a', '/b']}], {})), true)
+	assert.equal(accessSignatureMatches(accessSignature([{id: 'containers'}], {}), accessSignature([{id: 'containers', what: []}], {})), true)
+	assert.equal(accessSignature([host(['/mnt/media'])], {b: '/b', a: '/a'}), accessSignature([host(['/mnt/media'])], {a: '/a', b: '/b'}))
+	assert.equal(accessSignatureMatches(signed, accessSignature([host(['/mnt/media/movies'])], folders)), false)
+	assert.equal(accessSignatureMatches(signed, accessSignature([host(['/mnt/media/tv']), devices], folders)), false)
+	assert.equal(accessSignatureMatches(signed, accessSignature([host(['/mnt/media/movies']), devices], {'jellyfin/media': '/mnt/media/tv'})), false)
+	assert.equal(accessSignatureMatches(signed, accessSignature([host(['/mnt/media/movies']), devices], {'jellyfin/media': '/mnt/media/movies/'})), false)
+	assert.equal(accessSignatureMatches(accessSignature([host(['/mnt/old'])], {'jellyfin/media': null}), accessSignature([host(['/mnt/old'])], {'jellyfin/media': '/mnt/old'})), false)
+	// A tick on the warning still showing (old paths, new typed folder) is not the review that arrives.
+	const onScreen = accessSignature([host(['/mnt/old'])], {'jellyfin/media': '/mnt/new'})
+	const arrived = accessSignature([host(['/mnt/new'])], {'jellyfin/media': '/mnt/new'})
+	assert.equal(accessSignatureMatches(onScreen, arrived), false)
+	assert.equal(accessSignatureMatches(onScreen, accessSignature([host(['/mnt/old'])], {'jellyfin/media': '/mnt/new'})), true)
+	const sheet = await readFile(new URL('../web/src/beforeInstall.tsx', import.meta.url), 'utf8')
+	assert.match(sheet, /accessSignature\(access, placed\)/)
+	assert.match(sheet, /accessSignatureMatches\(consentAt, signature\)/)
+	assert.match(sheet, /setConsentAt\(e\.target\.checked \? signature : null\)/)
+	assert.match(sheet, /setConsentAt\(null\)/)
+	assert.match(sheet, /!review\.isPlaceholderData/)
+	assert.match(sheet, /reviewInstallInput\(data, allowed, placed, enableOidc\)/)
+	assert.doesNotMatch(sheet, /setAllowed/)
 })
 
 test('store install review stays open until the install request succeeds', async () => {

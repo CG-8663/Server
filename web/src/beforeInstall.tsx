@@ -4,7 +4,7 @@ import {copyText} from './clipboard'
 import {useInstallReview} from './data'
 import {Icon} from './icons'
 import {AppIcon, Field, Switch, bytes, haptic, useConfirm, useToast} from './ui'
-import {folderAccessNote, folderFieldError, folderKey, folderPathOk, folderPlaceMode, PATH_NOT_READY, PATH_READY, reviewInstallInput, type FolderPlaceMode, type ReviewInstallInput} from './installReview'
+import {accessSignature, accessSignatureMatches, folderAccessNote, folderFieldError, folderKey, folderPathOk, folderPlaceMode, PATH_NOT_READY, PATH_READY, reviewInstallInput, type FolderPlaceMode, type ReviewInstallInput} from './installReview'
 
 // The store's "Before you install" body. The store sheet and the assistant both use this,
 // so an install from chat asks for the same access, folders, and one-time setup.
@@ -35,7 +35,7 @@ export function BeforeInstall({
 }) {
 	const toast = useToast()
 	const confirm = useConfirm()
-	const [allowed, setAllowed] = useState(false)
+	const [consentAt, setConsentAt] = useState<string | null>(null)
 	const [placed, setPlaced] = useState<Record<string, string | null>>({})
 	const [homeHint, setHomeHint] = useState('')
 	const proposed = Object.entries(placed).flatMap(([key, value]) => {
@@ -61,7 +61,7 @@ export function BeforeInstall({
 		}
 		setEnableOidc(on)
 	}
-	useEffect(() => setAllowed(false), [appId])
+	useEffect(() => setConsentAt(null), [appId])
 	useEffect(() => {
 		heldNote.current = {}
 	}, [appId])
@@ -78,6 +78,9 @@ export function BeforeInstall({
 	const folders = data?.folders ?? []
 	const home = data?.home ?? ''
 	// The last review stays visible while a new path is checked. Install waits for this path.
+	// A tick counts only for the permissions and typed paths it was made on.
+	const signature = accessSignature(access, placed)
+	const allowed = accessSignatureMatches(consentAt, signature)
 	const choice = data && !review.isPlaceholderData ? reviewInstallInput(data, allowed, placed, enableOidc) : null
 	// The line under a path box. While the next check is on its way, a "not there" line stays put
 	// so the box does not lose focus. A path this user cannot open uses that same line.
@@ -300,7 +303,7 @@ export function BeforeInstall({
 						<p className="access-refused">{appName} asks for folders this server never gives an app (your whole home, its hidden folders, or system folders), so it can’t be installed.</p>
 					) : (
 						<label className="access-allow">
-							<input type="checkbox" checked={allowed} onChange={(e) => setAllowed(e.target.checked)} />
+							<input type="checkbox" checked={allowed} onChange={(e) => setConsentAt(e.target.checked ? signature : null)} />
 							<span>I understand. Allow this for {appName}.</span>
 						</label>
 					)}
