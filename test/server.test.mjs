@@ -390,6 +390,17 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		r = await touch.req('POST', '/api/prefs', {statPicks: null})
 		assert.equal(r.body.prefs.statPicks, null)
 		assert.equal(r.body.prefs.theme, 'tokyo')
+		// Home widgets are a different list from machine gauges. A bad id is refused and does not clear a saved choice.
+		r = await touch.req('POST', '/api/prefs', {dashboardWidgets: {on: ['people'], off: ['cpu']}})
+		assert.equal(r.status, 200)
+		assert.deepEqual(r.body.prefs.dashboardWidgets, {on: ['people'], off: ['cpu']})
+		assert.equal(r.body.prefs.statPicks, null)
+		assert.equal((await touch.req('POST', '/api/prefs', {dashboardWidgets: {on: ['../x'], off: []}})).status, 400)
+		r = await touch.req('GET', '/api/prefs')
+		assert.deepEqual(r.body.prefs.dashboardWidgets, {on: ['people'], off: ['cpu']})
+		r = await touch.req('POST', '/api/prefs', {dashboardWidgets: null})
+		assert.equal(r.body.prefs.dashboardWidgets, null)
+		assert.equal(r.body.prefs.theme, 'tokyo')
 		r = await touch.req('POST', '/api/prefs', {machinesCompact: true})
 		assert.equal(r.body.prefs.machinesCompact, true)
 		assert.equal(r.body.prefs.theme, 'tokyo')
@@ -402,7 +413,7 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		assert.equal(r.status, 200)
 		assert.equal(r.body.prefs.machinesCompact, null)
 		// An account's first save sends every setting, the unchosen ones as null: all of it is accepted.
-		const first = {theme: 'omarchy', darkTheme: 'mocha', lightTheme: 'latte', pictureTheme: 'omarchy', accent: 'wallpaper', customBrandHsl: null, omarchyBackground: null, omarchySync: null, omarchyTheme: null, solidColor: null, backgroundFit: null, assistantLook: null, statView: null, machinesCompact: null, statPicks: null, tempPicks: null, tempUnit: null, dismissedTutorials: []}
+		const first = {theme: 'omarchy', darkTheme: 'mocha', lightTheme: 'latte', pictureTheme: 'omarchy', accent: 'wallpaper', customBrandHsl: null, omarchyBackground: null, omarchySync: null, omarchyTheme: null, solidColor: null, backgroundFit: null, assistantLook: null, statView: null, machinesCompact: null, statPicks: null, dashboardWidgets: null, tempPicks: null, tempUnit: null, dismissedTutorials: []}
 		assert.equal((await touch.req('POST', '/api/prefs', first)).status, 200)
 		const {SYNCED_PREF_KEYS} = await import('../web/src/prefsSync.ts')
 		assert.deepEqual(Object.keys(first).sort(), [...SYNCED_PREF_KEYS].sort())

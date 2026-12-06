@@ -21,6 +21,7 @@ import {darkenForTextOn, darkenHslForWhite, hslToRgb, legibleMuted, parseRgbColo
 import {cleanThemeSlots, isLightTheme, type DarkThemeId, type LightThemeId, type PictureThemeId} from './theme/themeMode'
 import {reachLabel} from './fleet/machineManagerLogic'
 import {cleanStatPicks} from './fleet/statView'
+import {cleanDashboardWidgets} from './home/widgets'
 import {cleanTempPicks} from './fleet/temperatures'
 import {initials as nameInitials} from './initials'
 import {paddingBottomPlus} from './scrollPad'
@@ -791,6 +792,8 @@ export type Prefs = {
 	machinesCompact?: boolean | null
 	/** Which readings this account shows, apart from temperatures. Null means all of them stay shown. */
 	statPicks?: {on: string[]; off: string[]} | null
+	/** Which Home dashboard widgets this account shows. Null means the defaults. */
+	dashboardWidgets?: {on: string[]; off: string[]} | null
 	/** Which temperature sensors this account shows. Null means each sensor's own default. */
 	tempPicks?: {on: string[]; off: string[]} | null
 	/** Fahrenheit when `f`. Null means Celsius. */
@@ -833,10 +836,11 @@ function clean(p: Partial<Prefs> | null | undefined): Prefs {
 	const statView = p?.statView === 'line' || p?.statView === 'blocks' || p?.statView === 'gauges' ? p.statView : null
 	const machinesCompact = typeof p?.machinesCompact === 'boolean' ? p.machinesCompact : null
 	const statPicks = cleanStatPicks(p?.statPicks)
+	const dashboardWidgets = cleanDashboardWidgets(p?.dashboardWidgets)
 	const tempPicks = cleanTempPicks(p?.tempPicks)
 	const tempUnit = p?.tempUnit === 'f' ? 'f' : null
 	const dismissedTutorials = cleanTutorials(p?.dismissedTutorials)
-	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, ...cleanOmarchyApp(p), solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, tempPicks, tempUnit, dismissedTutorials}
+	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, ...cleanOmarchyApp(p), solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, dashboardWidgets, tempPicks, tempUnit, dismissedTutorials}
 }
 export function readPrefs(): Prefs {
 	try {
