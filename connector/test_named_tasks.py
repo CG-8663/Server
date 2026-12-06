@@ -68,6 +68,13 @@ class NamedTaskScripts(unittest.TestCase):
         self.assertIn("sudo pacman -S --needed --noconfirm wayvnc", cmd)
         self.assertIn("sudo pacman -Syu --needed --noconfirm wayvnc", cmd)
         self.assertNotRegex(cmd, r"pacman -Sy(?!u)")
+        # Omarchy's update guard refuses a direct pacman upgrade: there it's omarchy update -y, then
+        # omarchy pkg add, and never pacman.
+        omarchy = cmd.split("\nelif ", 1)[0]
+        self.assertTrue(omarchy.startswith("if command -v omarchy >/dev/null 2>&1; then"))
+        self.assertIn("omarchy pkg add wayvnc", omarchy)
+        self.assertIn("omarchy update -y", omarchy)
+        self.assertNotRegex(omarchy, r"(^|\s)(sudo )?pacman ")
         with mock.patch.object(agent.os, "geteuid", return_value=0):
             root = agent.task_screen_share_command("pacman", {"kind": "wlroots"})
         self.assertNotIn("sudo", root)

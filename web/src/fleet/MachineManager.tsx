@@ -12,7 +12,6 @@ import {useDesktop} from '../desktop/Desktop'
 import {MachineScreen} from '../desktop/MachineScreen'
 import {joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../desktop/openScreen'
 import {agentMay, useSwarmAction, type Agent} from '../swarm/Swarm'
-import {openRemoveComputer} from '../swarm/removeHost'
 import {FilterBar} from '../FilterBar'
 import {StatusPill, haptic, useConfirm} from '../ui'
 import {MACHINES_FILTER_TIP, type TutorialId} from '../tutorials'
@@ -417,9 +416,6 @@ function ComputerRow({
 					<PinButton pin={{kind: 'machine', id: agent.id, computer: ''}} name={agent.name} />
 					<button type="button" className="btn small" onClick={() => (haptic(6), onManage())}>
 						Manage
-					</button>
-					<button type="button" className="btn small danger" aria-label={`Remove ${agent.name}`} onClick={() => (haptic(6), openRemoveComputer(agent))}>
-						<Icon name="trash" size={15} /> Remove
 					</button>
 				</div>
 			</div>

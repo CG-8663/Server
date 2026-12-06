@@ -455,3 +455,14 @@ test('task output hides OSC markers (sudo and systemd print \\e]3008;… around 
 	// A prompt still counts with an OSC right after it.
 	assert.equal(sudoPromptWaiting(appendTaskOutput('', '\u001b]3008;start=1\u0007[sudo] password for chris: ')), true)
 })
+
+test('the installer refreshes pacman once, Omarchy’s way on Omarchy', async () => {
+	const {readFile} = await import('node:fs/promises')
+	const sh = await readFile(new URL('../connector/install.sh', import.meta.url), 'utf8')
+	assert.match(sh, /pac_refresh\(\) \{\n\t\t\[ -n "\$pac_refreshed" \] && return "\$pac_refreshed"/)
+	assert.match(sh, /if omarchy update -y; then pac_refreshed=0; else pac_refreshed=1; fi/)
+	assert.match(sh, /elif pac_refresh && omarchy pkg add "\$p"; then :/)
+	// On Omarchy the packages never go through pacman directly.
+	const omarchyBranch = sh.slice(sh.indexOf('if command -v omarchy >/dev/null; then\n\t\t\t\t\tif ls'), sh.indexOf('elif ls /var/lib/pacman/sync/*.db >/dev/null 2>&1 && as_root pacman -S'))
+	assert.doesNotMatch(omarchyBranch, /pacman -S/)
+})
