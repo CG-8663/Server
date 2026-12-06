@@ -4,6 +4,7 @@ import {useQuery} from '@tanstack/react-query'
 
 import {query, type Machine} from '../api'
 import {Icon, type IconName} from '../icons'
+import {mib} from '../mib'
 import {useStats} from '../machines/api'
 import {usePowerActions} from '../machines/panels'
 import {containerAgent, guestAgent, hostGuestMetrics, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
@@ -224,6 +225,7 @@ function ActionRow({
 
 function LineButton({
 	name,
+	memory,
 	icon,
 	iconBg,
 	reach,
@@ -231,6 +233,7 @@ function LineButton({
 	onSelect,
 }: {
 	name: string
+	memory?: string | null
 	icon: IconName
 	iconBg: string
 	reach: {kind: 'running' | 'stopped' | 'busy' | 'error' | 'update'; label: string}
@@ -242,7 +245,10 @@ function LineButton({
 			<span className="vm-os mm-ico" style={{background: iconBg}}>
 				<Icon name={icon} size={16} />
 			</span>
-			<span className="mm-name">{name}</span>
+			<span className="mm-name">
+				{name}
+				{memory ? <span className="muted" style={{fontWeight: 450}}>{` · ${memory}`}</span> : null}
+			</span>
 			<StatusPill {...reach} />
 			<Icon name="chevron" size={16} className="mm-chev" />
 		</button>
@@ -252,6 +258,7 @@ function LineButton({
 function RowFrame({
 	open,
 	name,
+	memory,
 	icon,
 	iconBg,
 	reach,
@@ -261,6 +268,7 @@ function RowFrame({
 }: {
 	open: boolean
 	name: string
+	memory?: string | null
 	icon: IconName
 	iconBg: string
 	reach: {kind: 'running' | 'stopped' | 'busy' | 'error' | 'update'; label: string}
@@ -274,7 +282,10 @@ function RowFrame({
 				<span className="vm-os mm-ico" style={{background: iconBg}}>
 					<Icon name={icon} size={22} />
 				</span>
-				<span className="mm-name">{name}</span>
+				<span className="mm-name">
+					{name}
+					{memory ? <span className="muted" style={{fontWeight: 450}}>{` · ${memory}`}</span> : null}
+				</span>
 				<span className="mm-pills">
 					<StatusPill {...reach} />
 					<StatusPill {...health} />
@@ -423,6 +434,13 @@ function ComputerRow({
 	)
 }
 
+// Exact MiB when the machine has it. A stored GB is only a fallback, and it is not raised to 1.
+function guestMemory(machine: {memoryMb?: number; memoryGb?: number}): string | null {
+	if (typeof machine.memoryMb === 'number' && Number.isFinite(machine.memoryMb)) return mib(machine.memoryMb)
+	if (typeof machine.memoryGb === 'number' && Number.isFinite(machine.memoryGb)) return `${machine.memoryGb} GB`
+	return null
+}
+
 function GuestRow({
 	machine,
 	agents,
@@ -451,8 +469,9 @@ function GuestRow({
 	const statsQ = useStats(machine.id, open && machine.state === 'running' && !connectorOnline)
 	const host = !connectorOnline && machine.state === 'running' ? hostGuestMetrics(statsQ.data?.last, machine.memoryMb ?? (machine.memoryGb ? machine.memoryGb * 1024 : 0), machine.cores ?? 0) : null
 	const metrics = connectorOnline ? agent?.metrics : host
+	const memory = guestMemory(machine)
 	const power = usePowerActions({id: machine.id, name: machine.name, state: machine.state, protected: machine.protected})!
-	if (lines) return <LineButton name={machine.name} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" reach={reachLabel('guest', machine.state === 'running', machine.state)} selected={selected} onSelect={onManage} />
+	if (lines) return <LineButton name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" reach={reachLabel('guest', machine.state === 'running', machine.state)} selected={selected} onSelect={onManage} />
 	const seen = seenFact(machine.state === 'running', connectorOnline ? agent?.metrics?.uptime : undefined, agent?.lastSeen, Date.now())
 	const busy = managerBusy('guest', machine.state, !!(power.pending || machine.pending))
 	const powers = managerPower({kind: 'guest', online: machine.state === 'running', manage: false, state: machine.state, pending: busy})
@@ -465,7 +484,7 @@ function GuestRow({
 		else if (id === 'stop') void power.stop()
 	}
 	return (
-		<RowFrame open={open} name={machine.name} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" reach={reachLabel('guest', machine.state === 'running', machine.state)} health={healthPill(health)} onToggle={onToggle}>
+		<RowFrame open={open} name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" reach={reachLabel('guest', machine.state === 'running', machine.state)} health={healthPill(health)} onToggle={onToggle}>
 			<div className="mm-panel">
 				<LiveStats metrics={metrics} temp={connectorOnline ? (agent?.metrics?.temp ?? null) : null} diskSizeGb={machine.diskSizeGb ?? null} machineName={machine.name} empty={noReadings} />
 				<ActionRow

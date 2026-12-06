@@ -3,6 +3,7 @@ import {useEffect, useMemo, useState, type CSSProperties, type FormEvent} from '
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query, type Listing} from './api'
+import {mib} from './mib'
 import {plural} from './plural'
 import {Icon, type IconName} from './icons'
 import {safeSession} from './safeStorage'
@@ -481,7 +482,7 @@ function Choose({scan, host, fingerprint, version, onStart, onDisconnect}: {scan
 											{v.installed ? 'Already here' : (v.problems[0] ??
 													[
 														plural(v.cores, 'core'),
-														`${Math.round(v.memoryMb / 1024)} GB`,
+														mib(v.memoryMb),
 														formatBytes(v.size),
 														v.nvram ? 'UEFI NVRAM' : '',
 														off ? '' : shutdownRunningVms ? `${v.state} — will shut down gracefully` : `${v.state} on Unraid: shut it down first`,
