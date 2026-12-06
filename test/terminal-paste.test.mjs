@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
-import {pasteInto, terminalPasteDecision} from '../web/src/terminalPaste.ts'
+import {osc52Action, osc52Reply, pasteInto, terminalPasteDecision, terminalPasteText} from '../web/src/terminalPaste.ts'
 
 test('a clipboard paste is taken once so the browser cannot repeat the last character', async () => {
 	assert.deepEqual(terminalPasteDecision('hello'), {prevent: true, text: 'hello'})
@@ -16,6 +16,44 @@ test('a clipboard paste is taken once so the browser cannot repeat the last char
 	assert.match(src, /e\.stopPropagation\(\)/)
 	assert.match(src, /term\.paste\(decision\.text\)/)
 	assert.match(src, /addEventListener\('paste', onPaste, true\)/)
+})
+
+test('⌘V is this computer and Ctrl+Shift+V is MODC', async () => {
+	const {terminalClipTarget, terminalLocalCopyUsesBrowser} = await import('../web/src/terminalPaste.ts')
+	assert.equal(terminalPasteText('from the mac', {text: 'from tmux'}), 'from the mac')
+	assert.equal(terminalPasteText('from the mac', {text: 'from tmux'}, 'local'), 'from the mac')
+	assert.equal(terminalPasteText('', {text: 'from tmux'}, 'local'), '')
+	assert.equal(terminalPasteText('from the mac', {text: 'from tmux'}, 'modc'), 'from tmux')
+	assert.equal(terminalPasteText('from the mac', null, 'modc'), '')
+	assert.equal(terminalPasteText(null, null), '')
+
+	assert.equal(terminalClipTarget({key: 'v', metaKey: true}), 'local')
+	assert.equal(terminalClipTarget({key: 'c', metaKey: true}), 'local')
+	assert.equal(terminalClipTarget({key: 'v', metaKey: true, shiftKey: true}), null)
+	assert.equal(terminalClipTarget({key: 'C', metaKey: true, shiftKey: true}), null)
+	assert.equal(terminalClipTarget({key: 'c', ctrlKey: true, shiftKey: true}), 'modc')
+	assert.equal(terminalClipTarget({key: 'v', ctrlKey: true, shiftKey: true}), 'modc')
+	assert.equal(terminalClipTarget({key: 'v', ctrlKey: true}), 'local')
+	assert.equal(terminalClipTarget({key: 'v', metaKey: true, altKey: true}), null)
+	assert.equal(terminalClipTarget({key: 'x', metaKey: true}), null)
+	assert.equal(terminalLocalCopyUsesBrowser({metaKey: true}), true)
+	assert.equal(terminalLocalCopyUsesBrowser({metaKey: true, shiftKey: true}), false)
+	assert.equal(terminalLocalCopyUsesBrowser({ctrlKey: true}), false)
+
+	const src = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
+	assert.match(src, /terminalLocalCopyUsesBrowser\(e\)/)
+	assert.match(src, /terminalClipTarget\(e\)/)
+	assert.match(src, /clipboard-get/)
+	assert.match(src, /clipboard-set/)
+	assert.match(src, /Copied to MODC/)
+
+	assert.deepEqual(osc52Action('c;aGVsbG8='), {type: 'set', text: 'hello'})
+	assert.deepEqual(osc52Action('cp;aGVsbG8='), {type: 'set', text: 'hello'})
+	assert.deepEqual(osc52Action('c;?'), {type: 'query'})
+	assert.deepEqual(osc52Action('c;'), {type: 'set', text: ''})
+	assert.equal(osc52Action('nope'), null)
+	assert.equal(osc52Action('c;not base64!!'), null)
+	assert.equal(osc52Reply('hello'), '\x1b]52;c;aGVsbG8=\x07')
 })
 
 test('the paste box inserts at the caret and keeps the text after it', async () => {

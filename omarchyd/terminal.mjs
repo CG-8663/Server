@@ -108,7 +108,60 @@ export function createTmux({conf, socket = 'omarchy', exec = execFile} = {}) {
 			const r = await run('tmux', [...base(), 'list-sessions', '-F', '#{session_name}'])
 			return r.ok ? r.stdout.split('\n').filter((n) => TMUX_NAME.test(n)) : []
 		},
+		/** The current paste buffer, or '' when tmux has nothing copied. Capped so a huge buffer is not pushed to the browser. */
+		async buffer() {
+			if (!(await available())) return ''
+			const r = await run('tmux', [...base(), 'show-buffer'])
+			if (!r.ok) return ''
+			return r.stdout.length > 128 * 1024 ? '' : r.stdout
+		},
+		/** Replace the paste buffer. Stdin, so the text is not a shell argument. False when tmux has no session to keep it. */
+		setBuffer(text) {
+			if (typeof text !== 'string' || text.length === 0 || text.length > 128 * 1024) return Promise.resolve(false)
+			return available().then(
+				(ok) =>
+					!ok
+						? false
+						: new Promise((resolve) => {
+								const child = spawn('tmux', [...base(), 'load-buffer', '-'])
+								let settled = false
+								let timer
+								const done = (yes) => {
+									if (settled) return
+									settled = true
+									clearTimeout(timer)
+									resolve(yes)
+								}
+								timer = setTimeout(() => {
+									child.kill('SIGTERM')
+									done(false)
+								}, 10_000)
+								child.on('error', () => done(false))
+								child.on('close', (code) => done(code === 0))
+								child.stdin.on('error', () => {})
+								child.stdin.end(text)
+							}),
+			)
+		},
 	}
+}
+
+const CLIP_MAX = 128 * 1024
+
+// A binary frame from the browser that is about MODC's clipboard, not a keystroke.
+// Resize frames stay with parseResize. Text frames are what the person typed, so these are never those.
+export function parseClientControl(data, isBinary) {
+	if (!isBinary) return null
+	let m
+	try {
+		m = JSON.parse(Buffer.from(data).toString('utf8'))
+	} catch {
+		return null
+	}
+	if (!m || typeof m !== 'object') return null
+	if (m.type === 'clipboard-get') return {type: 'clipboard-get'}
+	if (m.type === 'clipboard-set' && typeof m.text === 'string' && m.text.length > 0 && m.text.length <= CLIP_MAX) return {type: 'clipboard-set', text: m.text}
+	return null
 }
 
 // The pty `script` made for the shell: the terminal device its child reads from (/dev/pts/N).
@@ -386,6 +439,12 @@ export function createTerminalSessions({exec = execFile, tmux = null} = {}) {
 		return s
 	}
 
+	const tellJson = (to, m) => to.readyState === to.OPEN && to.send(JSON.stringify(m))
+	// Every open terminal hears a new MODC clipboard, including a tab that did not make the copy.
+	const publishClipboard = (text) => {
+		for (const s of sessions.values()) for (const sock of s.sockets) tellJson(sock, {type: 'clipboard', text})
+	}
+
 	// Attach a WebSocket: to the shell that's already there (resumed), or a new one.
 	// `fresh` ends the old shell first. `shell` is how to start one ({command, cwd, env, home}).
 	async function attach(ws, {userId, appId = '', tab = '', cols, rows, fresh = false, shell = {}}) {
@@ -433,6 +492,18 @@ export function createTerminalSessions({exec = execFile, tmux = null} = {}) {
 				// This device's window changed size: the shell takes it (the latest to ask wins).
 				const size = parseResize(d, true)
 				if (size) resizeTo(session, size.cols, size.rows).then(tellOthers)
+				// MODC's clipboard is the tmux paste buffer. A binary frame asks for it or replaces it.
+				// Text frames are keystrokes, so this never gets typed into the shell.
+				const clip = parseClientControl(d, true)
+				if (clip?.type === 'clipboard-get') {
+					const send = (text) => tell(ws, {type: 'clipboard', text, reply: true})
+					if (!tmux) send('')
+					else tmux.buffer().then(send, () => send(''))
+				} else if (clip?.type === 'clipboard-set') {
+					const fail = () => tell(ws, {type: 'clipboard', ok: false})
+					if (!tmux) fail()
+					else tmux.setBuffer(clip.text).then((ok) => (ok ? publishClipboard(clip.text) : fail()), fail)
+				}
 				return
 			}
 			if (session.resizing) return void (session.held ??= []).push(d)
@@ -470,6 +541,12 @@ export function createTerminalSessions({exec = execFile, tmux = null} = {}) {
 		// A close during the resume await is normally handled above. If the socket is
 		// already not open and that event was missed, drop it now.
 		if (ws.readyState !== ws.OPEN) leave()
+		// MODC's clipboard, so Ctrl+Shift+V has it before the first request. This computer's clipboard
+		// is separate and is not overwritten from here.
+		if (tmux && own && ws.readyState === ws.OPEN) {
+			const text = await tmux.buffer().catch(() => '')
+			if (text) tell(ws, {type: 'clipboard', text})
+		}
 		return {resumed}
 	}
 

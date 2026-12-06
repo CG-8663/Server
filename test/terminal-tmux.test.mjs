@@ -7,7 +7,7 @@ import os from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 
-import {TMUX_CONF, createTerminalSessions, createTmux} from '../omarchyd/terminal.mjs'
+import {TMUX_CONF, createTerminalSessions, createTmux, parseClientControl} from '../omarchyd/terminal.mjs'
 
 let hasTmux = true
 try {
@@ -72,6 +72,97 @@ test('your shell is the same after omarchyd restarts', {skip: !hasTmux && 'tmux 
 		const d = fake()
 		await third.attach(d, {userId: 'owner', appId: 'immich', cols: 80, rows: 24, shell: {...shell, command: ['/bin/sh']}})
 		third.close()
+	} finally {
+		try {
+			execFileSync('tmux', ['-L', socket, 'kill-server'], {stdio: 'ignore'})
+		} catch {
+			// already gone
+		}
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('opening the terminal sends tmux’s paste buffer', {skip: !hasTmux && 'tmux isn’t installed'}, async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchy-tmux-clip-'))
+	const socket = `omarchy-test-clip-${process.pid}`
+	const tmux = createTmux({conf: join(root, 'tmux.conf'), socket})
+	const shell = {home: root, cwd: root, env: {...process.env, SHELL: '/bin/bash'}}
+	try {
+		execFileSync('tmux', ['-L', socket, 'new-session', '-d', '-s', 'seed', 'sleep', '30'], {stdio: 'ignore'})
+		execFileSync('tmux', ['-L', socket, 'set-buffer', '--', 'copied-in-tmux'], {stdio: 'ignore'})
+		const sessions = createTerminalSessions({tmux})
+		const messages = []
+		const ws = Object.assign(new EventEmitter(), {
+			OPEN: 1,
+			readyState: 1,
+			send(m) {
+				if (typeof m === 'string') messages.push(JSON.parse(m))
+			},
+			close() {
+				this.readyState = 3
+				this.emit('close')
+			},
+		})
+		await sessions.attach(ws, {userId: 'owner', cols: 80, rows: 24, shell})
+		assert.deepEqual(
+			messages.filter((m) => m.type === 'clipboard'),
+			[{type: 'clipboard', text: 'copied-in-tmux'}],
+		)
+		sessions.close()
+	} finally {
+		try {
+			execFileSync('tmux', ['-L', socket, 'kill-server'], {stdio: 'ignore'})
+		} catch {
+			// already gone
+		}
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a clipboard frame is not a keystroke', () => {
+	assert.deepEqual(parseClientControl(Buffer.from(JSON.stringify({type: 'clipboard-get'})), true), {type: 'clipboard-get'})
+	assert.deepEqual(parseClientControl(Buffer.from(JSON.stringify({type: 'clipboard-set', text: 'hi'})), true), {type: 'clipboard-set', text: 'hi'})
+	assert.equal(parseClientControl(Buffer.from(JSON.stringify({type: 'resize', cols: 80, rows: 24})), true), null)
+	assert.equal(parseClientControl('{"type":"clipboard-get"}', false), null)
+	assert.equal(parseClientControl(Buffer.from(JSON.stringify({type: 'clipboard-set', text: ''})), true), null)
+	assert.equal(parseClientControl(Buffer.from(JSON.stringify({type: 'clipboard-set', text: 'x'.repeat(128 * 1024 + 1)})), true), null)
+})
+
+test('a copy on one terminal tab is MODC’s clipboard on the other', {skip: !hasTmux && 'tmux isn’t installed'}, async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchy-tmux-clip-'))
+	const socket = `omarchy-test-clip2-${process.pid}`
+	const tmux = createTmux({conf: join(root, 'tmux.conf'), socket})
+	const shell = {home: root, cwd: root, env: {...process.env, SHELL: '/bin/bash'}}
+	const listen = () => {
+		const messages = []
+		const ws = Object.assign(new EventEmitter(), {
+			OPEN: 1,
+			readyState: 1,
+			send(m) {
+				if (typeof m === 'string') messages.push(JSON.parse(m))
+			},
+			close() {
+				this.readyState = 3
+				this.emit('close')
+			},
+		})
+		return {ws, messages}
+	}
+	try {
+		const sessions = createTerminalSessions({tmux})
+		const a = listen()
+		const b = listen()
+		await sessions.attach(a.ws, {userId: 'owner', cols: 80, rows: 24, shell})
+		await sessions.attach(b.ws, {userId: 'owner', tab: '2', cols: 80, rows: 24, shell})
+		a.messages.length = 0
+		b.messages.length = 0
+		const text = 'from-the-other-tab\nline2'
+		a.ws.emit('message', Buffer.from(JSON.stringify({type: 'clipboard-set', text})), true)
+		await until(() => b.messages.some((m) => m.type === 'clipboard' && m.text === text))
+		assert.equal(execFileSync('tmux', ['-L', socket, 'show-buffer'], {encoding: 'utf8'}), text)
+		b.ws.emit('message', Buffer.from(JSON.stringify({type: 'clipboard-get'})), true)
+		await until(() => b.messages.some((m) => m.reply === true && m.text === text))
+		sessions.close()
 	} finally {
 		try {
 			execFileSync('tmux', ['-L', socket, 'kill-server'], {stdio: 'ignore'})
