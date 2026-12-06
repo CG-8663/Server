@@ -7,7 +7,7 @@
 // here, and each verb does one fixed thing:
 //
 //   ping                              is the helper installed and allowed?
-//   cpu-energy                        processor energy counters (microjoules). No arguments.
+//   cpu-energy                        processor package energy counters (microjoules). No arguments.
 //   incus-allow-backups               let this account export containers (a move or a backup)
 //   smart DEV                         drive health (smartctl JSON)
 //   sleep DEV MINUTES                 spin-down time for a hard drive (0 = never), kept across boots
@@ -46,9 +46,12 @@ import {join, sep} from 'node:path'
 import {fileURLToPath} from 'node:url'
 
 const DEV = /^\/dev\/(sd[a-z]{1,2}|vd[a-z]{1,2}|nvme\d{1,2}n\d{1,2}|mmcblk\d{1,2}|hd[a-z])$/
-// Zone directories directly under the powercap class. No walk: a zone's subsystem link loops.
-const RAPL_ZONE = /^intel-rapl:\d+(?::\d+)?$/
-const RAPL_NAME = /^[a-z][a-z0-9-]{0,31}$/
+// One directory level. A zone's subsystem link loops, so nothing here walks further.
+const ZONE_DIR = /^[a-z][a-z0-9:_-]{0,63}$/
+const ZONE_NAME = /^[A-Za-z][A-Za-z0-9-]{0,31}$/
+const HWMON_DIR = /^hwmon\d{1,4}$/
+const ENERGY_N = /^energy(\d{1,2})_(input|label)$/
+const PACKAGE_PART = /^(?:core|dram|uncore|psys|gpu|ccd|dimm)(?:-?\d+)?$|^(?:ecore|eccd|edram)\d*$/
 
 function microjoules(text) {
 	const t = String(text ?? '').trim()
@@ -56,8 +59,14 @@ function microjoules(text) {
 	return Number(t)
 }
 
-/** Names and counters the kernel publishes. A path from the caller is never used. */
-export async function cpuEnergyZones(fs, root = '/sys/class/powercap') {
+function packageZone(name) {
+	const n = String(name ?? '').trim().toLowerCase()
+	if (!/^[a-z][a-z0-9-]{0,31}$/.test(n)) return false
+	if (PACKAGE_PART.test(n)) return false
+	return /^package(?:-?\d+)?$/.test(n) || /^e?socket\d*$/.test(n) || /^(?:cpu|processor)(?:-?\d+)?$/.test(n)
+}
+
+async function powercapZones(fs, root) {
 	let names = []
 	try {
 		names = await fs.readdir(root)
@@ -67,23 +76,78 @@ export async function cpuEnergyZones(fs, root = '/sys/class/powercap') {
 	const zones = []
 	const seen = new Set()
 	for (const entry of names) {
-		if (typeof entry !== 'string' || !RAPL_ZONE.test(entry)) continue
+		if (typeof entry !== 'string' || !ZONE_DIR.test(entry)) continue
 		const dir = `${root}/${entry}`
 		let name
 		let energy
-		let max
 		try {
 			name = String(await fs.readFile(`${dir}/name`, 'utf8')).trim()
 			energy = microjoules(await fs.readFile(`${dir}/energy_uj`, 'utf8'))
-			max = microjoules(await fs.readFile(`${dir}/max_energy_range_uj`, 'utf8'))
 		} catch {
 			continue
 		}
-		if (!RAPL_NAME.test(name) || seen.has(name) || energy == null || max == null || max <= 0) continue
+		let max = null
+		try {
+			max = microjoules(await fs.readFile(`${dir}/max_energy_range_uj`, 'utf8'))
+		} catch {
+			max = null
+		}
+		if (!ZONE_NAME.test(name) || seen.has(name) || energy == null) continue
+		if (max != null && max <= 0) max = null
 		seen.add(name)
 		zones.push({name, energy, max})
 	}
 	return zones
+}
+
+async function hwmonZones(fs, root) {
+	let names = []
+	try {
+		names = await fs.readdir(root)
+	} catch {
+		return []
+	}
+	const zones = []
+	const seen = new Set()
+	for (const entry of names) {
+		if (typeof entry !== 'string' || !HWMON_DIR.test(entry)) continue
+		const dir = `${root}/${entry}`
+		let files = []
+		try {
+			files = await fs.readdir(dir)
+		} catch {
+			continue
+		}
+		const labels = new Map()
+		const inputs = new Map()
+		for (const file of files) {
+			if (typeof file !== 'string') continue
+			const match = ENERGY_N.exec(file)
+			if (!match) continue
+			let text
+			try {
+				text = await fs.readFile(`${dir}/${file}`, 'utf8')
+			} catch {
+				continue
+			}
+			if (match[2] === 'label') labels.set(match[1], String(text).trim())
+			else inputs.set(match[1], microjoules(text))
+		}
+		for (const [index, energy] of inputs) {
+			const name = labels.get(index)
+			if (!name || !ZONE_NAME.test(name) || seen.has(name) || energy == null) continue
+			seen.add(name)
+			zones.push({name, energy, max: null})
+		}
+	}
+	return zones
+}
+
+/** Counters for the processor-package category. A path from the caller is never used. */
+export async function cpuEnergyZones(fs, root = '/sys/class/powercap', hwmonRoot = '/sys/class/hwmon') {
+	const powercap = await powercapZones(fs, root)
+	if (powercap.some((zone) => packageZone(zone.name))) return powercap
+	return [...powercap, ...(await hwmonZones(fs, hwmonRoot))]
 }
 
 const BY_ID = /^\/dev\/disk\/by-id\/[A-Za-z0-9._:+-]+$/

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {fleetDayLine, orderDialList, swapLine} from '../web/src/fleet/dayLine.ts'
+import {fleetDayLine, orderDialList, powerLine, swapLine} from '../web/src/fleet/dayLine.ts'
+import {readingWhen, sparkIndex} from '../web/src/spark.ts'
 import {performanceReading} from '../web/src/home/performance.ts'
 
 const dayLine = readFileSync(new URL('../web/src/fleet/dayLine.ts', import.meta.url), 'utf8')
@@ -50,6 +51,28 @@ test('an offline machine stays out of the line', () => {
 	])
 	assert.deepEqual(line.cpu, [50])
 	assert.equal(line.busiest.cpu, 'Den')
+})
+
+test('power sums package and graphics watts and keeps the last reading', () => {
+	const line = powerLine([
+		{id: 'den', name: 'Den', cores: 4, online: true, kind: 'server', points: [{t: 1, power: 20}, {t: 3, power: 30}]},
+		{id: 'jules', name: 'Jules', cores: 8, online: true, kind: 'computer', points: [{t: 2, power: 10}]},
+		{id: 'guest', name: 'Ubuntu', cores: 2, online: true, kind: 'guest', points: [{t: 2, power: 100}]},
+	])
+	assert.deepEqual(line, [
+		{t: 1, watts: 20},
+		{t: 2, watts: 30},
+		{t: 3, watts: 40},
+	])
+})
+
+test('a finger on the graph lands on that sample, and the label is that time', () => {
+	assert.equal(sparkIndex(0, 3), 0)
+	assert.equal(sparkIndex(150, 3), 1)
+	assert.equal(sparkIndex(300, 3), 2)
+	const now = new Date(2026, 11, 6, 15, 7).getTime()
+	assert.equal(readingWhen(now, now), '3:07 PM')
+	assert.equal(readingWhen(new Date(2026, 11, 5, 9, 5).getTime(), now), 'Dec 5 9:05 AM')
 })
 
 test('swap used 0 returns null and swap above 0 returns that machine', () => {

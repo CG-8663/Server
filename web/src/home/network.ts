@@ -35,6 +35,7 @@ export type BusiestPort = {
 	megabits: number | null
 	saturated: boolean
 	line: number[]
+	times: (number | null)[]
 }
 
 function positiveInt(value: unknown): number | null {
@@ -67,19 +68,26 @@ export function linkUtilization({rx, tx, megabits}: {rx: number | null; tx: numb
 	return {percent, rate, saturated: percent >= 90}
 }
 
-function portLine(points: readonly NetPoint[] | null | undefined, megabits: number | null): number[] {
-	if (!Array.isArray(points)) return []
+function portLine(points: readonly NetPoint[] | null | undefined, megabits: number | null): {line: number[]; times: (number | null)[]} {
+	if (!Array.isArray(points)) return {line: [], times: []}
 	const line: number[] = []
+	const times: (number | null)[] = []
 	for (const point of points) {
 		const rate = directionRate(point?.netRx, point?.netTx)
 		if (rate == null) continue
+		const stamp = point?.t ?? point?.at
+		const when = typeof stamp === 'number' && Number.isFinite(stamp) ? stamp : null
 		if (megabits != null && megabits > 0) {
 			const used = linkUtilization({rx: rate, tx: 0, megabits})
 			if (used.percent == null) continue
 			line.push(used.percent)
-		} else line.push(rate)
+			times.push(when)
+		} else {
+			line.push(rate)
+			times.push(when)
+		}
 	}
-	return line
+	return {line, times}
 }
 
 function ranksAbove(a: BusiestPort, b: BusiestPort): boolean {
@@ -100,6 +108,7 @@ export function busiestPort(ports: readonly PortSample[] | null | undefined): Bu
 		const megabits = effectiveMegabits(port.reportedMegabits, port.adminMegabits)
 		const used = linkUtilization({rx: port.rx, tx: port.tx, megabits})
 		if (used.rate == null || used.rate <= 0) continue
+		const traced = portLine(port.points, megabits)
 		const row: BusiestPort = {
 			machineId: port.machineId,
 			name: port.name,
@@ -107,7 +116,8 @@ export function busiestPort(ports: readonly PortSample[] | null | undefined): Bu
 			rate: used.rate,
 			megabits,
 			saturated: used.saturated,
-			line: portLine(port.points, megabits),
+			line: traced.line,
+			times: traced.times,
 		}
 		if (!best || ranksAbove(row, best)) best = row
 	}

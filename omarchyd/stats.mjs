@@ -7,6 +7,8 @@
 // step of the wall clock does not freeze the gauges. The wall clock is only the
 // sampledAt time shown to the user.
 
+import {sumWatts} from './cpu-energy.mjs'
+
 export const DEFAULT_INTERVALS = {
 	cpu: 1_000,
 	memory: 1_000,
@@ -140,6 +142,7 @@ export function createSampler({
 		const memPct = mem && mem.size > 0 ? Math.round((1000 * mem.totalUsed) / mem.size) / 10 : null
 		const diskTotal = disk ? disk.totalUsed + disk.available : 0
 		const diskPct = disk && diskTotal > 0 && !disk.measuring ? Math.round((1000 * disk.totalUsed) / diskTotal) / 10 : null
+		const gpus = Array.isArray(snap.gpu?.gpus) ? snap.gpu.gpus : []
 		history.push({
 			t,
 			cpu: cpu.totalUsed,
@@ -147,6 +150,7 @@ export function createSampler({
 			diskPct,
 			netRx: snap.net?.rx ?? null,
 			netTx: snap.net?.tx ?? null,
+			power: sumWatts([snap.cpuPower?.watts, ...gpus.map((gpu) => gpu?.power)]),
 		})
 		const cutoff = t - 26 * 3600_000
 		if (history.length > 3000) history = history.filter((p) => p.t >= cutoff)

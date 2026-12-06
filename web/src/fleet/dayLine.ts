@@ -12,6 +12,7 @@ export type DayPoint = {
 	diskPct?: number | null
 	netRx?: number | null
 	netTx?: number | null
+	power?: number | null
 	memUsed?: number | null
 	memTotal?: number | null
 	diskUsed?: number | null
@@ -35,8 +36,13 @@ export type FleetDayLine = {
 	cpu: number[]
 	memory: number[]
 	storage: number[]
+	cpuAt: number[]
+	memoryAt: number[]
+	storageAt: number[]
 	busiest: {cpu: string | null; memory: string | null; storage: string | null}
 }
+
+export type PowerPoint = {t: number; watts: number}
 
 type Parts = {used: number; total: number}
 
@@ -110,6 +116,9 @@ export function fleetDayLine(samples: readonly DaySample[]): FleetDayLine {
 	const cpu: number[] = []
 	const memory: number[] = []
 	const storage: number[] = []
+	const cpuAt: number[] = []
+	const memoryAt: number[] = []
+	const storageAt: number[] = []
 	let cpuBusiest: string | null = null
 	let memoryBusiest: string | null = null
 	let storageBusiest: string | null = null
@@ -135,18 +144,59 @@ export function fleetDayLine(samples: readonly DaySample[]): FleetDayLine {
 		const rings = fleetRings(snap)
 		if (rings.cpu.ready) {
 			cpu.push(rings.cpu.percent)
+			cpuAt.push(t)
 			cpuBusiest = rings.cpu.busiest
 		}
 		if (rings.memory.ready) {
 			memory.push(rings.memory.percent)
+			memoryAt.push(t)
 			memoryBusiest = rings.memory.busiest
 		}
 		if (rings.storage.ready) {
 			storage.push(rings.storage.percent)
+			storageAt.push(t)
 			storageBusiest = rings.storage.busiest
 		}
 	}
-	return {cpu, memory, storage, busiest: {cpu: cpuBusiest, memory: memoryBusiest, storage: storageBusiest}}
+	return {cpu, memory, storage, cpuAt, memoryAt, storageAt, busiest: {cpu: cpuBusiest, memory: memoryBusiest, storage: storageBusiest}}
+}
+
+/** Fleet watts over the last day. A guest is already inside its host. The last reading is held. */
+export function powerLine(samples: readonly DaySample[]): PowerPoint[] {
+	const series = samples
+		.filter((sample) => sample.online && !insideHost(sample))
+		.map((sample) => ({
+			points: sample.points
+				.map((point) => ({point, t: timeOf(point)}))
+				.filter((row): row is {point: DayPoint; t: number} => row.t != null)
+				.sort((a, b) => a.t - b.t),
+		}))
+	const times = [...new Set(series.flatMap((row) => row.points.map((point) => point.t)))].sort((a, b) => a - b)
+	const cursor = series.map(() => 0)
+	const held = series.map((): number | null => null)
+	const line: PowerPoint[] = []
+	for (const t of times) {
+		for (let i = 0; i < series.length; i++) {
+			const rows = series[i].points
+			let at = cursor[i]
+			while (at < rows.length && rows[at].t <= t) {
+				const power = rows[at].point.power
+				if (finite(power) && power >= 0) held[i] = power
+				at++
+			}
+			cursor[i] = at
+		}
+		let sum = 0
+		let any = false
+		for (const watts of held) {
+			if (watts == null) continue
+			sum += watts
+			any = true
+		}
+		if (!any) continue
+		line.push({t, watts: Math.round(sum * 10) / 10})
+	}
+	return line
 }
 
 /** The machine that is actually swapping, or null when nobody is. */

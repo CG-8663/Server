@@ -1356,30 +1356,41 @@ def net_io(read_file=read, now=time.monotonic):
     return {"rx": max(0, int(round((rx_total - prev[1]) / dt))), "tx": max(0, int(round((tx_total - prev[2]) / dt)))}
 
 
+def is_package_zone(name):
+    """True when this label is a whole processor package, on any vendor."""
+    n = str(name or "").strip().lower()
+    if not re.fullmatch(r"[a-z][a-z0-9-]{0,31}", n):
+        return False
+    if re.fullmatch(r"(?:core|dram|uncore|psys|gpu|ccd|dimm)(?:-?\d+)?|(?:ecore|eccd|edram)\d*", n):
+        return False
+    return re.fullmatch(r"package(?:-?\d+)?|e?socket\d*|(?:cpu|processor)(?:-?\d+)?", n) is not None
+
+
 def package_watts(prev, curr, seconds):
     """Watts from package zones. Core and dram are inside the package and are not added. seconds is the gap between reads."""
     if not isinstance(prev, list) or not isinstance(curr, list) or not seconds or seconds <= 0:
         return None
-    prior = {z.get("name"): z for z in prev if isinstance(z, dict) and str(z.get("name") or "").startswith("package-")}
+    prior = {z.get("name"): z for z in prev if isinstance(z, dict) and is_package_zone(z.get("name"))}
     total = 0.0
     any_zone = False
     for zone in curr:
         if not isinstance(zone, dict):
             continue
         name = zone.get("name")
-        if not isinstance(name, str) or not name.startswith("package-") or name not in prior:
+        if not is_package_zone(name) or name not in prior:
             continue
         try:
             energy = int(zone.get("energy"))
             before = int(prior[name].get("energy"))
-            limit = int(zone.get("max"))
+            raw_limit = zone.get("max")
+            limit = int(raw_limit) if raw_limit is not None else None
         except (TypeError, ValueError):
             continue
         if energy < 0 or before < 0:
             continue
         delta = energy - before
         if delta < 0:
-            if limit <= before:
+            if limit is None or limit <= before:
                 continue
             delta = limit - before + energy
         if delta < 0:

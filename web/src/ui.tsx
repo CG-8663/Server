@@ -1,5 +1,5 @@
 import {createPortal} from 'react-dom'
-import {createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type InputHTMLAttributes, type ReactNode, type RefObject} from 'react'
+import {createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type InputHTMLAttributes, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject} from 'react'
 
 import {useQuery} from '@tanstack/react-query'
 import {query, type AppState, type Wallpaper} from './api'
@@ -25,7 +25,7 @@ import {cleanDashboardWidgets} from './home/widgets'
 import {cleanTempPicks} from './fleet/temperatures'
 import {initials as nameInitials} from './initials'
 import {paddingBottomPlus} from './scrollPad'
-import {SPARK_HEIGHT, SPARK_WIDTH, sparkPath} from './spark'
+import {SPARK_HEIGHT, SPARK_WIDTH, sparkIndex, sparkPath, sparkPoint} from './spark'
 import {AccountToastProvider, AccountToastStack, useAccountToasts} from './toasts/account'
 
 // ---- portals --------------------------------------------------------------------------
@@ -219,12 +219,49 @@ export function useHistory(value: number | undefined, stamp: number, size = 40) 
 	return series
 }
 
-export function Spark({series, max = 100, color, label}: {series: number[]; max?: number; color: string; label: string}) {
+export type SparkHit = {value: number; t: number | null}
+
+export function Spark({series, times, max = 100, color, label, onScrub}: {series: number[]; times?: (number | null)[]; max?: number; color: string; label: string; onScrub?: (hit: SparkHit | null) => void}) {
 	const id = `spark${useId().replace(/:/g, '')}`
+	const ref = useRef<SVGSVGElement>(null)
+	const [mark, setMark] = useState<number | null>(null)
 	const d = sparkPath(series, {max})
+	const place = (event: ReactPointerEvent<SVGSVGElement>) => {
+		const svg = ref.current
+		if (!svg || series.length < 2) return
+		const rect = svg.getBoundingClientRect()
+		if (rect.width <= 0) return
+		const x = ((event.clientX - rect.left) / rect.width) * SPARK_WIDTH
+		const index = sparkIndex(x, series.length)
+		setMark(index)
+		onScrub?.({value: series[index] ?? 0, t: times?.[index] ?? null})
+	}
+	const clear = () => {
+		setMark(null)
+		onScrub?.(null)
+	}
 	if (!d) return <svg className="spark" viewBox={`0 0 ${SPARK_WIDTH} ${SPARK_HEIGHT}`} aria-hidden="true" />
+	const point = mark == null ? null : sparkPoint(mark, series[mark] ?? 0, series.length, max)
 	return (
-		<svg className="spark" viewBox={`0 0 ${SPARK_WIDTH} ${SPARK_HEIGHT}`} preserveAspectRatio="none" role="img" aria-label={label}>
+		<svg
+			ref={ref}
+			className={onScrub ? 'spark scrub' : 'spark'}
+			viewBox={`0 0 ${SPARK_WIDTH} ${SPARK_HEIGHT}`}
+			preserveAspectRatio="none"
+			role="img"
+			aria-label={label}
+			onPointerDown={(event) => {
+				event.stopPropagation()
+				event.preventDefault()
+				event.currentTarget.setPointerCapture(event.pointerId)
+				place(event)
+			}}
+			onPointerMove={(event) => {
+				if (event.currentTarget.hasPointerCapture(event.pointerId)) place(event)
+			}}
+			onPointerUp={clear}
+			onPointerCancel={clear}
+		>
 			<defs>
 				<linearGradient id={id} x1="0" x2="0" y1="0" y2="1">
 					<stop offset="0" stopColor={color} stopOpacity="0.35" />
@@ -233,6 +270,12 @@ export function Spark({series, max = 100, color, label}: {series: number[]; max?
 			</defs>
 			<path d={`${d} L${SPARK_WIDTH},${SPARK_HEIGHT} L0,${SPARK_HEIGHT} Z`} fill={`url(#${id})`} />
 			<path d={d} fill="none" stroke={color} strokeWidth="2.2" vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round" />
+			{point && (
+				<>
+					<line x1={point.x} x2={point.x} y1={2} y2={SPARK_HEIGHT - 2} stroke={color} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+					<circle cx={point.x} cy={point.y} r="3.5" fill={color} />
+				</>
+			)}
 		</svg>
 	)
 }

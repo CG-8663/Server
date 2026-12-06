@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(__file__))
 
-from agent import forget_package_power, package_watts, cpu_package_reading  # noqa: E402
+from agent import forget_package_power, is_package_zone, package_watts, cpu_package_reading  # noqa: E402
 from helper import handle  # noqa: E402
 
 
@@ -33,9 +33,28 @@ class CpuEnergy(unittest.TestCase):
 
     def test_verb_returns_package_and_core_and_refuses_a_path(self):
         got = json.loads(handle("cpu-energy", [], **self.kw(zones())))
-        self.assertEqual(sorted(z["name"] for z in got["zones"]), ["core", "package-0"])
+        self.assertEqual(sorted(z["name"] for z in got["zones"]), ["core", "package-0", "package-9"])
         with self.assertRaisesRegex(Exception, "no arguments"):
             handle("cpu-energy", ["/etc/passwd"], **self.kw(zones()))
+
+    def test_socket_name_counts_and_a_part_does_not(self):
+        self.assertTrue(is_package_zone("Esocket0"))
+        self.assertFalse(is_package_zone("Ecore000"))
+        self.assertFalse(is_package_zone("psys"))
+        self.assertEqual(package_watts([{"name": "Esocket0", "energy": 0, "max": None}], [{"name": "Esocket0", "energy": 20_000_000, "max": None}], 1), 20)
+        stored = {
+            "/sys/class/hwmon/hwmon0/energy1_label": "Esocket0\n",
+            "/sys/class/hwmon/hwmon0/energy1_input": "1000\n",
+            "/sys/class/hwmon/hwmon0/energy2_label": "Ecore000\n",
+            "/sys/class/hwmon/hwmon0/energy2_input": "400\n",
+        }
+        got = json.loads(handle("cpu-energy", [], **self.kw(stored)))
+        self.assertEqual(sorted(z["name"] for z in got["zones"]), ["Ecore000", "Esocket0"])
+        both = dict(zones())
+        both["/sys/class/hwmon/hwmon0/energy1_label"] = "Esocket0\n"
+        both["/sys/class/hwmon/hwmon0/energy1_input"] = "999\n"
+        mixed = json.loads(handle("cpu-energy", [], **self.kw(both)))
+        self.assertNotIn("Esocket0", [z["name"] for z in mixed["zones"]])
 
     def test_package_watts_skip_core_and_handle_wrap(self):
         limit = 100_000_000

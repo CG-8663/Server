@@ -230,7 +230,7 @@ test('a performance dial lists 90 above 10, links to Machines, and a row opens M
 	assert.match(sheet, /desk\.open\('machine', \{machine: \{kind: member\.kind, id: member\.id\}, name: member\.name\}\)/)
 	assert.match(sheet, /openFleetMember\(\{kind: member\.kind, id: member\.id\}\)/)
 	assert.equal(sheet.includes('.sort('), false)
-	assert.match(home, /import \{orderDialList\} from '\.\.\/fleet\/dayLine'/)
+	assert.match(home, /import \{orderDialList, powerLine\} from '\.\.\/fleet\/dayLine'/)
 })
 
 test('the day line attaches totals and a guest flag, and GPU and battery have no line', () => {
@@ -254,9 +254,11 @@ test('each widget tap opens the page named for it, and activity does not open th
 	assert.match(activity, /widget\.id === 'containers'[\s\S]*label="Containers"[\s\S]*openPage\('machines'\)/)
 	assert.match(activity, /widget\.id === 'apps'[\s\S]*go\('apps'\)/)
 	assert.match(home, /<div className="k">\{label\}<\/div>/)
-	assert.match(home, /<div className="sub">Last day<\/div>/)
-	assert.match(home, /aria-label="Power"/)
+	assert.match(home, /readingWhen\(hit\.t\) : 'Last day'/)
+	assert.match(home, /aria-label=\{powerHit\?\.t != null \? `Power \$\{readingWhen\(powerHit\.t\)\}` : 'Power'\}/)
 	assert.match(home, /\{powerNote\}/)
+	assert.match(home, /powerLine\(/)
+	assert.match(home, /onScrub/)
 	assert.equal(home.includes("dayCard('Power'"), false)
 	assert.match(activity, /widget\.id === 'people'[\s\S]*openMembers\(peopleBox\.machineIds\)/)
 	assert.match(activity, /widget\.id === 'requests'[\s\S]*go\('apps'\)/)

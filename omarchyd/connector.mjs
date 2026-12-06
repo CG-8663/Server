@@ -26,6 +26,7 @@ import {readJsonState, writeAtomic} from './atomic.mjs'
 import {GUEST_PAIR_TTL} from './guest-install.mjs'
 import {createKeyedLock} from './locks.mjs'
 import {updateNics} from './nics.mjs'
+import {sumWatts} from './cpu-energy.mjs'
 import {RpcError} from './rpc.mjs'
 import {TAB_NAME, parseResize} from './terminal.mjs'
 import {cleanAddressList} from './fleet-addresses.mjs'
@@ -478,6 +479,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			temp: m.temp,
 			netRx: m.net?.rx ?? null,
 			netTx: m.net?.tx ?? null,
+			power: sumWatts([m.packageWatts, ...(Array.isArray(m.gpus) ? m.gpus.map((gpu) => gpu?.power) : [])]),
 		}
 		let ring = history.get(agentId)
 		if (!ring) {

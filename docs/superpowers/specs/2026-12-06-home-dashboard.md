@@ -34,7 +34,7 @@ Every line is a required feature. The plan task that owns it is in parentheses.
 - [ ] With no link speed, Home shows the rate and does not show a percent (Task 4)
 - [ ] A network dial opens the same machine list, ordered by port use. A row opens that machine the way Manage does (Task 4, Task 10)
 - [ ] GPU stays when a computer has one. Battery stays when a laptop is in the set (Task 3)
-- [ ] Power adds graphics-card watts and processor package watts from the cpu-energy helper verb. A core counter is not added on top of its package. It hides when neither reports. It is not a day line
+- [ ] Power adds graphics-card watts and processor package watts from the cpu-energy helper verb. The helper finds that category by the counter's name, on any vendor. A core counter is not added on top of its package. It hides when neither reports. It has a last-day line
 - [ ] Machines count is computers online out of computers in the set. Tap opens Machines (Task 10)
 - [ ] Virtual machines is running out of virtual machines. Tap opens Machines
 - [ ] Containers is running out of system containers. Tap opens Machines
@@ -72,9 +72,9 @@ Widgets, each with its line for the last 24 hours:
 | Network | Busiest port, percent of its link | That computer's name, and the link size | The dial list |
 | GPU | Average of computers that have one | Busiest computer | The dial list |
 | Battery | Lowest laptop | That laptop's name | The dial list |
-| Power | Graphics-card watts, plus processor package watts when the helper can read them | Processor, graphics cards, or both | — |
+| Power | Graphics-card watts, plus processor package watts when the helper can read them | Processor, graphics cards, or both. The line is the last day | — |
 
-Power has no last-day line. The `cpu-energy` verb on the root helper returns the counters and takes no path. Two reads become watts. A zone named core or dram is inside the package and is not added again. A card that does not report watts is left out. When nothing reports, the widget hides and stays checked. Charge and discharge watts from a battery are not added. A virtual machine's package is already inside the computer that hosts it, so it is not added again.
+The `cpu-energy` verb on the root helper returns the counters and takes no path. It looks for the processor-package category by the counter's name, so a package, socket, or Esocket counts on any vendor, and a directory is not required to be named for Intel. Two reads become watts. A zone named core, dram, or psys is not added again. A card that does not report watts is left out. When nothing reports, the widget hides and stays checked. Charge and discharge watts from a battery are not added. A virtual machine's package is already inside the computer that hosts it, so it is not added again. The same total is kept with the other day lines.
 
 ### The dial list
 
@@ -91,7 +91,7 @@ The sheet also has a link named `Machines`. It closes the sheet and opens the Ma
 
 Activity counts and the map do not open this list. Their taps still go straight to the page named in the tables below.
 
-The day line is part of the widget. There is no separate switch for the line. Turning CPU on brings CPU's line. The graph shows the widget name, the latest reading, and the words `Last day`. Network's graph uses the same words.
+The day line is part of the widget. There is no separate switch for the line. Turning CPU on brings CPU's line. The graph shows the widget name, the latest reading, and the words `Last day`. Network and Power use the same words. Touching a graph, or dragging across it, shows the reading at that time until the finger or pointer lifts.
 
 Network is a percent only when a link speed is known. The speed comes from the machine when the operating system reports it. When it does not, the admin sets the speed in megabits, the same kind of fact as a place. Until a speed exists, a turned-on Network widget shows the fastest rate in bytes per second and does not call the port saturated. A fleet with no traffic and no speed hides the widget.
 

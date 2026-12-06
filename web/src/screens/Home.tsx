@@ -13,7 +13,7 @@ import {machinesOpenHash} from '../fleet/machineLimit'
 import {openFleetMember} from '../fleet/openMember'
 import {usePins} from '../fleet/PinButton'
 import {pinKey, visiblePins, type DashboardPin} from '../fleet/pins'
-import {orderDialList} from '../fleet/dayLine'
+import {orderDialList, powerLine} from '../fleet/dayLine'
 import {swapLine} from '../fleet/dayLine'
 import {gpuGaugeItems} from '../gauges'
 import {Dashboard} from '../home/Dashboard'
@@ -49,7 +49,8 @@ import {useStatView} from '../fleet/StatRegion'
 import {GaugeCluster, type GaugeModel} from '../fleet/serverGauges'
 import type {TransferJob} from '../transfers/TransferJobs'
 import type {PortSample} from '../home/network'
-import {AppIcon, Ring, Row, Sheet, SheetHeader, Spark, bytes, greeting, haptic, levelColor, pct, today} from '../ui'
+import {readingWhen} from '../spark'
+import {AppIcon, Ring, Row, Sheet, SheetHeader, Spark, type SparkHit, bytes, greeting, haptic, levelColor, pct, today} from '../ui'
 
 function percentSub(p: number, ready: boolean) {
 	return ready ? `${Math.round(p)}%` : '–'
@@ -143,6 +144,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const desk = useDesktop()
 	const {pins: savedPins} = usePins()
 	const [gauge, setGauge] = useState<{title: string; kind: GaugeKind | 'Network'; gpuId?: string} | null>(null)
+	const [scrub, setScrub] = useState<{id: string; value: number; t: number | null} | null>(null)
 	const computerAgents = (swarm.data ?? []).filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
 	const historyIds = computerAgents.map((agent) => agent.id)
 	const history = useQuery({
@@ -237,10 +239,10 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const shownPins = visiblePins(savedPins, fleetReady ? new Set(members.map((m) => m.id)) : null, containersListed)
 	const machinePins = shownPins.filter((p) => p.kind === 'machine' || p.kind === 'vm')
 	const appPins = shownPins.filter((p) => p.kind === 'app')
-	const day = useMemo(() => {
+	const traced = useMemo(() => {
 		const swarmPoints = new Map((history.data?.swarm ?? []).map((row) => [row.id, row.points]))
 		const server = samples.find((sample) => sample.id === SERVER_FLEET_ID)
-		return performanceLines([
+		const machines = [
 			{
 				id: SERVER_FLEET_ID,
 				name: serverName,
@@ -264,8 +266,10 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 					points: swarmPoints.get(agent.id) ?? [],
 				}
 			}),
-		])
+		]
+		return {lines: performanceLines(machines), power: powerLine(machines)}
 	}, [computerAgents, cpu.data, disk.data, history.data, mem.data, samples, serverName])
+	const day = traced.lines
 	const ports = useMemo(() => {
 		const rows: PortSample[] = [
 			{
@@ -361,46 +365,59 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 		transfers: transfersRaw ? (transfersRaw.caption ? `${transfersRaw.value} · ${transfersRaw.caption}` : transfersRaw.value) : null,
 		map: mapRaw ? (mapRaw.caption ?? mapRaw.pins.map((pin) => `${pin.name} · ${pin.machineIds.length}`).join(', ')) : null,
 	}
-	const dayCard = (label: string, series: number[]) => {
+	const showHit = (id: string, hit: SparkHit | null) => setScrub(hit ? {id, value: hit.value, t: hit.t} : null)
+	const dayCard = (label: string, series: number[], times: number[]) => {
 		if (series.length < 2) return null
+		const hit = scrub?.id === label ? scrub : null
 		const last = series[series.length - 1] ?? 0
+		const shown = hit ? hit.value : last
+		const when = hit?.t != null ? readingWhen(hit.t) : 'Last day'
 		return (
-			<section className="glass stat" aria-label={`${label} last day`} key={label}>
+			<section className="glass stat" aria-label={hit ? `${label} ${when}` : `${label} last day`} key={label}>
 				<div className="k">{label}</div>
 				<div className="v">
-					{Math.round(last)}
+					{Math.round(shown)}
 					<small>%</small>
 				</div>
-				<div className="sub">Last day</div>
-				<Spark series={series} color={levelColor(last)} label={`${label} last day`} />
+				<div className="sub">{when}</div>
+				<Spark series={series} times={times} color={levelColor(shown)} label={`${label} last day`} onScrub={(next) => showHit(label, next)} />
 			</section>
 		)
 	}
 	const dayCards = [
-		shownReading('cpu', picks, cpuPerf) ? dayCard('CPU', day.cpu) : null,
-		shownReading('memory', picks, memoryPerf) ? dayCard('Memory', day.memory) : null,
-		shownReading('storage', picks, storagePerf) ? dayCard('Storage', day.storage) : null,
+		shownReading('cpu', picks, cpuPerf) ? dayCard('CPU', day.cpu, day.cpuAt) : null,
+		shownReading('memory', picks, memoryPerf) ? dayCard('Memory', day.memory, day.memoryAt) : null,
+		shownReading('storage', picks, storagePerf) ? dayCard('Storage', day.storage, day.storageAt) : null,
 	].filter((card) => card != null)
+	const powerHit = scrub?.id === 'Power' ? scrub : null
+	const powerSeries = traced.power
+	const powerWhen = powerHit?.t != null ? readingWhen(powerHit.t) : powerSeries.length >= 2 ? 'Last day' : null
+	const netHit = scrub?.id === 'Network' ? scrub : null
 	const showPerf = dashboardShown('cpu', picks) || dashboardShown('memory', picks) || dashboardShown('storage', picks) || shownReading('gpu', picks, gpuPerf) != null || shownReading('battery', picks, batteryPerf) != null || networkBox != null || powerBox != null || dayCards.length > 0
 	const performance = showPerf ? (
 		<>
 			<Gauges fleet={rings} onOpen={setGauge} captions={captions} />
 			{networkBox && (
-				<button type="button" className="glass stat" onClick={() => (haptic(6), setGauge({title: 'Network', kind: 'Network'}))} style={{width: '100%', marginTop: 12, textAlign: 'left', color: 'inherit'}}>
+				<button type="button" className="glass stat" onClick={(event) => {
+					if ((event.target as HTMLElement).closest?.('.spark')) return
+					haptic(6)
+					setGauge({title: 'Network', kind: 'Network'})
+				}} style={{width: '100%', marginTop: 12, textAlign: 'left', color: 'inherit'}}>
 					<div className="k">Network</div>
-					<div className="v">{networkBox.label}</div>
-					{(networkBox.caption || networkBox.line.length >= 2) && <div className="sub">{[networkBox.caption, networkBox.line.length >= 2 ? 'Last day' : null].filter(Boolean).join(' · ')}</div>}
-					{networkBox.line.length >= 2 && <Spark series={networkBox.line} max={networkBox.percent != null ? 100 : Math.max(...networkBox.line, 1)} color="var(--teal)" label="Network last day" />}
+					<div className="v">{netHit ? (networkBox.percent != null ? `${Math.round(netHit.value)}%` : `${Math.round(netHit.value)} B/s`) : networkBox.label}</div>
+					{(networkBox.caption || networkBox.line.length >= 2 || netHit) && <div className="sub">{[netHit ? null : networkBox.caption, netHit?.t != null ? readingWhen(netHit.t) : networkBox.line.length >= 2 ? 'Last day' : null].filter(Boolean).join(' · ')}</div>}
+					{networkBox.line.length >= 2 && <Spark series={networkBox.line} times={networkBox.times} max={networkBox.percent != null ? 100 : Math.max(...networkBox.line, 1)} color="var(--teal)" label="Network last day" onScrub={(next) => showHit('Network', next)} />}
 				</button>
 			)}
 			{powerBox && (
-				<section className="glass stat" aria-label="Power" style={{marginTop: 12}}>
+				<section className="glass stat" aria-label={powerHit?.t != null ? `Power ${readingWhen(powerHit.t)}` : 'Power'} style={{marginTop: 12}}>
 					<div className="k">Power</div>
 					<div className="v">
-						{powerBox}
+						{powerHit ? wattsText(powerHit.value) : powerBox}
 						<small>W</small>
 					</div>
-					<div className="sub">{powerNote}</div>
+					<div className="sub">{powerHit ? (powerWhen ?? 'Last day') : [powerNote, powerWhen].filter(Boolean).join(' · ')}</div>
+					{powerSeries.length >= 2 && <Spark series={powerSeries.map((point) => point.watts)} times={powerSeries.map((point) => point.t)} max={Math.max(...powerSeries.map((point) => point.watts), 1)} color="var(--accent)" label="Power last day" onScrub={(next) => showHit('Power', next)} />}
 				</section>
 			)}
 			{dayCards.length > 0 && <div className="stack" style={{marginTop: 12}}>{dayCards}</div>}
