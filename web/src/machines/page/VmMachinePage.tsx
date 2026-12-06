@@ -20,6 +20,7 @@ import {CloudInitPanel, HardwarePanel, HistoryPanel, MonitorPanel, PendingBanner
 import {BackupsSection} from './BackupsSection'
 import {FilesSection} from './FilesSection'
 import {NetworkSection} from './NetworkSection'
+import {useMachineAdmin} from './machineAdmin'
 import {OptionsSection} from './OptionsSection'
 import {autostartHint, snapshotFootnote} from './sections'
 import {SnapshotsSection} from './SnapshotsSection'
@@ -326,6 +327,7 @@ function VmOptions({
 	onDelete: () => void
 }) {
 	const action = useMachineAction()
+	const admin = useMachineAdmin(d.id)
 	const [bootRev, setBootRev] = useState(0)
 	const o = d.options
 	const hint = autostartHint('vm')
@@ -342,6 +344,8 @@ function VmOptions({
 					onRename: (name) => set({name}, 'Renamed'),
 					onSave: (notes) => set({notes}, 'Notes saved'),
 				}}
+				place={admin.place}
+				linkSpeed={admin.linkSpeed}
 				autostart={
 					hint
 						? {

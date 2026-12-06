@@ -11,7 +11,10 @@ import {useStatView} from '../fleet/StatRegion'
 import {formatTemp} from '../fleet/temperatures'
 import {Icon} from '../icons'
 import {entrypointHost} from '../entrypointHost'
+import {SERVER_FLEET_ID} from '../fleet/list'
 import {isOwner} from '../isOwner'
+import {useMachineAdmin} from '../machines/page/machineAdmin'
+import {OptionsSection} from '../machines/page/OptionsSection'
 import {applyPrefsUpdate, prefsAfterPhotoUpload} from '../photoPrefs'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from '../roving'
 import {ThemeChooser} from '../ThemeChooser'
@@ -98,6 +101,7 @@ export function More({prefs, setPrefs, onSignedOut, onSettings, onClips, onTermi
 	const toast = useToast()
 	const qc = useQueryClient()
 	const owner = isOwner(user.data)
+	const admin = useMachineAdmin(SERVER_FLEET_ID)
 	const update = useQuery({
 		queryKey: ['system.checkUpdate'],
 		queryFn: () => query<{available: boolean; name: string; version: string}>('system.checkUpdate'),
@@ -169,6 +173,7 @@ export function More({prefs, setPrefs, onSignedOut, onSettings, onClips, onTermi
 						['Signed in as', `${user.data?.name ?? '–'}${user.data?.role ? ` (${user.data.role})` : ''}`],
 					]}
 				/>
+				<OptionsSection place={admin.place} linkSpeed={admin.linkSpeed} />
 				<div className="section-head" style={{marginTop: 18}}>
 					<h2>This device</h2>
 				</div>

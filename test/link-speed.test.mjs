@@ -1,6 +1,9 @@
 // Busiest port as a percent of its link. No speed means a byte rate, and no new sampler.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
+import {mkdtemp, readFile, rm} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
 import {test} from 'node:test'
 
 import {linkMegabits, saveLinkSpeed} from '../omarchyd/link-speed.mjs'
@@ -220,4 +223,92 @@ test('the day line comes from history already stored, not a new sampler', () => 
 	assert.equal(/\bsetInterval\b|\bcreateSampler\b|\bnoteHistory\b/.test(`${network}\n${speed}`), false)
 	assert.equal(networkCaption('nas', 100), 'nas · 100 Mbps')
 	assert.equal(networkCaption('nas', 2500), 'nas · 2.5 Gbps')
+})
+
+function procedure(source, name) {
+	const marker = `'${name}':`
+	const start = source.indexOf(marker)
+	assert.ok(start !== -1, name)
+	const next = source.indexOf("\n\t\t'", start + marker.length)
+	assert.ok(next !== -1, name)
+	return source.slice(start, next)
+}
+
+test('Home passes the stored link speed map as adminMegabits on each port', () => {
+	const home = readFileSync(new URL('../web/src/screens/Home.tsx', import.meta.url), 'utf8')
+	const start = home.indexOf('const ports = useMemo')
+	const ports = home.slice(start, home.indexOf('const swap =', start))
+	assert.match(home, /query<LinkSpeeds \| null>\('home\.linkSpeeds'\)/)
+	assert.match(ports, /adminMegabits: linkSpeeds\.data\?\.\[SERVER_FLEET_ID\] \?\? null/)
+	assert.match(ports, /adminMegabits: linkSpeeds\.data\?\.\[agent\.id\] \?\? null/)
+	assert.equal(ports.includes('reportedMegabits'), false)
+	const objects = ports.split('machineId:').slice(1)
+	assert.equal(objects.length, 2)
+	for (const object of objects) assert.match(object, /adminMegabits:/)
+})
+
+test('home.linkSpeeds and home.setLinkSpeed are owner-only and allowed', () => {
+	const daemon = readFileSync(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
+	const allowed = readFileSync(new URL('../server/app.mjs', import.meta.url), 'utf8')
+	const speeds = procedure(daemon, 'home.linkSpeeds')
+	const set = procedure(daemon, 'home.setLinkSpeed')
+	const seeAt = speeds.indexOf("ownerOnly(auth, 'see link speeds')")
+	const listAt = speeds.indexOf('linkSpeedStore.list(')
+	assert.ok(seeAt !== -1 && listAt > seeAt)
+	const ownerAt = set.indexOf("ownerOnly(auth, 'set a link speed')")
+	const saveAt = set.indexOf('linkSpeedStore.set(')
+	assert.ok(ownerAt !== -1 && saveAt > ownerAt)
+	assert.match(allowed, /'home\.linkSpeeds': 'query'/)
+	assert.match(allowed, /'home\.setLinkSpeed': 'mutation'/)
+	assert.equal(speed.includes("from 'node:"), false)
+	assert.equal(speed.includes('node:fs'), false)
+})
+
+test('the stored map is one JSON file and that map is what a later read returns', async () => {
+	const {createLinkSpeeds} = await import('../omarchyd/link-speeds.mjs')
+	const dataDir = await mkdtemp(join(tmpdir(), 'link-speeds-'))
+	try {
+		const store = createLinkSpeeds({dataDir})
+		assert.deepEqual(await store.list(), {})
+		assert.deepEqual(await store.set({machineId: 'nas', megabits: 1000}), {nas: 1000})
+		assert.deepEqual(await store.set({machineId: 'desk', megabits: 100}), {nas: 1000, desk: 100})
+		assert.deepEqual(await store.set({machineId: 'desk', megabits: 100.5}), {nas: 1000, desk: 100})
+		assert.deepEqual(await store.set({machineId: 'desk', megabits: 0}), {nas: 1000, desk: 100})
+		assert.deepEqual(await store.list(), {nas: 1000, desk: 100})
+		const raw = JSON.parse(await readFile(join(dataDir, 'link-speeds.json'), 'utf8'))
+		assert.deepEqual(raw.speeds, {nas: 1000, desk: 100})
+		assert.deepEqual(await store.set({machineId: 'nas', megabits: null}), {desk: 100})
+		assert.deepEqual(await store.list(), {desk: 100})
+	} finally {
+		await rm(dataDir, {recursive: true, force: true})
+	}
+})
+
+test('a blank link speed clears, and a non-integer or a value below 1 is not sent', async () => {
+	const {linkSpeedSave} = await import('../web/src/home/adminSave.ts')
+	assert.equal(linkSpeedSave(''), null)
+	assert.equal(linkSpeedSave('  '), null)
+	assert.equal(linkSpeedSave('0'), undefined)
+	assert.equal(linkSpeedSave('1.5'), undefined)
+	assert.equal(linkSpeedSave('-5'), undefined)
+	assert.equal(linkSpeedSave('no'), undefined)
+	assert.equal(linkSpeedSave('1000'), 1000)
+	assert.equal(linkSpeedSave('1'), 1)
+})
+
+test('the screen save calls home.setLinkSpeed with a number and does not import the link speed map', () => {
+	const caller = readFileSync(new URL('../web/src/machines/page/machineAdmin.ts', import.meta.url), 'utf8')
+	const options = readFileSync(new URL('../web/src/machines/page/OptionsSection.tsx', import.meta.url), 'utf8')
+	const vm = readFileSync(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
+	const containers = readFileSync(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
+	const swarm = readFileSync(new URL('../web/src/swarm/Swarm.tsx', import.meta.url), 'utf8')
+	const more = readFileSync(new URL('../web/src/screens/More.tsx', import.meta.url), 'utf8')
+	assert.equal(caller.includes('link-speed.mjs'), false)
+	assert.match(caller, /const megabits = linkSpeedSave\(text\)/)
+	assert.match(caller, /if \(megabits === undefined\) return/)
+	assert.match(caller, /mutate\('home\.setLinkSpeed', \{machineId, megabits\}\)/)
+	assert.match(options, /\{linkSpeed && \(/)
+	assert.match(options, /title="Link speed"/)
+	assert.match(options, /aria-label="Megabits"/)
+	for (const screen of [vm, containers, swarm, more]) assert.match(screen, /linkSpeed=\{admin\.linkSpeed\}/)
 })

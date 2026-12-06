@@ -38,6 +38,8 @@ import {storageRowSub} from './storageHint'
 import {wakeOffer} from './wake'
 import {StoragePage} from '../screens/Storage'
 import {FilesSection} from '../machines/page/FilesSection'
+import {useMachineAdmin} from '../machines/page/machineAdmin'
+import {OptionsSection} from '../machines/page/OptionsSection'
 import {HostStatus} from '../machines/page/HostStatus'
 import {LogsCard} from '../machines/page/LogsCard'
 import {ComputerLogs} from '../screens/machineHost'
@@ -520,6 +522,7 @@ export function ComputerMachinePage({
 	const confirm = useConfirm()
 	const user = useUser()
 	const owner = isOwner(user.data)
+	const admin = useMachineAdmin(a.id)
 	const [name, setName] = useState(a.name)
 	const [services, setServices] = useState(false)
 	const [logsOpen, setLogsOpen] = useState(false)
@@ -669,6 +672,7 @@ export function ComputerMachinePage({
 			label: 'Manage',
 			body: (
 				<>
+					<OptionsSection place={admin.place} linkSpeed={admin.linkSpeed} />
 					<ConnectorControls a={a} onTerminal={onTerminal} power={false} />
 					<SheetGroup title="About">
 						<div className="row static" style={{minHeight: 56, gap: 10}}>

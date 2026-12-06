@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
 import {mkdtemp, readFile, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -127,4 +128,69 @@ test('the place file stores one position and does not write past fixes', async (
 	} finally {
 		await rm(dataDir, {recursive: true, force: true})
 	}
+})
+
+function procedure(source, name) {
+	const marker = `'${name}':`
+	const start = source.indexOf(marker)
+	assert.ok(start !== -1, name)
+	const next = source.indexOf("\n\t\t'", start + marker.length)
+	assert.ok(next !== -1, name)
+	return source.slice(start, next)
+}
+
+test('home.setPlace remembers the admin fields, and only the owner may', () => {
+	const daemon = readFileSync(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
+	const allowed = readFileSync(new URL('../server/app.mjs', import.meta.url), 'utf8')
+	assert.match(daemon, /placesStore\.remember\(/)
+	const block = procedure(daemon, 'home.setPlace')
+	const ownerAt = block.indexOf("ownerOnly(auth, 'set a place')")
+	const rememberAt = block.indexOf('placesStore.remember(')
+	assert.ok(ownerAt !== -1 && rememberAt !== -1 && ownerAt < rememberAt)
+	assert.match(block, /remember\(\{\s*machineId,\s*admin\s*\}\)/)
+	assert.equal(block.includes('gps:'), false)
+	assert.equal(block.includes('placesStore.list'), false)
+	const placesLine = "\t'home.places': 'query',\n"
+	const placesAt = allowed.indexOf(placesLine)
+	assert.ok(placesAt !== -1)
+	assert.equal(allowed.slice(placesAt + placesLine.length, placesAt + placesLine.length + "\t'home.setPlace': 'mutation',\n".length), "\t'home.setPlace': 'mutation',\n")
+})
+
+test('a name with no coordinates can be saved, and one coordinate or a coordinate out of range cannot', async () => {
+	const {placeSave} = await import('../web/src/home/adminSave.ts')
+	assert.deepEqual(placeSave('home', '', ''), {name: 'home'})
+	assert.deepEqual(placeSave('home', '  ', ' '), {name: 'home'})
+	assert.equal(placeSave('home', '10', ''), null)
+	assert.equal(placeSave('home', '', '20'), null)
+	assert.equal(placeSave('home', '91', '0'), null)
+	assert.equal(placeSave('home', '0', '181'), null)
+	assert.equal(placeSave('home', '-91', '0'), null)
+	assert.equal(placeSave('home', '0', '-181'), null)
+	assert.equal(placeSave('home', 'no', '1'), null)
+	assert.deepEqual(placeSave('home', ' -90 ', '180'), {name: 'home', lat: -90, lon: 180})
+	assert.deepEqual(placeSave('office', '37.77', '-122.42'), {name: 'office', lat: 37.77, lon: -122.42})
+})
+
+test('the machine screens pass a place into Options, and the group is omitted when that prop is absent', () => {
+	const options = readFileSync(new URL('../web/src/machines/page/OptionsSection.tsx', import.meta.url), 'utf8')
+	const vm = readFileSync(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
+	const containers = readFileSync(new URL('../web/src/containers/ContainerDetail.tsx', import.meta.url), 'utf8')
+	const swarm = readFileSync(new URL('../web/src/swarm/Swarm.tsx', import.meta.url), 'utf8')
+	const more = readFileSync(new URL('../web/src/screens/More.tsx', import.meta.url), 'utf8')
+	assert.match(options, /place\?:/)
+	assert.match(options, /\{place && \(/)
+	assert.match(options, /title="Place"/)
+	const placeGroup = options.slice(options.indexOf('title="Place"'), options.indexOf('{autostart &&'))
+	assert.match(placeGroup, /aria-label="Name"/)
+	assert.match(placeGroup, /aria-label="Latitude"/)
+	assert.match(placeGroup, /aria-label="Longitude"/)
+	assert.match(placeGroup, />\s*Save\s*</)
+	assert.match(vm, /useMachineAdmin\(d\.id\)/)
+	assert.match(vm, /place=\{admin\.place\}/)
+	assert.match(containers, /useMachineAdmin\(containerFleetId\(c\)\)/)
+	assert.match(containers, /place=\{admin\.place\}/)
+	assert.match(swarm, /useMachineAdmin\(a\.id\)/)
+	assert.match(swarm, /place=\{admin\.place\}/)
+	assert.match(more, /useMachineAdmin\(SERVER_FLEET_ID\)/)
+	assert.match(more, /place=\{admin\.place\}/)
 })

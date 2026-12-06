@@ -17,6 +17,7 @@ import {orderDialList} from '../fleet/dayLine'
 import {swapLine} from '../fleet/dayLine'
 import {gpuGaugeItems} from '../gauges'
 import {Dashboard} from '../home/Dashboard'
+import type {LinkSpeeds} from '../home/adminSave'
 import type {SignInSession} from '../home/people'
 import {loadPerformanceHistory} from '../home/performance'
 import type {Place} from '../home/places'
@@ -37,6 +38,7 @@ import {
 } from '../home/registry'
 import {DASHBOARD_WIDGETS, dashboardShown, type DashboardWidgetId} from '../home/widgets'
 import type {IconName} from '../icons'
+import {isOwner} from '../isOwner'
 import {containerAgent, guestAgent, isContainerAgent, isGuestAgent} from '../swarm/guestLink'
 import {useSwarm} from '../swarm/Swarm'
 import {useStatView} from '../fleet/StatRegion'
@@ -164,6 +166,13 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 		queryFn: () => query<Place[] | null>('home.places'),
 		refetchInterval: 60_000,
 	})
+	const linkSpeeds = useQuery({
+		queryKey: ['home.linkSpeeds'],
+		queryFn: () => query<LinkSpeeds | null>('home.linkSpeeds'),
+		enabled: isOwner(user.data),
+		retry: false,
+		refetchInterval: 60_000,
+	})
 	const containerStatus = useContainerStatus(true)
 	const containersQ = useContainers(containerStatus.data?.available === true)
 	const containerRows = containersQ.data ?? []
@@ -259,6 +268,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 				name: serverName,
 				rx: net.data?.rx ?? null,
 				tx: net.data?.tx ?? null,
+				adminMegabits: linkSpeeds.data?.[SERVER_FLEET_ID] ?? null,
 				points: history.data?.system ?? [],
 			},
 		]
@@ -268,11 +278,12 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 				name: agent.name,
 				rx: agent.metrics?.net?.rx ?? null,
 				tx: agent.metrics?.net?.tx ?? null,
+				adminMegabits: linkSpeeds.data?.[agent.id] ?? null,
 				points: history.data?.swarm.find((row) => row.id === agent.id)?.points ?? [],
 			})
 		}
 		return rows
-	}, [computerAgents, history.data, net.data, serverName])
+	}, [computerAgents, history.data, linkSpeeds.data, net.data, serverName])
 	const swap = swapLine([
 		{name: serverName, swapUsed: mem.data?.swap?.used ?? 0, swapTotal: mem.data?.swap?.total ?? 0},
 		...computerAgents.map((agent) => ({name: agent.name, swapUsed: agent.metrics?.swap?.used ?? 0, swapTotal: agent.metrics?.swap?.total ?? 0})),

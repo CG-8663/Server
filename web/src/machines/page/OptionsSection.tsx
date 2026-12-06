@@ -21,21 +21,31 @@ export type OptionsSectionProps = {
 		extra?: ReactNode
 	}
 	notes?: {value: string; tags?: string; name?: string; placeholder?: string; tagsHint?: string; disabled?: boolean; onSave: (value: string, tags?: string) => void; onRename?: (name: string) => void}
+	place?: {name: string; lat: string; lon: string; disabled?: boolean; onSave: (value: {name: string; lat: string; lon: string}) => void}
+	linkSpeed?: {megabits: string; disabled?: boolean; onSave: (megabits: string) => void}
 	signing?: {password: string; running: boolean; busy?: boolean; onPassword: (password: string) => void; onSet: () => void}
 	protection?: {on: boolean; note?: string; disabled?: boolean; onToggle: (on: boolean) => void}
 	copies?: {onClone: () => void; onMove: () => void; onTemplate?: () => void; cloneSub?: string; moveSub?: string; templateSub?: string; cloneDisabled?: boolean; moveDisabled?: boolean; templateDisabled?: boolean; form?: ReactNode}
 	deleteMachine?: {label: string; disabled: boolean; onDelete: () => void}
 }
 
-export function OptionsSection({notes, autostart, signing, protection, copies, deleteMachine}: OptionsSectionProps) {
+export function OptionsSection({notes, place, linkSpeed, autostart, signing, protection, copies, deleteMachine}: OptionsSectionProps) {
 	const [noteValue, setNoteValue] = useState(notes?.value ?? '')
 	const [noteTags, setNoteTags] = useState(notes?.tags ?? '')
 	const [nameValue, setNameValue] = useState(notes?.name ?? '')
+	const [placeName, setPlaceName] = useState(place?.name ?? '')
+	const [placeLat, setPlaceLat] = useState(place?.lat ?? '')
+	const [placeLon, setPlaceLon] = useState(place?.lon ?? '')
+	const [megabits, setMegabits] = useState(linkSpeed?.megabits ?? '')
 	const [order, setOrder] = useState(autostart?.order ?? '')
 	const [delay, setDelay] = useState(autostart?.delay ?? '')
 	useEffect(() => setNoteValue(notes?.value ?? ''), [notes?.value])
 	useEffect(() => setNoteTags(notes?.tags ?? ''), [notes?.tags])
 	useEffect(() => setNameValue(notes?.name ?? ''), [notes?.name])
+	useEffect(() => setPlaceName(place?.name ?? ''), [place?.name])
+	useEffect(() => setPlaceLat(place?.lat ?? ''), [place?.lat])
+	useEffect(() => setPlaceLon(place?.lon ?? ''), [place?.lon])
+	useEffect(() => setMegabits(linkSpeed?.megabits ?? ''), [linkSpeed?.megabits])
 	useEffect(() => setOrder(autostart?.order ?? ''), [autostart?.order])
 	useEffect(() => setDelay(autostart?.delay ?? ''), [autostart?.delay])
 	const showTags = !!notes && typeof notes.tags === 'string'
@@ -75,6 +85,40 @@ export function OptionsSection({notes, autostart, signing, protection, copies, d
 					)}
 					<div style={{padding: '0 12px 12px'}}>
 						<button type="button" className="btn small" disabled={notes.disabled} onClick={() => notes.onSave(noteValue, showTags ? noteTags : undefined)}>
+							Save
+						</button>
+					</div>
+				</Group>
+			)}
+			{place && (
+				<Group title="Place">
+					<label className="mx-field" style={{display: 'grid', gap: 6, padding: '8px 12px 0'}}>
+						<span>Name</span>
+						<input className="field" aria-label="Name" value={placeName} maxLength={80} onChange={(e) => setPlaceName(e.target.value)} />
+					</label>
+					<label className="mx-field" style={{display: 'grid', gap: 6, padding: '8px 12px 0'}}>
+						<span>Latitude</span>
+						<input className="field" aria-label="Latitude" value={placeLat} inputMode="decimal" onChange={(e) => setPlaceLat(e.target.value)} />
+					</label>
+					<label className="mx-field" style={{display: 'grid', gap: 6, padding: '8px 12px 0'}}>
+						<span>Longitude</span>
+						<input className="field" aria-label="Longitude" value={placeLon} inputMode="decimal" onChange={(e) => setPlaceLon(e.target.value)} />
+					</label>
+					<div style={{padding: '8px 12px 12px'}}>
+						<button type="button" className="btn small" disabled={place.disabled} onClick={() => place.onSave({name: placeName, lat: placeLat, lon: placeLon})}>
+							Save
+						</button>
+					</div>
+				</Group>
+			)}
+			{linkSpeed && (
+				<Group title="Link speed">
+					<label className="mx-field" style={{display: 'grid', gap: 6, padding: '8px 12px 0'}}>
+						<span>Megabits</span>
+						<input className="field" aria-label="Megabits" value={megabits} inputMode="numeric" onChange={(e) => setMegabits(e.target.value)} />
+					</label>
+					<div style={{padding: '8px 12px 12px'}}>
+						<button type="button" className="btn small" disabled={linkSpeed.disabled} onClick={() => linkSpeed.onSave(megabits)}>
 							Save
 						</button>
 					</div>

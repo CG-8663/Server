@@ -22,6 +22,7 @@ import {createFileTransfer} from './file-transfer.mjs'
 import {installTargetId} from './install-target.mjs'
 import {fileUrl, localGitDir} from './local-source.mjs'
 import {createMachines} from './machines.mjs'
+import {createLinkSpeeds} from './link-speeds.mjs'
 import {createPlaces} from './places.mjs'
 import {computerLoginctl, guestLoginctl, readPlaces, readRequestEvents, readSignIns, signInTargets} from './home-reads.mjs'
 import {createContainers} from './containers.mjs'
@@ -1088,6 +1089,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		})
 	}
 	const placesStore = createPlaces({dataDir})
+	const linkSpeedStore = createLinkSpeeds({dataDir})
 	Object.assign(procedures, {
 		'home.signIns': {
 			kind: 'query',
@@ -1110,6 +1112,52 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		},
 		'home.requests': {kind: 'query', run: () => readRequestEvents()},
 		'home.places': {kind: 'query', run: () => readPlaces(() => placesStore.list())},
+		'home.setPlace': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'set a place')
+				const machineId = typeof input?.machineId === 'string' ? input.machineId : ''
+				const name = typeof input?.name === 'string' ? input.name : ''
+				const hasLat = input?.lat != null && input?.lat !== ''
+				const hasLon = input?.lon != null && input?.lon !== ''
+				if (hasLat !== hasLon) throw new RpcError('BAD_REQUEST', 'Give both latitude and longitude, or neither.')
+				const admin = {name}
+				if (hasLat) {
+					const lat = input.lat
+					const lon = input.lon
+					if (typeof lat !== 'number' || typeof lon !== 'number' || !Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+						throw new RpcError('BAD_REQUEST', 'Latitude is from -90 to 90 and longitude is from -180 to 180.')
+					}
+					admin.lat = lat
+					admin.lon = lon
+				}
+				const saved = await placesStore.remember({machineId, admin})
+				if (!saved) throw new RpcError('BAD_REQUEST', 'That place could not be saved.')
+				return saved
+			},
+		},
+		'home.linkSpeeds': {
+			kind: 'query',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'see link speeds')
+				try {
+					return await linkSpeedStore.list()
+				} catch {
+					return null
+				}
+			},
+		},
+		'home.setLinkSpeed': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'set a link speed')
+				const megabits = input?.megabits
+				if (megabits !== null && (typeof megabits !== 'number' || !Number.isInteger(megabits) || megabits < 1)) {
+					throw new RpcError('BAD_REQUEST', 'Link speed is a whole number of megabits, or empty to clear it.')
+				}
+				return linkSpeedStore.set({machineId: input?.machineId, megabits})
+			},
+		},
 		'files.transfer': {
 			kind: 'mutation',
 			run: (input, {auth}) => {
