@@ -238,5 +238,6 @@ test('the running desktop wires these decisions', () => {
 	assert.doesNotMatch(backups, /const bytes =/)
 	const api = read('../web/src/api.ts')
 	assert.match(api, /export const logout = \(\) =>\s*post\('\/api\/auth\/logout'\)\.then/)
-	assert.match(api, /err\.message === 'Incorrect password'/)
+	assert.match(api, /SESSION_LOST\.has\(err\.message\)/)
+	assert.match(api, /'Sign in with myowndatacenter\.com'/)
 })

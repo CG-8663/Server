@@ -96,6 +96,13 @@ const SLOW_RPC = new Set([
 ])
 
 const RESTARTING_MESSAGE = 'My Own Data Center is restarting or not answering. Wait a moment and try again.'
+// 401 UNAUTHORIZED is also a rejected password or 2FA code. These messages are the sign-in being gone.
+const SESSION_LOST = new Set([
+	'Signed out',
+	'Invalid token',
+	'Sign in with myowndatacenter.com',
+	'Invalid native session',
+])
 const FRIENDLY_ERROR: Record<string, string> = {
 	UNREACHABLE: RESTARTING_MESSAGE,
 	BAD_RESPONSE: RESTARTING_MESSAGE,
@@ -153,15 +160,9 @@ async function handle<T>(res: Response, signal?: AbortSignal): Promise<T> {
 			message = FRIENDLY_ERROR[code]
 		}
 		const error = new ApiError(message, code, res.status)
-		// A mistyped password or authenticator code is also 401. Leave the person on the form.
-		const credentialMiss =
-			err.message === 'Incorrect password' ||
-			err.message === 'Invalid password' ||
-			err.message === 'Incorrect 2FA code' ||
-			err.message === 'Enter the 6-digit code from your authenticator app (2FA)' ||
-			err.message === 'That 2FA code isn’t right. Try the current one.' ||
-			err.message === 'That 2FA code was already used. Wait for the next one.'
-		if (res.status === 401 && err.code === 'UNAUTHORIZED' && !credentialMiss && typeof window !== 'undefined') window.dispatchEvent(new Event('touch:signed-out'))
+		// A wrong password or authenticator code is also 401. Only a lost session signs the page out.
+		const sessionLost = typeof err.message === 'string' && SESSION_LOST.has(err.message)
+		if (res.status === 401 && err.code === 'UNAUTHORIZED' && sessionLost && typeof window !== 'undefined') window.dispatchEvent(new Event('touch:signed-out'))
 		throw error
 	}
 	if (!body || typeof body !== 'object' || Array.isArray(body)) {
