@@ -17,6 +17,7 @@ import {orderDialList, powerLine} from '../fleet/dayLine'
 import {swapLine} from '../fleet/dayLine'
 import {gpuGaugeItems} from '../gauges'
 import {Dashboard} from '../home/Dashboard'
+import {PlaceMap} from '../home/PlaceMap'
 import type {LinkSpeeds} from '../home/adminSave'
 import type {SignInSession} from '../home/people'
 import {loadPerformanceHistory} from '../home/performance'
@@ -145,6 +146,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const {pins: savedPins} = usePins()
 	const [gauge, setGauge] = useState<{title: string; kind: GaugeKind | 'Network'; gpuId?: string} | null>(null)
 	const [scrub, setScrub] = useState<{id: string; value: number; t: number | null} | null>(null)
+	const [mapOpen, setMapOpen] = useState(false)
 	const computerAgents = (swarm.data ?? []).filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
 	const historyIds = computerAgents.map((agent) => agent.id)
 	const history = useQuery({
@@ -469,18 +471,22 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	const activity = activityRows.length ? <div className="glass group">{activityRows}</div> : null
 	const placeCards =
 		mapBox && WIDGET_SECTIONS.map === 'places' ? (
-			<div className="glass group">
-				{mapBox.pins.map((pin) => (
-					<Row key={`${pin.name}:${pin.lat}:${pin.lon}`} icon="pin" label={pin.name || 'Place'} value={String(pin.machineIds.length)} onClick={() => openMembers(pin.machineIds)} />
-				))}
-				{mapBox.caption ? (
-					<div className="row static">
-						<span className="main">
-							<span>{mapBox.caption}</span>
-						</span>
-					</div>
-				) : null}
-			</div>
+			<>
+				<div className="glass group">
+					<Row icon="pin" label="Map" onClick={() => (haptic(6), setMapOpen(true))} />
+					{mapBox.pins.map((pin) => (
+						<Row key={`${pin.name}:${pin.lat}:${pin.lon}`} icon="pin" label={pin.name || 'Place'} value={String(pin.machineIds.length)} onClick={() => openMembers(pin.machineIds)} />
+					))}
+					{mapBox.caption ? (
+						<div className="row static">
+							<span className="main">
+								<span>{mapBox.caption}</span>
+							</span>
+						</div>
+					) : null}
+				</div>
+				{mapOpen && <PlaceMap pins={mapBox.pins} onClose={() => setMapOpen(false)} onOpen={(ids) => (setMapOpen(false), openMembers(ids))} />}
+			</>
 		) : null
 
 	const summary = apps.isLoading
