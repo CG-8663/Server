@@ -5,7 +5,7 @@ import {fleetDayLine, orderDialList, type DayPoint, type DaySample, type FleetDa
 import {linkUtilization, networkReading, type PortSample} from './network.ts'
 import {peopleReading, type SignInSession} from './people.ts'
 import {performanceReading, type PerformanceDial} from './performance.ts'
-import {stackPlaces, unplacedCount, type Place, type PlacePin} from './places.ts'
+import {namedPlaces, stackPlaces, unplacedCount, type Place, type PlacePin} from './places.ts'
 import {requestsInLastHour} from './requests.ts'
 import {transferWidget} from './transfers.ts'
 import {dashboardShown, type DashboardWidgetId, type DashboardWidgets} from './widgets.ts'
@@ -145,11 +145,12 @@ export function transfersReading(jobs: Parameters<typeof transferWidget>[0] | nu
 	return {value: String(row.count), caption: row.caption}
 }
 
-/** One pin per place. Unknown places are not treated as unplaced. */
+/** One row per place. A name without coordinates is still a row. Unknown places are not treated as unplaced. */
 export function mapWidget(machineIds: readonly string[], places: readonly Place[] | null): {pins: PlacePin[]; caption: string | null} | null {
 	if (places == null) return null
 	const mine = new Set(machineIds)
-	const pins = stackPlaces(places.filter((place) => mine.has(place.machineId)))
+	const known = places.filter((place) => mine.has(place.machineId))
+	const pins = [...stackPlaces(known), ...namedPlaces(known)]
 	const missing = unplacedCount(machineIds, places)
 	if (!pins.length && missing === 0) return null
 	const caption = missing <= 0 ? null : missing === 1 ? '1 machine has no place' : `${missing} machines have no place`

@@ -1,7 +1,8 @@
 // One current place for a machine. A GPS fix replaces the stored one. Past fixes are not kept.
 // A pin groups machines only when the name and the position, to two decimal degrees, both match.
 // An admin name stays. The GPS fix, when there is one, is the position.
-// A name with no coordinates is still that machine's place. It is not a pin, and it is not unplaced.
+// A name with no coordinates is still that machine's place. It is listed by that name.
+// It is not a coordinate pin, and it is not unplaced.
 // This module imports nothing from Node. The browser and the daemon both load it.
 
 const MACHINE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/
@@ -122,6 +123,25 @@ export function stackPlaces(places) {
 		const pin = groups.get(key)
 		if (pin) pin.machineIds.push(id)
 		else groups.set(key, {name, lat, lon, machineIds: [id]})
+	}
+	return [...groups.values()]
+}
+
+/** Places that have a name and no position. The same name is one row. */
+export function namedPlaces(places) {
+	const groups = new Map()
+	const seen = new Set()
+	for (const place of places ?? []) {
+		if (!place) continue
+		const id = typeof place.machineId === 'string' ? place.machineId : ''
+		if (!id || seen.has(id)) continue
+		if (pair(place.lat, place.lon)) continue
+		const name = typeof place.name === 'string' ? place.name.trim() : ''
+		if (!name) continue
+		seen.add(id)
+		const row = groups.get(name)
+		if (row) row.machineIds.push(id)
+		else groups.set(name, {name, lat: null, lon: null, machineIds: [id]})
 	}
 	return [...groups.values()]
 }

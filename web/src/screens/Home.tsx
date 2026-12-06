@@ -363,7 +363,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 		people: peopleRaw ? String(peopleRaw.count) : null,
 		requests: requestsRaw ? (requestsRaw.caption ? `${requestsRaw.value} · ${requestsRaw.caption}` : requestsRaw.value) : null,
 		transfers: transfersRaw ? (transfersRaw.caption ? `${transfersRaw.value} · ${transfersRaw.caption}` : transfersRaw.value) : null,
-		map: mapRaw ? (mapRaw.caption ?? mapRaw.pins.map((pin) => `${pin.name} · ${pin.machineIds.length}`).join(', ')) : null,
+		map: mapRaw ? [mapRaw.pins.map((pin) => `${pin.name || 'Place'} · ${pin.machineIds.length}`).join(', '), mapRaw.caption].filter(Boolean).join(' · ') || null : null,
 	}
 	const showHit = (id: string, hit: SparkHit | null) => setScrub(hit ? {id, value: hit.value, t: hit.t} : null)
 	const dayCard = (label: string, series: number[], times: number[]) => {

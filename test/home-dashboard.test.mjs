@@ -182,6 +182,17 @@ test('two machines in one place render one pin, and two with none use the unplac
 	const missing = mapWidget(['a', 'b'], [])
 	assert.equal(missing?.pins.length, 0)
 	assert.equal(missing?.caption, '2 machines have no place')
+	const named = mapWidget(
+		['a', 'b', 'c'],
+		[
+			{machineId: 'a', name: 'home', lat: null, lon: null, source: 'admin'},
+			{machineId: 'b', name: 'home', lat: null, lon: null, source: 'admin'},
+			{machineId: 'c', name: 'office', lat: null, lon: null, source: 'admin'},
+		],
+	)
+	assert.deepEqual(named?.pins.map((pin) => pin.name), ['home', 'office'])
+	assert.deepEqual(named?.pins[0].machineIds, ['a', 'b'])
+	assert.equal(named?.caption, null)
 	assert.equal(mapWidget([], []), null)
 	assert.equal(mapWidget(['a'], null), null)
 })

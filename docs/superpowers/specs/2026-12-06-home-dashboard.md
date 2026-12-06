@@ -133,6 +133,7 @@ A map of the places you run: home, the office, a colo. It is not a trail of a la
 - The admin sets a place name, and may set a latitude and longitude, for a machine that does not report a GPS fix.
 - A machine that reports GPS stores one current fix and uses it for the pin. A new fix replaces the old one. Past fixes are not kept and are not drawn.
 - The admin can name a machine that also has a GPS fix. The name is the place name. The fix is the position.
+- A place name without coordinates is listed under that name. Machines that share the name are one row. Coordinates are not required for the row.
 - A machine with neither a fix nor an admin place is off the map. The map's caption counts them: `2 machines have no place`.
 - When every placed machine is in one place, the map shows that place and its count. It does not zoom out to an empty world.
 - Places are per machine id. One current place. No history.
