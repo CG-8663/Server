@@ -49,7 +49,7 @@ import {guestHasKeyboard, injectConsoleKey, keysymFromEvent, lastMinimizedOn, re
 import {CAPTURE_KEY, ONBOARDING_KEY, canUseKeyboardLock, chipIntent, grabToggleReleasesKeyboardLock, keyboardLockApi, onCaptureModeChange, onFullscreenChange, releaseKeyboardLock, resolveMode, toggleLock, type GrabState} from './hyprland/grab'
 import {isSuper, resolveHyprKey, type Action} from './hyprland/keymap'
 import {Launcher} from './hyprland/Launcher'
-import {GAP, MIN_PANE, collapse, contains, dividers, firstLeaf, flipSplit, focusDir, insert as insertTile, isNode, moveWorkspace, placeTarget, ratioAt, reconcile, rects as tileRectsOf, remove as removeTile, setRatio, swapDir, swapIds, type Divider, type Node, type Path} from './hyprland/layout'
+import {GAP, MIN_PANE, collapse, contains, dividers, firstLeaf, flipSplit, focusDir, insert as insertTile, isNode, moveWorkspace, placeTarget, ratioAt, reconcile, rects as tileRectsOf, remove as removeTile, setRatio, swapDir, swapIds, type Divider, type Node, type Path, type PlaceHit} from './hyprland/layout'
 import {Onboarding} from './hyprland/Onboarding'
 import {restoreWindows} from './restoreWindows'
 import {loadWallpaper} from './wallpaperLoader'
@@ -550,9 +550,16 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		const ws = hyprWsRef.current
 		return tileRectsOf(collapse(isNode(treesRef.current[ws]) ? treesRef.current[ws] : null, hiddenIds(ws)), usable())
 	}
-	const placeCovers = () => {
+	const placeHits = (): PlaceHit[] => {
 		const ws = hyprWsRef.current
-		return winsRef.current.filter((w) => !w.min && (w.workspace ?? 1) === ws && (w.float || w.snap === 'max')).map(rectOf)
+		const boxes = tileBoxes()
+		const hits: PlaceHit[] = []
+		for (const w of winsRef.current) {
+			if (w.min || (w.workspace ?? 1) !== ws) continue
+			if (w.float || w.snap === 'max') hits.push({id: null, z: w.z, rect: rectOf(w)})
+			else if (boxes[w.id]) hits.push({id: w.id, z: w.z, rect: boxes[w.id]})
+		}
+		return hits
 	}
 	const beginPlace = (id: string, e: ReactPointerEvent) => {
 		if (!superKeys || e.button !== 0) return
@@ -575,7 +582,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			setDragging(false)
 			setPlaceOver(null)
 			if (!commit || !moved) return
-			const onto = placeTarget(tileBoxes(), placeCovers(), x, y)
+			const onto = placeTarget(placeHits(), x, y)
 			if (!onto || onto === id) return
 			const ws = hyprWsRef.current
 			setTrees((ts) => {
@@ -586,7 +593,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		}
 		const move = (ev: PointerEvent) => {
 			if (Math.abs(ev.clientX - origin.x) + Math.abs(ev.clientY - origin.y) > 4) moved = true
-			const onto = placeTarget(tileBoxes(), placeCovers(), ev.clientX, ev.clientY)
+			const onto = placeTarget(placeHits(), ev.clientX, ev.clientY)
 			setPlaceOver(onto && onto !== id ? onto : null)
 		}
 		const up = (ev: PointerEvent) => finish(true, ev.clientX, ev.clientY)

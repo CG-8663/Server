@@ -98,10 +98,17 @@ export function tileAt(boxes: Record<string, Rect>, x: number, y: number): strin
 	return null
 }
 
-/** The tile under the point. A covering rectangle, such as a float or a maximized window, hides it. */
-export function placeTarget(boxes: Record<string, Rect>, covers: Rect[], x: number, y: number): string | null {
-	if (covers.some((r) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)) return null
-	return tileAt(boxes, x, y)
+export type PlaceHit = {id: string | null; z: number; rect: Rect}
+
+/** The topmost tile at the point. A float or a maximized window stacked above it hides that tile. */
+export function placeTarget(hits: PlaceHit[], x: number, y: number): string | null {
+	let best: PlaceHit | null = null
+	for (const hit of hits) {
+		const r = hit.rect
+		if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) continue
+		if (!best || hit.z >= best.z) best = hit
+	}
+	return best?.id ?? null
 }
 
 export function rects(tree: Node | null, area: Rect, gap = GAP): Record<string, Rect> {

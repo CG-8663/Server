@@ -30,11 +30,14 @@ describe('hyprland layout', () => {
 		assert.equal(tileAt(boxes, 10, 10), 'a')
 		assert.equal(tileAt(boxes, 900, 10), 'b')
 		assert.equal(tileAt(boxes, -1, 10), null)
-		const cover = {x: 400, y: 0, w: 200, h: 800}
-		assert.equal(placeTarget(boxes, [cover], 10, 10), 'a')
-		assert.equal(placeTarget(boxes, [cover], 450, 10), null)
-		assert.equal(placeTarget(boxes, [cover], 900, 10), 'b')
-		assert.equal(placeTarget(boxes, [{x: 0, y: 0, w: 1000, h: 800}], 10, 10), null)
+		const tile = (id, z) => ({id, z, rect: boxes[id]})
+		const cover = (rect, z) => ({id: null, z, rect})
+		const float = cover({x: 400, y: 0, w: 200, h: 800}, 2)
+		assert.equal(placeTarget([tile('a', 1), tile('b', 1), float], 10, 10), 'a')
+		assert.equal(placeTarget([tile('a', 1), tile('b', 1), float], 450, 10), null)
+		assert.equal(placeTarget([tile('a', 1), tile('b', 1), float], 900, 10), 'b')
+		assert.equal(placeTarget([tile('a', 3), cover({x: 0, y: 0, w: 1000, h: 800}, 2)], 10, 10), 'a')
+		assert.equal(placeTarget([tile('a', 1), cover({x: 0, y: 0, w: 1000, h: 800}, 2)], 10, 10), null)
 	})
 
 	test('close leaves the sibling filling the space', () => {
