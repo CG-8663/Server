@@ -67,6 +67,16 @@ export function folderFieldError(mode: FolderPlaceMode, path: string | null | un
 	return 'Type a folder that already exists. System folders are not allowed.'
 }
 
+export const PATH_READY = 'path exists and is accessible'
+export const PATH_NOT_READY = 'path does not exist or is not accessible'
+
+// Under the path box. A folder this user cannot open uses the same line as a missing one.
+export function folderAccessNote(ok: boolean | undefined) {
+	if (ok === true) return PATH_READY
+	if (ok === false) return PATH_NOT_READY
+	return undefined
+}
+
 // The green "nothing extra" review can install straight from Approve. Anything the person has to
 // allow, place, or set up first uses the store's Before you install sheet.
 export function installNeedsReview(review: InstallReview | null | undefined) {
@@ -103,6 +113,16 @@ export function reviewInstallInput(review: InstallReview, allowed: boolean, plac
 	const home = review.home ?? ''
 	const folders = review.folders ?? []
 	if (!folders.every((f) => folderPathOk(placed[folderKey(f)], home) && placed[folderKey(f)] !== '')) return null
+	// A folder on another disk has to be here and openable. One under home can be created.
+	if (Array.isArray(review.folderChecks)) {
+		for (const f of folders) {
+			const value = placed[folderKey(f)]
+			if (typeof value !== 'string' || folderPlaceMode(value, home) !== 'disk') continue
+			const path = value.trim().replace(/\/+$/, '')
+			const hit = review.folderChecks.find((c) => c.appId === f.appId && c.id === f.id && c.path === path)
+			if (hit?.ok !== true) return null
+		}
+	}
 	const grant = [...new Set(access.map((p) => p.id))]
 	const chosen: NonNullable<ReviewInstallInput['folders']> = []
 	for (const f of folders) {

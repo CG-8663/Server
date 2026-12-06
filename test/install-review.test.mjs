@@ -4,7 +4,7 @@ import {test} from 'node:test'
 
 import {appPermissions, folderAllowed} from '../omarchyd/apps.mjs'
 import {cardAction} from '../web/src/assistant.ts'
-import {folderFieldError, folderPathOk, folderPlaceMode, installNeedsReview, installReviewNext, libraryLines, reviewInstallInput} from '../web/src/installReview.ts'
+import {folderAccessNote, folderFieldError, folderPathOk, folderPlaceMode, installNeedsReview, installReviewNext, libraryLines, reviewInstallInput} from '../web/src/installReview.ts'
 
 const home = '/home/chris'
 const perm = (id) => ({id, label: id, detail: '', what: [], appId: 'jellyfin', appName: 'Jellyfin'})
@@ -160,14 +160,23 @@ test('each folder offers On another disk, and that path is sent with the install
 	assert.equal(folderFieldError('disk', '/etc/cron.d', home), 'Type a folder that already exists. System folders are not allowed.')
 	assert.equal(folderFieldError('disk', '/mnt/media/movies', home), undefined)
 	assert.equal(folderFieldError('inside', null, home), undefined)
+	assert.equal(folderAccessNote(true), 'path exists and is accessible')
+	assert.equal(folderAccessNote(false), 'path does not exist or is not accessible')
+	assert.equal(folderAccessNote(undefined), undefined)
 	const folder = {appId: 'jellyfin', appName: 'Jellyfin', id: 'media', label: 'Media', detail: '', suggest: `${home}/Videos`}
 	const review = {requiredFolders: [], gpuAccess: false, folders: [folder], home}
 	assert.deepEqual(reviewInstallInput(review, true, {'jellyfin/media': '/mnt/media/movies'}), {folders: [{appId: 'jellyfin', id: 'media', path: '/mnt/media/movies'}]})
+	const open = {appId: 'jellyfin', id: 'media', path: '/mnt/media/movies', ok: true}
+	assert.deepEqual(reviewInstallInput({...review, folderChecks: [open]}, true, {'jellyfin/media': '/mnt/media/movies'}), {folders: [{appId: 'jellyfin', id: 'media', path: '/mnt/media/movies'}]})
+	assert.equal(reviewInstallInput({...review, folderChecks: [{...open, ok: false}]}, true, {'jellyfin/media': '/mnt/media/movies'}), null)
+	assert.deepEqual(reviewInstallInput({...review, folderChecks: [{appId: 'jellyfin', id: 'media', path: `${home}/Videos`, ok: false}]}, true, {'jellyfin/media': `${home}/Videos`}), {folders: [{appId: 'jellyfin', id: 'media', path: `${home}/Videos`}]})
 	assert.equal(reviewInstallInput(review, true, {'jellyfin/media': ''}), null)
 	const sheet = await readFile(new URL('../web/src/beforeInstall.tsx', import.meta.url), 'utf8')
 	assert.match(sheet, /On another disk/)
 	assert.match(sheet, /folderPlaceMode\(/)
 	assert.match(sheet, /folderFieldError\(/)
+	assert.match(sheet, /folderAccessNote\(/)
+	assert.match(sheet, /hint=\{message\.hint\}/)
 	assert.doesNotMatch(sheet, /checked=\{value != null\}/)
 	const folderAt = sheet.indexOf('On another disk')
 	const askAt = sheet.indexOf('className="access-ask"')
@@ -175,7 +184,7 @@ test('each folder offers On another disk, and that path is sent with the install
 	assert.ok(folderAt > 0 && askAt > folderAt && installAt > askAt, 'the extra-access warning sits above Install, after the path')
 	assert.match(sheet, /!review\.isPlaceholderData/)
 	const dataSrc = await readFile(new URL('../web/src/data.ts', import.meta.url), 'utf8')
-	assert.match(dataSrc, /queryKey\[1\] === appId \? previous : undefined/)
+	assert.match(dataSrc, /queryKey\[1\] === appId && previousQuery\?\.queryKey\[3\] === \(target \?\? ''\) \? previous : undefined/)
 })
 
 test('a library folder starts in your home, and inside or another disk is an explicit choice', async () => {

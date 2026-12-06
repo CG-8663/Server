@@ -1,10 +1,10 @@
-import {useEffect, useState, type CSSProperties} from 'react'
+import {useEffect, useRef, useState, type CSSProperties} from 'react'
 
 import {copyText} from './clipboard'
 import {useInstallReview} from './data'
 import {Icon} from './icons'
 import {AppIcon, Field, Switch, bytes, haptic, useConfirm, useToast} from './ui'
-import {folderFieldError, folderKey, folderPathOk, folderPlaceMode, reviewInstallInput, type ReviewInstallInput} from './installReview'
+import {folderAccessNote, folderFieldError, folderKey, folderPathOk, folderPlaceMode, PATH_NOT_READY, PATH_READY, reviewInstallInput, type FolderPlaceMode, type ReviewInstallInput} from './installReview'
 
 // The store's "Before you install" body. The store sheet and the assistant both use this,
 // so an install from chat asks for the same access, folders, and one-time setup.
@@ -18,6 +18,7 @@ export function BeforeInstall({
 	onInstall,
 	onCancel,
 	openTerminal,
+	target,
 }: {
 	appId: string
 	appName: string
@@ -29,6 +30,8 @@ export function BeforeInstall({
 	onInstall: (input: ReviewInstallInput) => void
 	onCancel: () => void
 	openTerminal?: (command: string) => void
+	/** Where the app will be installed. Omitted, or "server", checks folders on this server. */
+	target?: string
 }) {
 	const toast = useToast()
 	const confirm = useConfirm()
@@ -42,7 +45,8 @@ export function BeforeInstall({
 		const path = value.trim().replace(/\/+$/, '')
 		return path ? [{appId: key.slice(0, slash), id: key.slice(slash + 1), path}] : []
 	})
-	const review = useInstallReview(appId, proposed)
+	const review = useInstallReview(appId, proposed, target)
+	const heldNote = useRef<Record<string, string>>({})
 	const [enableOidc, setEnableOidc] = useState(false)
 	const setOidcWithConfirm = async (on: boolean) => {
 		if (on) {
@@ -58,6 +62,9 @@ export function BeforeInstall({
 		setEnableOidc(on)
 	}
 	useEffect(() => setAllowed(false), [appId])
+	useEffect(() => {
+		heldNote.current = {}
+	}, [appId])
 	useEffect(() => setPlaced({}), [appId])
 	useEffect(() => setHomeHint(''), [appId])
 	useEffect(() => {
@@ -72,6 +79,21 @@ export function BeforeInstall({
 	const home = data?.home ?? ''
 	// The last review stays visible while a new path is checked. Install waits for this path.
 	const choice = data && !review.isPlaceholderData ? reviewInstallInput(data, allowed, placed, enableOidc) : null
+	// The line under a path box. While the next check is on its way, a "not there" line stays put
+	// so the box does not lose focus. A path this user cannot open uses that same line.
+	const pathMessage = (key: string, folderAppId: string, id: string, value: string | null | undefined, mode: FolderPlaceMode) => {
+		const syntax = folderFieldError(mode, value, home)
+		if (syntax) return {error: syntax, hint: undefined as string | undefined}
+		const path = typeof value === 'string' ? value.trim().replace(/\/+$/, '') : ''
+		const hit = path ? data?.folderChecks?.find((c) => c.appId === folderAppId && c.id === id && c.path === path) : undefined
+		let note = folderAccessNote(hit ? hit.ok : undefined)
+		if (!note && path && heldNote.current[key] === PATH_NOT_READY) note = PATH_NOT_READY
+		if (note) heldNote.current[key] = note
+		else delete heldNote.current[key]
+		if (note === PATH_READY) return {error: undefined as string | undefined, hint: note}
+		if (note === PATH_NOT_READY) return {error: note, hint: undefined as string | undefined}
+		return {error: undefined as string | undefined, hint: undefined as string | undefined}
+	}
 	const copy = async (text: string) => {
 		if (await copyText(text)) toast('Copied')
 		else toast('Couldn’t copy here: select the command and copy it', true)
@@ -150,6 +172,7 @@ export function BeforeInstall({
 				const k = folderKey(f)
 				const value = k in placed ? placed[k] : f.initial === 'home' ? (f.suggest ?? `${home}/`) : undefined
 				const mode = folderPlaceMode(value, home)
+				const message = pathMessage(k, f.appId, f.id, value, mode)
 				return (
 					<div key={k} className="glass card" style={{marginBottom: 16, borderRadius: 18}}>
 						<div style={{display: 'flex', gap: 12, alignItems: 'center', marginBottom: 6}}>
@@ -190,7 +213,8 @@ export function BeforeInstall({
 									autoCapitalize="off"
 									autoCorrect="off"
 									onChange={(e) => setPlaced((p) => ({...p, [k]: e.target.value}))}
-									error={folderFieldError(mode, value, home)}
+									error={message.error}
+									hint={message.hint}
 								/>
 							</div>
 						)}

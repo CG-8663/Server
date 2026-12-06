@@ -64,15 +64,15 @@ export const useMachines = () =>
 	})
 export const useRegistry = (enabled = true) =>
 	useQuery({queryKey: ['appStore.registry'], queryFn: () => query<Registry>('appStore.registry'), staleTime: 10 * 60_000, enabled})
-export const useInstallReview = (appId: string | null, folders: {appId: string; id: string; path: string}[] = []) =>
+export const useInstallReview = (appId: string | null, folders: {appId: string; id: string; path: string}[] = [], target?: string | null) =>
 	useQuery({
-		queryKey: ['apps.installReview', appId, folders],
-		queryFn: () => query<InstallReview>('apps.installReview', {appId, ...(folders.length ? {folders} : {})}),
+		queryKey: ['apps.installReview', appId, folders, target ?? ''],
+		queryFn: () => query<InstallReview>('apps.installReview', {appId, ...(folders.length ? {folders} : {}), ...(target && target !== 'server' ? {target} : {})}),
 		enabled: !!appId,
 		retry: false,
 		// Keep this app's last review while the next folder path is checked. Clearing it
 		// unmounts the path field, so focus leaves the box on every key.
-		placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === appId ? previous : undefined),
+		placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === appId && previousQuery?.queryKey[3] === (target ?? '') ? previous : undefined),
 		// Waiting for a one-time setup you run in a terminal: notice as soon as it's done.
 		refetchInterval: (q) => (q.state.data?.setup?.length ? 3000 : false),
 	})
