@@ -51,6 +51,7 @@ import {authorityInfo, readPolicy, rotateAuthority, tlsContext, writePolicy} fro
 import {RpcError, handleRpc, sendError, sendJson} from './rpc.mjs'
 import {createHermes} from './hermes.mjs'
 import * as system from './system.mjs'
+import {createDayHistory} from './dayHistory.mjs'
 import {createSampler} from './stats.mjs'
 import {createOsInfo} from './os-info.mjs'
 import {createPosture} from './posture.mjs'
@@ -323,6 +324,10 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const osInfo = createOsInfo({release})
 	const posture = createPosture()
 
+	// This server's day and week for its charts: one cheap point a minute, saved across restarts.
+	const dayHistory = createDayHistory({dataDir, home})
+	void dayHistory.start().catch(() => {})
+
 	// Live gauges: hardware is sampled on its own interval while a screen is reading.
 	// The timer starts on the first read and stops about 15s after the last one,
 	// so an idle server is not running nvidia-smi or podman stats.
@@ -496,7 +501,17 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			},
 		},
 		'system.stats': {kind: 'query', run: () => sampler.get()},
-		'system.history': {kind: 'query', run: (input) => ({range: input?.range === '24h' ? '24h' : '1h', points: sampler.history(input?.range)})},
+		'system.history': {
+			kind: 'query',
+			run: (input) => {
+				const range = input?.range === '24h' || input?.range === '7d' ? input.range : '1h'
+				if (range === '1h') return {range, points: sampler.history('1h')}
+				// The day and the week are kept every minute, looked at or not. For the first minutes after
+				// it starts keeping them, the day is what the live sampler has.
+				const kept = dayHistory.points(range)
+				return {range, points: range === '24h' && kept.length < 2 ? sampler.history('24h') : kept}
+			},
+		},
 		'system.uptime': {kind: 'query', run: async () => (await sampler.get()).uptime},
 		'system.cpuUsage': {kind: 'query', run: async () => (await sampler.get()).cpu},
 		'system.memoryUsage': {kind: 'query', run: async () => (await sampler.get()).memory},
@@ -2181,7 +2196,7 @@ WantedBy=graphical-session.target
 		}
 	}, 20_000).unref?.()
 
-	return {url: `http://${host}:${server.address().port}`, accounts, apps, terminals, hyprland, close: () => (sampler.stop(), connect.close(), apps.close(), omarchyPlugins.close?.(), backups.close(), unraid.close(), updater.stop(), connector.close(), revokeAllHyprStreams(), hyprland.close(), assistant.chatgpt.close(), terminals.close(), new Promise((r) => server.close(r)))}
+	return {url: `http://${host}:${server.address().port}`, accounts, apps, terminals, hyprland, close: () => (sampler.stop(), void dayHistory.stop(), connect.close(), apps.close(), omarchyPlugins.close?.(), backups.close(), unraid.close(), updater.stop(), connector.close(), revokeAllHyprStreams(), hyprland.close(), assistant.chatgpt.close(), terminals.close(), new Promise((r) => server.close(r)))}
 }
 
 // The "always use the secure address" choice made while omarchyd kept its own certificate folder.
