@@ -248,6 +248,9 @@ test('a first pin list is marked to merge and a later edit replaces', async () =
 	})
 	const first = {...current, pins: [{kind: 'app', id: 'jellyfin', computer: 'server'}]}
 	assert.equal(await sync.update(current, first), true)
+	assert.equal(Object.hasOwn(saved.at(-1), 'pinsMerge'), false)
+	saved.length = 0
+	assert.equal(await sync.update(current, first, {mergePins: true}), true)
 	assert.equal(saved.at(-1).pinsMerge, true)
 	current = first
 	const edited = {...current, pins: []}
@@ -270,4 +273,23 @@ test('pull reports whether the account was read', async () => {
 	assert.equal(await sync.pull(), false)
 	body = {prefs: {...clean({theme: 'mocha'}), rev: 1}}
 	assert.equal(await sync.pull({force: true}), true)
+})
+
+test('a first prefs save leaves pins for the separate copy', async () => {
+	const saved = []
+	const sync = createPrefsSync({
+		storage: memoryStorage(),
+		now: () => 80_000,
+		clean,
+		getCurrent: () => ({...clean({}), pins: null}),
+		onApply: () => {},
+		load: async () => ({prefs: null}),
+		save: async (patch) => {
+			saved.push(patch)
+			return {...clean({}), ...patch, rev: 1}
+		},
+	})
+	assert.equal(await sync.pull(), true)
+	assert.equal(Object.hasOwn(saved[0], 'pins'), false)
+	assert.equal(saved[0].theme, 'horizon')
 })

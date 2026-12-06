@@ -447,6 +447,10 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		// A normal edit still replaces the list, so unpinning stays.
 		r = await touch.req('POST', '/api/prefs', {pins: [{kind: 'app', id: 'jellyfin', computer: 'server'}]})
 		assert.deepEqual(r.body.prefs.pins, [{kind: 'app', id: 'jellyfin', computer: 'server'}])
+		// The first save of every other setting sends pins: null too. That must not clear the list above.
+		r = await touch.req('POST', '/api/prefs', {theme: 'tokyo', pins: null})
+		assert.equal(r.body.prefs.theme, 'tokyo')
+		assert.deepEqual(r.body.prefs.pins, [{kind: 'app', id: 'jellyfin', computer: 'server'}])
 		r = await touch.req('POST', '/api/prefs', {pins: null})
 		assert.equal(r.body.prefs.pins, null)
 		r = await touch.req('POST', '/api/prefs', {machinesCompact: true})

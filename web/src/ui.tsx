@@ -15,7 +15,7 @@ import {solidOf, useDeskConfig} from './desktop/config'
 import {wallpaperBlocked} from './desktop/wallpaperGate'
 import {backgroundFitClass, backgroundFitOf, tileBackgroundSize, type BackgroundFit} from './backgroundFit'
 import {resolvePrefsUpdate} from './photoPrefs'
-import {cleanPins, loadPins, PINS_KEY, pinsToUpload, type DashboardPin} from './fleet/pins'
+import {cleanPins, loadPins, PINS_KEY, pinsToUpload, rebasePins, type DashboardPin} from './fleet/pins'
 import {createPrefsSync, SYNCED_PREF_KEYS} from './prefsSync'
 import {cleanTutorials, type TutorialId} from './tutorials'
 import {darkenForTextOn, darkenHslForWhite, hslToRgb, legibleMuted, parseRgbColor, pickOnAccent, resolveCssColor} from './theme/contrast'
@@ -1015,6 +1015,8 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 	const now = useRef(prefs)
 	now.current = prefs
 	const syncRef = useRef<ReturnType<typeof createPrefsSync<Prefs>> | null>(null)
+	// The one-time pin copy. A pin edit that happens while it is saving waits, then applies to the merged list.
+	const pinSeedRef = useRef<Promise<void> | null>(null)
 	if (!syncRef.current) {
 		syncRef.current = createPrefsSync<Prefs>({
 			storage: typeof localStorage !== 'undefined' ? localStorage : undefined,
@@ -1056,12 +1058,14 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 			/* private mode: keep in memory */
 		}
 	}, [prefs, brandHsl])
-	useEffect(() => {
+	useLayoutEffect(() => {
 		if (!signedIn) return
 		const sync = syncRef.current!
 		let cancel = false
 		// Pins used to live in this browser only. Once the account has answered, a device that still
 		// has them saves that list if the account has never saved one. A phone with none does not replace it.
+		// The list stays out of memory until the server answers, so a tap before then is applied to the
+		// merged list instead of replacing it.
 		const pullAndSeed = async (force = false) => {
 			const seen = await sync.pull(force ? {force: true} : {})
 			if (cancel || !seen) return
@@ -1085,9 +1089,7 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 			const before = now.current
 			if (before.pins != null) return
 			const resolved = {...before, pins: kept}
-			now.current = resolved
-			setLocal(resolved)
-			const ok = await sync.update(before, resolved)
+			const ok = await sync.update(before, resolved, {mergePins: true})
 			if (!ok) return
 			try {
 				localStorage.removeItem(PINS_KEY)
@@ -1095,7 +1097,9 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 				/* private mode */
 			}
 		}
-		void pullAndSeed(true)
+		const task = pullAndSeed(true)
+		pinSeedRef.current = task
+		void task
 		const onVisible = () => document.visibilityState === 'visible' && void pullAndSeed()
 		const onFocus = () => void pullAndSeed()
 		const onOnline = () => void pullAndSeed(true)
@@ -1115,6 +1119,33 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 		(next: Prefs | ((current: Prefs) => Prefs)) => {
 			const before = now.current
 			const resolved = resolvePrefsUpdate(before, next)
+			const pinsChanged = JSON.stringify(resolved.pins ?? null) !== JSON.stringify(before.pins ?? null)
+			const seed = pinSeedRef.current
+			// A tap while the old list is still copying up. Wait for the merged account list, then
+			// apply that tap on top of it. The other device's pins stay, and the pin that was removed stays off.
+			if (pinsChanged && seed && before.pins == null) {
+				let seen: DashboardPin[] = []
+				try {
+					seen = loadPins(localStorage.getItem(PINS_KEY))
+				} catch {
+					seen = []
+				}
+				const wanted = resolved.pins ?? []
+				void seed.then(() => {
+					const account = now.current
+					const pins = account.pins == null ? wanted : rebasePins(seen, wanted, account.pins)
+					const after: Prefs = {...account, pins}
+					for (const k of Object.keys(resolved) as (keyof Prefs)[]) {
+						if (k === 'pins') continue
+						if (JSON.stringify(resolved[k] ?? null) !== JSON.stringify(before[k] ?? null)) after[k] = resolved[k] as never
+					}
+					if (JSON.stringify(after) === JSON.stringify(account)) return
+					now.current = after
+					setLocal(after)
+					if (signedIn) void syncRef.current?.update(account, after)
+				})
+				return
+			}
 			now.current = resolved
 			setLocal(resolved)
 			if (!signedIn) return

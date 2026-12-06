@@ -61,6 +61,24 @@ export function pinsToUpload(account: DashboardPin[] | null, local: readonly Das
 	return kept
 }
 
+/** Apply one browser's pin edit onto the account list. Pins only the account had stay. */
+export function rebasePins(seen: readonly DashboardPin[], next: readonly DashboardPin[], account: readonly DashboardPin[]): DashboardPin[] {
+	const seenKeys = new Set(seen.map(pinKey))
+	const nextKeys = new Set(next.map(pinKey))
+	const removed = new Set([...seenKeys].filter((key) => !nextKeys.has(key)))
+	const added = next.filter((pin) => !seenKeys.has(pinKey(pin)))
+	const out: DashboardPin[] = []
+	const have = new Set<string>()
+	for (const row of [...account, ...added]) {
+		const key = pinKey(row)
+		if (removed.has(key) || have.has(key)) continue
+		have.add(key)
+		out.push({kind: row.kind, id: row.id, computer: row.computer})
+		if (out.length >= 40) break
+	}
+	return out
+}
+
 export function hasPin(pins: readonly DashboardPin[], pin: DashboardPin) {
 	const key = pinKey(pin)
 	return pins.some((row) => pinKey(row) === key)

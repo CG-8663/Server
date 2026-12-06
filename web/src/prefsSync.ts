@@ -164,11 +164,12 @@ export function createPrefsSync<T extends Record<string, unknown>>({
 		return self
 	}
 
-	async function update(before: T, next: T): Promise<boolean> {
+	async function update(before: T, next: T, opts?: {mergePins?: boolean}): Promise<boolean> {
 		const patch = diffPrefsPatch(before, next)
 		if (!Object.keys(patch).length) return true
-		// A list written while the account has never saved pins must not replace another browser's list.
-		if (Object.hasOwn(patch, 'pins')) seedPins = (before as {pins?: unknown}).pins == null
+		// Only the one-time copy of this browser's old list merges. A later edit replaces,
+		// so unpinning stays even when this browser has not stored a list yet.
+		if (Object.hasOwn(patch, 'pins')) seedPins = opts?.mergePins === true
 		record(patch)
 		return flush()
 	}
@@ -196,7 +197,9 @@ export function createPrefsSync<T extends Record<string, unknown>>({
 		}
 		const current = getCurrent()
 		const initial: Record<string, unknown> = {}
-		for (const k of SYNCED_PREF_KEYS) initial[k] = current[k] ?? null
+		// Leave pins out. This first save must not clear a list another browser just stored.
+		// The pin copy is a separate write, and it merges.
+		for (const k of SYNCED_PREF_KEYS) if (k !== 'pins') initial[k] = current[k] ?? null
 		record(initial)
 		await flush()
 		return true

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {removePin, replacePin} from '../web/src/fleet/pins.ts'
+import {rebasePins, removePin, replacePin} from '../web/src/fleet/pins.ts'
 
 const pinButton = readFileSync(new URL('../web/src/fleet/PinButton.tsx', import.meta.url), 'utf8')
 const panels = readFileSync(new URL('../web/src/machines/panels.tsx', import.meta.url), 'utf8')
@@ -12,6 +12,21 @@ const pins = [
 	{kind: 'vm', id: 'abc', computer: 'server'},
 	{kind: 'machine', id: 'web', computer: 'server'},
 ]
+
+test('rebasePins keeps the account pins and applies this browser\'s edit', () => {
+	const seen = [{kind: 'app', id: 'jellyfin', computer: 'server'}]
+	const next = []
+	const account = [
+		{kind: 'app', id: 'jellyfin', computer: 'server'},
+		{kind: 'machine', id: 'kitchen', computer: ''},
+	]
+	assert.deepEqual(rebasePins(seen, next, account), [{kind: 'machine', id: 'kitchen', computer: ''}])
+	assert.deepEqual(rebasePins(seen, [...seen, {kind: 'app', id: 'home', computer: 'server'}], account), [
+		{kind: 'app', id: 'jellyfin', computer: 'server'},
+		{kind: 'machine', id: 'kitchen', computer: ''},
+		{kind: 'app', id: 'home', computer: 'server'},
+	])
+})
 
 test('removePin drops the matching guest pin', () => {
 	assert.deepEqual(removePin(pins, {kind: 'vm', id: 'abc', computer: 'server'}), [{kind: 'machine', id: 'web', computer: 'server'}])

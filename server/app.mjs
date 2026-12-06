@@ -1791,7 +1791,11 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const prev = all[key] ?? {}
 			const next = {...stored}
 			// Read the list that is already stored, inside this write, so two first saves combine.
+			// A wider first save sends pins: null with every other setting. That must not clear a list
+			// another browser already stored. A save of pins alone still can.
+			const pinsNullOnAWiderSave = Object.hasOwn(next, 'pins') && next.pins == null && Object.keys(next).some((k) => k !== 'pins')
 			if (mergePins && Object.hasOwn(stored, 'pins')) next.pins = mergeAccountPins(prev.pins, incomingPins)
+			else if (pinsNullOnAWiderSave && Array.isArray(prev.pins)) delete next.pins
 			// rev: counted here, on the server, so every browser can tell it has the latest without
 			// trusting its own clock.
 			saved = {...prev, ...next, rev: (Number(prev.rev) || 0) + 1}
