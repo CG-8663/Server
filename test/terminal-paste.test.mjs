@@ -46,6 +46,8 @@ test('⌘V is this computer and Ctrl+Shift+V is MODC', async () => {
 	assert.match(src, /clipboard-get/)
 	assert.match(src, /clipboard-set/)
 	assert.match(src, /Copied to MODC/)
+	assert.match(src, /const copyModc = \(text: string\) => \{[\s\S]*?keepSharedClip\(text\)/);
+	assert.match(src, /rememberClip\(action\.text\)\n\t\t\tkeepSharedClip\(action\.text\)/);
 
 	assert.deepEqual(osc52Action('c;aGVsbG8='), {type: 'set', text: 'hello'})
 	assert.deepEqual(osc52Action('cp;aGVsbG8='), {type: 'set', text: 'hello'})
