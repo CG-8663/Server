@@ -13000,3 +13000,82 @@ input.temp-unit-box.fallback:checked {
 	font-size: 14px;
 	margin: 8px 0 0;
 }
+
+/* A machine's page in a desktop window: desktop-sized, denser. The phone keeps touch-sized controls. */
+.win-body .machine-page .page-head {
+	margin: 0 0 10px !important;
+	gap: 10px;
+}
+.win-body .machine-page .page-head .round-btn {
+	width: 32px;
+	height: 32px;
+}
+.win-body .machine-page .machine-page-name .title {
+	font-size: 22px;
+	letter-spacing: -0.02em;
+}
+.win-body .machine-page .machine-page-kind {
+	font-size: 13px;
+}
+.win-body .machine-page .primary-row {
+	gap: 8px;
+	margin-bottom: 12px;
+}
+.win-body .machine-page .primary-row .btn,
+.win-body .machine-page .primary-row .btn.small {
+	flex: none;
+	min-height: 34px;
+	padding: 0 14px;
+	font-size: 14px;
+	gap: 7px;
+	border-radius: 10px;
+}
+.win-body .machine-page .primary-row .btn.primary {
+	box-shadow: none;
+}
+.win-body .machine-page .gauges,
+.win-body .machine-page .gauges[data-n='4'] {
+	grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+	gap: 12px 8px;
+	padding: 12px 8px;
+}
+.win-body .machine-page .gauge {
+	gap: 5px;
+}
+.win-body .machine-page .ring {
+	width: 58px !important;
+	height: 58px !important;
+}
+.win-body .machine-page .ring .pct {
+	font-size: 16px;
+}
+.win-body .machine-page .ring .plain {
+	font-size: 11px;
+}
+.win-body .machine-page .gauge .k {
+	font-size: 12px;
+}
+.win-body .machine-page .gauge .sub {
+	font-size: 11px;
+}
+.win-body .machine-page .machine-page-power {
+	grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
+	gap: 8px;
+}
+.win-body .machine-page .machine-page-power > .action {
+	min-height: 52px;
+	padding: 6px 4px;
+	gap: 4px;
+	font-size: 13px;
+}
+.win-body .machine-page .desk-help {
+	font-size: 13px;
+}
+.win-body .machine-page .machine-page-facts .row {
+	min-height: 42px;
+	font-size: 14px;
+}
+.win-body .machine-page .machine-page-facts .row-icon {
+	width: 26px;
+	height: 26px;
+}

@@ -417,3 +417,15 @@ test('window, flat, and the phone place a drill instead of replacing the page', 
 	assert.match(machines, /\/> Flat/)
 	assert.doesNotMatch(readFileSync(new URL('../web/src/machines/page/DesktopShell.tsx', import.meta.url), 'utf8'), />Flat</)
 })
+
+test('a greyed-out Desktop says why, under the buttons, and a switched-off one can be turned on there', async () => {
+	const {readFile} = await import('node:fs/promises')
+	const src = await readFile(new URL('../web/src/swarm/Swarm.tsx', import.meta.url), 'utf8')
+	assert.match(src, /install=\{<DesktopHelp a=\{a\} onTerminal=\{onTerminal\} \/>\}/, 'right under Terminal and Desktop')
+	assert.match(src, /if \(a\.on\?\.desktop === false\) return \{why: `Desktop is switched off for \$\{a\.name\}\.`, switchedOff: true\}/)
+	assert.match(src, /path: 'swarm\.setAbilities', input: \{id: a\.id, desktop: true\}/)
+	// The page in a desktop window is desktop-sized; the phone keeps touch-sized controls.
+	const css = await readFile(new URL('../web/src/styles.css', import.meta.url), 'utf8')
+	assert.match(css, /\.win-body \.machine-page \.primary-row \.btn,\n\.win-body \.machine-page \.primary-row \.btn\.small \{\n\tflex: none;\n\tmin-height: 34px;/)
+	assert.match(css, /\.win-body \.machine-page \.ring \{\n\twidth: 58px !important;/)
+})

@@ -754,6 +754,7 @@ export function ComputerMachinePage({
 			terminal={{enabled: !offline && may(a, 'terminal'), onOpen: () => onTerminal()}}
 			desktop={{enabled: !offline && may(a, 'desktop') && desk?.ok !== false, onOpen: onDesktop}}
 			pin={<PinButton pin={{kind: 'machine', id: a.id, computer: ''}} name={a.name} />}
+			install={<DesktopHelp a={a} onTerminal={onTerminal} />}
 			stats={<LiveBand metrics={a.online ? m : null} temp={typeof m?.temp === 'number' ? m.temp : null} posture={a.info?.posture} machineName={a.name} online={a.online} />}
 			facts={<LiveFacts online={a.online} uptime={m?.uptime} lastSeen={a.lastSeen} rx={m?.net?.rx} tx={m?.net?.tx} address={a.info?.hostname ? <AddressList addresses={[a.info.hostname]} /> : null} />}
 			onBack={onBack}
@@ -763,7 +764,6 @@ export function ComputerMachinePage({
 					<AgentServices id={a.id} name={a.name} onClose={() => setServices(false)} chrome="page" />
 				) : (
 				<>
-					<DesktopHelp a={a} onTerminal={onTerminal} />
 					<Readings status={null} charts={a.online ? <AgentHourly agentId={a.id} /> : undefined} />
 					{wake?.enabled && (
 						<button
@@ -1248,9 +1248,11 @@ export function AgentFiles({a, onClose}: {a: Agent; onClose: () => void}) {
 // Why Desktop can't be used on a computer, with the fix one tap away: allow it (the computer runs a
 // command that updates its permissions), or install its screen sharing in its own terminal.
 const INSTALL: Record<string, string> = {pacman: 'sudo pacman -S --needed', apt: 'sudo apt install -y', dnf: 'sudo dnf install -y', zypper: 'sudo zypper install -y'}
-export function desktopFix(a: Agent): {why: string; install?: string} | null {
+export function desktopFix(a: Agent): {why: string; install?: string; switchedOff?: boolean} | null {
 	if (!a.online) return null
 	if (!a.allowed.desktop) return {why: `Seeing ${a.name}’s screen wasn’t allowed when it joined.`}
+	// Allowed, but switched off later (Manage → Desktop): the button was greyed out with no reason.
+	if (a.on?.desktop === false) return {why: `Desktop is switched off for ${a.name}.`, switchedOff: true}
 	const d = a.info?.desktop
 	if (!d || d.ok) return null
 	const pkg = d.kind === 'wlroots' ? 'wayvnc' : d.kind === 'x11' ? 'x11vnc' : null
@@ -1261,6 +1263,7 @@ export function desktopFix(a: Agent): {why: string; install?: string} | null {
 function DesktopHelp({a, onTerminal}: {a: Agent; onTerminal: (input?: string) => void}) {
 	const [reauth, setReauth] = useState(false)
 	const [share, setShare] = useState(0)
+	const act = useSwarmAction()
 	const fix = desktopFix(a)
 	if (!fix) return null
 	return (
@@ -1271,6 +1274,10 @@ function DesktopHelp({a, onTerminal}: {a: Agent; onTerminal: (input?: string) =>
 				{!a.allowed.desktop ? (
 					<button type="button" className="btn small" onClick={() => (haptic(6), setReauth(true))}>
 						Allow the desktop
+					</button>
+				) : fix.switchedOff ? (
+					<button type="button" className="btn small" disabled={act.isPending} onClick={() => (haptic(6), act.mutate({path: 'swarm.setAbilities', input: {id: a.id, desktop: true}, done: 'Desktop is on'}))}>
+						Turn it on
 					</button>
 				) : fix.install ? (
 					<button type="button" className="btn small" title={fix.install} onClick={() => (haptic(6), setShare((n) => n + 1))}>
