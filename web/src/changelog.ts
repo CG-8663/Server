@@ -4,6 +4,18 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.138',
+		date: '2026-12-05',
+		title: 'Add many computers from the network',
+		added: [
+			'Join from the network: in Add a computer, choose the permissions, set a password, how long and how many, and start. Each computer opens this server’s /add page, checks the server ID, types the password, and pastes the command it gets. It stops by itself when the time or the count runs out.',
+			'Remove is on each joined computer in Machines.',
+		],
+		fixed: [
+			'The Windows install no longer stops at “The underlying connection was closed”. With Python on the PC, it downloads through Python and checks this server’s fingerprint first.',
+		],
+	},
+	{
 		version: '0.9.137',
 		date: '2026-12-05',
 		title: 'A folder on another disk',
