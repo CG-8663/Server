@@ -4,6 +4,16 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.139',
+		date: '2026-12-05',
+		title: 'Windows remote desktop, and machine pages on the desktop',
+		fixed: [
+			'Remote desktop on Windows installs again. The installer gets TightVNC 2.8 from tightvnc.com, checks it’s signed by its maker, and says why if it can’t set it up. TightVNC 4 doesn’t work with the connector, so it offers to replace it.',
+			'A machine’s page in a desktop window is desktop-sized: smaller title, buttons and gauges.',
+			'When Desktop is greyed out on a computer’s page, the reason shows right under the buttons, with a way to fix it, including Turn it on when it was switched off.',
+		],
+	},
+	{
 		version: '0.9.138',
 		date: '2026-12-05',
 		title: 'Add many computers from the network',
