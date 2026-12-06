@@ -44,6 +44,13 @@ export class GdriveQuotaError extends Error {
 	}
 }
 
+export class GdriveAuthError extends RpcError {
+	constructor(message) {
+		super('PRECONDITION_FAILED', message)
+		this.name = 'GdriveAuthError'
+	}
+}
+
 export function pkceChallenge(verifier) {
 	return createHash('sha256').update(String(verifier)).digest('base64url')
 }
@@ -294,12 +301,22 @@ export function createGdriveClient({
 			const text = await r.text()
 			let data = {}
 			try {
-				data = JSON.parse(text)
+				const parsed = JSON.parse(text)
+				if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = parsed
 			} catch {}
-			if (!r.ok || !data.access_token) {
+			if (!r.ok || typeof data.access_token !== 'string' || !data.access_token) {
 				cachedAccess = null
-				const detail = data.error_description || data.error || `HTTP ${r.status}`
-				throw new RpcError('UNAUTHORIZED', `Google Drive sign-in expired (${detail}). Connect Google Drive again.`)
+				const errCode = typeof data.error === 'string' ? data.error.trim() : ''
+				const errDesc = typeof data.error_description === 'string' ? data.error_description.trim() : ''
+				const detail = errDesc || errCode || `HTTP ${r.status}`
+				if (r.status >= 500 || r.status === 429 || r.status === 408) {
+					throw new RpcError('BAD_GATEWAY', `Google Drive sign-in refresh failed temporarily (${detail}). Try again in a moment.`)
+				}
+				const isInvalidGrant = errCode.toLowerCase() === 'invalid_grant' || /expired or revoked/i.test(errDesc)
+				const testingHint = isInvalidGrant
+					? ' If your Google Cloud OAuth app is in Testing mode, publish it (In production) on the Audience page in Google Cloud Console so refresh tokens do not expire every 7 days.'
+					: ''
+				throw new GdriveAuthError(`Google Drive sign-in expired (${detail}). Connect Google Drive again.${testingHint}`)
 			}
 			assertStrictDriveFileScope(data.scope, {required: false})
 			const expiresAt = now() + Math.max(60, Number(data.expires_in) || 3600) * 1000
@@ -860,6 +877,7 @@ export function createGdriveClient({
 		let uploadedFiles = 0
 		let downloadedBytes = 0
 		let lastQuotaError = null
+		let lastAuthError = null
 
 		const server = http.createServer(async (req, res) => {
 			const send = (code, body = '', contentType = 'text/plain') => {
@@ -1025,6 +1043,10 @@ export function createGdriveClient({
 							lastQuotaError = e
 							return send(507, e.message)
 						}
+						if (e instanceof GdriveAuthError) {
+							lastAuthError = e
+							return send(502, e.message)
+						}
 						return send(e?.message === 'Too large' ? 413 : 502, e?.message || 'Upload failed')
 					} finally {
 						await rm(tmpFile, {force: true}).catch(() => {})
@@ -1041,6 +1063,10 @@ export function createGdriveClient({
 					lastQuotaError = e
 					return send(507, e.message)
 				}
+				if (e instanceof GdriveAuthError) {
+					lastAuthError = e
+					return send(502, e.message)
+				}
 				return send(502, e?.message || 'Google Drive bridge error')
 			}
 		})
@@ -1053,7 +1079,7 @@ export function createGdriveClient({
 		return {
 			repoUrl: `rest:http://modc:${token}@127.0.0.1:${port}/`,
 			port,
-			stats: () => ({uploadedBytes, uploadedFiles, downloadedBytes, quotaError: lastQuotaError}),
+			stats: () => ({uploadedBytes, uploadedFiles, downloadedBytes, quotaError: lastQuotaError, authError: lastAuthError}),
 			async close() {
 				await flushIndex().catch(() => {})
 				await new Promise((r) => server.close(r))

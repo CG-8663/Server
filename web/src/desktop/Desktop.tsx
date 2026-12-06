@@ -3676,7 +3676,7 @@ const WindowContent = memo(
 				case 'terminals':
 					return owner ? <Terminals /> : <div className="win-empty">Only the server’s owner can open a terminal.</div>
 				case 'system':
-					return <More prefs={prefs} setPrefs={setPrefs} onSignedOut={onSignedOut} onSettings={() => desk.open('settings')} onClips={() => desk.open('clips')} />
+					return <More prefs={prefs} setPrefs={setPrefs} onSignedOut={onSignedOut} onOpen={(place) => desk.open(place)} />
 				case 'settings':
 					return (
 						<Settings

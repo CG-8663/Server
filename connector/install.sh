@@ -363,19 +363,36 @@ if has vms; then
 fi
 if [ "$USER_ENROLL_ONLY" != 1 ] && [ ${#pkgs[@]} -gt 0 ]; then
 	say "Installing ${pkgs[*]} (sudo needed)"
+	# Refresh pacman's package lists once, with a full update (Omarchy's own on Omarchy).
+	pac_refreshed=""
+	pac_refresh() {
+		[ -n "$pac_refreshed" ] && return "$pac_refreshed"
+		if command -v omarchy >/dev/null; then
+			say "Updating Omarchy first (omarchy update), so its package lists are current. This can take a while."
+			if omarchy update -y; then pac_refreshed=0; else pac_refreshed=1; fi
+		else
+			say "Refreshing the package lists and updating this computer first (pacman -Syu)"
+			if as_root pacman -Syu --noconfirm >/dev/null; then pac_refreshed=0; else pac_refreshed=1; fi
+		fi
+		return "$pac_refreshed"
+	}
 	# One package at a time, so one that a distribution doesn't carry doesn't stop the rest.
 	for p in "${pkgs[@]}"; do
 		case "$pm" in
 			apt-get) as_root apt-get install -y "$p" >/dev/null || warn "Couldn't install $p" ;;
 			dnf) as_root dnf install -y "$p" >/dev/null || warn "Couldn't install $p" ;;
 			pacman)
-				# A fresh install can have no package lists yet (or old ones): then refresh them and update
-				# the system with it (-Syu), the only safe way on Arch; -Sy alone can leave a partial upgrade.
-				if command -v omarchy >/dev/null && omarchy pkg add "$p"; then :
+				# A fresh install can have no package lists yet (or old ones): then they're refreshed with a
+				# full update, the only safe way on Arch (-Sy alone can leave a partial upgrade), once. On
+				# Omarchy that's omarchy update -y: its update guard refuses a direct pacman upgrade.
+				if command -v omarchy >/dev/null; then
+					if ls /var/lib/pacman/sync/*.db >/dev/null 2>&1 && omarchy pkg add "$p"; then :
+					elif pac_refresh && omarchy pkg add "$p"; then :
+					else warn "Couldn't install $p. Run omarchy update on this computer, then run this command again."
+					fi
 				elif ls /var/lib/pacman/sync/*.db >/dev/null 2>&1 && as_root pacman -S --needed --noconfirm "$p" >/dev/null; then :
-				else
-					say "Refreshing the package lists and updating this computer first (pacman -Syu)"
-					as_root pacman -Syu --needed --noconfirm "$p" >/dev/null || warn "Couldn't install $p"
+				elif pac_refresh && as_root pacman -S --needed --noconfirm "$p" >/dev/null; then :
+				else warn "Couldn't install $p"
 				fi
 				;;
 			zypper) as_root zypper --non-interactive install "$p" >/dev/null || warn "Couldn't install $p" ;;

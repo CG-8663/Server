@@ -3,15 +3,43 @@
 import assert from 'node:assert/strict'
 import {gitArgv} from './git-nosign.mjs'
 import {execFileSync} from 'node:child_process'
-import {mkdir, mkdtemp, rm, stat, symlink, writeFile} from 'node:fs/promises'
+import {chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile} from 'node:fs/promises'
 import http from 'node:http'
 import os from 'node:os'
 import {join} from 'node:path'
 import {after, before, describe, test} from 'node:test'
 
 import {openAccounts} from '../omarchyd/accounts.mjs'
-import {appPermissions, checkPlacedFolder, folderAllowed, folderChoices, folderNeedsCreate, missingVars} from '../omarchyd/apps.mjs'
+import {appPermissions, checkPlacedFolder, folderAllowed, folderChoices, folderNeedsCreate, missingVars, pathUsable} from '../omarchyd/apps.mjs'
 import {startOmarchyd} from '../omarchyd/server.mjs'
+
+test('a folder this user cannot open looks the same as a missing one', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'path-usable-'))
+	const shut = join(root, 'shut')
+	const home = '/home/chris'
+	try {
+		const open = join(root, 'open')
+		const file = join(root, 'file')
+		const refused = join(root, 'refused')
+		await mkdir(open)
+		await mkdir(shut)
+		await writeFile(file, 'x')
+		await chmod(shut, 0)
+		await symlink(shut, join(root, 'link'))
+		await symlink(open, join(root, 'alias'))
+		await symlink('/etc', refused)
+		assert.equal(await pathUsable(open, home), true)
+		assert.equal(await pathUsable(join(root, 'alias'), home), true)
+		assert.equal(await pathUsable(shut, home), false)
+		assert.equal(await pathUsable(join(root, 'link'), home), false)
+		assert.equal(await pathUsable(refused, home), false)
+		assert.equal(await pathUsable(join(root, 'missing'), home), false)
+		assert.equal(await pathUsable(file, home), false)
+	} finally {
+		await chmod(shut, 0o755).catch(() => {})
+		await rm(root, {recursive: true, force: true})
+	}
+})
 
 test('a folder on another disk is allowed only when that directory exists', () => {
 	const home = '/home/chris'
@@ -192,6 +220,40 @@ describe('placing an app’s folders', () => {
 		assert.equal(review.home, home)
 		assert.deepEqual(review.permissions, [], 'kept inside the app, it asks for nothing extra')
 		assert.deepEqual(review.folders, [{id: 'projects', label: 'Your projects', detail: 'Where it keeps your projects.', suggest: join(home, 'Projects'), appId: 'devbox', appName: 'Devbox'}])
+		assert.deepEqual(review.folderChecks, [])
+	})
+
+	test('a typed folder is openable only when this user can enter it', async () => {
+		const movies = join(root, 'mnt', 'movies')
+		const locked = join(root, 'mnt', 'locked')
+		const missing = join(root, 'mnt', 'missing')
+		await mkdir(movies, {recursive: true})
+		await mkdir(locked, {recursive: true})
+		await chmod(locked, 0)
+		try {
+			const yes = await q('apps.installReview', {appId: 'devbox', folders: [{appId: 'devbox', id: 'projects', path: movies}]})
+			assert.deepEqual(yes.folderChecks, [{appId: 'devbox', id: 'projects', path: movies, ok: true}])
+			const gone = await q('apps.installReview', {appId: 'devbox', folders: [{appId: 'devbox', id: 'projects', path: missing}]})
+			assert.deepEqual(gone.folderChecks, [{appId: 'devbox', id: 'projects', path: missing, ok: false}])
+			const hidden = await q('apps.installReview', {appId: 'devbox', folders: [{appId: 'devbox', id: 'projects', path: locked}]})
+			assert.deepEqual(hidden.folderChecks, [{appId: 'devbox', id: 'projects', path: locked, ok: false}])
+			assert.equal(JSON.stringify(hidden).includes('EACCES'), false)
+			const away = await q('apps.installReview', {appId: 'devbox', target: 'otherbox', folders: [{appId: 'devbox', id: 'projects', path: movies}]})
+			assert.equal(away.folderChecks, undefined)
+			const alias = join(root, 'mnt', 'alias')
+			const bad = join(root, 'mnt', 'bad')
+			await symlink(movies, alias)
+			await symlink('/etc', bad)
+			const linked = await q('apps.installReview', {appId: 'devbox', folders: [{appId: 'devbox', id: 'projects', path: alias}]})
+			assert.deepEqual(linked.folderChecks, [{appId: 'devbox', id: 'projects', path: alias, ok: true}])
+			const refused = await q('apps.installReview', {appId: 'devbox', folders: [{appId: 'devbox', id: 'projects', path: bad}]})
+			assert.deepEqual(refused.folderChecks, [{appId: 'devbox', id: 'projects', path: bad, ok: false}])
+			const json = JSON.stringify(refused.folderChecks)
+			assert.equal(json.includes('EACCES'), false)
+			assert.equal(json.includes('/etc'), false)
+		} finally {
+			await chmod(locked, 0o755)
+		}
 	})
 
 	test('by default the folder stays inside the app', async () => {

@@ -445,6 +445,8 @@ export type InstallReview = {
 	setup?: {appId: string; appName: string; command: string}[]
 	/** Folders you choose a place for: inside the app, a folder in your home, or another disk. */
 	folders?: {appId: string; appName: string; id: string; label: string; detail: string; suggest: string | null; initial?: 'home'}[]
+	/** This server only. ok means the folder is there and this user can open it. */
+	folderChecks?: {appId: string; id: string; path: string; ok: boolean}[]
 	home?: string
 	oidc?: {supported: boolean; mode: 'auto' | 'assisted'; note?: string; issuerUrl: string; defaultOn: boolean}
 }

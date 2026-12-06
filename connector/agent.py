@@ -5736,12 +5736,21 @@ def task_screen_share_command(pkg, desktop):
     root = hasattr(os, "geteuid") and os.geteuid() == 0
     s = "" if root else "sudo "
     if pkg == "pacman":
-        # A fresh install (Omarchy's included) can have no package lists yet ("database file for 'core'
-        # does not exist", then "target not found"), or old ones. Then: refresh the lists and update
-        # the system with it (-Syu), Arch's only safe way; -Sy alone can leave a partial upgrade.
+        # A fresh install can have no package lists yet ("database file for 'core' does not exist", then
+        # "target not found"), or old ones. Then the lists are refreshed with a full update, Arch's only
+        # safe way (-Sy alone can leave a partial upgrade). Omarchy blocks a direct pacman upgrade with
+        # its update guard ("Woah partner..."), so there it's Omarchy's own: omarchy update -y (unattended),
+        # then omarchy pkg add.
         return (
-            f"if ls /var/lib/pacman/sync/*.db >/dev/null 2>&1 && {s}pacman -S --needed --noconfirm {pkg_name}; then :; else\n"
-            f"  echo 'Refreshing the package lists and updating this computer first (pacman -Syu). This can take a while.'\n"
+            "if command -v omarchy >/dev/null 2>&1; then\n"
+            f"  if ls /var/lib/pacman/sync/*.db >/dev/null 2>&1 && omarchy pkg add {pkg_name}; then :; else\n"
+            "    echo 'Updating Omarchy first (omarchy update), so its package lists are current. This can take a while.'\n"
+            + ("" if root else "    sudo -v\n")
+            + "    omarchy update -y || { echo 'Omarchy could not update. Run omarchy update on this computer (Omarchy menu, Update), then try Install screen sharing again.'; exit 1; }\n"
+            f"    omarchy pkg add {pkg_name}\n"
+            "  fi\n"
+            f"elif ls /var/lib/pacman/sync/*.db >/dev/null 2>&1 && {s}pacman -S --needed --noconfirm {pkg_name}; then :; else\n"
+            "  echo 'Refreshing the package lists and updating this computer first (pacman -Syu). This can take a while.'\n"
             f"  {s}pacman -Syu --needed --noconfirm {pkg_name}\n"
             "fi"
         )
