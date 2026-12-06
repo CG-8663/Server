@@ -547,6 +547,100 @@ test('runTurn runs a read tool then streams the reply', async () => {
 	}
 })
 
+test('the machine list includes this server, with its name and uptime', async () => {
+	const {runProcedure} = factsProcedure(async (name) => {
+		if (name === 'system.uptime') return 90061
+		if (name === 'system.device') return {device: 'ThinkPad', os: 'Omarchy'}
+		if (name === 'system.getHostname') return 'box'
+		if (name === 'machines.list') return [{id: 'abcd1234', name: 'Family NAS', state: 'running'}]
+	})
+	const {seen, fetchImpl} = scripted([toolSse('call_m', 'machines_list', '{}'), textSse('ThinkPad has been up 1 day')])
+	const box = await withAssistant({runProcedure, fetchImpl})
+	try {
+		await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'how long has the server been up', emit: () => {}})
+		const first = seen[0].body.messages[0].content
+		assert.match(first, /Server: ThinkPad, hostname box, up 1d 1h/)
+		const tool = seen[1].body.messages.find((m) => m.role === 'tool')
+		const rows = JSON.parse(tool.content)
+		assert.equal(rows[0].id, 'server')
+		assert.equal(rows[0].kind, 'server')
+		assert.equal(rows[0].name, 'ThinkPad')
+		assert.equal(rows[0].hostname, 'box')
+		assert.equal(rows[0].uptime, 90061)
+		assert.equal(rows[0].state, 'running')
+		assert.equal(rows[1].id, 'abcd1234')
+		assert.equal(rows[1].name, 'Family NAS')
+		assert.match(seen[0].body.tools.find((t) => t.function.name === 'machines_list').function.description, /this server/i)
+		assert.match(seen[0].body.tools.find((t) => t.function.name === 'machines_list').function.description, /uptime/)
+	} finally {
+		await box.close()
+	}
+})
+
+test('the server row does not repeat a hostname that is already its name', async () => {
+	const {runProcedure} = factsProcedure(async (name) => {
+		if (name === 'system.uptime') return 3600
+		if (name === 'system.device') return {device: 'box', os: 'Omarchy'}
+		if (name === 'system.getHostname') return 'box'
+		if (name === 'machines.list') return []
+	})
+	const {seen, fetchImpl} = scripted([toolSse('call_m', 'machines_list', '{}'), textSse('up one hour')])
+	const box = await withAssistant({runProcedure, fetchImpl})
+	try {
+		await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'server uptime', emit: () => {}})
+		const first = seen[0].body.messages[0].content
+		assert.match(first, /Hostname: box/)
+		assert.match(first, /Server: box, up 1h 0m/)
+		assert.equal(first.includes('hostname box'), false)
+		const rows = JSON.parse(seen[1].body.messages.find((m) => m.role === 'tool').content)
+		assert.equal(rows[0].name, 'box')
+		assert.equal(rows[0].hostname, undefined)
+		assert.equal(rows[0].uptime, 3600)
+	} finally {
+		await box.close()
+	}
+})
+
+test('a server with no uptime yet is still named, without a zero uptime', async () => {
+	const {runProcedure} = factsProcedure(async (name) => {
+		if (name === 'system.uptime') return 0
+		if (name === 'system.device') return {device: 'ThinkPad', os: 'Omarchy'}
+		if (name === 'system.getHostname') return 'box'
+		if (name === 'machines.list') return []
+	})
+	const {seen, fetchImpl} = scripted([toolSse('call_m', 'machines_list', '{}'), textSse('named')])
+	const box = await withAssistant({runProcedure, fetchImpl})
+	try {
+		await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'what is the server called', emit: () => {}})
+		const first = seen[0].body.messages[0].content
+		assert.match(first, /Server: ThinkPad, hostname box/)
+		assert.equal(/Server:.*\bup\b/.test(first), false)
+		const rows = JSON.parse(seen[1].body.messages.find((m) => m.role === 'tool').content)
+		assert.equal(rows[0].name, 'ThinkPad')
+		assert.equal(rows[0].hostname, 'box')
+		assert.equal(rows[0].uptime, undefined)
+	} finally {
+		await box.close()
+	}
+})
+
+test('a machine list that already includes this server is not given a second copy', async () => {
+	const {runProcedure} = factsProcedure(async (name) => {
+		if (name === 'machines.list') return [{id: 'server', kind: 'server', name: 'Already', uptime: 5}, {id: 'abcd1234', name: 'Family NAS'}]
+	})
+	const {seen, fetchImpl} = scripted([toolSse('call_m', 'machines_list', '{}'), textSse('one server')])
+	const box = await withAssistant({runProcedure, fetchImpl})
+	try {
+		await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'list machines', emit: () => {}})
+		const rows = JSON.parse(seen[1].body.messages.find((m) => m.role === 'tool').content)
+		assert.equal(rows.length, 2)
+		assert.equal(rows[0].name, 'Already')
+		assert.equal(rows[1].id, 'abcd1234')
+	} finally {
+		await box.close()
+	}
+})
+
 test('a member tool list omits swarm_list and swarm is not loaded', async () => {
 	const {calls, runProcedure} = factsProcedure()
 	const {seen, fetchImpl} = scripted([textSse('hello')])
@@ -637,7 +731,7 @@ test('an unknown tool is not executed', async () => {
 	const box = await withAssistant({runProcedure, fetchImpl})
 	try {
 		await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'run id', emit: () => {}})
-		assert.ok(calls.every((c) => ['system.getHostname', 'system.device', 'apps.list', 'machines.list', 'swarm.list'].includes(c.name)))
+		assert.ok(calls.every((c) => ['system.getHostname', 'system.device', 'system.uptime', 'apps.list', 'machines.list', 'swarm.list'].includes(c.name)))
 		const tool = seen[1].body.messages.find((m) => m.role === 'tool')
 		assert.equal(tool.tool_call_id, 'call_x')
 		assert.equal(tool.content, 'unknown tool')

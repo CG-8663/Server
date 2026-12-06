@@ -20,6 +20,7 @@ import {join} from 'node:path'
 import {parseDocument} from 'yaml'
 
 import {cardFor} from './assistant/loop.mjs'
+import {thisServerMachine, withThisServer} from './assistant/serverMachine.mjs'
 import {capToolResult} from './assistant/mcp.mjs'
 import {appearanceCatalog, badWriteArgs, coerceDeskShell, declaredArgs, filterAppStore, lookupTool, READ_TOOLS, WRITE_TOOLS, writeTool} from './assistant/tools.mjs'
 import {RpcError} from './rpc.mjs'
@@ -459,6 +460,7 @@ export function createHermes({dataDir, home = os.homedir(), env = process.env, o
 		if (read && !writeTool(name)) {
 			if (name === 'appearance_list') return appearanceCatalog()
 			if (name === 'appStore_search') return filterAppStore(await runProcedure('appStore.registry', {}, auth), a)
+			if (name === 'machines_list') return withThisServer(await runProcedure(read.rpc, a, auth), await thisServerMachine(runProcedure, auth))
 			return runProcedure(read.rpc, a, auth)
 		}
 		const spec = writeTool(name)

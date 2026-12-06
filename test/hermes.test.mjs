@@ -14,7 +14,7 @@ import {createConversations} from '../omarchyd/assistant/conversations.mjs'
 import {createKeyStore} from '../omarchyd/assistant/keys.mjs'
 import {createHermes, parseEnv, setEnv} from '../omarchyd/hermes.mjs'
 
-async function setup({env = '', config = '', role = 'owner', seed = null} = {}) {
+async function setup({env = '', config = '', role = 'owner', seed = null, runProcedure: runProcedureOverride = null} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'hermes-'))
 	const home = join(root, 'home')
 	const dataDir = join(root, 'data')
@@ -28,7 +28,7 @@ async function setup({env = '', config = '', role = 'owner', seed = null} = {}) 
 	const keys = createKeyStore({dataDir})
 	const conversations = createConversations({dataDir})
 	const calls = []
-	const runProcedure = async (name, input) => (calls.push({name, input}), {ok: true, name})
+	const runProcedure = runProcedureOverride ?? (async (name, input) => (calls.push({name, input}), {ok: true, name}))
 	const accounts = {getUser: (id) => (id === 'owner1' ? {userId: id, role} : null)}
 	const h = createHermes({
 		dataDir,
@@ -353,6 +353,38 @@ test('read mode still refuses a write after approval was set to auto', async () 
 		assert.equal(t.calls.length, 0)
 		assert.equal((await t.conversations.list('owner1')).length, 0)
 		assert.deepEqual(await t.run('hermes.pending'), [])
+	} finally {
+		await t.close()
+	}
+})
+
+test('machines_list includes this server, with its name and uptime', async () => {
+	const t = await setup({
+		env: 'OPENROUTER_API_KEY=sk-or-1\n',
+		config: 'model: hermes\n',
+		runProcedure: async (name) => {
+			if (name === 'machines.list') return [{id: 'abcd1234', name: 'Family NAS', state: 'running'}]
+			if (name === 'system.getHostname') return 'box'
+			if (name === 'system.device') return {device: 'ThinkPad', os: 'Omarchy'}
+			if (name === 'system.uptime') return 90061
+			return {ok: true, name}
+		},
+	})
+	try {
+		await t.run('hermes.connect', {})
+		const token = parseEnv(await readFile(join(t.home, '.hermes', '.env'), 'utf8')).MODC_MCP_TOKEN
+		await t.mcp({jsonrpc: '2.0', id: 1, method: 'initialize', params: {protocolVersion: '2025-06-18'}}, token)
+		const looked = await t.mcp({jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'machines_list', arguments: {}}}, token)
+		assert.equal(looked.body.result.isError, undefined)
+		const rows = JSON.parse(looked.body.result.content[0].text)
+		assert.equal(rows[0].id, 'server')
+		assert.equal(rows[0].kind, 'server')
+		assert.equal(rows[0].name, 'ThinkPad')
+		assert.equal(rows[0].hostname, 'box')
+		assert.equal(rows[0].uptime, 90061)
+		assert.equal(rows[0].state, 'running')
+		assert.equal(rows[1].id, 'abcd1234')
+		assert.equal(rows[1].name, 'Family NAS')
 	} finally {
 		await t.close()
 	}

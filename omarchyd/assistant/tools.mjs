@@ -33,7 +33,7 @@ export const READ_TOOLS = [
 		category: {type: 'string'},
 		limit: {type: 'integer', description: 'Max results, 1–24'},
 	}),
-	tool('machines_list', 'machines.list', 'Virtual machines on this server and on joined computers, with the notes written on each one'),
+	tool('machines_list', 'machines.list', 'This server, with its name and uptime, then the virtual machines on this server and on joined computers, with the notes written on each one. The first row is this server and is not started, stopped, or moved as a virtual machine.'),
 	tool('machines_details', 'machines.details', 'One virtual machine. Includes guest IP addresses when the guest reports them', {id: {type: 'string', description: 'Machine id'}}),
 	tool('machines_addresses', 'fleet.addresses', 'IP addresses of this server, each virtual machine, and each system container. The owner also gets each joined computer. A virtual machine with no address shares this server’s network. A joined computer with no address has not reported one yet.'),
 	tool('machines_osImages', 'machines.osImages', 'Operating system images available for a new machine'),
