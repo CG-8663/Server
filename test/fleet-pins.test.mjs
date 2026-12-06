@@ -21,10 +21,12 @@ test('removePin leaves the list alone when the pin is absent', () => {
 	assert.deepEqual(removePin(pins, {kind: 'vm', id: 'nope', computer: 'server'}), pins)
 })
 
-test('usePins can drop a pin from this browser', () => {
+test('usePins saves and drops a pin on the account', () => {
 	assert.match(pinButton, /removePin/)
 	assert.match(pinButton, /const remove = \(pin: DashboardPin\)/)
 	assert.match(pinButton, /return \{pins, toggle, remove/)
+	assert.match(pinButton, /saved\.setPins/)
+	assert.equal(pinButton.includes('localStorage.setItem'), false)
 })
 
 test('deleting a machine drops its dashboard pin after uninstall succeeds', () => {

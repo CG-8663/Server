@@ -419,6 +419,21 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		assert.equal(r.body.prefs.dashboardSections, null)
 		r = await touch.req('POST', '/api/prefs', {dashboardSections: null})
 		assert.equal(r.body.prefs.dashboardSections, null)
+		// Pins belong to the account. A bad row is refused and does not clear a saved list.
+		r = await touch.req('POST', '/api/prefs', {pins: [{kind: 'app', id: 'jellyfin', computer: 'server'}, {kind: 'machine', id: 'kitchen', computer: ''}]})
+		assert.equal(r.status, 200)
+		assert.deepEqual(r.body.prefs.pins, [{kind: 'app', id: 'jellyfin', computer: 'server'}, {kind: 'machine', id: 'kitchen', computer: ''}])
+		assert.equal((await touch.req('POST', '/api/prefs', {pins: [{kind: 'nope', id: 'x', computer: ''}]})).status, 400)
+		assert.equal((await touch.req('POST', '/api/prefs', {pins: [{kind: 'app', id: 'bad\nid', computer: 'server'}]})).status, 400)
+		assert.equal((await touch.req('POST', '/api/prefs', {pins: Array.from({length: 41}, (_, i) => ({kind: 'app', id: `app-${i}`, computer: 'server'}))})).status, 400)
+		r = await touch.req('GET', '/api/prefs')
+		assert.deepEqual(r.body.prefs.pins, [{kind: 'app', id: 'jellyfin', computer: 'server'}, {kind: 'machine', id: 'kitchen', computer: ''}])
+		r = await touch.req('POST', '/api/prefs', {pins: [{kind: 'app', id: 'jellyfin', computer: 'server'}, {kind: 'app', id: 'jellyfin', computer: 'server', extra: true}]})
+		assert.deepEqual(r.body.prefs.pins, [{kind: 'app', id: 'jellyfin', computer: 'server'}])
+		r = await touch.req('POST', '/api/prefs', {pins: []})
+		assert.deepEqual(r.body.prefs.pins, [])
+		r = await touch.req('POST', '/api/prefs', {pins: null})
+		assert.equal(r.body.prefs.pins, null)
 		r = await touch.req('POST', '/api/prefs', {machinesCompact: true})
 		assert.equal(r.body.prefs.machinesCompact, true)
 		assert.equal(r.body.prefs.theme, 'tokyo')
@@ -431,7 +446,7 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		assert.equal(r.status, 200)
 		assert.equal(r.body.prefs.machinesCompact, null)
 		// An account's first save sends every setting, the unchosen ones as null: all of it is accepted.
-		const first = {theme: 'omarchy', darkTheme: 'mocha', lightTheme: 'latte', pictureTheme: 'omarchy', accent: 'wallpaper', customBrandHsl: null, omarchyBackground: null, omarchySync: null, omarchyTheme: null, solidColor: null, backgroundFit: null, assistantLook: null, statView: null, machinesCompact: null, statPicks: null, dashboardWidgets: null, dashboardSections: null, tempPicks: null, tempUnit: null, dismissedTutorials: []}
+		const first = {theme: 'omarchy', darkTheme: 'mocha', lightTheme: 'latte', pictureTheme: 'omarchy', accent: 'wallpaper', customBrandHsl: null, omarchyBackground: null, omarchySync: null, omarchyTheme: null, solidColor: null, backgroundFit: null, assistantLook: null, statView: null, machinesCompact: null, statPicks: null, dashboardWidgets: null, dashboardSections: null, pins: null, tempPicks: null, tempUnit: null, dismissedTutorials: []}
 		assert.equal((await touch.req('POST', '/api/prefs', first)).status, 200)
 		const {SYNCED_PREF_KEYS} = await import('../web/src/prefsSync.ts')
 		assert.deepEqual(Object.keys(first).sort(), [...SYNCED_PREF_KEYS].sort())

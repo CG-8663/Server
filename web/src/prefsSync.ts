@@ -1,4 +1,4 @@
-export const SYNCED_PREF_KEYS = ['theme', 'darkTheme', 'lightTheme', 'pictureTheme', 'accent', 'customBrandHsl', 'omarchyBackground', 'omarchySync', 'omarchyTheme', 'solidColor', 'backgroundFit', 'assistantLook', 'statView', 'machinesCompact', 'statPicks', 'dashboardWidgets', 'dashboardSections', 'tempPicks', 'tempUnit', 'dismissedTutorials'] as const
+export const SYNCED_PREF_KEYS = ['theme', 'darkTheme', 'lightTheme', 'pictureTheme', 'accent', 'customBrandHsl', 'omarchyBackground', 'omarchySync', 'omarchyTheme', 'solidColor', 'backgroundFit', 'assistantLook', 'statView', 'machinesCompact', 'statPicks', 'dashboardWidgets', 'dashboardSections', 'pins', 'tempPicks', 'tempUnit', 'dismissedTutorials'] as const
 export const PREFS_REV_KEY = 'omarchy-server:prefs:rev'
 export const PREFS_DIRTY_KEY = 'omarchy-server:prefs:dirty'
 
@@ -163,30 +163,33 @@ export function createPrefsSync<T extends Record<string, unknown>>({
 		return flush()
 	}
 
-	async function pull({force = false}: {force?: boolean} = {}): Promise<void> {
-		if (saving > 0) return
+	// True when this call read the account. False when it did not, so a caller must not
+	// guess from the copy still on this device.
+	async function pull({force = false}: {force?: boolean} = {}): Promise<boolean> {
+		if (saving > 0) return false
 		const t = now()
-		if (!force && lastPull > 0 && t - lastPull < minPullGapMs) return
+		if (!force && lastPull > 0 && t - lastPull < minPullGapMs) return false
 		lastPull = t
 		if (pending.size > 0) {
 			await flush()
-			return
+			return false
 		}
 		const seqAtStart = seq
 		const body = await load()
-		if (saving > 0 || pending.size > 0 || seq !== seqAtStart || !body) return
+		if (saving > 0 || pending.size > 0 || seq !== seqAtStart || !body) return false
 		if (body.prefs) {
 			if (Number(body.prefs.rev) !== readRev() || JSON.stringify(clean(body.prefs)) !== JSON.stringify(getCurrent())) {
 				onApply(clean(body.prefs))
 				keepRev(body.prefs.rev)
 			}
-		} else {
-			const current = getCurrent()
-			const initial: Record<string, unknown> = {}
-			for (const k of SYNCED_PREF_KEYS) initial[k] = current[k] ?? null
-			record(initial)
-			await flush()
+			return true
 		}
+		const current = getCurrent()
+		const initial: Record<string, unknown> = {}
+		for (const k of SYNCED_PREF_KEYS) initial[k] = current[k] ?? null
+		record(initial)
+		await flush()
+		return true
 	}
 
 	return {

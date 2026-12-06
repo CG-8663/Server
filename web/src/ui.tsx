@@ -15,6 +15,7 @@ import {solidOf, useDeskConfig} from './desktop/config'
 import {wallpaperBlocked} from './desktop/wallpaperGate'
 import {backgroundFitClass, backgroundFitOf, tileBackgroundSize, type BackgroundFit} from './backgroundFit'
 import {resolvePrefsUpdate} from './photoPrefs'
+import {cleanPins, loadPins, PINS_KEY, pinsToUpload, type DashboardPin} from './fleet/pins'
 import {createPrefsSync, SYNCED_PREF_KEYS} from './prefsSync'
 import {cleanTutorials, type TutorialId} from './tutorials'
 import {darkenForTextOn, darkenHslForWhite, hslToRgb, legibleMuted, parseRgbColor, pickOnAccent, resolveCssColor} from './theme/contrast'
@@ -840,6 +841,8 @@ export type Prefs = {
 	dashboardWidgets?: {on: string[]; off: string[]} | null
 	/** Order of Home's sections. Null means Performance now, Performance over time, Activity, Places, Pins. */
 	dashboardSections?: DashboardSectionId[] | null
+	/** Machines, guests, and apps pinned on Home. Null means this account has not saved pins yet. */
+	pins?: DashboardPin[] | null
 	/** Which temperature sensors this account shows. Null means each sensor's own default. */
 	tempPicks?: {on: string[]; off: string[]} | null
 	/** Fahrenheit when `f`. Null means Celsius. */
@@ -884,10 +887,11 @@ function clean(p: Partial<Prefs> | null | undefined): Prefs {
 	const statPicks = cleanStatPicks(p?.statPicks)
 	const dashboardWidgets = cleanDashboardWidgets(p?.dashboardWidgets)
 	const dashboardSections = cleanDashboardSections(p?.dashboardSections)
+	const pins = cleanPins(p?.pins)
 	const tempPicks = cleanTempPicks(p?.tempPicks)
 	const tempUnit = p?.tempUnit === 'f' ? 'f' : null
 	const dismissedTutorials = cleanTutorials(p?.dismissedTutorials)
-	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, ...cleanOmarchyApp(p), solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, tempPicks, tempUnit, dismissedTutorials}
+	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, ...cleanOmarchyApp(p), solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, pins, tempPicks, tempUnit, dismissedTutorials}
 }
 export function readPrefs(): Prefs {
 	try {
@@ -1017,7 +1021,10 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 			load: loadPrefs,
 			save: savePrefs,
 			getCurrent: () => now.current,
-			onApply: (next) => setLocal(next),
+			onApply: (next) => {
+				now.current = next
+				setLocal(next)
+			},
 			clean,
 		})
 	}
@@ -1052,15 +1059,52 @@ export function usePrefs(brandHsl: string | null | undefined, signedIn: boolean)
 	useEffect(() => {
 		if (!signedIn) return
 		const sync = syncRef.current!
-		void sync.pull()
-		const onVisible = () => document.visibilityState === 'visible' && void sync.pull()
-		const onFocus = () => void sync.pull()
-		const onOnline = () => void sync.pull({force: true})
+		let cancel = false
+		// Pins used to live in this browser only. Once the account has answered, a device that still
+		// has them saves that list if the account has never saved one. A phone with none does not replace it.
+		const pullAndSeed = async (force = false) => {
+			const seen = await sync.pull(force ? {force: true} : {})
+			if (cancel || !seen) return
+			if (now.current.pins != null) {
+				try {
+					localStorage.removeItem(PINS_KEY)
+				} catch {
+					/* private mode */
+				}
+				return
+			}
+			let local: DashboardPin[] = []
+			try {
+				local = loadPins(localStorage.getItem(PINS_KEY))
+			} catch {
+				return
+			}
+			if (cancel) return
+			const kept = pinsToUpload(now.current.pins ?? null, local)
+			if (!kept) return
+			const before = now.current
+			if (before.pins != null) return
+			const resolved = {...before, pins: kept}
+			now.current = resolved
+			setLocal(resolved)
+			const ok = await sync.update(before, resolved)
+			if (!ok) return
+			try {
+				localStorage.removeItem(PINS_KEY)
+			} catch {
+				/* private mode */
+			}
+		}
+		void pullAndSeed(true)
+		const onVisible = () => document.visibilityState === 'visible' && void pullAndSeed()
+		const onFocus = () => void pullAndSeed()
+		const onOnline = () => void pullAndSeed(true)
 		window.addEventListener('focus', onFocus)
 		window.addEventListener('online', onOnline)
 		document.addEventListener('visibilitychange', onVisible)
 		const timer = window.setInterval(onVisible, 20_000)
 		return () => {
+			cancel = true
 			window.removeEventListener('focus', onFocus)
 			window.removeEventListener('online', onOnline)
 			document.removeEventListener('visibilitychange', onVisible)

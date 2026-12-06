@@ -228,3 +228,19 @@ test('clean steady-state pull applies newer remote rev, but ignores stale GET if
 	await pullPromise
 	assert.equal(current.accent, 'mauve')
 })
+
+test('pull reports whether the account was read', async () => {
+	let body = null
+	const sync = createPrefsSync({
+		storage: memoryStorage(),
+		now: () => 50_000,
+		clean,
+		getCurrent: () => clean({}),
+		onApply: () => {},
+		load: async () => body,
+		save: async (patch) => ({...clean({}), ...patch, rev: 1}),
+	})
+	assert.equal(await sync.pull(), false)
+	body = {prefs: {...clean({theme: 'mocha'}), rev: 1}}
+	assert.equal(await sync.pull({force: true}), true)
+})

@@ -1,12 +1,9 @@
-import {useEffect, useState} from 'react'
-
 import {Icon} from '../icons'
 import {haptic} from '../ui'
-import {hasPin, loadPins, PINS_KEY, removePin, replacePin, togglePin, type DashboardPin} from './pins'
+import {useStatView} from './StatRegion'
+import {cleanPins, hasPin, loadPins, PINS_KEY, removePin, replacePin, togglePin, type DashboardPin} from './pins'
 
-const EVENT = 'omarchy-pins'
-
-function readPins() {
+function readLocalPins() {
 	try {
 		return loadPins(localStorage.getItem(PINS_KEY))
 	} catch {
@@ -15,25 +12,10 @@ function readPins() {
 }
 
 export function usePins() {
-	const [pins, setPins] = useState(readPins)
-	useEffect(() => {
-		const refresh = () => setPins(readPins())
-		window.addEventListener(EVENT, refresh)
-		window.addEventListener('storage', refresh)
-		return () => {
-			window.removeEventListener(EVENT, refresh)
-			window.removeEventListener('storage', refresh)
-		}
-	}, [])
-	const write = (next: DashboardPin[]) => {
-		try {
-			localStorage.setItem(PINS_KEY, JSON.stringify(next))
-		} catch {
-			/* private mode */
-		}
-		setPins(next)
-		window.dispatchEvent(new Event(EVENT))
-	}
+	const saved = useStatView()
+	// Null means the account has not saved pins yet. Until then, this browser's old list still shows.
+	const pins = saved.pins ?? readLocalPins()
+	const write = (next: DashboardPin[]) => saved.setPins(cleanPins(next) ?? [])
 	const toggle = (pin: DashboardPin) => write(togglePin(pins, pin))
 	const remove = (pin: DashboardPin) => write(removePin(pins, pin))
 	const replace = (from: DashboardPin, to: DashboardPin) => {

@@ -8,7 +8,7 @@ import {computerParent, computerPlacePath, filePlaces, filesParent, guestPlacePa
 import {fittingCrumbCount} from '../web/src/fleet/fittingCrumbs.ts'
 import {groupApps} from '../web/src/fleet/groupApps.ts'
 import {computerFleetInput, containerFleetId, containerFleetInput, fleetAbility, fleetList, guestFleetInput, SERVER_FLEET_ID} from '../web/src/fleet/list.ts'
-import {hasPin, loadPins, pinsStillThere, togglePin, visiblePins} from '../web/src/fleet/pins.ts'
+import {cleanPins, hasPin, loadPins, pinsStillThere, pinsToUpload, togglePin, visiblePins} from '../web/src/fleet/pins.ts'
 import {isFileComputer} from '../web/src/swarm/guestLink.ts'
 
 test('the fleet list is online names, then offline names', () => {
@@ -200,6 +200,15 @@ test('pins round-trip and apps stay in arrival order', () => {
 	assert.deepEqual(loadPins(null), [])
 	assert.deepEqual(loadPins('nope'), [])
 	assert.deepEqual(loadPins(JSON.stringify([{kind: 'nope'}, {kind: 'app', id: 'jellyfin', computer: 'server'}])), [{kind: 'app', id: 'jellyfin', computer: 'server'}])
+	assert.equal(cleanPins(null), null)
+	assert.equal(cleanPins('nope'), null)
+	assert.deepEqual(cleanPins([{kind: 'app', id: 'jellyfin', computer: 'server'}, {kind: 'nope'}, {kind: 'app', id: 'jellyfin', computer: 'server'}]), [{kind: 'app', id: 'jellyfin', computer: 'server'}])
+	assert.deepEqual(cleanPins([]), [])
+	const localPins = [{kind: 'app', id: 'jellyfin', computer: 'server'}]
+	assert.deepEqual(pinsToUpload(null, localPins), localPins)
+	assert.equal(pinsToUpload([], localPins), null)
+	assert.equal(pinsToUpload(localPins, [{kind: 'machine', id: 'kitchen', computer: ''}]), null)
+	assert.equal(pinsToUpload(null, []), null)
 	const pin = {kind: 'machine', id: 'kitchen', computer: ''}
 	const on = togglePin([], pin)
 	assert.equal(hasPin(on, pin), true)
