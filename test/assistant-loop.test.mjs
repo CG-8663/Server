@@ -220,6 +220,10 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'system_memoryUsage',
 		'system_gpuUsage',
 		'system_cpuTemperature',
+		'system_batteryUsage',
+		'system_cpuPower',
+		'system_networkUsage',
+		'system_history',
 		'system_uptime',
 		'system_device',
 		'system_osInfo',
@@ -228,10 +232,15 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'system_getHostname',
 		'system_getIpAddresses',
 		'apps_list',
+		'apps_updates',
 		'appStore_app',
 		'appStore_search',
 		'machines_list',
 		'machines_details',
+		'machines_stats',
+		'machines_node',
+		'machines_backups',
+		'machines_tasks',
 		'machines_addresses',
 		'machines_osImages',
 		'machines_capabilities',
@@ -242,6 +251,8 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'clips_list',
 		'containers_status',
 		'containers_list',
+		'containers_stats',
+		'containers_backups',
 		'usb_list',
 		'swarm_list',
 		'swarm_alerts',
@@ -255,13 +266,24 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'swarm_backups_status',
 		'omarchy_plugins',
 		'omarchy_listBackgrounds',
+		'home_places',
+		'home_linkSpeeds',
+		'home_signIns',
+		'home_requests',
+		'storage_status',
+		'storage_disks',
+		'storage_pools',
+		'backups_status',
+		'system_services',
+		'system_service_logs',
+		'tailscale_status',
 		'appearance_list',
 		'notifications_get',
 	])
 	assert.deepEqual(READ_TOOLS.find((t) => t.name === 'system_diskUsage'), {
 		name: 'system_diskUsage',
 		rpc: 'system.diskUsage',
-		description: 'Disk used and free on this server',
+		description: 'Disk used and free on this server, including each app, each virtual machine, and other mounted drives',
 		parameters: {type: 'object', properties: {}},
 		ownerOnly: false,
 	})
@@ -270,6 +292,22 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_alerts').rpc, 'swarm.alerts')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_alerts').ownerOnly, true)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_history').parameters.properties.range.enum.join(','), '1h,24h')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'system_history').parameters.properties.range.enum.join(','), '1h,24h')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'system_networkUsage').rpc, 'system.networkUsage')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'system_networkUsage').ownerOnly, false)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'home_places').rpc, 'home.places')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'home_places').ownerOnly, false)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'home_linkSpeeds').ownerOnly, true)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'machines_stats').ownerOnly, false)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'containers_stats').ownerOnly, true)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'storage_disks').rpc, 'storage.disks')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'apps_updates').rpc, 'apps.updates')
+	assert.equal(toolsFor('member').some((t) => t.name === 'home_places' || t.name === 'system_networkUsage' || t.name === 'machines_stats' || t.name === 'apps_updates'), true)
+	assert.equal(toolsFor('member').some((t) => t.name === 'home_linkSpeeds' || t.name === 'containers_stats' || t.name === 'backups_status' || t.name === 'tailscale_status' || t.name === 'system_services'), false)
+	assert.match(SYSTEM_PROMPT, /home_places/)
+	assert.match(SYSTEM_PROMPT, /system_networkUsage/)
+	assert.match(SYSTEM_PROMPT, /machines_stats/)
+	assert.match(SYSTEM_PROMPT, /home_linkSpeeds/)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_service_logs').rpc, 'swarm.services.logs')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_service_logs').parameters.properties.kind.enum.join(','), 'user,system,container')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_files_list').rpc, 'swarm.files.list')

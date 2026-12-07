@@ -453,6 +453,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'system.cpuTemperature': {kind: 'query', run: async () => (await sampler.get()).temp},
 		'system.gpuUsage': {kind: 'query', run: async () => (await sampler.get()).gpu},
 		'system.batteryUsage': {kind: 'query', run: async () => (await sampler.get()).battery},
+		'system.cpuPower': {kind: 'query', run: async () => (await sampler.get()).cpuPower ?? {watts: null}},
+		'system.networkUsage': {kind: 'query', run: async () => (await sampler.get()).net ?? {rx: null, tx: null}},
 		'system.getHostname': {kind: 'query', run: () => settings.hostname},
 		'system.getIpAddresses': {kind: 'query', run: () => system.ipAddresses()},
 		'system.device': {kind: 'query', run: async () => ({device: await system.deviceName(), os: release.pretty})},
