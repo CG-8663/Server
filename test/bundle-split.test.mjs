@@ -37,3 +37,16 @@ test('the Files screen is only loaded lazily; single-file uploads use fileUpload
 	assert.deepEqual(staticImporters('Files'), [])
 	assert.match(readFileSync(join(SRC, 'AddFile.tsx'), 'utf8'), /import \{uploadOne\} from '\.\/fileUpload'/)
 })
+
+test('Home, Apps, the app sheet and the phone app viewer are loaded when they open', () => {
+	const app = readFileSync(join(SRC, 'App.tsx'), 'utf8')
+	for (const [name, path] of [['Home', './screens/Home'], ['Apps', './screens/Apps'], ['AppSheet', './AppSheet'], ['AppViewer', './AppViewer']]) {
+		assert.ok(app.includes(`const ${name} = lazy(() => import('${path}')`), `App.tsx loads ${name} with lazy()`)
+	}
+	assert.deepEqual(staticImporters('Home'), [])
+	assert.deepEqual(staticImporters('AppViewer'), [])
+	// The desktop shell, Files and Store are themselves loaded lazily, so they may import these directly
+	// (Files and Store take the search field from Apps).
+	assert.deepEqual(staticImporters('Apps'), ['desktop/Desktop.tsx', 'screens/Files.tsx', 'screens/Store.tsx'])
+	assert.deepEqual(staticImporters('AppSheet'), ['desktop/Desktop.tsx'])
+})
