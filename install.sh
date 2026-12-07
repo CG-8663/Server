@@ -535,7 +535,14 @@ if command -v ufw >/dev/null 2>&1; then
 	for rule in "$PORT tcp MODC" "40000:49999 tcp MODC machine forwards" "40000:49999 udp MODC machine forwards" "7800:7899 tcp MODC app windows"; do
 		read -r ports proto comment <<<"$rule"
 		if [ "$REACH" = private ]; then
-			for net in $PRIVATE_NETS; do sudo ufw allow from "$net" to any port "$ports" proto "$proto" comment "$comment" >/dev/null; done
+			for net in $PRIVATE_NETS; do
+				case "$net" in
+					# ufw refuses an IPv6 rule when its own IPv6 support is off (IPV6=no in /etc/default/ufw).
+					# Nothing arrives over IPv6 then, so the installer carries on without that rule.
+					*:*) sudo ufw allow from "$net" to any port "$ports" proto "$proto" comment "$comment" >/dev/null 2>&1 || true ;;
+					*) sudo ufw allow from "$net" to any port "$ports" proto "$proto" comment "$comment" >/dev/null ;;
+				esac
+			done
 			sudo ufw delete allow "$ports/$proto" >/dev/null 2>&1 || true
 		else
 			sudo ufw allow "$ports/$proto" comment "$comment" >/dev/null

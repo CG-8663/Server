@@ -27,7 +27,7 @@ async function stub(bin, name, body) {
 }
 
 /** Runs the installer with no terminal. `added` is what `ufw show added` answers. */
-async function install({args = [], added = '', port} = {}) {
+async function install({args = [], added = '', port, noIpv6 = false} = {}) {
 	const dir = await mkdtemp(join(os.tmpdir(), 'install-firewall-'))
 	const bin = join(dir, 'bin')
 	const home = join(dir, 'home')
@@ -38,7 +38,8 @@ async function install({args = [], added = '', port} = {}) {
 	await stub(bin, 'pacman', 'case "$1" in -Qi) exit 0;; -Q) printf "%s\\n" "samba 1" "smbclient 1" "libwbclient 1"; exit 0;; esac\nexit 0')
 	// sudo runs ufw (the stand-in below) and nothing else.
 	await stub(bin, 'sudo', '[ "$1" = ufw ] && exec "$@"\nexit 0')
-	await stub(bin, 'ufw', 'if [ "$1 $2" = "show added" ]; then printf "%s" "$FAKE_UFW_ADDED"; exit 0; fi\nprintf "%s\\n" "$*" >>"$FAKE_UFW_LOG"')
+	// With FAKE_UFW_NO_IPV6 it answers an IPv6 rule as real ufw does when IPV6=no: an error, exit 1.
+	await stub(bin, 'ufw', 'if [ "$1 $2" = "show added" ]; then printf "%s" "$FAKE_UFW_ADDED"; exit 0; fi\nif [ -n "$FAKE_UFW_NO_IPV6" ] && [ "$1 $2" = "allow from" ] && [[ "$3" == *:* ]]; then echo "ERROR: IPv6 support not enabled" >&2; exit 1; fi\nprintf "%s\\n" "$*" >>"$FAKE_UFW_LOG"')
 	await stub(bin, 'id', '[ "$1" = -u ] && { echo 1000; exit; }; exec /usr/bin/id "$@"')
 	await stub(bin, 'uname', '[ "$1" = -m ] && { echo x86_64; exit; }; exec /usr/bin/uname "$@"')
 	await stub(bin, 'systemctl', 'exit 0')
@@ -78,6 +79,7 @@ exit 0`,
 			OMARCHY_PATH: '',
 			FAKE_UFW_ADDED: added,
 			FAKE_UFW_LOG: log,
+			FAKE_UFW_NO_IPV6: noIpv6 ? '1' : '',
 			...(port ? {OMARCHY_SERVER_PORT: port} : {}),
 		},
 		stdio: ['ignore', 'pipe', 'pipe'],
@@ -103,6 +105,17 @@ test('a new server: every rule is limited to the home network and Tailscale', {s
 	assert.equal(calls.filter((c) => c.startsWith('allow ')).length, RULES.length * NETS.length)
 	assert.match(text, /Only your home network and Tailscale can reach this server/)
 	assert.match(text, /--public/)
+})
+
+test('a firewall with IPv6 turned off: the install finishes with the IPv4 rules', {skip}, async () => {
+	const {out, text, calls} = await install({noIpv6: true})
+	assert.equal(out.status, 0, text)
+	for (const rule of RULES) {
+		for (const net of NETS.filter((n) => !n.includes(':'))) assert.ok(calls.includes(scoped(net, rule)), `${net} ${rule.join(' ')}\n${calls.join('\n')}`)
+		assert.ok(!calls.includes(open(rule)), `${rule[0]}/${rule[1]} is not opened to every address`)
+	}
+	assert.doesNotMatch(text, /IPv6 support not enabled/)
+	assert.match(text, /Only your home network and Tailscale can reach this server/)
 })
 
 test('a new server on another port: the rules use that port', {skip}, async () => {
