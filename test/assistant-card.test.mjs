@@ -69,8 +69,11 @@ test('approve cards name the action and skip ids', () => {
 		{name: 'storage_format', args: {device: '/dev/sdb', filesystem: 'ext4'}, title: 'Format /dev/sdb', detail: 'Erases everything on this drive, then uses ext4'},
 		{name: 'storage_forgetPool', args: {name: 'photos', kind: 'btrfs'}, title: 'Remove pool “photos” from this server', detail: 'Erases nothing. The pool is unmounted and is not mounted at startup'},
 		{name: 'swarm_storage_format', args: {id: 'abc', device: '/dev/sdb', filesystem: 'blank'}, title: 'Format /dev/sdb on kitchen-pi', detail: 'Erases everything on this drive'},
+		{name: 'storage_createPool', args: {name: 'photos', fs: 'btrfs', profile: 'raid1', devices: ['/dev/sdb', '/dev/sdc']}, title: 'Create pool “photos”', detail: 'Formats /dev/sdb, /dev/sdc into the pool'},
+		{name: 'swarm_storage_createPool', args: {id: 'abc', name: 'photos', fs: 'btrfs', profile: 'single', devices: ['/dev/sdb']}, title: 'Create pool “photos” on kitchen-pi', detail: 'Formats /dev/sdb into the pool'},
 		{name: 'tailscale_login', args: {}, title: 'Sign in to Tailscale', detail: 'The sign-in link stays on the Tailscale screen'},
 		{name: 'tailscale_setPrefs', args: {wantRunning: false}, title: 'Change Tailscale settings', detail: 'Turn Tailscale off'},
+		{name: 'tailscale_setPrefs', args: {exitNodeId: 'n9k2peer', controlUrl: 'https://headscale.example.com'}, title: 'Change Tailscale settings', detail: 'Use exit node n9k2peer · Control server https://headscale.example.com'},
 		{name: 'mystery_tool', args: {id: 'abcd1234'}, title: 'Approve this step', detail: ''},
 	]
 	for (const c of cases) {
@@ -81,6 +84,31 @@ test('approve cards name the action and skip ids', () => {
 		assert.doesNotMatch(got.title, /abcd1234|deadbeef|usb-Nabu/)
 		assert.doesNotMatch(got.detail, /abcd1234|aaaaaaaaaaaaaaaa|usb-Nabu/)
 	}
+})
+
+test('a pool card names the drives, and a long list is cut with a count', () => {
+	const devices = ['/dev/sda', '/dev/sdb', '/dev/sdc', '/dev/sdd', '/dev/sde', '/dev/sdf', '/dev/sdg', '/dev/sdh', '/dev/sdi']
+	const got = cardFor('storage_createPool', {name: 'photos', devices}, names)
+	assert.equal(got.detail, 'Formats /dev/sda, /dev/sdb, /dev/sdc, /dev/sdd, /dev/sde, /dev/sdf, /dev/sdg, /dev/sdh, and 1 more into the pool')
+	assert.equal(got.detail.includes('/dev/sdi'), false)
+	const swarm = cardFor('swarm_storage_createPool', {id: 'abc', name: 'photos', devices}, names)
+	assert.equal(swarm.detail, got.detail)
+	assert.equal(swarm.title, 'Create pool “photos” on kitchen-pi')
+})
+
+test('a Tailscale settings card names the exit node and the control server', () => {
+	const key = 'tskey-auth-k123secret'
+	const login = 'https://login.tailscale.com/a/secretlink'
+	const hidden = cardFor('tailscale_setPrefs', {exitNodeId: key, controlUrl: login}, names)
+	assert.equal(hidden.detail, 'Use an exit node · Control server set')
+	assert.equal(JSON.stringify(hidden).includes(key), false)
+	assert.equal(JSON.stringify(hidden).includes('secretlink'), false)
+	const cleared = cardFor('tailscale_setPrefs', {exitNodeId: ''}, names)
+	assert.equal(cleared.detail, 'Clear the exit node')
+	const long = `https://headscale.example.com/${'a'.repeat(70)}`
+	const clipped = cardFor('tailscale_setPrefs', {controlUrl: long}, names)
+	assert.equal(clipped.detail.endsWith('…'), true)
+	assert.equal(clipped.detail.includes(long), false)
 })
 
 test('a container card shows a root password and an SSH key fingerprint, never the secret', () => {

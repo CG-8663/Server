@@ -448,6 +448,18 @@ test('a Tailscale sign-in link is left out of what the model sees', () => {
 	assert.equal(out.tailnet, 'home')
 	assert.equal(JSON.stringify(out).includes('secretlink'), false)
 	assert.equal(omitTailscaleSignIn({authUrl: '', backendState: 'Running'}).needsSignIn, false)
+	assert.equal(omitTailscaleSignIn(true), true)
+	const prefs = omitTailscaleSignIn({
+		authUrl: url,
+		backendState: 'NeedsLogin',
+		health: [`Visit ${url} to sign in`],
+		prefs: {wantRunning: false, controlUrl: 'https://controlplane.tailscale.com', exitNodeId: 'n9k2peer'},
+	})
+	assert.equal(prefs.needsSignIn, true)
+	assert.equal(prefs.authUrl, undefined)
+	assert.equal(prefs.prefs.controlUrl, 'https://controlplane.tailscale.com')
+	assert.equal(prefs.prefs.exitNodeId, 'n9k2peer')
+	assert.equal(JSON.stringify(prefs).includes('secretlink'), false)
 })
 
 test('tailscale_status does not send the sign-in link to the model', async () => {
@@ -489,6 +501,39 @@ test('approving Tailscale sign-in does not keep the sign-in link', async () => {
 		const saved = await box.asst.procedures['assistant.getConversation'].run({id: out.conversationId}, {auth: {userId: 'owner'}})
 		assert.equal(JSON.stringify(saved).includes('secretlink'), false)
 		assert.match(saved.messages.find((m) => m.role === 'tool').content, /needsSignIn":true/)
+	} finally {
+		await box.close()
+	}
+})
+
+test('approving Tailscale settings does not keep the sign-in link', async () => {
+	const url = 'https://login.tailscale.com/a/secretlink'
+	const {calls, runProcedure} = factsProcedure(async (name) => {
+		if (name === 'tailscale.setPrefs') {
+			return {
+				authUrl: url,
+				backendState: 'NeedsLogin',
+				health: [`Visit ${url} to sign in`],
+				prefs: {wantRunning: false, controlUrl: 'https://controlplane.tailscale.com'},
+				tailnet: 'home',
+			}
+		}
+	})
+	const {fetchImpl} = scripted([toolSse('call_pref', 'tailscale_setPrefs', JSON.stringify({wantRunning: false})), textSse('Updated')])
+	const box = await withAssistant({runProcedure, fetchImpl})
+	try {
+		const events = []
+		const out = await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'turn tailscale off', emit: (e) => events.push(e)})
+		const action = events.find((e) => e.event === 'action')?.data
+		assert.equal(action.toolName, 'tailscale_setPrefs')
+		const done = await box.asst.procedures['assistant.approve'].run({actionId: action.id}, {auth: {userId: 'owner'}})
+		assert.equal(done.status, 'done')
+		assert.equal(calls.some((c) => c.name === 'tailscale.setPrefs'), true)
+		const saved = await box.asst.procedures['assistant.getConversation'].run({id: out.conversationId}, {auth: {userId: 'owner'}})
+		assert.equal(JSON.stringify(saved).includes('secretlink'), false)
+		const tool = saved.messages.find((m) => m.role === 'tool')
+		assert.match(tool.content, /needsSignIn":true/)
+		assert.match(tool.content, /controlplane\.tailscale\.com/)
 	} finally {
 		await box.close()
 	}

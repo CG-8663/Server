@@ -140,7 +140,7 @@ export function omitTailscaleSignIn(result) {
 }
 
 function redactToolResult(name, result) {
-	if (name === 'tailscale_status') return omitTailscaleSignIn(result)
+	if (typeof name === 'string' && name.startsWith('tailscale_')) return omitTailscaleSignIn(result)
 	if (name !== 'apps_list' && name !== 'appStore_app') return result
 	if (Array.isArray(result)) return result.map(stripSecrets)
 	return stripSecrets(result)
@@ -476,6 +476,13 @@ export function cardFor(name, args, names = {}) {
 		if (fs === 'exfat') return 'Erases everything on this drive, then uses exFAT'
 		return 'Erases everything on this drive'
 	}
+	const poolDrives = (devices) => {
+		const paths = (Array.isArray(devices) ? devices : []).map((d) => String(d ?? '').trim()).filter(Boolean)
+		if (!paths.length) return 'Formats the chosen drives into the pool'
+		const listed = paths.slice(0, 8).map((p) => (p.length > 80 ? `${p.slice(0, 79)}…` : p))
+		const more = paths.length > 8 ? `, and ${paths.length - 8} more` : ''
+		return `Formats ${listed.join(', ')}${more} into the pool`
+	}
 	if (name === 'storage_mount') return {title: drive ? `Mount ${drive}` : 'Mount a drive', detail: 'On this server'}
 	if (name === 'storage_unmount') return {title: drive ? `Unmount ${drive}` : 'Unmount a drive', detail: 'On this server'}
 	if (name === 'storage_setSleep') {
@@ -483,7 +490,7 @@ export function cardFor(name, args, names = {}) {
 		return {title: drive ? `Set sleep for ${drive}` : 'Set drive sleep', detail: minutes === 0 ? 'Never sleeps' : `Sleeps after ${minutes} minutes`}
 	}
 	if (name === 'storage_scrub') return {title: poolName ? `Check pool “${poolName}”` : 'Check a pool', detail: 'Reads every block. The pool stays usable'}
-	if (name === 'storage_createPool') return {title: poolName ? `Create pool “${poolName}”` : 'Create a pool', detail: 'Formats the chosen drives into the pool'}
+	if (name === 'storage_createPool') return {title: poolName ? `Create pool “${poolName}”` : 'Create a pool', detail: poolDrives(a.devices)}
 	if (name === 'storage_addToPool') return {title: poolName ? `Add a drive to “${poolName}”` : 'Add a drive to a pool', detail: drive ? `Formats ${drive} into the pool` : 'Formats the drive into the pool'}
 	if (name === 'storage_importPool') return {title: poolName ? `Import pool “${poolName}”` : 'Import a pool', detail: 'Erases nothing'}
 	if (name === 'storage_format') return {title: drive ? `Format ${drive}` : 'Format a drive', detail: formatDetail(a.filesystem)}
@@ -496,7 +503,7 @@ export function cardFor(name, args, names = {}) {
 		return {title: drive ? `Set sleep for ${drive} on ${joined}` : `Set drive sleep on ${joined}`, detail: minutes === 0 ? 'Never sleeps' : `Sleeps after ${minutes} minutes`}
 	}
 	if (name === 'swarm_storage_scrub') return {title: poolName ? `Check pool “${poolName}” on ${joined}` : `Check a pool on ${joined}`, detail: 'Reads every block. The pool stays usable'}
-	if (name === 'swarm_storage_createPool') return {title: poolName ? `Create pool “${poolName}” on ${joined}` : `Create a pool on ${joined}`, detail: 'Formats the chosen drives into the pool'}
+	if (name === 'swarm_storage_createPool') return {title: poolName ? `Create pool “${poolName}” on ${joined}` : `Create a pool on ${joined}`, detail: poolDrives(a.devices)}
 	if (name === 'swarm_storage_addToPool') return {title: poolName ? `Add a drive to “${poolName}” on ${joined}` : `Add a drive on ${joined}`, detail: 'Formats the drive into the pool'}
 	if (name === 'swarm_storage_importPool') return {title: poolName ? `Import pool “${poolName}” on ${joined}` : `Import a pool on ${joined}`, detail: 'Erases nothing'}
 	if (name === 'swarm_storage_format') return {title: drive ? `Format ${drive} on ${joined}` : `Format a drive on ${joined}`, detail: formatDetail(a.filesystem)}
@@ -517,11 +524,23 @@ export function cardFor(name, args, names = {}) {
 		if (a.shieldsUp === false) bits.push('Shields down')
 		if (a.exitNodeAllowLan === true) bits.push('Allow the local network with the exit node')
 		if (a.exitNodeAllowLan === false) bits.push('Do not allow the local network with the exit node')
-		if (typeof a.exitNodeId === 'string') bits.push(a.exitNodeId.trim() ? 'Use an exit node' : 'Clear the exit node')
+		const shown = (raw) => {
+			const text = String(raw ?? '').trim()
+			// An auth key or a sign-in link must not be copied onto the card. The card text is what the model reads later.
+			if (!text || /tskey-/i.test(text) || /https?:\/\/[^"\\\s]*\/a\/[A-Za-z0-9_-]+/i.test(text)) return ''
+			return text.length > 80 ? `${text.slice(0, 79)}…` : text
+		}
+		if (typeof a.exitNodeId === 'string') {
+			const id = shown(a.exitNodeId)
+			bits.push(id ? `Use exit node ${id}` : a.exitNodeId.trim() ? 'Use an exit node' : 'Clear the exit node')
+		}
 		if (a.advertiseExitNode === true) bits.push('Advertise as an exit node')
 		if (a.advertiseExitNode === false) bits.push('Stop advertising as an exit node')
 		if (Array.isArray(a.subnetRoutes)) bits.push(a.subnetRoutes.length ? `Subnet routes ${a.subnetRoutes.slice(0, 4).join(', ')}` : 'No subnet routes')
-		if (typeof a.controlUrl === 'string' && a.controlUrl.trim()) bits.push('Control server set')
+		if (typeof a.controlUrl === 'string' && a.controlUrl.trim()) {
+			const url = shown(a.controlUrl)
+			bits.push(url ? `Control server ${url}` : 'Control server set')
+		}
 		return {title: 'Change Tailscale settings', detail: bits.join(' · ')}
 	}
 	return {title: 'Approve this step', detail: ''}

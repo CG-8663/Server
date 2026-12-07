@@ -256,7 +256,8 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 			const done = {...running, status: 'done', resolvedAt: stamp()}
 			delete done.error
 			await conversations.saveAction(who.userId, done)
-			const told = path === 'tailscale.login' || path === 'tailscale.status' ? omitTailscaleSignIn(result) : result
+			// setPrefs returns the same status as the Tailscale screen, including the sign-in link.
+			const told = typeof path === 'string' && path.startsWith('tailscale.') ? omitTailscaleSignIn(result) : result
 			await appendOutcome(who, action, conceal(toolText(told, secret)))
 			return publicAction(done)
 		} finally {
