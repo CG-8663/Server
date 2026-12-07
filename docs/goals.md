@@ -31,3 +31,7 @@ A second file is for a difference one layout cannot express, such as a stacked p
 Dead code is removed. When a function, a component, a type, or a file is no longer referenced, or is referenced only by tests, it is deleted. A test is not a reason to keep the production code it is the last reader of. The test goes with it.
 
 A large file is split by grouping related functionality. The split follows the job the code does. It does not split a page that one reactive layout serves into a phone file and a desktop file.
+
+## Facts stay available
+
+When a feature in the [vision](vision.md) is built, every non-sensitive fact that feature keeps is available to the assistant in that same change. The fact covers this server, a joined computer, a virtual machine, a system container, and an application, wherever the feature applies. A password, a key, and a token stay with the feature that guards them. The assistant uses the same permission as the screen.

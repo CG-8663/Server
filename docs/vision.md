@@ -87,6 +87,8 @@ Notifications are server-wide and show in the bell. Toasts are feedback for the 
 
 The assistant looks things up on this server and can propose a change. The person approves that change. They choose which providers to try, and in which order. The owner may offer one provider to other accounts, and those accounts may refuse it. A provider someone else added is not shown, apart from that offer. When the person puts Hermes first, Hermes can act on this server itself. Hermes is not a backup for the other providers.
 
+A feature that keeps data also lets the assistant look up every non-sensitive fact in that data, in the same change. The lookup covers this server, a joined computer, a virtual machine, a system container, and an application, wherever that feature applies. A password, a key, and a token stay with the feature that guards them. The assistant uses the same permission as the screen.
+
 ### Alerts
 
 When a measure crosses a warning or a danger, Home shows it on the gauge. Opening it names the machines. The interface does not hide a full disk, a hot CPU, or a low battery behind a separate tool. Home's gauges stay aggregates. On a machine, a tap cycles the same readings through one line, three lines, and gauges. That choice belongs to the account. A machine does not say "Tap for details".
@@ -112,6 +114,7 @@ Until those exist, the product still tells the truth about health, access, and w
 - The shell is Terminal. The machine's screen is Desktop. Those names stay the same on this server, a joined computer, and a virtual machine.
 - Sign-in, TLS, and the grants on a connector stay in force. A clearer screen does not drop them.
 - Numbers, file lists, and permissions come from the machine. The interface does not fill a gap with a made-up value.
+- A feature that keeps data exposes every non-sensitive fact in that data to the assistant when the feature lands. A password, a key, and a token stay guarded. The lookup uses the same permission as the screen.
 
 ## What this is not
 
