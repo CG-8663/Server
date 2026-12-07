@@ -174,3 +174,33 @@ test('containers_create drops a model root password and keeps the SSH key out of
 		await rm(dataDir, {recursive: true, force: true})
 	}
 })
+
+test('clearing a link speed still gets an Approve card', async () => {
+	const events = await run('home_setLinkSpeed', {machineId: 'server', megabits: null})
+	const card = events.find((e) => e.event === 'action')
+	assert.equal(card?.data?.title, 'Clear the saved link speed for this server')
+	assert.equal(card.data.rpc.input.megabits, null)
+})
+
+test('a place with only one coordinate makes no Approve card', async () => {
+	const events = await run('home_setPlace', {machineId: 'server', name: 'Office', lat: 40.7})
+	assert.equal(events.some((e) => e.event === 'action'), false)
+	assert.equal(events.some((e) => e.event === 'tool' && e.data.state === 'error'), true)
+})
+
+test('Tailscale preferences with nothing to change make no Approve card', async () => {
+	const events = await run('tailscale_setPrefs', {})
+	assert.equal(events.some((e) => e.event === 'action'), false)
+})
+
+test('formatting a drive says what will be erased', async () => {
+	const events = await run('storage_format', {device: '/dev/sdb', filesystem: 'blank'})
+	const card = events.find((e) => e.event === 'action')
+	assert.equal(card?.data?.title, 'Format /dev/sdb')
+	assert.match(card.data.detail, /Erases everything/)
+})
+
+test('a Btrfs import without a name makes no Approve card', async () => {
+	const events = await run('storage_importPool', {uuid: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'})
+	assert.equal(events.some((e) => e.event === 'action'), false)
+})

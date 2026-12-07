@@ -7,7 +7,7 @@ import {test} from 'node:test'
 import {openAccounts} from '../omarchyd/accounts.mjs'
 import {createAssistant} from '../omarchyd/assistant.mjs'
 import {createConversations} from '../omarchyd/assistant/conversations.mjs'
-import {SYSTEM_PROMPT, wrapUntrustedToolResult} from '../omarchyd/assistant/loop.mjs'
+import {SYSTEM_PROMPT, omitTailscaleSignIn, wrapUntrustedToolResult} from '../omarchyd/assistant/loop.mjs'
 import {describeReachFailure, streamChat, verifyKey} from '../omarchyd/assistant/providers.mjs'
 import {READ_TOOLS, WRITE_TOOLS, appearanceCatalog, coerceDeskShell, filterAppStore, toolsFor} from '../omarchyd/assistant/tools.mjs'
 import {startOmarchyd} from '../omarchyd/server.mjs'
@@ -220,6 +220,10 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'system_memoryUsage',
 		'system_gpuUsage',
 		'system_cpuTemperature',
+		'system_batteryUsage',
+		'system_cpuPower',
+		'system_networkUsage',
+		'system_history',
 		'system_uptime',
 		'system_device',
 		'system_osInfo',
@@ -228,10 +232,15 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'system_getHostname',
 		'system_getIpAddresses',
 		'apps_list',
+		'apps_updates',
 		'appStore_app',
 		'appStore_search',
 		'machines_list',
 		'machines_details',
+		'machines_stats',
+		'machines_node',
+		'machines_backups',
+		'machines_tasks',
 		'machines_addresses',
 		'machines_osImages',
 		'machines_capabilities',
@@ -242,6 +251,8 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'clips_list',
 		'containers_status',
 		'containers_list',
+		'containers_stats',
+		'containers_backups',
 		'usb_list',
 		'swarm_list',
 		'swarm_alerts',
@@ -255,13 +266,24 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 		'swarm_backups_status',
 		'omarchy_plugins',
 		'omarchy_listBackgrounds',
+		'home_places',
+		'home_linkSpeeds',
+		'home_signIns',
+		'home_requests',
+		'storage_status',
+		'storage_disks',
+		'storage_pools',
+		'backups_status',
+		'system_services',
+		'system_service_logs',
+		'tailscale_status',
 		'appearance_list',
 		'notifications_get',
 	])
 	assert.deepEqual(READ_TOOLS.find((t) => t.name === 'system_diskUsage'), {
 		name: 'system_diskUsage',
 		rpc: 'system.diskUsage',
-		description: 'Disk used and free on this server',
+		description: 'Disk used and free on this server, including each app, each virtual machine, and other mounted drives',
 		parameters: {type: 'object', properties: {}},
 		ownerOnly: false,
 	})
@@ -270,6 +292,22 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_alerts').rpc, 'swarm.alerts')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_alerts').ownerOnly, true)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_history').parameters.properties.range.enum.join(','), '1h,24h')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'system_history').parameters.properties.range.enum.join(','), '1h,24h')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'system_networkUsage').rpc, 'system.networkUsage')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'system_networkUsage').ownerOnly, false)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'home_places').rpc, 'home.places')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'home_places').ownerOnly, false)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'home_linkSpeeds').ownerOnly, true)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'machines_stats').ownerOnly, false)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'containers_stats').ownerOnly, true)
+	assert.equal(READ_TOOLS.find((t) => t.name === 'storage_disks').rpc, 'storage.disks')
+	assert.equal(READ_TOOLS.find((t) => t.name === 'apps_updates').rpc, 'apps.updates')
+	assert.equal(toolsFor('member').some((t) => t.name === 'home_places' || t.name === 'system_networkUsage' || t.name === 'machines_stats' || t.name === 'apps_updates'), true)
+	assert.equal(toolsFor('member').some((t) => t.name === 'home_linkSpeeds' || t.name === 'containers_stats' || t.name === 'backups_status' || t.name === 'tailscale_status' || t.name === 'system_services'), false)
+	assert.match(SYSTEM_PROMPT, /home_places/)
+	assert.match(SYSTEM_PROMPT, /system_networkUsage/)
+	assert.match(SYSTEM_PROMPT, /machines_stats/)
+	assert.match(SYSTEM_PROMPT, /home_linkSpeeds/)
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_service_logs').rpc, 'swarm.services.logs')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_service_logs').parameters.properties.kind.enum.join(','), 'user,system,container')
 	assert.equal(READ_TOOLS.find((t) => t.name === 'swarm_files_list').rpc, 'swarm.files.list')
@@ -366,6 +404,139 @@ test('read tools are the curated list and members do not get swarm_list', () => 
 	assert.equal(toolsFor('owner').some((t) => t.name === 'swarm_storage_disks'), true)
 	assert.equal([...READ_TOOLS, ...WRITE_TOOLS].some((t) => /shell|podman|web_search|x_search/i.test(t.name)), false)
 	assert.equal(WRITE_TOOLS.some((t) => t.name === 'apps_install'), true)
+	const place = WRITE_TOOLS.find((t) => t.name === 'home_setPlace')
+	assert.equal(place.rpc, 'home.setPlace')
+	assert.equal(place.ownerOnly, true)
+	assert.deepEqual(place.parameters.required, ['machineId', 'name'])
+	const speed = WRITE_TOOLS.find((t) => t.name === 'home_setLinkSpeed')
+	assert.equal(speed.ownerOnly, true)
+	assert.deepEqual(speed.parameters.properties.megabits.type, ['integer', 'null'])
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'machines_backup').ownerOnly, false)
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'machines_backup').rpc, 'machines.backup')
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'machines_restoreBackup').rpc, 'machines.restoreBackup')
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'containers_backup').ownerOnly, true)
+	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'containers_restoreBackup').parameters.required, ['file', 'as'])
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'backups_runNow').rpc, 'backups.runNow')
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'backups_restoreApp').ownerOnly, true)
+	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'backups_restoreComputer').parameters.required, ['id', 'snapshotId'])
+	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'system_services_control').parameters.properties.kind.enum, ['user', 'container'])
+	assert.deepEqual(WRITE_TOOLS.find((t) => t.name === 'system_services_control').parameters.properties.action.enum, ['start', 'stop', 'restart'])
+	const format = WRITE_TOOLS.find((t) => t.name === 'storage_format')
+	assert.equal(format.ownerOnly, true)
+	assert.match(format.description, /erases everything/i)
+	assert.match(WRITE_TOOLS.find((t) => t.name === 'storage_forgetPool').description, /nothing on the drives is erased/i)
+	assert.match(WRITE_TOOLS.find((t) => t.name === 'swarm_storage_format').description, /erases everything/i)
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'swarm_storage_mount').rpc, 'swarm.storage.mount')
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'tailscale_login').rpc, 'tailscale.login')
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'tailscale_login').ownerOnly, true)
+	assert.equal(WRITE_TOOLS.find((t) => t.name === 'apps_update').rpc, 'apps.update')
+	assert.equal(toolsFor('member').some((t) => t.name === 'machines_backup' || t.name === 'machines_restoreBackup'), true)
+	assert.equal(toolsFor('member').some((t) => t.name === 'home_setPlace' || t.name === 'home_setLinkSpeed' || t.name === 'storage_format' || t.name === 'swarm_storage_format' || t.name === 'tailscale_login' || t.name === 'backups_runNow' || t.name === 'system_services_control' || t.name === 'containers_backup'), false)
+	assert.match(SYSTEM_PROMPT, /home_setPlace/)
+	assert.match(SYSTEM_PROMPT, /storage_format erases/)
+	assert.match(SYSTEM_PROMPT, /tailscale_login/)
+	assert.match(SYSTEM_PROMPT, /apps_update/)
+	assert.match(SYSTEM_PROMPT, /system_services_control/)
+})
+
+test('a Tailscale sign-in link is left out of what the model sees', () => {
+	const url = 'https://login.tailscale.com/a/secretlink'
+	const out = omitTailscaleSignIn({authUrl: url, backendState: 'NeedsLogin', health: [`Visit ${url} to sign in`], tailnet: 'home'})
+	assert.equal(out.needsSignIn, true)
+	assert.equal(out.authUrl, undefined)
+	assert.equal(out.backendState, 'NeedsLogin')
+	assert.equal(out.tailnet, 'home')
+	assert.equal(JSON.stringify(out).includes('secretlink'), false)
+	assert.equal(omitTailscaleSignIn({authUrl: '', backendState: 'Running'}).needsSignIn, false)
+	assert.equal(omitTailscaleSignIn(true), true)
+	const prefs = omitTailscaleSignIn({
+		authUrl: url,
+		backendState: 'NeedsLogin',
+		health: [`Visit ${url} to sign in`],
+		prefs: {wantRunning: false, controlUrl: 'https://controlplane.tailscale.com', exitNodeId: 'n9k2peer'},
+	})
+	assert.equal(prefs.needsSignIn, true)
+	assert.equal(prefs.authUrl, undefined)
+	assert.equal(prefs.prefs.controlUrl, 'https://controlplane.tailscale.com')
+	assert.equal(prefs.prefs.exitNodeId, 'n9k2peer')
+	assert.equal(JSON.stringify(prefs).includes('secretlink'), false)
+})
+
+test('tailscale_status does not send the sign-in link to the model', async () => {
+	const url = 'https://login.tailscale.com/a/secretlink'
+	const {runProcedure} = factsProcedure(async (name) => {
+		if (name === 'tailscale.status') return {authUrl: url, backendState: 'NeedsLogin', health: [`Visit ${url}`], tailnet: 'home'}
+	})
+	const {seen, fetchImpl} = scripted([toolSse('call_ts', 'tailscale_status', '{}'), textSse('Waiting to sign in')])
+	const box = await withAssistant({runProcedure, fetchImpl})
+	try {
+		await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'is tailscale up', emit: () => {}})
+		assert.equal(JSON.stringify(seen).includes('secretlink'), false)
+		const tool = seen.flatMap((s) => s.body?.messages ?? []).find((m) => m.role === 'tool')
+		const body = JSON.parse(tool.content)
+		assert.equal(body.needsSignIn, true)
+		assert.equal(body.authUrl, undefined)
+		assert.equal(body.tailnet, 'home')
+	} finally {
+		await box.close()
+	}
+})
+
+test('approving Tailscale sign-in does not keep the sign-in link', async () => {
+	const url = 'https://login.tailscale.com/a/secretlink'
+	const {calls, runProcedure} = factsProcedure(async (name) => {
+		if (name === 'tailscale.login') return {authUrl: url, backendState: 'NeedsLogin'}
+	})
+	const {fetchImpl} = scripted([toolSse('call_in', 'tailscale_login', '{}'), textSse('Open the Tailscale screen')])
+	const box = await withAssistant({runProcedure, fetchImpl})
+	try {
+		const events = []
+		const out = await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'sign tailscale in', emit: (e) => events.push(e)})
+		const action = events.find((e) => e.event === 'action')?.data
+		assert.equal(action.toolName, 'tailscale_login')
+		assert.equal(JSON.stringify(action).includes('secretlink'), false)
+		const done = await box.asst.procedures['assistant.approve'].run({actionId: action.id}, {auth: {userId: 'owner'}})
+		assert.equal(done.status, 'done')
+		assert.equal(calls.some((c) => c.name === 'tailscale.login'), true)
+		const saved = await box.asst.procedures['assistant.getConversation'].run({id: out.conversationId}, {auth: {userId: 'owner'}})
+		assert.equal(JSON.stringify(saved).includes('secretlink'), false)
+		assert.match(saved.messages.find((m) => m.role === 'tool').content, /needsSignIn":true/)
+	} finally {
+		await box.close()
+	}
+})
+
+test('approving Tailscale settings does not keep the sign-in link', async () => {
+	const url = 'https://login.tailscale.com/a/secretlink'
+	const {calls, runProcedure} = factsProcedure(async (name) => {
+		if (name === 'tailscale.setPrefs') {
+			return {
+				authUrl: url,
+				backendState: 'NeedsLogin',
+				health: [`Visit ${url} to sign in`],
+				prefs: {wantRunning: false, controlUrl: 'https://controlplane.tailscale.com'},
+				tailnet: 'home',
+			}
+		}
+	})
+	const {fetchImpl} = scripted([toolSse('call_pref', 'tailscale_setPrefs', JSON.stringify({wantRunning: false})), textSse('Updated')])
+	const box = await withAssistant({runProcedure, fetchImpl})
+	try {
+		const events = []
+		const out = await box.asst.runTurn({userId: 'owner', role: 'owner', message: 'turn tailscale off', emit: (e) => events.push(e)})
+		const action = events.find((e) => e.event === 'action')?.data
+		assert.equal(action.toolName, 'tailscale_setPrefs')
+		const done = await box.asst.procedures['assistant.approve'].run({actionId: action.id}, {auth: {userId: 'owner'}})
+		assert.equal(done.status, 'done')
+		assert.equal(calls.some((c) => c.name === 'tailscale.setPrefs'), true)
+		const saved = await box.asst.procedures['assistant.getConversation'].run({id: out.conversationId}, {auth: {userId: 'owner'}})
+		assert.equal(JSON.stringify(saved).includes('secretlink'), false)
+		const tool = saved.messages.find((m) => m.role === 'tool')
+		assert.match(tool.content, /needsSignIn":true/)
+		assert.match(tool.content, /controlplane\.tailscale\.com/)
+	} finally {
+		await box.close()
+	}
 })
 
 test('usb tools wrap usb.list/attach/detach and attach is owner-only', () => {

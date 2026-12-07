@@ -1,7 +1,7 @@
 import {createChatGpt} from './assistant/chatgpt.mjs'
 import {createConversations} from './assistant/conversations.mjs'
 import {createKeyStore, customBasePermitted, normalizeBaseUrl, presetBaseUrl} from './assistant/keys.mjs'
-import {createLoop, publicAction, publicSshKey} from './assistant/loop.mjs'
+import {createLoop, omitTailscaleSignIn, publicAction, publicSshKey} from './assistant/loop.mjs'
 import {callMcpTool} from './assistant/mcp.mjs'
 import {verifyKey} from './assistant/providers.mjs'
 import {coerceDeskShell, declaredArgs, writeTool} from './assistant/tools.mjs'
@@ -56,7 +56,14 @@ function ownerMessage(toolName) {
 	if (toolName === 'omarchy_installPlugin') return 'Only the server’s owner can install Omarchy plugins'
 	if (toolName === 'omarchy_removePlugin') return 'Only the server’s owner can remove Omarchy plugins'
 	if (toolName === 'omarchy_setBackground') return 'Only the server’s owner can change the wallpaper'
-	if (String(toolName ?? '').startsWith('swarm_')) return 'Only the server’s owner can manage the local swarm'
+	const name = String(toolName ?? '')
+	if (name.startsWith('swarm_')) return 'Only the server’s owner can manage the local swarm'
+	if (name.startsWith('storage_')) return 'Only the server’s owner can change storage'
+	if (name.startsWith('backups_')) return 'Only the server’s owner can manage backups'
+	if (name.startsWith('tailscale_')) return 'Only the server’s owner can manage Tailscale'
+	if (name.startsWith('home_')) return 'Only the server’s owner can change a machine’s place or link speed'
+	if (name.startsWith('system_services')) return 'Only the server’s owner can change a service'
+	if (name.startsWith('containers_')) return 'Only the server’s owner can manage containers'
 	return 'Only the server’s owner can change the desktop’s theme'
 }
 
@@ -249,7 +256,9 @@ export function createAssistant({dataDir, accounts, now, runProcedure, fetchImpl
 			const done = {...running, status: 'done', resolvedAt: stamp()}
 			delete done.error
 			await conversations.saveAction(who.userId, done)
-			await appendOutcome(who, action, conceal(toolText(result, secret)))
+			// setPrefs returns the same status as the Tailscale screen, including the sign-in link.
+			const told = typeof path === 'string' && path.startsWith('tailscale.') ? omitTailscaleSignIn(result) : result
+			await appendOutcome(who, action, conceal(toolText(told, secret)))
 			return publicAction(done)
 		} finally {
 			inflight.delete(id)
