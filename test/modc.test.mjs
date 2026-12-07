@@ -42,6 +42,12 @@ test('an export mentioned in one file is local', () => {
 	assert.deepEqual(names, ['onlyInThisFile'])
 })
 
+test('a spread call counts, and a property access does not', () => {
+	const file = {path: '/repo/gauges.ts', rel: 'web/src/swarm/gauges.ts', bytes: 10, test: false, text: 'export function live() { return [...gpuItems(), items.map((x) => x)] }\nfunction gpuItems() { return 1 }\nfunction map() { return 2 }\nlive()\n'}
+	const found = classifyFunctions([file], () => null)
+	assert.deepEqual(found.dead.map((item) => item.name), ['map'])
+})
+
 test('a lazy import counts as a call, and a test-only import stays test-only', () => {
 	const swarm = {path: '/repo/Swarm.tsx', rel: 'web/src/swarm/Swarm.tsx', bytes: 20, test: false, text: 'export function RemoveComputer() { return null }\nexport function unusedInsideSwarm() { return 1 }\n'}
 	const host = {path: '/repo/removeHost.tsx', rel: 'web/src/swarm/removeHost.tsx', bytes: 10, test: false, text: "const RemoveComputer = lazy(() => import('./Swarm').then((m) => ({default: m.RemoveComputer})))\n"}

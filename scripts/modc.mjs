@@ -224,7 +224,14 @@ export function importBindings(text) {
 }
 
 function mentions(text, name) {
-	return new RegExp(`(?<![.\\w$])${ident(name)}\\b`).test(text)
+	const re = new RegExp(`(?<![\\w$])${ident(name)}\\b`, 'g')
+	for (const match of text.matchAll(re)) {
+		const index = match.index ?? 0
+		const before = text.slice(Math.max(0, index - 3), index)
+		if (before.endsWith('.') && !before.endsWith('...')) continue
+		return true
+	}
+	return false
 }
 
 function bodyWithout(text, name, defLine) {
