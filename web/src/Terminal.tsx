@@ -16,6 +16,7 @@ import {terminalCloseOutcome, terminalStatusLabel} from './terminalClose'
 import {forwardTerminalInput, ignoreOpeningFocus} from './terminalInput'
 import {isTerminalReply, osc52Action, osc52Reply, pasteInto, selectableLines, terminalClipTarget, terminalLocalCopyUsesBrowser, terminalPasteDecision, terminalPasteText} from './terminalPaste'
 import type {SessionClip} from './terminalPaste'
+import {cellOf, noteMouseEncoding, stepsFromCarry, swipeKind, wheelReports, type WheelEncoding} from './termScroll'
 import {SEQ, applyTerminalModifiers} from './terminalKeys'
 import {AppIcon, haptic, useConfirm, usePortalRoot, useScreenLock, useToast} from './ui'
 
@@ -226,6 +227,15 @@ export function TerminalScreen({
 		// A program in the shell copies with OSC 52. tmux stores that in its paste buffer, so a copy
 		// from inside the shell (Grok's copy command, for example) always addresses MODC's clipboard.
 		// That key never reaches the browser, so ⌘C and Ctrl+Shift+C cannot steer it.
+		// The program’s mouse request. SGR cells (`1006`) are the reports a swipe can write.
+		// Pixel mode (`1016`) uses another scale, so a swipe leaves it alone.
+		let wheelEncoding: WheelEncoding = 'none'
+		const onDecset = (flag: 'h' | 'l') => (params: (number | number[])[]) => {
+			wheelEncoding = noteMouseEncoding(wheelEncoding, flag, params)
+			return false
+		}
+		const mouseOn = term.parser.registerCsiHandler({prefix: '?', final: 'h'}, onDecset('h'))
+		const mouseOff = term.parser.registerCsiHandler({prefix: '?', final: 'l'}, onDecset('l'))
 		const oscDispose = term.parser.registerOscHandler(52, (data) => {
 			const action = osc52Action(data)
 			if (!action) return false
@@ -562,17 +572,39 @@ export function TerminalScreen({
 		rootEl?.addEventListener('viewportchange', onResize)
 
 		// -- Touch: scroll like a phone app ---------------------------------------------------
-		// A drag moves the text with your finger and keeps going when you let go (momentum). In
-		// full-screen programs (less, man, vim) there's no history to scroll, so a drag sends the
-		// arrow keys instead, as a mouse wheel would. A tap still opens the keyboard, and a long
-		// press still offers Paste.
+		// A drag moves the text with your finger and keeps going when you let go. When the
+		// program has asked for SGR mouse cells, the drag writes a wheel report at the cell
+		// under the finger. A full-screen program that left the mouse off gets arrow keys.
+		// The shell scrolls the terminal’s own page. A tap still opens the keyboard, and a
+		// long press still offers Paste.
 		const viewport = () => el.querySelector<HTMLElement>('.xterm-viewport')
+		const renderedCell = () => {
+			const dims = (term as any)._core?._renderService?.dimensions?.css?.cell
+			const font = term.options.fontSize ?? BASE_FONT
+			return {w: dims?.width || font * 0.6, h: dims?.height || font * 1.15 * 1.2}
+		}
 		let touch: {startY: number; y: number; t: number; v: number; moved: boolean; carry: number} | null = null
+		let aimX = 0
+		let aimY = 0
+		let wheelCarry = 0
 		let fling = 0
 		const stopFling = () => cancelAnimationFrame(fling)
 		// dy > 0: the text moves up (towards newer lines).
 		const scrollBy = (dy: number) => {
-			if (term.buffer.active.type === 'alternate') {
+			const alternate = term.buffer.active.type === 'alternate'
+			const kind = swipeKind(term.modes.mouseTrackingMode, wheelEncoding, alternate)
+			if (kind === 'wheel') {
+				const {w, h} = renderedCell()
+				const stepped = stepsFromCarry(wheelCarry, dy, h)
+				wheelCarry = stepped.carry
+				const screen = el.querySelector('.xterm-screen') ?? el
+				const rect = screen.getBoundingClientRect()
+				const at = cellOf(aimX, aimY, rect.left, rect.top, w, h, term.cols, term.rows)
+				const out = wheelReports(stepped.steps, at.col, at.row)
+				if (out) send(out)
+				return true
+			}
+			if (kind === 'arrows') {
 				if (!touch) return false
 				touch.carry += dy
 				const rowH = cell().h * ((term.options.fontSize ?? BASE_FONT) / BASE_FONT)
@@ -599,6 +631,9 @@ export function TerminalScreen({
 			if (e.touches.length !== 1) return void (touch = null)
 			const y = e.touches[0].clientY
 			const x = e.touches[0].clientX
+			aimX = x
+			aimY = y
+			wheelCarry = 0
 			touch = {startY: y, y, t: performance.now(), v: 0, moved: false, carry: 0}
 			holdTimer = window.setTimeout(() => {
 				if (touch && !touch.moved) (haptic(10), setPressPaste({x, y}))
@@ -617,6 +652,8 @@ export function TerminalScreen({
 			const dt = Math.max(1, now - touch.t)
 			touch.v = 0.75 * (dy / dt) + 0.25 * touch.v
 			touch.y = y
+			aimX = e.touches[0].clientX
+			aimY = y
 			touch.t = now
 			scrollBy(dy)
 		}
@@ -626,9 +663,10 @@ export function TerminalScreen({
 			touch = null
 			if (!t?.moved) return
 			e.stopPropagation()
-			// Let go mid-swipe: keep going and slow down, as a phone does (not in full-screen programs).
+			// Let go mid-swipe: keep going and slow down. Arrow-key programs stop with the finger.
 			let v = performance.now() - t.t > 80 ? 0 : t.v
-			if (term.buffer.active.type === 'alternate' || Math.abs(v) < 0.05) return
+			const kind = swipeKind(term.modes.mouseTrackingMode, wheelEncoding, term.buffer.active.type === 'alternate')
+			if (kind === 'arrows' || Math.abs(v) < 0.05) return
 			let last = performance.now()
 			const step = (now: number) => {
 				const dt = now - last
@@ -665,6 +703,8 @@ export function TerminalScreen({
 			ta?.removeEventListener('blur', onBlur)
 			wsRef.current?.close()
 			oscDispose.dispose()
+			mouseOn.dispose()
+			mouseOff.dispose()
 			window.clearTimeout(suppressTimer)
 			el.removeEventListener('contextmenu', onContextMenu)
 			el.removeEventListener('paste', onPaste, true)
