@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {cellOf, noteMouseEncoding, stepsFromCarry, swipeKind, wheelReports} from '../web/src/termScroll.ts'
+import {cellOf, noteMouseEncoding, noteTerminalReset, stepsFromCarry, swipeKind, wheelReports} from '../web/src/termScroll.ts'
 
 test('a program that asked for SGR cells gets a wheel, and every other program keeps its swipe', () => {
 	assert.equal(swipeKind('any', 'sgr', false), 'wheel')
@@ -13,6 +13,13 @@ test('a program that asked for SGR cells gets a wheel, and every other program k
 	assert.equal(swipeKind('x10', 'sgr', true), 'arrows')
 	assert.equal(swipeKind('any', 'pixels', false), 'viewport')
 	assert.equal(swipeKind('any', 'none', true), 'arrows')
+})
+
+test('a reset clears the encoding, so the next program keeps its own swipe', () => {
+	assert.equal(noteTerminalReset(), 'none')
+	assert.equal(swipeKind('vt200', noteTerminalReset(), false), 'viewport')
+	assert.equal(swipeKind('any', noteTerminalReset(), true), 'arrows')
+	assert.equal(swipeKind('drag', 'sgr', true), 'wheel')
 })
 
 test('mouse mode tracks the last cell or pixel request', () => {

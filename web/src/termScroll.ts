@@ -6,6 +6,11 @@ export type WheelEncoding = 'none' | 'sgr' | 'pixels'
 
 export type SwipeKind = 'wheel' | 'arrows' | 'viewport'
 
+/** RIS and a soft reset clear mouse modes and do not send `1006l`. The next program has no encoding until it asks. */
+export function noteTerminalReset(): WheelEncoding {
+	return 'none'
+}
+
 /** The encoding the program last asked for. `1006` is cells. `1016` is pixels. A later request wins. */
 export function noteMouseEncoding(encoding: WheelEncoding, flag: 'h' | 'l', params: readonly (number | number[])[]): WheelEncoding {
 	let next = encoding

@@ -16,7 +16,7 @@ import {sessionEndedActions, terminalCloseOutcome, terminalStatusLabel} from './
 import {forwardTerminalInput, ignoreOpeningFocus} from './terminalInput'
 import {isTerminalReply, osc52Action, osc52Reply, pasteInto, selectableLines, terminalClipTarget, terminalLocalCopyUsesBrowser, terminalPasteDecision, terminalPasteText} from './terminalPaste'
 import type {SessionClip} from './terminalPaste'
-import {cellOf, noteMouseEncoding, stepsFromCarry, swipeKind, wheelReports, type WheelEncoding} from './termScroll'
+import {cellOf, noteMouseEncoding, noteTerminalReset, stepsFromCarry, swipeKind, wheelReports, type WheelEncoding} from './termScroll'
 import {SEQ, applyTerminalModifiers} from './terminalKeys'
 import {AppIcon, haptic, useConfirm, usePortalRoot, useScreenLock, useToast} from './ui'
 
@@ -232,13 +232,20 @@ export function TerminalScreen({
 		// That key never reaches the browser, so ⌘C and Ctrl+Shift+C cannot steer it.
 		// The program’s mouse request. SGR cells (`1006`) are the reports a swipe can write.
 		// Pixel mode (`1016`) uses another scale, so a swipe leaves it alone.
+		// A full reset (`ESC c`) and a soft reset (`CSI ! p`) clear those modes without `1006l`.
 		let wheelEncoding: WheelEncoding = 'none'
 		const onDecset = (flag: 'h' | 'l') => (params: (number | number[])[]) => {
 			wheelEncoding = noteMouseEncoding(wheelEncoding, flag, params)
 			return false
 		}
+		const clearWheel = () => {
+			wheelEncoding = noteTerminalReset()
+			return false
+		}
 		const mouseOn = term.parser.registerCsiHandler({prefix: '?', final: 'h'}, onDecset('h'))
 		const mouseOff = term.parser.registerCsiHandler({prefix: '?', final: 'l'}, onDecset('l'))
+		const onReset = term.parser.registerEscHandler({final: 'c'}, clearWheel)
+		const onSoftReset = term.parser.registerCsiHandler({intermediates: '!', final: 'p'}, clearWheel)
 		const oscDispose = term.parser.registerOscHandler(52, (data) => {
 			const action = osc52Action(data)
 			if (!action) return false
@@ -708,6 +715,8 @@ export function TerminalScreen({
 			oscDispose.dispose()
 			mouseOn.dispose()
 			mouseOff.dispose()
+			onReset.dispose()
+			onSoftReset.dispose()
 			window.clearTimeout(suppressTimer)
 			el.removeEventListener('contextmenu', onContextMenu)
 			el.removeEventListener('paste', onPaste, true)
