@@ -15,7 +15,7 @@ test('a program that asked for SGR cells gets a wheel, and every other program k
 	assert.equal(swipeKind('any', 'none', true), 'arrows')
 })
 
-test('a reset clears the encoding, so the next program keeps its own swipe', () => {
+test('a full reset clears the encoding, so the next program keeps its own swipe', () => {
 	assert.equal(noteTerminalReset(), 'none')
 	assert.equal(swipeKind('vt200', noteTerminalReset(), false), 'viewport')
 	assert.equal(swipeKind('any', noteTerminalReset(), true), 'arrows')

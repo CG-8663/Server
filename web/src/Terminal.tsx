@@ -232,7 +232,7 @@ export function TerminalScreen({
 		// That key never reaches the browser, so ⌘C and Ctrl+Shift+C cannot steer it.
 		// The program’s mouse request. SGR cells (`1006`) are the reports a swipe can write.
 		// Pixel mode (`1016`) uses another scale, so a swipe leaves it alone.
-		// A full reset (`ESC c`) and a soft reset (`CSI ! p`) clear those modes without `1006l`.
+		// A full reset (`ESC c`) clears those modes without `1006l`. A soft reset leaves them.
 		let wheelEncoding: WheelEncoding = 'none'
 		const onDecset = (flag: 'h' | 'l') => (params: (number | number[])[]) => {
 			wheelEncoding = noteMouseEncoding(wheelEncoding, flag, params)
@@ -245,7 +245,6 @@ export function TerminalScreen({
 		const mouseOn = term.parser.registerCsiHandler({prefix: '?', final: 'h'}, onDecset('h'))
 		const mouseOff = term.parser.registerCsiHandler({prefix: '?', final: 'l'}, onDecset('l'))
 		const onReset = term.parser.registerEscHandler({final: 'c'}, clearWheel)
-		const onSoftReset = term.parser.registerCsiHandler({intermediates: '!', final: 'p'}, clearWheel)
 		const oscDispose = term.parser.registerOscHandler(52, (data) => {
 			const action = osc52Action(data)
 			if (!action) return false
@@ -716,7 +715,6 @@ export function TerminalScreen({
 			mouseOn.dispose()
 			mouseOff.dispose()
 			onReset.dispose()
-			onSoftReset.dispose()
 			window.clearTimeout(suppressTimer)
 			el.removeEventListener('contextmenu', onContextMenu)
 			el.removeEventListener('paste', onPaste, true)

@@ -6,7 +6,7 @@ export type WheelEncoding = 'none' | 'sgr' | 'pixels'
 
 export type SwipeKind = 'wheel' | 'arrows' | 'viewport'
 
-/** RIS and a soft reset clear mouse modes and do not send `1006l`. The next program has no encoding until it asks. */
+/** RIS (`ESC c`) clears mouse modes and does not send `1006l`. A soft reset leaves mouse tracking and SGR in place. */
 export function noteTerminalReset(): WheelEncoding {
 	return 'none'
 }
