@@ -7,6 +7,7 @@ import {mutate, query} from './api'
 import {Icon} from './icons'
 import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from './roving'
 import {TerminalScreen} from './Terminal'
+import {tabStripWheel} from './terminalClose'
 import {haptic, useConfirm, useToast} from './ui'
 
 const MAIN = 'main'
@@ -81,6 +82,19 @@ function TerminalTabSet(props: TabProps) {
 	useEffect(() => {
 		strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({block: 'nearest', inline: 'nearest'})
 	}, [current])
+	useEffect(() => {
+		const el = strip.current
+		if (!el) return
+		const onWheel = (e: WheelEvent) => {
+			if (el.scrollWidth <= el.clientWidth + 1) return
+			const delta = tabStripWheel(e.deltaX, e.deltaY)
+			if (!delta) return
+			e.preventDefault()
+			el.scrollLeft += delta
+		}
+		el.addEventListener('wheel', onWheel, {passive: false})
+		return () => el.removeEventListener('wheel', onWheel)
+	}, [])
 
 	const close = useMutation({
 		mutationFn: (tab: string) => mutate<{tabs: string[]}>('terminal.closeTab', {...(scope.input ?? {}), tab}),
@@ -101,6 +115,16 @@ function TerminalTabSet(props: TabProps) {
 		setClosed((c) => c.filter((t) => t !== name))
 		setActive(name)
 	}
+	const drop = (tab: string) => {
+		const i = tabs.indexOf(tab)
+		if (tab === current) setActive(tabs[i + 1] ?? tabs[i - 1] ?? MAIN)
+		setClosed((c) => (c.includes(tab) ? c : [...c, tab]))
+		if (!scope.persistent) {
+			setOpened((o) => o.filter((t) => t !== tab))
+			return
+		}
+		close.mutate(tab)
+	}
 	const remove = async (tab: string) => {
 		haptic(6)
 		const ok = await confirm({
@@ -112,14 +136,7 @@ function TerminalTabSet(props: TabProps) {
 			icon: 'close',
 		})
 		if (!ok) return
-		const i = tabs.indexOf(tab)
-		if (tab === current) setActive(tabs[i + 1] ?? tabs[i - 1] ?? MAIN)
-		setClosed((c) => [...c, tab])
-		if (!scope.persistent) {
-			setOpened((o) => o.filter((t) => t !== tab))
-			return
-		}
-		close.mutate(tab)
+		drop(tab)
 	}
 
 	const bar = (
@@ -145,7 +162,7 @@ function TerminalTabSet(props: TabProps) {
 	// The command to have ready goes to the tab that was open first, once.
 	const input = useRef(props.input)
 	const first = useRef(current)
-	return <TerminalScreen {...props} input={current === first.current ? input.current : undefined} session={current === MAIN ? undefined : current} tabs={bar} />
+	return <TerminalScreen {...props} input={current === first.current ? input.current : undefined} session={current === MAIN ? undefined : current} tabs={bar} onCloseTab={tabs.length > 1 ? () => drop(current) : undefined} />
 }
 
 /** "Terminal 1", "Terminal 2"… by position, like a browser's tabs. */
