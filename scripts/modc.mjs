@@ -823,11 +823,15 @@ export function reportSlim(root) {
 	return rows.join('\n')
 }
 
+function rgDown(proc) {
+	return Boolean(proc.error) || (proc.status ?? 2) > 1
+}
+
 function cmdWhere(root, name) {
 	if (name.length < 2) die('name is too short')
 	const listed = run(['rg', '-n', '--max-count', '5', '-g', '!dist/**', '-g', '!node_modules/**', '-g', '*.{mjs,js,ts,tsx,py}', `(?:function|class|const|let|var)\\s+${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, '.'], root)
 	const plain = run(['rg', '-n', '-F', '--max-count', '8', '-g', '!dist/**', '-g', '!node_modules/**', '-g', '*.{mjs,js,ts,tsx,py}', name, '.'], root)
-	if ((listed.status ?? 1) > 1) die(listed.stderr.trim() || 'rg failed')
+	if (rgDown(listed) || rgDown(plain)) die((listed.stderr || plain.stderr || '').trim() || 'rg failed')
 	const hits = []
 	const seen = new Set()
 	for (const line of `${listed.stdout ?? ''}\n${plain.stdout ?? ''}`.split('\n')) {
@@ -893,17 +897,16 @@ function cmdStatus(root) {
 	process.stdout.write(clip(rows.join('\n')))
 }
 
-function cmdDiff(root, path) {
+export function cmdDiff(root, path) {
 	if (!path) {
 		const stat = run(['git', 'diff', '--stat', 'HEAD'], root)
-		process.stdout.write(clip(stat.stdout || 'clean'))
-		return
+		return clip(stat.stdout || 'clean')
 	}
 	const relPath = path.startsWith('/') ? relative(root, resolve(path)) : path
 	if (relPath.startsWith('..') || relPath.split('/').includes('..')) die('path is outside the checkout')
-	const diff = run(['git', 'diff', '-U3', '--', relPath], root)
+	const diff = run(['git', 'diff', '-U3', 'HEAD', '--', relPath], root)
 	const rows = diff.stdout.split('\n')
-	process.stdout.write(clip(rows.length > 60 ? rows.slice(0, 60).join('\n') + `\n… ${rows.length - 60} more lines` : (diff.stdout || `no diff for ${relPath}`)))
+	return clip(rows.length > 60 ? rows.slice(0, 60).join('\n') + `\n… ${rows.length - 60} more lines` : (diff.stdout || `no diff for ${relPath}`))
 }
 
 function resolveTests(root, args) {
@@ -926,23 +929,45 @@ function resolveTests(root, args) {
 	return found
 }
 
-function cmdTest(root, args) {
-	const files = resolveTests(root, args)
-	const proc = run([process.execPath, '--experimental-strip-types', '--import', './test/retry-rm.mjs', '--test', '--test-concurrency=1', '--test-reporter=tap', ...files], root)
+export function tapSummary(stdout) {
 	let passed = 0
 	let failed = 0
 	const blocks = []
-	let current = null
-	for (const line of (proc.stdout ?? '').split('\n')) {
-		if (line.startsWith('ok ')) {
-			passed++
-			current = null
-		} else if (line.startsWith('not ok ')) {
+	let pending = null
+	const finish = () => {
+		if (!pending || pending.suite) {
+			pending = null
+			return
+		}
+		if (pending.fail) {
 			failed++
-			current = [line]
-			blocks.push(current)
-		} else if (current && !line.startsWith('# tests') && !line.startsWith('1..') && current.length < 18) current.push(line.slice(0, 200))
+			blocks.push(pending.lines)
+		} else passed++
+		pending = null
 	}
+	for (const line of String(stdout ?? '').split('\n')) {
+		if (/^\s*(?:not )?ok\s/.test(line)) {
+			finish()
+			const trimmed = line.trim()
+			pending = {fail: trimmed.startsWith('not ok '), suite: false, lines: [trimmed.slice(0, 200)]}
+			continue
+		}
+		if (!pending || pending.suite) continue
+		if (/type:\s*['"]suite['"]/.test(line) || /failureType:\s*['"]subtestsFailed['"]/.test(line)) {
+			pending.suite = true
+			continue
+		}
+		if (/^\s*#/.test(line) || /^\s*\d+\.\./.test(line)) continue
+		if (pending.lines.length < 18) pending.lines.push(line.slice(0, 200))
+	}
+	finish()
+	return {passed, failed, blocks}
+}
+
+function cmdTest(root, args) {
+	const files = resolveTests(root, args)
+	const proc = run([process.execPath, '--experimental-strip-types', '--import', './test/retry-rm.mjs', '--test', '--test-concurrency=1', '--test-reporter=tap', ...files], root)
+	const {passed, failed, blocks} = tapSummary(proc.stdout)
 	const rows = [files.join(' '), `${passed} pass, ${failed} fail`]
 	for (const block of blocks.slice(0, 4)) rows.push('', ...block)
 	if (!(proc.stdout ?? '').trim()) rows.push((proc.stderr ?? '').split('\n').slice(-12).join('\n') || 'node produced no output')
@@ -983,7 +1008,10 @@ function main(argv) {
 	}
 	if (cmd === 'where' && rest.length === 1) return cmdWhere(root, rest[0])
 	if (cmd === 'status' && rest.length === 0) return cmdStatus(root)
-	if (cmd === 'diff' && rest.length <= 1) return cmdDiff(root, rest[0])
+	if (cmd === 'diff' && rest.length <= 1) {
+		process.stdout.write(cmdDiff(root, rest[0]))
+		return
+	}
 	if (cmd === 'test') return cmdTest(root, rest)
 	if (cmd === 'pr' && rest.length === 1) return cmdPr(rest[0])
 	if (cmd === 'hot' || cmd === 'dead' || cmd === 'dup' || cmd === 'slim') {

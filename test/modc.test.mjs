@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url'
 import {test} from 'node:test'
 import {spawnSync} from 'node:child_process'
 
-import {classifyFunctions, codeLines, duplicateSpans, importsIn, localExports, movedFunctions, reportSlim, resolveImport} from '../scripts/modc.mjs'
+import {classifyFunctions, cmdDiff, codeLines, duplicateSpans, importsIn, localExports, movedFunctions, reportSlim, resolveImport, tapSummary} from '../scripts/modc.mjs'
 
 test('an import line yields the relative spec', () => {
 	const specs = importsIn("import {App} from './App'\nconst Page = lazy(() => import('./AddPage'))\nimport './styles.css'\nimport x from 'react'\n")
@@ -167,6 +167,72 @@ test('a file nothing imports is dead, and a test import is test-only', () => {
 	assert.doesNotMatch(report, /calledHelperName/)
 	const deadPart = report.slice(report.indexOf('dead '), report.indexOf('test-only'))
 	assert.doesNotMatch(deadPart, /assets\.d\.ts/)
+})
+
+test('an indented failure counts the assertion, not the group around it', () => {
+	const tap = [
+		'TAP version 13',
+		'# Subtest: group',
+		'    # Subtest: passes',
+		'    ok 1 - passes',
+		'      ---',
+		"      type: 'test'",
+		'      ...',
+		'    # Subtest: fails',
+		'    not ok 2 - fails',
+		'      ---',
+		"      type: 'test'",
+		"      failureType: 'testCodeFailure'",
+		"      error: '1 !== 2'",
+		'      ...',
+		'    1..2',
+		'not ok 1 - group',
+		'  ---',
+		"  type: 'suite'",
+		"  failureType: 'subtestsFailed'",
+		"  error: '1 subtest failed'",
+		'  ...',
+		'ok 2 - top',
+		'  ---',
+		"  type: 'test'",
+		'  ...',
+		'1..2',
+		'# tests 3',
+		'# fail 1',
+	].join('\n')
+	const found = tapSummary(tap)
+	assert.equal(found.passed, 2)
+	assert.equal(found.failed, 1)
+	assert.equal(found.blocks.length, 1)
+	const block = found.blocks[0].join('\n')
+	assert.match(block, /not ok 2 - fails/)
+	assert.match(block, /1 !== 2/)
+	assert.doesNotMatch(block, /subtestsFailed/)
+})
+
+test('a staged change shows up for that path', () => {
+	const root = mkdtempSync(join(tmpdir(), 'modc-diff-'))
+	const git = (args) => spawnSync('git', args, {cwd: root, encoding: 'utf8'})
+	assert.equal(git(['init']).status, 0)
+	writeFileSync(join(root, 'note.txt'), 'before\n')
+	assert.equal(git(['add', 'note.txt']).status, 0)
+	assert.equal(git(['-c', 'user.email=modc@example.com', '-c', 'user.name=modc', 'commit', '-m', 'start']).status, 0)
+	writeFileSync(join(root, 'note.txt'), 'after\n')
+	assert.equal(git(['add', 'note.txt']).status, 0)
+	const shown = cmdDiff(root, 'note.txt')
+	assert.match(shown, /^-before/m)
+	assert.match(shown, /^\+after/m)
+})
+
+test('where fails when the search tool cannot start', () => {
+	const proc = spawnSync(process.execPath, ['scripts/modc.mjs', 'where', 'createHelper'], {
+		cwd: fileURLToPath(new URL('..', import.meta.url)),
+		encoding: 'utf8',
+		env: {...process.env, PATH: '/tmp/modc-no-bin'},
+	})
+	assert.equal(proc.status, 2)
+	assert.doesNotMatch(proc.stdout, /no match/)
+	assert.match(proc.stderr, /rg failed/)
 })
 
 test('help names My Own Data Center and the cleanup commands', () => {

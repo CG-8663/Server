@@ -524,6 +524,33 @@ errors: No known data errors
 		const fallback = hidden.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
 		assert.ok(fallback.includes('delete allow 38780/tcp'), 'while ufw is off the rules are hidden, so each one is still tried')
 	})
+	test('firewall: a tailscale rule printed beside the port is still closed', async () => {
+		const log = []
+		const status = [
+			'Status: active',
+			'38780/tcp on tailscale0    ALLOW IN    Anywhere',
+			'38780/udp on tailscale0    ALLOW IN    Anywhere',
+			'9/tcp                      ALLOW       Anywhere',
+		].join('\n')
+		assert.equal(await createHelper({user, run: fakeRun(log, {ufw: (args) => (args[0] === 'status' ? status : '')}), fs: fakeFs()}).handle('firewall-close', ['38780']), 'ok')
+		const gone = log.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
+		assert.ok(gone.includes('delete allow in on tailscale0 to any port 38780 proto tcp'))
+		assert.ok(gone.includes('delete allow in on tailscale0 to any port 38780 proto udp'))
+		assert.equal(gone.some((line) => line.includes('9/tcp')), false, 'another port stays')
+	})
+	test('firewall: a world-open share rule is closed for that protocol', async () => {
+		const log = []
+		const status = [
+			'Status: active',
+			'445/udp                    ALLOW       Anywhere',
+			'445/tcp                    ALLOW       10.0.0.0/8',
+		].join('\n')
+		assert.equal(await createHelper({user, run: fakeRun(log, {ufw: (args) => (args[0] === 'status' ? status : '')}), fs: fakeFs()}).handle('firewall-open', ['445']), 'ok')
+		const lines = log.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
+		assert.ok(lines.includes('delete allow 445/udp'))
+		assert.equal(lines.includes('delete allow 445/tcp'), false, 'the home-only tcp rule stays')
+		assert.equal(lines.includes('allow 445/udp comment Omarchy Server app'), false, '445 is not opened to the world')
+	})
 	test('pools never honour setuid programs or device files; older pools get hardened', async () => {
 		// New Btrfs pool line
 		const log = []

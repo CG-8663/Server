@@ -328,8 +328,11 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 		for (const raw of String(text).split('\n')) {
 			const line = raw.replace(/\s+#.*$/, '').trim()
 			if (/\(v6\)/.test(line)) continue
-			const match = /^(\d+(?::\d+)?\/(?:tcp|udp))\s+ALLOW(?:\s+IN)?\s+(\S+(?:\s+on\s+\S+)?)$/.exec(line)
-			if (match) rules.push({port: match[1], from: match[2].replace(/\s+/g, ' ')})
+			const match = /^(\d+(?::\d+)?\/(?:tcp|udp))(?:\s+on\s+(\S+))?\s+ALLOW(?:\s+IN)?\s+(\S+(?:\s+on\s+\S+)?)$/.exec(line)
+			if (!match) continue
+			let from = match[3].replace(/\s+/g, ' ')
+			if (match[2] && !from.endsWith(` on ${match[2]}`)) from = `${from} on ${match[2]}`
+			rules.push({port: match[1], from})
 		}
 		return rules
 	}
@@ -385,7 +388,7 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 	}
 	async function ufwAllow(port, proto, comment) {
 		if (Number(port) === 445) {
-			await ensureAbsent(ruleIs(445, proto, 'Anywhere'), ['delete', 'allow', '445/tcp'])
+			await ensureAbsent(ruleIs(445, proto, 'Anywhere'), ['delete', 'allow', `445/${proto}`])
 			for (const cidr of SMB_LAN) await ensurePresent(ruleIs(445, proto, cidr), {port: `445/${proto}`, from: cidr}, ['allow', 'from', cidr, 'to', 'any', 'port', '445', 'proto', proto, 'comment', comment])
 			return
 		}
