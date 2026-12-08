@@ -15,15 +15,3 @@ export function autostartHint(kind: MachineKind): string | null {
 	if (kind === 'container') return 'Higher numbers start first and shut down last.'
 	return null
 }
-
-export function showsSnapshots(kind: MachineKind): boolean {
-	return kind === 'vm' || kind === 'container'
-}
-
-export function showsDelete(kind: MachineKind): boolean {
-	return kind === 'vm' || kind === 'container'
-}
-
-export function showsTags(kind: MachineKind): boolean {
-	return kind === 'container'
-}

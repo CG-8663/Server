@@ -19,7 +19,6 @@ import {poolCheckText, storageDrivesView, storageStatusMessage} from '../storage
 import {nextStorageFilter, poolUnhealthy, storageSlots, visibleStorage, type StorageFact, type StorageFilter} from '../storageFilter'
 import {ZFS_INSTALL_COMMAND, poolCreatedToast, poolImportedToast} from './storageCopy'
 import {canFormat, canMount, canUnmount, formatConfirmToken, formatPhraseMatches, type FormatKind} from '../storageTools'
-import {MachineShell} from '../fleet/MachineTabs'
 import {useStatView} from '../fleet/StatRegion'
 import {formatTemp} from '../fleet/temperatures'
 import {Card, Field, KV, Segmented, Sheet, SheetHeader, bytes, haptic, useConfirm, useToast} from '../ui'
@@ -194,16 +193,6 @@ function UnusedSpace({onDone, target}: {onDone: () => void; target: StorageTarge
 }
 
 export type StorageTarget = 'host' | {agentId: string; name: string}
-
-/** Storage is its own panel: a sheet on the phone, the machine pane on the desktop. Closing it returns to the machine that opened it. */
-export function StoragePanel({bare, target = 'host', onClose}: {bare?: boolean; target?: StorageTarget; onClose: () => void}) {
-	const label = target === 'host' ? 'Storage' : `Storage · ${target.name}`
-	return (
-		<MachineShell bare={bare} label={label} onClose={onClose}>
-			<StoragePage onBack={onClose} target={target} />
-		</MachineShell>
-	)
-}
 
 export function StoragePage({onBack, target = 'host'}: {onBack?: () => void; target?: StorageTarget}) {
 	const qc = useQueryClient()

@@ -127,6 +127,11 @@ describe('installing a plugin', () => {
 		}
 		throw new Error('timed out')
 	}
+	// The folder exists before Omarchy is told to rescan and turn the plugin on.
+	const settled = (id) => wait(async () => {
+		const r = await row(id)
+		return r?.installed && !r.job
+	})
 	const row = async (id) => (await plugins.list({})).plugins.find((p) => p.id === id)
 	const dir = (id) => join(home, '.config/omarchy/plugins', id)
 
@@ -161,7 +166,7 @@ describe('installing a plugin', () => {
 	test('installs the newest code from the official repository, validates it, then turns it on', async () => {
 		await setup()
 		await plugins.install({id: 'acme.weather'})
-		await wait(async () => (await row('acme.weather')).installed)
+		await settled('acme.weather')
 		assert.ok(calls.some((c) => c[1] === 'remote' && c.at(-1) === 'https://github.com/acme/omarchy-weather.git'), 'origin is the official repository')
 		assert.ok(calls.some((c) => c[1] === 'fetch' && c.includes('origin') && c.at(-1) === 'HEAD'))
 		assert.deepEqual(cmds.map((c) => c[0]), ['omarchy-git-url-check', 'omarchy-plugin-validate', 'omarchy-shell', 'omarchy-plugin-enable'])
@@ -187,7 +192,7 @@ describe('installing a plugin', () => {
 	test('updates follow the official repository: new code is validated and kept, a failed check rolls back, local changes are left alone', async () => {
 		await setup()
 		await plugins.install({id: 'acme.new'})
-		await wait(async () => (await row('acme.new')).installed)
+		await settled('acme.new')
 		const d = plugins.byId.get('acme.new')
 
 		// Nothing new upstream: nothing changes, and no reload.
@@ -238,7 +243,8 @@ describe('installing a plugin', () => {
 		await setup()
 		await plugins.install({id: 'acme.new'})
 		await plugins.install({id: 'acme.clock'})
-		await wait(async () => (await row('acme.new')).installed && (await row('acme.clock')).installed)
+		await settled('acme.new')
+		await settled('acme.clock')
 		cmds.length = 0
 		await plugins.open({id: 'acme.new'})
 		assert.deepEqual(cmds, [['omarchy-shell', 'shell', 'summon', 'acme.new', '{}']])
@@ -253,7 +259,7 @@ describe('installing a plugin', () => {
 		await assert.rejects(plugins.remove({id: 'acme.clock'}), /isn’t installed/)
 		await assert.rejects(plugins.remove({id: '../etc'}), /Unknown plugin/)
 		await plugins.install({id: 'acme.weather'})
-		await wait(async () => (await row('acme.weather')).installed)
+		await settled('acme.weather')
 		cmds.length = 0
 		await plugins.remove({id: 'acme.weather'})
 		await wait(async () => cmds.length > 0)

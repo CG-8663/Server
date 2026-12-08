@@ -11,16 +11,9 @@ import {createHash, randomBytes} from 'node:crypto'
 import WebSocket from 'ws'
 
 import {connectorScriptName, createConnector, terminalUpgradePlan} from '../omarchyd/connector.mjs'
-import {appendTaskOutput, containerSetupUrl, sudoPromptCount, sudoPromptWaiting} from '../web/src/containers/setupTask.ts'
+import {appendTaskOutput, containerSetupUrl, sudoPromptWaiting} from '../web/src/containers/setupTask.ts'
 
 test('a sudo prompt is the only time the page asks for a password', () => {
-	assert.equal(sudoPromptCount('[sudo] password for joseph: '), 1)
-	assert.equal(sudoPromptCount('starting\n[sudo] password for joseph: '), 1)
-	assert.equal(sudoPromptCount('Password:'), 1)
-	assert.equal(sudoPromptCount('\u001b[1m[sudo] password for joseph: '), 1)
-	assert.equal(sudoPromptCount('It asks for your password when it needs it.'), 0)
-	assert.equal(sudoPromptCount('[sudo] password for joseph: \nInstalling Incus\n[sudo] password for joseph: '), 2)
-	assert.equal(sudoPromptCount('[sudo] password for joseph: \nInstalling Incus\n'), 1)
 	assert.equal(sudoPromptWaiting('starting\n[sudo] password for joseph: '), true)
 	assert.equal(sudoPromptWaiting('[sudo] password for joseph: \nInstalling Incus\n'), false)
 	assert.equal(sudoPromptWaiting('It asks for your password when it needs it.'), false)

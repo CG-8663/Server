@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {describe, test} from 'node:test'
 
-const {nice, readStoredFilesPath, filesPathToStore, PHONE_FILES_PATH_KEY, filesListMoreLeft, FILES_LIST_PAGE, asFileSearch, searchMatchNote, viewerAfterPathChange, copyTextOrToast, pasteTransfer, showFileTransferList} = await import('../web/src/screens/filesRules.ts')
+const {nice, readStoredFilesPath, filesPathToStore, PHONE_FILES_PATH_KEY, filesListMoreLeft, FILES_LIST_PAGE, asFileSearch, searchMatchNote, pasteTransfer, showFileTransferList} = await import('../web/src/screens/filesRules.ts')
 const {nextGridCell} = await import('../web/src/screens/viewer/helpers.ts')
 
 const filesSrc = await readFile(new URL('../web/src/screens/Files.tsx', import.meta.url), 'utf8')
@@ -71,53 +71,11 @@ describe('files screen listing helpers', () => {
 		assert.match(filesSrc, /queryKey: \["files\.search"\]/)
 	})
 
-	test('trash, rename, and move update the open viewer', () => {
-		const viewing = {
-			files: [
-				{path: '/Home/a.jpg', name: 'a.jpg'},
-				{path: '/Home/b.jpg', name: 'b.jpg'},
-				{path: '/Home/c.jpg', name: 'c.jpg'},
-			],
-			index: 1,
-		}
-		const trashed = viewerAfterPathChange(viewing, '/Home/b.jpg', null)
-		assert.deepEqual(trashed.files.map((f) => f.path), ['/Home/a.jpg', '/Home/c.jpg'])
-		assert.equal(trashed.index, 1)
-		const renamed = viewerAfterPathChange(viewing, '/Home/b.jpg', '/Home/b2.jpg')
-		assert.equal(renamed.files[1].path, '/Home/b2.jpg')
-		assert.equal(renamed.files[1].name, 'b2.jpg')
-		assert.equal(renamed.index, 1)
-		const moved = viewerAfterPathChange(viewing, '/Home/a.jpg', '/Home/Away/a.jpg')
-		assert.equal(moved.files[0].path, '/Home/Away/a.jpg')
-		assert.equal(moved.index, 1)
-		assert.equal(viewerAfterPathChange({files: [{path: '/Home/a.jpg', name: 'a.jpg'}], index: 0}, '/Home/a.jpg', null), null)
+	test('trashing the open file clears its preview', () => {
 		assert.match(filesSrc, /setPreview\(\(current\) => \(current\?\.path === p \? null : current\)\)/)
 	})
 
-	test('copy falls back to a toast when clipboard.writeText is missing', async () => {
-		const seen = []
-		copyTextOrToast(undefined, 'smb://host/share', () => seen.push('copied'), (v) => seen.push(v))
-		assert.deepEqual(seen, ['smb://host/share'])
-		let wrote = null
-		copyTextOrToast(
-			async (v) => {
-				wrote = v
-			},
-			'secret',
-			() => seen.push('ok'),
-			() => seen.push('no'),
-		)
-		await new Promise((r) => setTimeout(r, 0))
-		assert.equal(wrote, 'secret')
-		assert.equal(seen.includes('ok'), true)
-		copyTextOrToast(
-			() => Promise.reject(new Error('denied')),
-			'plain',
-			() => seen.push('copied'),
-			(v) => seen.push(`fallback:${v}`),
-		)
-		await new Promise((r) => setTimeout(r, 0))
-		assert.equal(seen.includes('fallback:plain'), true)
+	test('copy goes through the screen helper', () => {
 		assert.match(filesSrc, /\bcopyText\(/)
 		assert.equal(filesSrc.includes('navigator.clipboard?.writeText(v)'), false)
 	})

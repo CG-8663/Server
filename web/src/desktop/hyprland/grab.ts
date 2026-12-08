@@ -61,10 +61,6 @@ export function onFullscreenChange(state: GrabState, isFullscreen: boolean): Gra
 	return state
 }
 
-export function onBlur(state: GrabState): GrabState {
-	return state
-}
-
 export function onCaptureModeChange(state: GrabState, next: CaptureMode): GrabState {
 	if (state.method === 'keyboard-lock' && next !== 'keyboard-lock') return {keysLocked: false, method: 'none', mode: next}
 	return {...state, mode: next}

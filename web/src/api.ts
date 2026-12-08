@@ -367,7 +367,6 @@ export type SystemStats = {
 	/** Processor package watts from the root helper. Null until two readings exist, or when the helper cannot read them. */
 	cpuPower?: {watts: number | null} | null
 }
-/** Share of the space you can use that's in use (like df: space kept back for the system isn't counted). */
 /** The server's space across its main drive and the other drives it has mounted. */
 export const diskAll = (d: DiskUsage) => {
 	const extra = d.drives ?? []
@@ -375,7 +374,6 @@ export const diskAll = (d: DiskUsage) => {
 	const total = d.totalUsed + d.available + extra.reduce((n, x) => n + x.size, 0)
 	return {used, total, available: d.available + extra.reduce((n, x) => n + x.available, 0)}
 }
-export const diskPct = (d: DiskUsage) => (d.totalUsed + d.available > 0 ? (100 * d.totalUsed) / (d.totalUsed + d.available) : 0)
 
 export type RegistryApp = {
 	id: string

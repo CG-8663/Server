@@ -319,41 +319,87 @@ export function createHelper({run = defaultRun, user, fs = {readFile, writeFile,
 	}
 	// Rules are added whenever ufw is installed, even while it's off, so they're in place the
 	// moment it's turned on (Omarchy turns it on during its own install).
-	async function ufwActive() {
-		return run('ufw', ['status']).then(() => true, () => false)
+	// One `ufw status` while it is active. Each later command runs only when that list says the
+	// rule is missing or still there. Inactive, or a status we can't read, hides the list, so
+	// every command runs, as before.
+	function parseUfwStatus(text) {
+		if (!/^Status:\s*active\b/m.test(String(text ?? ''))) return null
+		const rules = []
+		for (const raw of String(text).split('\n')) {
+			const line = raw.replace(/\s+#.*$/, '').trim()
+			if (/\(v6\)/.test(line)) continue
+			const match = /^(\d+(?::\d+)?\/(?:tcp|udp))(?:\s+on\s+(\S+))?\s+ALLOW(?:\s+IN)?\s+(\S+(?:\s+on\s+\S+)?)$/.exec(line)
+			if (!match) continue
+			let from = match[3].replace(/\s+/g, ' ')
+			if (match[2] && !from.endsWith(` on ${match[2]}`)) from = `${from} on ${match[2]}`
+			rules.push({port: match[1], from})
+		}
+		return rules
+	}
+	// Removed rules are only for the port we were asked about, and only the shapes this server
+	// writes: from anywhere, from the three home ranges, or on tailscale0. Another port, another
+	// address, a deny, or an IPv6 rule stays. The installer keeps a copy of the rule files from
+	// before each install. This step leaves the same rules those commands already left.
+	let ufwRules
+	function loadUfwRules() {
+		ufwRules ??= (async () => {
+			try {
+				return parseUfwStatus(await run('ufw', ['status']))
+			} catch {
+				return null
+			}
+		})()
+		return ufwRules
+	}
+	const ruleIs = (port, proto, from) => (r) => r.port === `${port}/${proto}` && r.from === from
+	async function ensureAbsent(match, args) {
+		const rules = await loadUfwRules()
+		if (rules && !rules.some(match)) return
+		try {
+			await run('ufw', args)
+		} catch {
+			return
+		}
+		if (!rules) return
+		const i = rules.findIndex(match)
+		if (i >= 0) rules.splice(i, 1)
+	}
+	async function ensurePresent(match, spec, args) {
+		const rules = await loadUfwRules()
+		if (rules?.some(match)) return
+		await run('ufw', args)
+		rules?.push(spec)
 	}
 	// SMB (445) is for the home LAN only. Tailscale is a second network (100.64.0.0/10) and is not
-	// included, so shares stay off the tailnet unless you add a rule yourself. Applying or removing
-	// shares closes an older world-open 445 rule and replaces the LAN rules, so they do not stack.
+	// included, so shares stay off the tailnet unless you add a rule yourself. An older world-open
+	// 445 rule is closed. A home-range rule that is already there is left, so they do not stack.
 	const SMB_LAN = ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']
 	async function ufwDelete(port, proto) {
-		if (!(await ufwActive())) return
-		await run('ufw', ['delete', 'allow', `${port}/${proto}`]).catch(() => {})
+		const world = ruleIs(port, proto, 'Anywhere')
+		await ensureAbsent(world, ['delete', 'allow', `${port}/${proto}`])
 		if (Number(port) === 445) {
-			for (const cidr of SMB_LAN) await run('ufw', ['delete', 'allow', 'from', cidr, 'to', 'any', 'port', '445', 'proto', proto]).catch(() => {})
+			for (const cidr of SMB_LAN) await ensureAbsent(ruleIs(445, proto, cidr), ['delete', 'allow', 'from', cidr, 'to', 'any', 'port', '445', 'proto', proto])
 			return
 		}
-		// An app port may have been opened to the home network or Tailscale. Close removes both,
-		// plus the older world-open rule, so a later choice does not leave the wider one in place.
-		for (const cidr of SMB_LAN) await run('ufw', ['delete', 'allow', 'from', cidr, 'to', 'any', 'port', String(port), 'proto', proto]).catch(() => {})
-		await run('ufw', ['delete', 'allow', 'in', 'on', 'tailscale0', 'to', 'any', 'port', String(port), 'proto', proto]).catch(() => {})
+		// Close removes the home-network and Tailscale rules for this port, and the older
+		// world-open rule, so a later choice does not leave the wider one in place.
+		for (const cidr of SMB_LAN) await ensureAbsent(ruleIs(port, proto, cidr), ['delete', 'allow', 'from', cidr, 'to', 'any', 'port', String(port), 'proto', proto])
+		await ensureAbsent(ruleIs(port, proto, 'Anywhere on tailscale0'), ['delete', 'allow', 'in', 'on', 'tailscale0', 'to', 'any', 'port', String(port), 'proto', proto])
 	}
 	async function ufwAllow(port, proto, comment) {
-		if (!(await ufwActive())) return
 		if (Number(port) === 445) {
-			await ufwDelete(445, proto)
-			for (const cidr of SMB_LAN) await run('ufw', ['allow', 'from', cidr, 'to', 'any', 'port', '445', 'proto', proto, 'comment', comment])
+			await ensureAbsent(ruleIs(445, proto, 'Anywhere'), ['delete', 'allow', `445/${proto}`])
+			for (const cidr of SMB_LAN) await ensurePresent(ruleIs(445, proto, cidr), {port: `445/${proto}`, from: cidr}, ['allow', 'from', cidr, 'to', 'any', 'port', '445', 'proto', proto, 'comment', comment])
 			return
 		}
-		await run('ufw', ['allow', `${port}/${proto}`, 'comment', comment])
+		await ensurePresent(ruleIs(port, proto, 'Anywhere'), {port: `${port}/${proto}`, from: 'Anywhere'}, ['allow', `${port}/${proto}`, 'comment', comment])
 	}
 	// An app's port on this network only: the same home ranges as a share, plus Tailscale's interface.
-	// The world-open rule is removed first. A rule that allows every address would otherwise stay.
+	// A rule that allows every address is removed when it is there. It would otherwise stay.
 	async function ufwAllowLocal(port, proto, comment) {
-		if (!(await ufwActive())) return
-		await ufwDelete(port, proto)
-		for (const cidr of SMB_LAN) await run('ufw', ['allow', 'from', cidr, 'to', 'any', 'port', String(port), 'proto', proto, 'comment', comment])
-		await run('ufw', ['allow', 'in', 'on', 'tailscale0', 'to', 'any', 'port', String(port), 'proto', proto, 'comment', comment])
+		await ensureAbsent(ruleIs(port, proto, 'Anywhere'), ['delete', 'allow', `${port}/${proto}`])
+		for (const cidr of SMB_LAN) await ensurePresent(ruleIs(port, proto, cidr), {port: `${port}/${proto}`, from: cidr}, ['allow', 'from', cidr, 'to', 'any', 'port', String(port), 'proto', proto, 'comment', comment])
+		await ensurePresent(ruleIs(port, proto, 'Anywhere on tailscale0'), {port: `${port}/${proto}`, from: 'Anywhere on tailscale0'}, ['allow', 'in', 'on', 'tailscale0', 'to', 'any', 'port', String(port), 'proto', proto, 'comment', comment])
 	}
 
 	// ---- ZFS --------------------------------------------------------------------------------------

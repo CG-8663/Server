@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {afterFailure, canResume, jobToast, resumeIds, transferProgress, TRANSIENT_TRIES} from '../web/src/clips/transferView.ts'
+import {afterFailure, canResume, jobToast, resumeIds, transferProgress, TRANSIENT_TRIES} from '../omarchyd/transferRules.mjs'
 
 const item = (over) => ({
 	clipId: 'a',

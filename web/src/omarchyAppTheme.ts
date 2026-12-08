@@ -20,11 +20,6 @@ export function cleanOmarchyApp(p: {omarchySync?: unknown; omarchyTheme?: unknow
 	}
 }
 
-// The Omarchy theme the app shows: standalone, the one chosen for the app (the desktop's until one is).
-export function appOmarchySlug(p: OmarchyAppPrefs, desktopSlug: string | null | undefined): string | null {
-	return omarchySyncOf(p) === 'standalone' ? (p.omarchyTheme ?? desktopSlug ?? null) : (desktopSlug ?? null)
-}
-
 // The app's Omarchy colours: standalone, the chosen theme's (once known); otherwise the desktop's.
 export function appOmarchyColors<C extends Colors>(p: OmarchyAppPrefs, desktop: C, own: {slug: string; colors: C} | null | undefined): C {
 	if (omarchySyncOf(p) !== 'standalone' || !p.omarchyTheme) return desktop

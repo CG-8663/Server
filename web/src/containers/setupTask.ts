@@ -3,12 +3,6 @@
 
 // Colour and cursor codes, and OSC markers (newer sudo and systemd print \e]3008;start=…\e\\ around a session).
 const ANSI = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b\[[0-?]*[ -/]*[@-~]/g
-const SUDO_PROMPT = /(?:\[sudo\] password for \S+:[ \t]*|Password:[ \t]*)(?=\r|\n|$)/gi
-
-export function sudoPromptCount(text: string): number {
-	const clean = String(text ?? '').replace(ANSI, '')
-	return [...clean.matchAll(SUDO_PROMPT)].length
-}
 
 /** True when the task's latest output is sudo waiting for a password. */
 export function sudoPromptWaiting(text: string): boolean {

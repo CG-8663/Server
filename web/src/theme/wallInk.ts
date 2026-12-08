@@ -138,20 +138,6 @@ export function intersectBox(a: Box, b: Box): Box | null {
 	return {x, y, width: right - x, height: bottom - y}
 }
 
-export function averageRgb(pixels: Rgb[]): Rgb | null {
-	if (!pixels.length) return null
-	let r = 0
-	let g = 0
-	let b = 0
-	for (const p of pixels) {
-		r += p[0]
-		g += p[1]
-		b += p[2]
-	}
-	const n = pixels.length
-	return [Math.round(r / n), Math.round(g / n), Math.round(b / n)]
-}
-
 export function rgbHex([r, g, b]: Rgb): string {
 	return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('')}`
 }
@@ -212,18 +198,6 @@ export function pixelsBehind(opts: {
 		if (rgb) pixels.push(rgb)
 	}
 	return pixels
-}
-
-/** Average colour of the picture behind a box. */
-export function averageBehind(opts: {
-	bitmap: WallBitmap | null
-	solid: Rgb | null
-	points: Array<{x: number; y: number}>
-	wall: Rect | null
-	backdrop: Rect
-	shade: boolean
-}): Rgb | null {
-	return averageRgb(pixelsBehind(opts))
 }
 
 /**

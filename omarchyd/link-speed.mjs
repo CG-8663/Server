@@ -13,13 +13,6 @@ function cleanId(id) {
 	return trimmed
 }
 
-/** Reported speed when it is a positive number, otherwise the admin's positive integer, otherwise none. */
-export function linkMegabits(reported, admin) {
-	if (typeof reported === 'number' && Number.isFinite(reported) && reported > 0) return reported
-	const stored = positiveInt(admin)
-	return stored == null ? null : stored
-}
-
 /** Next admin map. A positive integer sets that machine. Null clears it. Anything else leaves it. */
 export function saveLinkSpeed(current, {machineId, megabits} = {}) {
 	const next = {}

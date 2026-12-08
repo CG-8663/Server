@@ -6,9 +6,7 @@ const read = (path) => readFile(new URL(path, import.meta.url), 'utf8')
 
 test('storage and backups stay in the machine tab', async () => {
 	const storage = await read('../web/src/screens/Storage.tsx')
-	assert.match(storage, /export function StoragePanel/)
-	assert.match(storage, /<MachineShell bare=\{bare\} label=\{label\} onClose=\{onClose\}>/)
-	assert.match(storage, /<StoragePage onBack=\{onClose\}/)
+	assert.match(storage, /export function StoragePage/)
 	assert.match(storage, /\{onBack && \(/)
 	assert.match(storage, /<UnusedSpace onDone=\{refresh\} target=\{target\} \/>/)
 	assert.doesNotMatch(storage, /\{!swarm && <UnusedSpace/)
@@ -40,7 +38,6 @@ test('storage and backups stay in the machine tab', async () => {
 	assert.match(machines, /folderBackups=\{sections\.folderBackups\}/)
 	assert.doesNotMatch(machines, /place\('storage'/)
 	assert.doesNotMatch(machines, /sections\.folderScreen/)
-	assert.doesNotMatch(machines, /return <StoragePanel/)
 	assert.doesNotMatch(machines, /return <StoragePage/)
 
 	const swarm = await read('../web/src/swarm/Swarm.tsx')

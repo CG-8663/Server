@@ -82,22 +82,6 @@ export function ratioAt(d: Divider, x: number, y: number): number {
 	return Math.min(d.maxRatio, Math.max(d.minRatio, along / avail))
 }
 
-export function hitDivider(list: Divider[], x: number, y: number): Divider | null {
-	for (let i = list.length - 1; i >= 0; i--) {
-		const r = list[i].hit
-		if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return list[i]
-	}
-	return null
-}
-
-/** The tile whose box contains the point. */
-export function tileAt(boxes: Record<string, Rect>, x: number, y: number): string | null {
-	for (const [id, r] of Object.entries(boxes)) {
-		if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) return id
-	}
-	return null
-}
-
 export type PlaceHit = {id: string | null; z: number; rect: Rect}
 
 /** The topmost tile at the point. A float or a maximized window stacked above it hides that tile. */

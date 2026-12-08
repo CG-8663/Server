@@ -1,7 +1,7 @@
 // Home draws each widget from here. An on widget with nothing to say returns null and is not given a box.
 // The switch stays whatever the account saved. This file does not sample history again.
 
-import {fleetDayLine, orderDialList, type DayPoint, type DaySample, type FleetDayLine} from '../fleet/dayLine.ts'
+import {fleetDayLine, type DayPoint, type DaySample, type FleetDayLine} from '../fleet/dayLine.ts'
 import {linkUtilization, networkReading, type PortSample} from './network.ts'
 import {peopleReading, type SignInSession} from './people.ts'
 import {performanceReading, type PerformanceDial} from './performance.ts'
@@ -52,11 +52,6 @@ export function networkListRank({rx, tx, megabits}: {rx: number | null; tx: numb
 	if (used.percent != null) return {value: used.percent, group: 0}
 	if (used.rate != null && used.rate > 0) return {value: used.rate, group: 1}
 	return {value: null, group: 2}
-}
-
-/** Percent when the link speed is known, otherwise the byte rate. Nothing to rank is null. */
-export function networkListValue(sample: {rx: number | null; tx: number | null; megabits: number | null}): number | null {
-	return networkListRank(sample).value
 }
 
 export function memoryCaption(busiest: string | null, swap: {name: string; used: number} | null): string | null {
@@ -188,9 +183,4 @@ function daySample(machine: DayMachine): DaySample {
 /** Processor, memory, and storage for the last day. GPU and battery are not lines. */
 export function performanceLines(machines: readonly DayMachine[]): FleetDayLine {
 	return fleetDayLine(machines.map(daySample))
-}
-
-/** Highest value first, null last, name ascending on a tie. */
-export function dialRows<T extends {id: string; name: string; value: number | null; group?: number}>(rows: readonly T[]): T[] {
-	return orderDialList(rows)
 }

@@ -1070,33 +1070,7 @@ print(len(out), out[0][0], out[1][0], len(out2), shm_ok, shm_bad_fmt, shm_bad_st
 	}
 })
 
-test('stream control state preserves saved 4:4:4 preference on non-4:4:4 clients and keeps meta-confirmed codec on reconfig_unsupported', async () => {
-	const {
-		createStreamControlState,
-		shouldReplayHandshakeReconfig,
-		applyMetaToStreamControl,
-		applyReconfigUnsupportedToStreamControl,
-	} = await import('../web/src/hyprlandStreamState.mjs')
-
-	// Case A: Saved 4:4:4 preference on a client lacking 4:4:4 decode support must not trigger an onopen reconfig or overwrite the saved preference on rejection
-	const non444 = createStreamControlState({tier: 'high', chroma444Pref: true, effective444: false, codec: 'h264'})
-	assert.equal(shouldReplayHandshakeReconfig(non444, {tier: 'high', chroma444Pref: true, supportsHevc444: false}), false)
-	const rbA = applyReconfigUnsupportedToStreamControl(non444)
-	assert.equal(rbA.tier, 'high')
-	assert.equal(rbA.chroma444Pref, true)
-	assert.equal(rbA.codec, 'h264')
-
-	// Case B: Handshake requests hevc444, fallback reports h264 via meta, later tier-only reconfig is rejected -> confirmed codec stays h264 while preferences stay intact
-	let fallback = createStreamControlState({tier: 'high', chroma444Pref: true, effective444: true, codec: 'hevc444'})
-	const metaRes = applyMetaToStreamControl(fallback, 'h264_python_shm')
-	fallback = metaRes.state
-	assert.equal(metaRes.actualCodec, 'h264')
-	const rbB = applyReconfigUnsupportedToStreamControl(fallback)
-	assert.equal(rbB.tier, 'high')
-	assert.equal(rbB.chroma444Pref, true)
-	assert.equal(rbB.codec, 'h264')
-
-	// Case C (profiled stream): Handshake requests hevc444 with null overrides, fallback meta confirms h264, then tier-only reconfig is rejected -> confirmed codec stays h264 while nullable overrides remain null
+test('a profiled stream keeps the codec a client confirmed when a later reconfig is rejected', async () => {
 	const {
 		applyMetaToProfiledStreamState,
 		applyReconfigUnsupportedToProfiledStreamState,

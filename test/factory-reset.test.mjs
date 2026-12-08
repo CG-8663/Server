@@ -300,6 +300,8 @@ async function resetServer(rootName, {app} = {}) {
 		appOptions: {systemApps: null, run, defaultStores: []},
 		machineOptions: {run: async () => ''},
 		backupOptions: {timers: false, unshare: false},
+		// Clearing shares asks the real helper, which runs ufw. This test is about accounts.
+		storageOptions: {run: async () => ''},
 	})
 	const call = async (kind, path, input, headers = {}) => {
 		const url = new URL(`${d.url}/trpc/${path}`)

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {TOAST_LINGER_MS, TOAST_NOTE_MS, applyToastHolds, liveToasts, toastAfterHold, toastBar, toastExpireAt, toastRemaining, toastSurface} from '../web/src/toasts/view.ts'
+import {TOAST_LINGER_MS, TOAST_NOTE_MS, applyToastHolds, liveToasts, toastAfterHold, toastBar, toastExpireAt, toastSurface} from '../web/src/toasts/view.ts'
 
 const toast = (over) => ({
 	id: 'a',
@@ -59,13 +59,4 @@ test('the countdown line starts at the time left, and a long press adds 15 secon
 	assert.equal(toastBar({at: 0, expireAt: null}, 0), null)
 	assert.equal(toastAfterHold(7_500, 0, 3_000), 10_500)
 	assert.equal(toastAfterHold(7_500, TOAST_LINGER_MS, 3_000), 25_500)
-})
-
-test('toastRemaining empties from create to expiry and is null when untimed', () => {
-	assert.equal(toastRemaining({at: 0, expireAt: null}, 500), null)
-	assert.equal(toastRemaining({at: 0, expireAt: 1000}, 0), 1)
-	assert.equal(toastRemaining({at: 0, expireAt: 1000}, 500), 0.5)
-	assert.equal(toastRemaining({at: 0, expireAt: 1000}, 1000), 0)
-	assert.equal(toastRemaining({at: 0, expireAt: 1000}, 1500), 0)
-	assert.equal(toastRemaining({at: 100, expireAt: 100}, 100), null)
 })

@@ -2,7 +2,7 @@
 // Watch them, open a terminal or their desktop, and manage them (Omarchy plugins and themes, updates,
 // restart), each only as far as that computer allowed when it joined.
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
-import {lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode} from 'react'
+import {lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode} from 'react'
 
 import {mutate, query, type Machine, type UserApp} from '../api'
 import {useUser} from '../data'
@@ -56,7 +56,7 @@ import {joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../d
 import {AgentServices} from './AgentServices'
 import {ComputerBackups} from '../backups'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from '../roving'
-import {Row, Sheet, SheetHeader, StatChip, StatusPill, Switch, bytes, duration, haptic, useConfirm, useToast} from '../ui'
+import {Row, Sheet, SheetHeader, StatChip, StatusPill, Switch, duration, haptic, useConfirm, useToast} from '../ui'
 
 const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const HostContainers = lazy(() => import('../containers/Containers').then((m) => ({default: m.HostContainers})))
@@ -1094,153 +1094,6 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 						</p>
 					</details>
 				</>
-			)}
-		</Sheet>
-	)
-}
-
-type RemoteFile = {name: string; path: string; isDir: boolean; size: number; modified: number}
-
-export function AgentFiles({a, onClose}: {a: Agent; onClose: () => void}) {
-	const [path, setPath] = useState('/Home')
-	const [busy, setBusy] = useState(false)
-	const fileInput = useRef<HTMLInputElement>(null)
-	const qc = useQueryClient()
-	const toast = useToast()
-	const confirm = useConfirm()
-	const dir = useQuery({
-		queryKey: ['swarm.files.list', a.id, path],
-		queryFn: () => query<{path: string; items: RemoteFile[]}>('swarm.files.list', {id: a.id, path}),
-	})
-	const refresh = () => qc.invalidateQueries({queryKey: ['swarm.files.list', a.id, path]})
-	const parentPath = path === '/' ? null : path.split('/').filter(Boolean).length <= 1 ? '/' : '/' + path.split('/').filter(Boolean).slice(0, -1).join('/')
-
-	const createFolder = async () => {
-		const name = window.prompt('New folder name')
-		if (!name?.trim()) return
-		try {
-			await mutate('swarm.files.mkdir', {id: a.id, path: `${path.replace(/\/+$/, '')}/${name.trim()}`})
-			toast('Folder created')
-			refresh()
-		} catch (e) {
-			toast((e as Error).message, true)
-		}
-	}
-	const renameItem = async (item: RemoteFile) => {
-		const next = window.prompt('New name', item.name)
-		if (!next?.trim() || next.trim() === item.name) return
-		try {
-			await mutate('swarm.files.rename', {id: a.id, path: item.path, newName: next.trim()})
-			toast('Renamed')
-			refresh()
-		} catch (e) {
-			toast((e as Error).message, true)
-		}
-	}
-	const trashItem = async (item: RemoteFile) => {
-		if (!(await confirm({title: `Move ${item.name} to Trash?`, body: `Moves it to ${a.name}’s Trash.`, confirm: 'Move to Trash', icon: 'trash'}))) return
-		try {
-			await mutate('swarm.files.trash', {id: a.id, path: item.path})
-			toast('Moved to Trash')
-			refresh()
-		} catch (e) {
-			toast((e as Error).message, true)
-		}
-	}
-	const copyToServer = async (item: RemoteFile) => {
-		try {
-			const res = await mutate<{path: string}>('swarm.files.copyToServer', {id: a.id, remotePath: item.path, serverDir: '/Home'})
-			toast(`Copied to ${res.path} on this server`)
-		} catch (e) {
-			toast((e as Error).message, true)
-		}
-	}
-	const uploadFile = async (file: File) => {
-		setBusy(true)
-		try {
-			const qs = new URLSearchParams({id: a.id, path: `${path.replace(/\/+$/, '')}/${file.name}`}).toString()
-			const r = await fetch(`/api/swarm/files/upload?${qs}`, {method: 'POST', credentials: 'same-origin', headers: {'content-type': 'application/octet-stream'}, body: file})
-			if (!r.ok) {
-				const err = await r.json().catch(() => null)
-				throw new Error(err?.error?.message || err?.error || `Upload failed (${r.status})`)
-			}
-			toast(`Uploaded ${file.name}`)
-			refresh()
-		} catch (e) {
-			toast((e as Error).message, true)
-		} finally {
-			setBusy(false)
-		}
-	}
-
-	return (
-		<Sheet open onClose={onClose} label={`Files on ${a.name}`} tall>
-			<SheetHeader icon={<Icon name="folder" size={30} />} title="Files" subtitle={`${a.name} · ${path}`} onClose={onClose} />
-			<div style={{display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap'}}>
-				{parentPath && (
-					<button type="button" className="btn small" onClick={() => setPath(parentPath)}>
-						<Icon name="back" size={15} /> Up
-					</button>
-				)}
-				{path !== '/' && (
-					<>
-						<button type="button" className="btn small" onClick={createFolder}>
-							<Icon name="folder-plus" size={15} /> New folder
-						</button>
-						<button type="button" className="btn small primary" disabled={busy} onClick={() => fileInput.current?.click()}>
-							<Icon name="upload" size={15} /> {busy ? 'Uploading…' : 'Upload'}
-						</button>
-						<input
-							ref={fileInput}
-							type="file"
-							style={{display: 'none'}}
-							onChange={(e) => {
-								const f = e.target.files?.[0]
-								e.target.value = ''
-								if (f) uploadFile(f)
-							}}
-						/>
-					</>
-				)}
-			</div>
-			{dir.isLoading && <p className="muted">Loading…</p>}
-			{dir.error && <div className="error" role="alert">{(dir.error as Error).message}</div>}
-			{dir.data && (
-				<div className="glass group" style={{'--inset': '62px'} as CSSProperties}>
-					{dir.data.items.length === 0 && <Row icon="folder" label="Empty folder" />}
-					{dir.data.items.map((item) => (
-						<Row
-							key={item.path}
-							icon={item.isDir ? 'folder' : 'file'}
-							color={item.isDir ? '#38bdf8' : '#8e8e93'}
-							label={item.name}
-							sub={item.isDir ? 'Folder' : bytes(item.size)}
-							onClick={item.isDir ? () => setPath(item.path) : undefined}
-							trailing={
-								path !== '/' ? (
-									<span style={{display: 'flex', gap: 6, alignItems: 'center'}} onClick={(e) => e.stopPropagation()}>
-										{!item.isDir && (
-											<>
-												<a className="btn small" href={`/api/swarm/files/download?${new URLSearchParams({id: a.id, path: item.path}).toString()}`}>
-													Download
-												</a>
-												<button type="button" className="btn small" onClick={() => copyToServer(item)}>
-													To server
-												</button>
-											</>
-										)}
-										<button type="button" className="btn small" onClick={() => renameItem(item)}>
-											Rename
-										</button>
-										<button type="button" className="btn small" onClick={() => trashItem(item)}>
-											Trash
-										</button>
-									</span>
-								) : undefined
-							}
-						/>
-					))}
-				</div>
 			)}
 		</Sheet>
 	)

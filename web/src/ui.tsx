@@ -97,8 +97,6 @@ const STATUS_INK: Record<StatusKind, string> = {
 	update: 'var(--yellow-text)',
 	error: 'var(--red-text)',
 }
-export const statusColor = (kind: StatusKind) => STATUS_COLOR[kind]
-
 export function StatusPill({kind, label}: {kind: StatusKind; label: string}) {
 	return (
 		<span className={`pill${kind === 'busy' ? ' busy' : ''}`} style={{'--c': STATUS_COLOR[kind], color: STATUS_INK[kind]} as CSSProperties}>
@@ -210,17 +208,6 @@ export function Ring({value, color, children, size = 84, label, empty = false, n
 	)
 }
 
-// Last-N poll points for a sparkline. Keyed on fetch time so a flat value still plots.
-export function useHistory(value: number | undefined, stamp: number, size = 40) {
-	const [series, setSeries] = useState<number[]>([])
-	useEffect(() => {
-		if (value === undefined || !stamp) return
-		setSeries((s) => [...s.slice(-(size - 1)), value])
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [stamp])
-	return series
-}
-
 export type SparkHit = {value: number; t: number | null}
 
 export function Spark({series, times, max = 100, color, label, onScrub}: {series: number[]; times?: (number | null)[]; max?: number; color: string; label: string; onScrub?: (hit: SparkHit | null) => void}) {
@@ -279,44 +266,6 @@ export function Spark({series, times, max = 100, color, label, onScrub}: {series
 				</>
 			)}
 		</svg>
-	)
-}
-
-export function StatCard({
-	icon,
-	label,
-	value,
-	unit,
-	sub,
-	subStyle,
-	spark,
-	ariaLabel,
-}: {
-	icon: IconName
-	label: string
-	value: ReactNode
-	unit?: ReactNode
-	sub?: ReactNode
-	subStyle?: CSSProperties
-	spark?: {series: number[]; color: string; label: string; max?: number}
-	ariaLabel?: string
-}) {
-	return (
-		<section className="glass stat" aria-label={ariaLabel ?? label}>
-			<div className="k">
-				<Icon name={icon} size={16} /> {label}
-			</div>
-			<div className="v">
-				{value}
-				{unit ? <small>{unit}</small> : null}
-			</div>
-			{sub !== undefined && (
-				<div className="sub" style={subStyle}>
-					{sub}
-				</div>
-			)}
-			{spark ? <Spark series={spark.series} color={spark.color} label={spark.label} max={spark.max} /> : null}
-		</section>
 	)
 }
 

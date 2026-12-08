@@ -68,10 +68,6 @@ export function batterySub(status: BatteryStatus, secondsRemaining: number | nul
 	return ' '
 }
 
-export function batteryPackSub(bat: BatteryInfo) {
-	return [bat.name, batterySub(bat.status, bat.secondsRemaining)].filter((s) => s && s !== ' ').join(' · ')
-}
-
 export function batteryGaugeItem(batteries: BatteryInfo[]) {
 	const combined = combineBatteries(batteries)
 	if (!combined) return []

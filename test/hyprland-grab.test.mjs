@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {describe, test} from 'node:test'
 
-import {canUseKeyboardLock, coerceMode, defaultMode, onBlur, onCaptureModeChange, onFullscreenChange, resolveMode, toggleLock} from '../web/src/desktop/hyprland/grab.ts'
+import {canUseKeyboardLock, coerceMode, defaultMode, onCaptureModeChange, onFullscreenChange, resolveMode, toggleLock} from '../web/src/desktop/hyprland/grab.ts'
 
 const unlocked = (mode) => ({keysLocked: false, method: 'none', mode})
 
@@ -26,13 +26,12 @@ describe('hyprland grab', () => {
 		assert.equal(canUseKeyboardLock(false, true), false)
 	})
 
-	test('leaving fullscreen unlocks keyboard-lock; blur does not', () => {
+	test('leaving fullscreen unlocks keyboard-lock and leaves a scroll lock alone', () => {
 		const locked = {keysLocked: true, method: 'keyboard-lock', mode: 'keyboard-lock'}
 		assert.deepEqual(onFullscreenChange(locked, false), {keysLocked: false, method: 'none', mode: 'keyboard-lock'})
 		assert.deepEqual(onFullscreenChange(locked, true), locked)
 		const hostLocked = toggleLock(unlocked('host'), 'scroll')
 		assert.deepEqual(onFullscreenChange(hostLocked, false), hostLocked)
-		assert.deepEqual(onBlur(hostLocked), hostLocked)
 	})
 
 	test('chip in keyboard-lock mode uses that method', () => {

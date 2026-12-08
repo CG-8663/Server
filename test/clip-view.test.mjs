@@ -13,7 +13,6 @@ import {
 	filterClips,
 	formatClipWhen,
 	guestHere,
-	joinClipText,
 	matchesClip,
 	nextStatus,
 	nextType,
@@ -175,7 +174,6 @@ test('a batch is text joined together, or files and pictures into one folder, an
 	assert.equal(textPlan.kind, 'clipboard')
 	assert.deepEqual(textPlan.targets.map((item) => item.name), ['Quito'])
 	assert.equal(textPlan.problem, null)
-	assert.equal(joinClipText(['  Hello  ', '', 'CPU 4%']), 'Hello\n\nCPU 4%')
 	const files = batchPlan([file, picture, folder], [server, computer])
 	assert.equal(files.kind, 'folder')
 	assert.deepEqual(files.targets.map((item) => item.name), ['Quito', 'nix'])

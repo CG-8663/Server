@@ -3,11 +3,11 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
-import {autostartHint, filesEmpty, showsDelete, showsSnapshots, showsTags, snapshotFootnote} from '../web/src/machines/page/sections.ts'
+import {autostartHint, filesEmpty, snapshotFootnote} from '../web/src/machines/page/sections.ts'
 
 const src = (name) => readFileSync(new URL(`../web/src/machines/page/${name}`, import.meta.url), 'utf8')
 
-test('section rules name the empty files line, the snapshot footnote, and who shows snapshots', () => {
+test('section rules name the empty files line, the snapshot footnote, and the autostart hint', () => {
 	assert.equal(filesEmpty('web'), 'Start web to see its files.')
 	assert.equal(snapshotFootnote('vm'), 'Snapshots are kept inside the machine’s disks (qcow2). UEFI settings aren’t part of a snapshot.')
 	assert.equal(snapshotFootnote('container'), null)
@@ -17,18 +17,6 @@ test('section rules name the empty files line, the snapshot footnote, and who sh
 	assert.equal(autostartHint('container'), 'Higher numbers start first and shut down last.')
 	assert.equal(autostartHint('server'), null)
 	assert.equal(autostartHint('computer'), null)
-	assert.equal(showsSnapshots('vm'), true)
-	assert.equal(showsSnapshots('container'), true)
-	assert.equal(showsSnapshots('server'), false)
-	assert.equal(showsSnapshots('computer'), false)
-	assert.equal(showsDelete('vm'), true)
-	assert.equal(showsDelete('container'), true)
-	assert.equal(showsDelete('server'), false)
-	assert.equal(showsDelete('computer'), false)
-	assert.equal(showsTags('container'), true)
-	assert.equal(showsTags('vm'), false)
-	assert.equal(showsTags('server'), false)
-	assert.equal(showsTags('computer'), false)
 })
 
 test('files, snapshots, and backups sections stay free of engine clients', () => {
