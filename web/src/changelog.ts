@@ -4,6 +4,17 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.144',
+		date: '2026-12-08',
+		title: 'The assistant asks, and Terminal scrolls',
+		added: [
+			'You can ask the assistant to make a change the screens already offer. It shows that change and waits for you to approve it.',
+			'A finished Terminal tab can be closed from the screen that offers a new session. Tabs past the edge of the screen slide sideways.',
+			'In Terminal, a swipe scrolls a program that is watching the mouse.',
+			'The installer keeps a copy of the firewall rules already on this machine.',
+		],
+	},
+	{
 		version: '0.9.143',
 		date: '2026-12-06',
 		title: 'Home pins and the Terminal clipboard',
