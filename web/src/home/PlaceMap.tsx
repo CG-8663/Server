@@ -75,7 +75,7 @@ export function PlaceMap({pins, onClose, onOpen}: {pins: readonly MapMachine[]; 
 				{points.length === 0 ? (
 					<p className="place-map-empty">No machine has a latitude and longitude yet.</p>
 				) : (
-					tiles.map((tile) => <img key={`${tile.z}/${tile.x}/${tile.y}/${tile.left}`} className="place-tile" alt="" src={`https://tile.openstreetmap.org/${tile.z}/${tile.x}/${tile.y}.png`} style={{left: tile.left, top: tile.top}} />)
+					tiles.map((tile) => <img key={`${tile.z}/${tile.x}/${tile.y}/${tile.left}`} className="place-tile" alt="" referrerPolicy="strict-origin-when-cross-origin" src={`https://tile.openstreetmap.org/${tile.z}/${tile.x}/${tile.y}.png`} style={{left: tile.left, top: tile.top}} />)
 				)}
 				{view &&
 					center &&
