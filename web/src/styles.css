@@ -9548,8 +9548,41 @@ html.page-locked .auth {
 	border-width: 2px;
 	box-shadow: none;
 }
-.win.tiled.place-target {
+.win.tiled.place-target::after {
+	content: '';
+	position: absolute;
+	z-index: 6;
+	pointer-events: none;
+	background: color-mix(in srgb, var(--accent) 70%, transparent);
+}
+.win.tiled.place-target.place-center::after {
+	inset: 0;
+	background: transparent;
 	box-shadow: inset 0 0 0 3px var(--accent);
+}
+.win.tiled.place-target.place-left::after {
+	left: 0;
+	top: 0;
+	bottom: 0;
+	width: 18px;
+}
+.win.tiled.place-target.place-right::after {
+	right: 0;
+	top: 0;
+	bottom: 0;
+	width: 18px;
+}
+.win.tiled.place-target.place-up::after {
+	left: 0;
+	right: 0;
+	top: 0;
+	height: 18px;
+}
+.win.tiled.place-target.place-down::after {
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 18px;
 }
 .win.off-workspace {
 	opacity: 0;

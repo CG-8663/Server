@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {describe, test} from 'node:test'
 
-import {DIVIDER_HIT, GAP, MIN_PANE, collapse, contains, dividers, flipSplit, focusDir, insert, isNode, leafIds, moveWorkspace, placeTarget, ratioAt, rebuild, reconcile, rects, remove, setRatio, swapDir} from '../web/src/desktop/hyprland/layout.ts'
+import {DIVIDER_HIT, GAP, MIN_PANE, collapse, contains, dividers, dropZone, flipSplit, focusDir, insert, isNode, leafIds, moveWorkspace, placeOn, placeTarget, ratioAt, rebuild, reconcile, rects, remove, setRatio, swapDir} from '../web/src/desktop/hyprland/layout.ts'
 
 const area = {x: 0, y: 0, w: 1000, h: 800}
 
@@ -35,6 +35,44 @@ describe('hyprland layout', () => {
 		assert.equal(placeTarget([tile('a', 1), tile('b', 1), float], 900, 10), 'b')
 		assert.equal(placeTarget([tile('a', 3), cover({x: 0, y: 0, w: 1000, h: 800}, 2)], 10, 10), 'a')
 		assert.equal(placeTarget([tile('a', 1), cover({x: 0, y: 0, w: 1000, h: 800}, 2)], 10, 10), null)
+	})
+
+	test('a drop on the middle swaps, and a drop on an edge splits that tile', () => {
+		const tile = {x: 100, y: 100, w: 200, h: 100}
+		assert.equal(dropZone(tile, 200, 150), 'center')
+		assert.equal(dropZone(tile, 110, 150), 'left')
+		assert.equal(dropZone(tile, 290, 150), 'right')
+		assert.equal(dropZone(tile, 200, 110), 'up')
+		assert.equal(dropZone(tile, 200, 190), 'down')
+		assert.equal(dropZone(tile, 120, 105), 'up')
+		assert.equal(dropZone(tile, 99, 150), null)
+		assert.equal(dropZone(tile, 300, 150), null)
+		const tree = insert(insert(insert(null, null, 'a', area), 'a', 'b', area, 0), 'b', 'c', area, 0)
+		const before = rects(tree, area, 0)
+		assert.equal(before.a.x, 0)
+		assert.equal(before.c.y, 400)
+		const swapped = placeOn(tree, 'a', 'c', 'center')
+		const mid = rects(swapped, area, 0)
+		assert.equal(mid.c.x, 0)
+		assert.equal(mid.c.h, 800)
+		assert.equal(mid.a.x, 500)
+		assert.equal(mid.a.y, 400)
+		assert.equal(mid.b.y, 0)
+		const split = placeOn(tree, 'a', 'c', 'left')
+		const edge = rects(split, area, 0)
+		assert.equal(edge.b.y, 0)
+		assert.equal(edge.b.h, 400)
+		assert.equal(edge.a.x, 0)
+		assert.equal(edge.a.y, 400)
+		assert.equal(edge.c.x, 500)
+		assert.equal(edge.c.y, 400)
+		const above = placeOn(tree, 'a', 'c', 'up')
+		const top = rects(above, area, 0)
+		assert.equal(top.b.w, 1000)
+		assert.equal(top.a.y, 400)
+		assert.equal(top.a.h, 200)
+		assert.equal(top.c.y, 600)
+		assert.equal(placeOn(tree, 'a', 'a', 'left'), tree)
 	})
 
 	test('close leaves the sibling filling the space', () => {
