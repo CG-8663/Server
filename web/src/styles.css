@@ -2654,6 +2654,25 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	flex-shrink: 0;
 }
 .term-tabs::-webkit-scrollbar { display: none; }
+.console.terminal .term-tabs {
+	touch-action: pan-x;
+	overscroll-behavior: contain;
+	-webkit-overflow-scrolling: touch;
+}
+@media (pointer: fine) {
+	.term-tabs {
+		scrollbar-width: thin;
+		scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+	}
+	.term-tabs::-webkit-scrollbar {
+		display: block;
+		height: 6px;
+	}
+	.term-tabs::-webkit-scrollbar-thumb {
+		border-radius: 4px;
+		background: rgba(255, 255, 255, 0.28);
+	}
+}
 .term-tab {
 	display: flex;
 	align-items: center;
@@ -2975,6 +2994,17 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 .console-overlay b {
 	color: #fff;
 	font-size: 17px;
+}
+.console-overlay-actions {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 8px;
+}
+.console-overlay .btn:not(.primary) {
+	background: rgba(255, 255, 255, 0.1);
+	border-color: rgba(255, 255, 255, 0.16);
+	color: #fff;
 }
 /* Off-screen but focusable, so the phone keyboard can type into the machine. */
 .console-input {

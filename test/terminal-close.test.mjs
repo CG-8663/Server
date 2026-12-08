@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
 import {relayCloseCode} from '../server/app.mjs'
-import {terminalCloseOutcome, terminalStatusLabel} from '../web/src/terminalClose.ts'
+import {sessionEndedActions, tabStripWheel, terminalCloseOutcome, terminalStatusLabel} from '../web/src/terminalClose.ts'
 
 test('a connection that never opened is an error, not a running shell', () => {
 	const out = terminalCloseOutcome({opened: false, shellEnded: false, onComputer: false})
@@ -20,6 +20,21 @@ test('a dropped connection says the shell is still running, on the right machine
 
 test('a shell that ended is closed', () => {
 	assert.deepEqual(terminalCloseOutcome({opened: true, shellEnded: true, onComputer: false}), {state: 'closed', message: 'The shell has ended.'})
+})
+
+test('an ended session can close its tab when another tab would remain', () => {
+	assert.deepEqual(sessionEndedActions(false), [{kind: 'new', label: 'New session'}])
+	assert.deepEqual(sessionEndedActions(true), [
+		{kind: 'new', label: 'New session'},
+		{kind: 'close', label: 'Close tab'},
+	])
+})
+
+test('a wheel over the tab row scrolls it sideways', () => {
+	assert.equal(tabStripWheel(0, 40), 40)
+	assert.equal(tabStripWheel(-12, 3), -12)
+	assert.equal(tabStripWheel(0, 0), 0)
+	assert.equal(tabStripWheel(Number.NaN, 8), 0)
 })
 
 test('the web proxy keeps a 1011 close so the page can show why the console failed', () => {

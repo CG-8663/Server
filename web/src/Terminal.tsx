@@ -12,7 +12,7 @@ import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
 import {BootstrapContext} from './data'
 import {Icon} from './icons'
 import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
-import {terminalCloseOutcome, terminalStatusLabel} from './terminalClose'
+import {sessionEndedActions, terminalCloseOutcome, terminalStatusLabel} from './terminalClose'
 import {forwardTerminalInput, ignoreOpeningFocus} from './terminalInput'
 import {isTerminalReply, osc52Action, osc52Reply, pasteInto, selectableLines, terminalClipTarget, terminalLocalCopyUsesBrowser, terminalPasteDecision, terminalPasteText} from './terminalPaste'
 import type {SessionClip} from './terminalPaste'
@@ -64,6 +64,7 @@ export function TerminalScreen({
 	machine,
 	session,
 	tabs,
+	onCloseTab,
 }: {
 	app?: {id: string; name?: string; icon?: string}
 	// A computer in the local swarm (through its connector), instead of this server.
@@ -83,6 +84,8 @@ export function TerminalScreen({
 	session?: string
 	/** The tab bar, drawn under the header. */
 	tabs?: ReactNode
+	/** Close this tab after the shell has ended. Omitted when it is the only tab. */
+	onCloseTab?: () => void
 }) {
 	const boot = useContext(BootstrapContext)
 	const serverName = boot?.server?.device || 'This server'
@@ -929,9 +932,28 @@ export function TerminalScreen({
 								<Icon name={state === 'closed' ? 'logs' : state === 'lost' ? 'wifi' : 'alert'} size={34} />
 								<b>{status}</b>
 								<span>{message}</span>
-								<button className="btn primary small" onClick={() => setAttempt((a) => a + 1)}>
-									{state === 'closed' ? 'New session' : state === 'lost' ? 'Reconnect' : 'Try again'}
-								</button>
+								{state === 'closed' ? (
+									<div className="console-overlay-actions">
+										{sessionEndedActions(!!onCloseTab).map((action) => (
+											<button
+												key={action.kind}
+												type="button"
+												className={action.kind === 'new' ? 'btn primary small' : 'btn small'}
+												onClick={() => {
+													if (action.kind === 'close') haptic(6)
+													if (action.kind === 'new') setAttempt((a) => a + 1)
+													else onCloseTab?.()
+												}}
+											>
+												{action.label}
+											</button>
+										))}
+									</div>
+								) : (
+									<button className="btn primary small" onClick={() => setAttempt((a) => a + 1)}>
+										{state === 'lost' ? 'Reconnect' : 'Try again'}
+									</button>
+								)}
 							</>
 						)}
 					</div>
