@@ -84,6 +84,42 @@ export function ratioAt(d: Divider, x: number, y: number): number {
 
 export type PlaceHit = {id: string | null; z: number; rect: Rect}
 
+export type DropZone = 'left' | 'right' | 'up' | 'down' | 'center'
+
+/** Where a Super-drag lands on a tile. The outer quarter of an edge splits that side. The middle swaps. */
+export function dropZone(rect: Rect, x: number, y: number): DropZone | null {
+	if (rect.w <= 0 || rect.h <= 0) return null
+	if (x < rect.x || x >= rect.x + rect.w || y < rect.y || y >= rect.y + rect.h) return null
+	const fromLeft = (x - rect.x) / rect.w
+	const fromTop = (y - rect.y) / rect.h
+	const insetX = Math.min(fromLeft, 1 - fromLeft)
+	const insetY = Math.min(fromTop, 1 - fromTop)
+	if (insetX >= 0.25 && insetY >= 0.25) return 'center'
+	if (insetX <= insetY) return fromLeft < 0.5 ? 'left' : 'right'
+	return fromTop < 0.5 ? 'up' : 'down'
+}
+
+/**
+ * Drop `movingId` onto `targetId`. The middle swaps the two tiles. An edge removes the moving
+ * tile and splits that tile in half, with the moving tile on that side.
+ */
+export function placeOn(tree: Node | null, movingId: string, targetId: string, zone: DropZone): Node | null {
+	if (!tree || movingId === targetId) return tree
+	if (!contains(tree, movingId) || !contains(tree, targetId)) return tree
+	if (zone === 'center') return swapIds(tree, movingId, targetId)
+	const rest = remove(tree, movingId)
+	if (!rest || !contains(rest, targetId)) return tree
+	const horizontal = zone === 'left' || zone === 'right'
+	const movingFirst = zone === 'left' || zone === 'up'
+	return replaceLeaf(rest, targetId, {
+		kind: 'split',
+		axis: horizontal ? 'h' : 'v',
+		ratio: 0.5,
+		a: {kind: 'leaf', id: movingFirst ? movingId : targetId},
+		b: {kind: 'leaf', id: movingFirst ? targetId : movingId},
+	})
+}
+
 /** The topmost tile at the point. A float or a maximized window stacked above it hides that tile. */
 export function placeTarget(hits: PlaceHit[], x: number, y: number): string | null {
 	let best: PlaceHit | null = null

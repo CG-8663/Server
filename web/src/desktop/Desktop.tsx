@@ -49,7 +49,7 @@ import {guestHasKeyboard, injectConsoleKey, keysymFromEvent, lastMinimizedOn, re
 import {CAPTURE_KEY, ONBOARDING_KEY, canUseKeyboardLock, chipIntent, grabToggleReleasesKeyboardLock, keyboardLockApi, onCaptureModeChange, onFullscreenChange, releaseKeyboardLock, resolveMode, toggleLock, type GrabState} from './hyprland/grab'
 import {isSuper, resolveHyprKey, type Action} from './hyprland/keymap'
 import {Launcher} from './hyprland/Launcher'
-import {GAP, MIN_PANE, collapse, contains, dividers, firstLeaf, flipSplit, focusDir, insert as insertTile, isNode, moveWorkspace, placeTarget, ratioAt, reconcile, rects as tileRectsOf, remove as removeTile, setRatio, swapDir, swapIds, type Divider, type Node, type Path, type PlaceHit} from './hyprland/layout'
+import {GAP, MIN_PANE, collapse, contains, dividers, dropZone, firstLeaf, flipSplit, focusDir, insert as insertTile, isNode, moveWorkspace, placeOn, placeTarget, ratioAt, reconcile, rects as tileRectsOf, remove as removeTile, setRatio, swapDir, type Divider, type DropZone, type Node, type Path, type PlaceHit} from './hyprland/layout'
 import {Onboarding} from './hyprland/Onboarding'
 import {restoreWindows} from './restoreWindows'
 import {loadWallpaper} from './wallpaperLoader'
@@ -443,7 +443,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 	const [shareFor, setShareFor] = useState<{path: string; name: string} | null>(null)
 	const [preview, setPreview] = useState<Rect | null>(null)
 	const [dragging, setDragging] = useState(false)
-	const [placeOver, setPlaceOver] = useState<string | null>(null)
+	const [placeOver, setPlaceOver] = useState<{id: string; zone: DropZone} | null>(null)
 	const [starting, setStarting] = useState<StartingWatch[]>([])
 	const startingRef = useRef(starting)
 	startingRef.current = starting
@@ -572,6 +572,14 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 		const ws = hyprWsRef.current
 		return tileRectsOf(collapse(isNode(treesRef.current[ws]) ? treesRef.current[ws] : null, hiddenIds(ws)), usable())
 	}
+	const landingAt = (id: string, x: number, y: number) => {
+		const hits = placeHits()
+		const onto = placeTarget(hits, x, y)
+		if (!onto || onto === id) return null
+		const rect = hits.find((hit) => hit.id === onto)?.rect
+		const zone = rect ? dropZone(rect, x, y) : null
+		return zone ? {id: onto, zone} : null
+	}
 	const placeHits = (): PlaceHit[] => {
 		const ws = hyprWsRef.current
 		const boxes = tileBoxes()
@@ -604,19 +612,18 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 			setDragging(false)
 			setPlaceOver(null)
 			if (!commit || !moved) return
-			const onto = placeTarget(placeHits(), x, y)
-			if (!onto || onto === id) return
+			const landing = landingAt(id, x, y)
+			if (!landing) return
 			const ws = hyprWsRef.current
 			setTrees((ts) => {
-				const next = swapIds(ts[ws] ?? null, id, onto)
+				const next = placeOn(ts[ws] ?? null, id, landing.id, landing.zone)
 				return next === (ts[ws] ?? null) ? ts : {...ts, [ws]: next}
 			})
 			focus(id)
 		}
 		const move = (ev: PointerEvent) => {
 			if (Math.abs(ev.clientX - origin.x) + Math.abs(ev.clientY - origin.y) > 4) moved = true
-			const onto = placeTarget(placeHits(), ev.clientX, ev.clientY)
-			setPlaceOver(onto && onto !== id ? onto : null)
+			setPlaceOver(landingAt(id, ev.clientX, ev.clientY))
 		}
 		const up = (ev: PointerEvent) => finish(true, ev.clientX, ev.clientY)
 		const cancel = () => finish(false, 0, 0)
@@ -1921,7 +1928,7 @@ export function Desktop({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {
 							muted={railAudioMuted}
 							onToggleMute={toggleRailMute}
 							onOpenProfiles={w.kind === 'rail' && !isRailDialog(w) ? () => setStreamProfilerOpen(true) : undefined}
-							placeTarget={placeOver === w.id}
+							placeZone={placeOver?.id === w.id ? placeOver.zone : null}
 							onPlaceTile={superKeys ? (ev) => beginPlace(w.id, ev) : undefined}
 						>
 							<WindowContent win={w} prefs={prefs} setPrefs={setPrefs} onSignedOut={onSignedOut} owner={owner} muted={railAudioMuted || w.id !== primaryRailAudioId} onToggleMute={toggleRailMute} />
@@ -3258,7 +3265,7 @@ function WindowFrame({
 	muted,
 	onToggleMute,
 	onOpenProfiles,
-	placeTarget,
+	placeZone,
 	onPlaceTile,
 	children,
 }: {
@@ -3281,7 +3288,7 @@ function WindowFrame({
 	muted?: boolean
 	onToggleMute?: () => void
 	onOpenProfiles?: () => void
-	placeTarget?: boolean
+	placeZone?: DropZone | null
 	onPlaceTile?: (e: ReactPointerEvent) => void
 	children: ReactNode
 }) {
@@ -3400,7 +3407,7 @@ function WindowFrame({
 		<div
 			ref={el}
 			data-id={win.id}
-			className={`win${seamless ? ' rail-seamless' : ''}${railDialog ? ' rail-dialog' : ''}${active ? ' active' : ''}${win.snap ? ` snapped snap-${win.snap}` : ''}${win.min ? ' minimized' : ''}${overviewSlot ? ' in-overview' : ''}${tile ? ' tiled' : ''}${placeTarget ? ' place-target' : ''}${hidden ? ' off-workspace' : ''}${win.float ? ' floated' : ''}`}
+			className={`win${seamless ? ' rail-seamless' : ''}${railDialog ? ' rail-dialog' : ''}${active ? ' active' : ''}${win.snap ? ` snapped snap-${win.snap}` : ''}${win.min ? ' minimized' : ''}${overviewSlot ? ' in-overview' : ''}${tile ? ' tiled' : ''}${placeZone ? ` place-target place-${placeZone}` : ''}${hidden ? ' off-workspace' : ''}${win.float ? ' floated' : ''}`}
 			style={style}
 			role="dialog"
 			aria-label={title}

@@ -12,7 +12,7 @@ const ROWS: [string, string][] = [
 	['Super+J', 'Toggle split'],
 	['Super+arrows', 'Focus'],
 	['Super+Shift+arrows', 'Swap'],
-	['Super+drag', 'Move a tile onto another'],
+	['Super+drag', 'Drop on an edge to split, or the middle to swap'],
 	['Super+1–9', 'Workspace'],
 	['Super+Shift+1–9', 'Move to workspace'],
 	['Super+Tab', 'Next workspace'],
