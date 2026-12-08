@@ -50,11 +50,6 @@ export function computerPlacePath(id: string, rel = ''): string | null {
 	return clean ? `${COMPUTER_PLACE}${id}/${clean}` : `${COMPUTER_PLACE}${id}`
 }
 
-export function guestPlacePath(id: string): string | null {
-	if (!safeComputerId(id)) return null
-	return `${GUEST_PLACE}${id}`
-}
-
 export function parseGuestPlace(path: string): {id: string} | null {
 	if (!path.startsWith(GUEST_PLACE)) return null
 	const id = path.slice(GUEST_PLACE.length)
@@ -157,12 +152,6 @@ export function filesParent(path: string): string | null {
 
 /** A file manager locked to one machine. The global manager has no scope. */
 export type FilesScope = {kind: 'server'} | {kind: 'computer'; id: string; name: string} | {kind: 'container'; name: string; hostId: string}
-
-export function scopeRoot(scope: FilesScope): string | null {
-	if (scope.kind === 'server') return SERVER_FILES
-	if (scope.kind === 'container') return containerPlacePath(scope.hostId, scope.name)
-	return computerPlacePath(scope.id)
-}
 
 /**
  * Keep navigation inside one machine.

@@ -33,8 +33,6 @@ export function useApps() {
 export const useUpdates = () =>
 	useQuery({queryKey: ['apps.updates'], queryFn: () => query<{id: string; version: string}[]>('apps.updates'), refetchInterval: 5 * 60_000})
 export const useUser = () => useQuery({queryKey: ['user.get'], queryFn: () => query<User>('user.get'), staleTime: 5 * 60_000})
-export const useRecent = () =>
-	useQuery({queryKey: ['apps.recentlyOpened'], queryFn: () => query<string[]>('apps.recentlyOpened'), staleTime: 30_000, retry: false})
 
 const statsQuery = {
 	queryKey: ['system.stats'] as const,

@@ -24,7 +24,7 @@ modc diff [PATH]    diff stat, or a short patch of one path
 modc test FILE...   one test file, failures only
 modc pr NUMBER      title, state, CI, mergeable
 modc hot            largest source files
-modc dead           files and functions nothing calls; a test import is test-only
+modc dead           unused code; test-only can go; a test helper or a move stays
 modc dup            copied blocks worth merging
 modc slim           hot, dead, and dup in one pass
 
@@ -76,7 +76,7 @@ export function codeLines(text) {
 				i = end + 1
 				continue
 			}
-			if (raw[i] === '/' && raw[i + 1] === '/') break
+			if (raw[i] === '/' && raw[i + 1] === '/' && raw[i - 1] !== ':') break
 			out += raw[i]
 		}
 		lines.push(out.trim().replace(/\s+/g, ' '))
@@ -200,80 +200,444 @@ export function importBindings(text) {
 			const [orig, alias] = bit.split(/\s+as\s+/)
 			const imported = orig.trim()
 			if (!/^[A-Za-z_$][\w$]*$/.test(imported)) continue
-			out.push({imported, local: (alias ?? imported).trim(), spec: match[2], star: null})
+			out.push({imported, local: (alias ?? imported).trim(), spec: match[2], star: null, kind: match[0].startsWith('export') ? 'export' : 'import', start: match.index, end: match.index + match[0].length})
 		}
 	}
 	for (const match of text.matchAll(/import\s+\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s+['"](\.[^'"]+)['"]/g)) {
-		out.push({imported: null, local: null, spec: match[2], star: match[1]})
+		out.push({imported: null, local: null, spec: match[2], star: match[1], kind: 'star', start: match.index, end: match.index + match[0].length})
 	}
-	for (const match of text.matchAll(/import\s*\(\s*['"](\.[^'"]+)['"]\s*\)([\s\S]{0,240})/g)) {
-		const names = new Set()
-		for (const prop of match[2].matchAll(/\.([A-Za-z_$][\w$]*)/g)) names.add(prop[1])
-		for (const brace of match[2].matchAll(/\{([^}]+)\}/g)) {
-			for (const part of brace[1].split(',')) {
-				const bit = part.trim().split(/\s*:\s*|\s+as\s+/)[0].trim()
-				if (/^[A-Za-z_$][\w$]*$/.test(bit)) names.add(bit)
-			}
-		}
-		for (const name of names) {
-			if (name === 'then' || name === 'default' || name === 'catch' || name === 'finally') continue
-			out.push({imported: name, local: name, spec: match[1], star: null})
-		}
+	const dynamic = /import\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g
+	for (const match of text.matchAll(dynamic)) {
+		const at = match.index ?? 0
+		const names = bindingNamesBefore(text.slice(Math.max(0, at - 2000), at))
+		for (const name of namesAfterImport(text.slice(at + match[0].length))) names.add(name)
+		for (const name of names) out.push({imported: name, local: name, spec: match[1], star: null, kind: 'dynamic', index: at, start: at, end: at})
 	}
 	return out
 }
 
-function mentions(text, name) {
+const DYNAMIC_SKIP = new Set(['then', 'catch', 'finally', 'default'])
+
+function addImportName(names, name) {
+	if (DYNAMIC_SKIP.has(name) || !/^[A-Za-z_$][\w$]*$/.test(name)) return
+	names.add(name)
+}
+
+function addExprNames(names, expr) {
+	for (const prop of expr.matchAll(/\.([A-Za-z_$][\w$]*)/g)) addImportName(names, prop[1])
+	for (const brace of expr.matchAll(/\{([^}]+)\}/g)) {
+		for (const part of brace[1].split(',')) addImportName(names, part.trim().split(/\s*:\s*|\s+as\s+/)[0].trim())
+	}
+}
+
+// `const { name } = await import(...)` binds name before the call.
+function bindingNamesBefore(head) {
+	const names = new Set()
+	const assigned = /(?:const|let|var)\s*\{([^}]+)\}\s*=\s*(?:await\s*)?$/.exec(head)
+	if (assigned) addExprNames(names, `{${assigned[1]}}`)
+	return names
+}
+
+// Names from `.then((m) => m.Foo)`, `.then(({ Foo }) => ...)`, and `(await import(...)).Foo`.
+// The window stops at this call, so the next import() stays with its own file.
+function namesAfterImport(rest) {
+	const names = new Set()
+	const end = Math.min(rest.length, 400)
+	let i = 0
+	const skip = () => { while (i < end && /[ \t\n]/.test(rest[i])) i++ }
+	skip()
+	while (i < end && rest[i] === ')') { i++; skip() }
+	while (i < end && rest[i] === '.') {
+		i++
+		const start = i
+		while (i < end && /[\w$]/.test(rest[i])) i++
+		const ident = rest.slice(start, i)
+		if (ident !== 'then' && ident !== 'catch' && ident !== 'finally') addImportName(names, ident)
+		skip()
+		if (rest[i] !== '(') break
+		i = walkImportCall(names, rest, i, end)
+		skip()
+	}
+	return names
+}
+
+function walkImportCall(names, rest, i, end) {
+	i++
+	let depth = 1
+	let buf = ''
+	for (; i < end && depth > 0; i++) {
+		const c = rest[i]
+		if (c === '(') { depth++; buf += c; continue }
+		if (c === ')') {
+			depth--
+			if (depth === 0) return i
+			buf += c
+			continue
+		}
+		if (c === '=' && rest[i + 1] === '>' && depth === 1) {
+			addExprNames(names, buf)
+			return walkImportArrow(names, rest, i + 2, end)
+		}
+		buf += c
+	}
+	return i
+}
+
+function walkImportArrow(names, rest, i, end) {
+	while (i < end && /[ \t]/.test(rest[i])) i++
+	if (rest[i] === '{') return i
+	if (rest[i] === '(') {
+		const start = i
+		i++
+		let depth = 1
+		for (; i < end && depth > 0; i++) {
+			if (rest[i] === '(') depth++
+			else if (rest[i] === ')') depth--
+		}
+		addExprNames(names, rest.slice(start, i))
+		return i
+	}
+	const slice = rest.slice(i, end)
+	const stop = slice.search(/[\n;]/)
+	addExprNames(names, stop === -1 ? slice : slice.slice(0, stop))
+	return stop === -1 ? end : i + stop
+}
+
+function lineOffsets(text) {
+	const offsets = [0]
+	for (let i = 0; i < text.length; i++) if (text[i] === '\n') offsets.push(i + 1)
+	return offsets
+}
+
+function skipString(text, i) {
+	const quote = text[i]
+	i++
+	if (quote !== '`') {
+		while (i < text.length) {
+			if (text[i] === '\\') { i += 2; continue }
+			if (text[i] === quote || text[i] === '\n') return text[i] === quote ? i + 1 : i
+			i++
+		}
+		return i
+	}
+	let depth = 0
+	while (i < text.length) {
+		if (text[i] === '\\') { i += 2; continue }
+		if (text[i] === '`' && depth === 0) return i + 1
+		if (text[i] === '$' && text[i + 1] === '{') { depth++; i += 2; continue }
+		if (text[i] === '{' && depth > 0) { depth++; i++; continue }
+		if (text[i] === '}' && depth > 0) { depth--; i++; continue }
+		i++
+	}
+	return i
+}
+
+function skipRegex(text, i) {
+	i++
+	while (i < text.length && text[i] !== '\n') {
+		if (text[i] === '\\') { i += 2; continue }
+		if (text[i] === '[') {
+			i++
+			while (i < text.length && text[i] !== ']' && text[i] !== '\n') i += text[i] === '\\' ? 2 : 1
+			continue
+		}
+		if (text[i] === '/') return i + 1
+		i++
+	}
+	return i
+}
+
+// End of a top-level function, so a call after it still counts as a root.
+function scanFunctionEnd(text, start) {
+	let i = start
+	let paren = 0
+	let brace = 0
+	let mode = 'sig'
+	let atom = false
+	while (i < text.length) {
+		const c = text[i]
+		if (c === '/' && text[i + 1] === '/' && text[i - 1] !== ':') {
+			const nl = text.indexOf('\n', i)
+			i = nl === -1 ? text.length : nl + 1
+			if (mode === 'expr' && paren === 0 && brace === 0) return i
+			atom = false
+			continue
+		}
+		if (c === '/' && text[i + 1] === '*') {
+			const end = text.indexOf('*/', i + 2)
+			i = end === -1 ? text.length : end + 2
+			continue
+		}
+		if (c === "'" || c === '"' || c === '`') {
+			i = skipString(text, i)
+			atom = true
+			continue
+		}
+		if (c === '/' && !atom) {
+			i = skipRegex(text, i)
+			atom = true
+			continue
+		}
+		if (mode === 'sig') {
+			if (c === '(') { paren++; atom = false }
+			else if (c === ')') { paren = Math.max(0, paren - 1); atom = true }
+			else if (c === '{' && paren === 0) { mode = 'brace'; brace = 1; atom = false }
+			else if (c === '=' && text[i + 1] === '>' && paren === 0) {
+				i += 2
+				while (text[i] === ' ' || text[i] === '\t') i++
+				atom = false
+				if (text[i] === '{') { mode = 'brace'; brace = 1; i++; continue }
+				mode = 'expr'
+				continue
+			} else if (/[\w$]/.test(c) || c === ']') atom = true
+			else if (!/\s/.test(c)) atom = false
+			i++
+			continue
+		}
+		if (mode === 'brace') {
+			if (c === '{') brace++
+			else if (c === '}') {
+				brace--
+				if (brace === 0) return i + 1
+			}
+			i++
+			continue
+		}
+		if (c === '(') { paren++; atom = false }
+		else if (c === ')') { paren = Math.max(0, paren - 1); atom = true }
+		else if (c === '{') { brace++; atom = false }
+		else if (c === '}') { brace = Math.max(0, brace - 1); atom = true }
+		else if ((c === '\n' || c === ';') && paren === 0 && brace === 0) return i + 1
+		else if (/[\w$]/.test(c) || c === ']') atom = true
+		else if (!/\s/.test(c)) atom = false
+		i++
+	}
+	return text.length
+}
+
+function functionSpans(text, fns) {
+	const offsets = lineOffsets(text)
+	const starts = fns.map((fn) => offsets[fn.line - 1] ?? 0)
+	return fns.map((fn, i) => {
+		const start = starts[i]
+		const next = starts[i + 1] ?? text.length
+		let end = scanFunctionEnd(text, start)
+		if (end <= start || end > next) end = next
+		return {name: fn.name, line: fn.line, start, end}
+	})
+}
+
+function commentRanges(text) {
+	const ranges = []
+	let i = 0
+	let atom = false
+	while (i < text.length) {
+		const c = text[i]
+		if (c === '/' && text[i + 1] === '/' && text[i - 1] !== ':') {
+			const start = i
+			const nl = text.indexOf('\n', i)
+			i = nl === -1 ? text.length : nl
+			ranges.push([start, i])
+			atom = false
+			continue
+		}
+		if (c === '/' && text[i + 1] === '*') {
+			const start = i
+			const end = text.indexOf('*/', i + 2)
+			i = end === -1 ? text.length : end + 2
+			ranges.push([start, i])
+			continue
+		}
+		if (c === "'" || c === '"' || c === '`') { i = skipString(text, i); atom = true; continue }
+		if (c === '/' && !atom) { i = skipRegex(text, i); atom = true; continue }
+		if (/[\w$]/.test(c) || c === ')' || c === ']') atom = true
+		else if (!/\s/.test(c)) atom = false
+		i++
+	}
+	return ranges
+}
+
+function inComment(ranges, index) {
+	let lo = 0
+	let hi = ranges.length
+	while (lo < hi) {
+		const mid = (lo + hi) >> 1
+		if (ranges[mid][1] <= index) lo = mid + 1
+		else hi = mid
+	}
+	return lo < ranges.length && ranges[lo][0] <= index
+}
+
+function mentionIndexes(text, name, comments) {
+	const out = []
 	const re = new RegExp(`(?<![\\w$])${ident(name)}\\b`, 'g')
 	for (const match of text.matchAll(re)) {
 		const index = match.index ?? 0
+		if (inComment(comments, index)) continue
 		const before = text.slice(Math.max(0, index - 3), index)
 		if (before.endsWith('.') && !before.endsWith('...')) continue
-		return true
+		out.push(index)
 	}
-	return false
+	return out
 }
 
-function bodyWithout(text, name, defLine) {
-	const lines = text.split('\n').map((line, index) => (index + 1 === defLine ? line.replace(new RegExp(`(?<![.\\w$])${ident(name)}\\b`), ' ') : line))
-	return lines.join('\n').replace(/\/\/.*$/gm, '').replace(/export\s+(?:type\s+)?\{[^}]+\}(?!\s+from)/g, ' ')
+function containerAt(spans, index) {
+	let found = null
+	for (const span of spans) {
+		if (index < span.start || index >= span.end) continue
+		if (!found || span.end - span.start < found.end - found.start) found = span
+	}
+	return found
 }
 
-// A function is dead when nothing calls it. A test import, and only a test import, is test-only.
+// A function is dead when no live code reaches it, so a helper used only by dead code is dead too.
+// Test-only code can go with the test that exists only to call it.
+// A test helper stays: a test calls it beside a live function from the same file.
 export function classifyFunctions(units, resolve) {
-	const importers = new Map()
-	for (const unit of units) {
-		for (const binding of importBindings(unit.text)) {
-			const target = resolve(unit.path, binding.spec)
-			if (!target) continue
-			let list = importers.get(target)
-			if (!list) importers.set(target, list = [])
-			list.push({...binding, text: unit.text, test: Boolean(unit.test)})
-		}
-	}
-	const dead = []
-	const testOnly = []
+	const nodes = []
+	const spansByPath = new Map()
+	const commentsByPath = new Map()
+	const localNames = new Map()
 	for (const unit of units) {
 		if (unit.test) continue
-		for (const fn of topLevelFunctions(unit.text)) {
-			let app = mentions(bodyWithout(unit.text, fn.name, fn.line), fn.name)
-			let tested = false
-			for (const imp of importers.get(unit.path) ?? []) {
-				const hit = imp.star ? new RegExp(`(?<![.\\w$])${ident(imp.star)}\\.${ident(fn.name)}\\b`).test(imp.text) : imp.imported === fn.name
-				if (!hit) continue
-				if (imp.test) tested = true
-				else app = true
-			}
-			if (app) continue
-			const item = {name: fn.name, rel: unit.rel, line: fn.line, bytes: unit.bytes ?? 0}
-			if (tested) testOnly.push(item)
-			else dead.push(item)
+		const comments = commentRanges(unit.text)
+		commentsByPath.set(unit.path, comments)
+		const spans = functionSpans(unit.text, topLevelFunctions(unit.text))
+		const names = new Set()
+		for (const span of spans) {
+			const node = {...span, id: nodes.length, path: unit.path, rel: unit.rel, bytes: unit.bytes ?? 0, text: unit.text}
+			nodes.push(node)
+			span.id = node.id
+			names.add(span.name)
 		}
+		spansByPath.set(unit.path, spans)
+		localNames.set(unit.path, names)
+	}
+	const byPathName = new Map()
+	for (const node of nodes) {
+		let names = byPathName.get(node.path)
+		if (!names) byPathName.set(node.path, names = new Map())
+		names.set(node.name, node)
+	}
+	const root = new Set()
+	const testSeed = new Set()
+	const directTests = new Map()
+	const noteTest = (unit, node) => {
+		testSeed.add(node.id)
+		let refs = directTests.get(unit.path)
+		if (!refs) directTests.set(unit.path, refs = new Set())
+		refs.add(node.id)
+	}
+	const edges = new Map()
+	const addEdge = (caller, callee) => {
+		let next = edges.get(caller)
+		if (!next) edges.set(caller, next = new Set())
+		next.add(callee)
+	}
+	const addUse = (node, path, index) => {
+		const container = containerAt(spansByPath.get(path) ?? [], index)
+		if (!container) { root.add(node.id); return }
+		if (container.id !== node.id) addEdge(container.id, node.id)
+	}
+	for (const node of nodes) {
+		const comments = commentsByPath.get(node.path)
+		for (const index of mentionIndexes(node.text, node.name, comments)) addUse(node, node.path, index)
+	}
+	for (const unit of units) {
+		const comments = commentsByPath.get(unit.path) ?? commentRanges(unit.text)
+		for (const binding of importBindings(unit.text)) {
+			const target = resolve(unit.path, binding.spec)
+			const names = byPathName.get(target)
+			if (!names) continue
+			if (binding.kind === 'star') {
+				for (const node of names.values()) {
+					const re = new RegExp(`(?<![.\\w$])${ident(binding.star)}\\.${ident(node.name)}\\b`, 'g')
+					for (const match of unit.text.matchAll(re)) {
+						const index = match.index ?? 0
+						if (inComment(comments, index)) continue
+						if (unit.test) noteTest(unit, node)
+						else addUse(node, unit.path, index)
+					}
+				}
+				continue
+			}
+			const node = binding.imported ? names.get(binding.imported) : null
+			if (!node) continue
+			if (unit.test) { noteTest(unit, node); continue }
+			if (binding.kind === 'export') { root.add(node.id); continue }
+			if (binding.kind === 'dynamic') { addUse(node, unit.path, binding.index); continue }
+			if (localNames.get(unit.path)?.has(binding.local)) continue
+			for (const index of mentionIndexes(unit.text, binding.local, comments)) {
+				if (index >= binding.start && index < binding.end) continue
+				addUse(node, unit.path, index)
+			}
+		}
+	}
+	const reach = (seeds, block) => {
+		const seen = new Set()
+		const queue = [...seeds]
+		while (queue.length) {
+			const id = queue.pop()
+			if (seen.has(id) || block?.has(id)) continue
+			seen.add(id)
+			for (const next of edges.get(id) ?? []) queue.push(next)
+		}
+		return seen
+	}
+	const live = reach(root)
+	const tested = reach(testSeed, live)
+	// A test helper is reset or read by a test that also calls a live function from the same file.
+	const helperSeeds = new Set()
+	for (const ids of directTests.values()) {
+		const referenced = [...ids].map((id) => nodes[id])
+		const livePaths = new Set(referenced.filter((node) => live.has(node.id)).map((node) => node.path))
+		for (const node of referenced) {
+			if (!live.has(node.id) && livePaths.has(node.path)) helperSeeds.add(node.id)
+		}
+	}
+	const helpers = reach(helperSeeds, live)
+	const dead = []
+	const testOnly = []
+	const testHelper = []
+	for (const node of nodes) {
+		if (live.has(node.id)) continue
+		const item = {name: node.name, rel: node.rel, line: node.line, bytes: node.bytes}
+		if (helpers.has(node.id)) testHelper.push(item)
+		else if (tested.has(node.id)) testOnly.push(item)
+		else dead.push(item)
 	}
 	const bySize = (a, b) => b.bytes - a.bytes || a.rel.localeCompare(b.rel) || a.line - b.line
 	dead.sort(bySize)
 	testOnly.sort(bySize)
-	return {dead, testOnly}
+	testHelper.sort(bySize)
+	return {dead, testOnly, testHelper}
+}
+
+// A name that left one file and showed up in another. The same name kept in an unchanged file is not a move.
+export function movedFunctions(before, after) {
+	const namesOf = (text) => new Map(topLevelFunctions(text).map((fn) => [fn.name, fn.line]))
+	const beforeMap = new Map(before.map((file) => [file.rel, namesOf(file.text)]))
+	const afterMap = new Map(after.map((file) => [file.rel, namesOf(file.text)]))
+	const lost = []
+	const gained = []
+	for (const relPath of new Set([...beforeMap.keys(), ...afterMap.keys()])) {
+		const oldNames = beforeMap.get(relPath) ?? new Map()
+		const newNames = afterMap.get(relPath) ?? new Map()
+		for (const [name, line] of oldNames) if (!newNames.has(name)) lost.push({name, rel: relPath, line})
+		for (const [name, line] of newNames) if (!oldNames.has(name)) gained.push({name, rel: relPath, line})
+	}
+	const gainedByName = new Map()
+	for (const item of gained) {
+		let list = gainedByName.get(item.name)
+		if (!list) gainedByName.set(item.name, list = [])
+		list.push(item)
+	}
+	const moves = []
+	for (const item of lost) {
+		for (const dest of gainedByName.get(item.name) ?? []) moves.push({name: item.name, from: item.rel, line: item.line, to: dest.rel, toLine: dest.line})
+	}
+	moves.sort((a, b) => a.name.localeCompare(b.name) || a.from.localeCompare(b.from) || a.to.localeCompare(b.to))
+	return moves
 }
 
 export function localExports(files) {
@@ -379,6 +743,37 @@ function graphEdges(root, files) {
 	return {edges, tests}
 }
 
+function listMoves(moves) {
+	const rows = [`moved ${moves.length}`]
+	for (const move of moves.slice(0, 12)) rows.push(`  ${move.name}  ${move.from}:${move.line} -> ${move.to}:${move.toLine}`)
+	if (moves.length > 12) rows.push(`  … ${moves.length - 12} more`)
+	return rows
+}
+
+function treeMoves(root, funcs) {
+	const status = run(['git', 'status', '--porcelain', '-u', '--', ...SOURCE_DIRS], root)
+	if ((status.status ?? 1) !== 0) return []
+	const fnExt = new Set(['.mjs', '.js', '.ts', '.tsx', '.jsx'])
+	const rels = []
+	for (const line of (status.stdout ?? '').split('\n')) {
+		if (line.length < 4) continue
+		let path = line.slice(3)
+		if (path.includes(' -> ')) path = path.split(' -> ').pop()
+		if (path.startsWith('"') && path.endsWith('"')) path = path.slice(1, -1)
+		if (fnExt.has(extOf(path))) rels.push(path)
+	}
+	const before = []
+	const after = []
+	for (const relPath of rels) {
+		const shown = run(['git', 'show', `HEAD:${relPath}`], root)
+		before.push({rel: relPath, text: shown.status === 0 ? shown.stdout : ''})
+		const full = join(root, relPath)
+		after.push({rel: relPath, text: existsSync(full) ? readFileSync(full, 'utf8') : ''})
+	}
+	const removable = new Set([...funcs.dead, ...funcs.testOnly].map((item) => `${item.rel} ${item.name}`))
+	return movedFunctions(before, after).filter((move) => !removable.has(`${move.to} ${move.name}`))
+}
+
 export function reportSlim(root) {
 	const files = readSources(root)
 	const {edges, tests} = graphEdges(root, files)
@@ -418,6 +813,8 @@ export function reportSlim(root) {
 	rows.push(...listFns('dead function', funcs.dead))
 	rows.push(...listFiles('test-only', testOnly))
 	rows.push(...listFns('test-only function', funcs.testOnly))
+	rows.push(...listFns('test helper', funcs.testHelper))
+	rows.push(...listMoves(treeMoves(root, funcs)))
 	rows.push(`dup ${dup.length}`)
 	for (const span of dup.slice(0, 8)) {
 		rows.push(`  ${span.count} lines`)

@@ -48,7 +48,7 @@ done
 
 # Raise this when a change needs the installer run again (packages, the storage helper, services,
 # firewall rules). While My Own Data Center is in beta, the app asks the owner to run it at their next sign-in.
-INSTALLER_REVISION=6
+INSTALLER_REVISION=7
 # Started from the app's "run the installer" prompt, in its own terminal: that terminal runs inside
 # omarchyd, so restarting omarchyd here would stop this script partway. Restart once it's done instead.
 FROM_APP="${OMARCHY_SERVER_FROM_APP:-0}"
@@ -475,7 +475,44 @@ systemctl --user is-active --quiet graphical-session.target && systemctl --user 
 
 # Omarchy turns on a firewall (ufw) that blocks incoming connections: let the web app through.
 # Rules are added even while ufw is off, so they apply as soon as it's turned on.
+# The copy is the rule files ufw already had (user.rules and user6.rules). A later install
+# writes another directory and does not replace the earlier one.
+backup_firewall_rules() {
+	local root="${OMARCHY_FIREWALL_ROOT:-/etc/ufw}"
+	local dir="${OMARCHY_FIREWALL_BACKUP_DIR:-/var/lib/omarchy-server/firewall-backups}"
+	local stamp="${1:-$(date -u +%Y%m%dT%H%M%SZ)}"
+	local dest n=0 copied=0 f
+	mkdir -p -m 0700 "$dir"
+	while true; do
+		if [ "$n" -eq 0 ]; then dest="$dir/$stamp"; else dest="$dir/${stamp}-$n"; fi
+		if mkdir -m 0700 "$dest" 2>/dev/null; then break; fi
+		n=$((n + 1))
+		[ "$n" -lt 100 ] || return 1
+	done
+	for f in user.rules user6.rules; do
+		if [ -f "$root/$f" ]; then
+			cp -p "$root/$f" "$dest/$f"
+			copied=1
+		fi
+	done
+	if [ "$copied" -eq 0 ]; then
+		printf '%s\n' 'No user rules were stored yet.' >"$dest/none"
+	fi
+	printf '%s\n' "$dest"
+}
 if command -v ufw >/dev/null 2>&1; then
+	say "Saving a copy of the firewall rules already on this machine"
+	backup_script=$(declare -f backup_firewall_rules; printf '\n%s\n' backup_firewall_rules)
+	backup_file=$(mktemp)
+	printf '%s\n' "$backup_script" >"$backup_file"
+	if ! backup=$(sudo bash "$backup_file"); then
+		rm -f "$backup_file"
+		die "Couldn't save a copy of the firewall rules, so this install did not change them."
+	fi
+	rm -f "$backup_file"
+	if [ -n "$backup" ]; then
+		say "That copy is in $backup. Installing again leaves it there and writes a new one."
+	fi
 	say "Allowing this server through the firewall (sudo needed)"
 	sudo ufw allow "$PORT/tcp" comment 'MODC' >/dev/null
 

@@ -1,17 +1,6 @@
 import {useEffect, useRef, type ReactNode} from 'react'
 
 import {rovingKeyDown, rovingTabIndex, TAB_SELECTOR} from '../roving'
-import {Sheet} from '../ui'
-
-/** Phone uses a sheet. The desktop Machines window embeds the same page beside the list. */
-export function MachineShell({bare, label, onClose, children}: {bare?: boolean; label: string; onClose: () => void; children: ReactNode}) {
-	if (bare) return <div className="machine-page">{children}</div>
-	return (
-		<Sheet open onClose={onClose} label={label} tall>
-			{children}
-		</Sheet>
-	)
-}
 
 export type MachineTab = {id: string; label: string; body: ReactNode}
 

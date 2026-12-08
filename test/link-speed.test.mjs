@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 
-import {linkMegabits, saveLinkSpeed} from '../omarchyd/link-speed.mjs'
+import {saveLinkSpeed} from '../omarchyd/link-speed.mjs'
 import {busiestPort, linkUtilization, networkCaption, networkReading} from '../web/src/home/network.ts'
 
 const network = readFileSync(new URL('../web/src/home/network.ts', import.meta.url), 'utf8')
@@ -41,29 +41,21 @@ test('saturated is true at 90 percent of a known link and false below', () => {
 })
 
 test('a reported speed wins, and admin megabits are used only when the report is missing', () => {
-	assert.equal(linkMegabits(1000, 100), 1000)
-	assert.equal(linkMegabits(2.5, 1000), 2.5)
-	assert.equal(linkMegabits(null, 1000), 1000)
-	assert.equal(linkMegabits(undefined, 100), 100)
-	assert.equal(linkMegabits(0, 100), 100)
-	assert.equal(linkMegabits(-5, 2500), 2500)
-	assert.equal(linkMegabits(Number.NaN, 100), 100)
-	assert.equal(linkMegabits('1000', 100), 100)
-	assert.equal(linkMegabits(null, null), null)
-	assert.equal(linkMegabits(null, 0), null)
-	assert.equal(linkMegabits(null, 1.5), null)
-	assert.equal(linkMegabits(null, -1000), null)
 	const cases = [
-		[1000, 100],
-		[null, 1000],
-		[0, 100],
-		[-1, 2500],
-		[null, null],
-		[1.5, 100],
-		[null, 1.5],
+		[1000, 100, 1000],
+		[2.5, 1000, 2.5],
+		[null, 1000, 1000],
+		[undefined, 100, 100],
+		[0, 100, 100],
+		[-5, 2500, 2500],
+		[Number.NaN, 100, 100],
+		['1000', 100, 100],
+		[null, null, null],
+		[null, 0, null],
+		[null, 1.5, null],
+		[null, -1000, null],
 	]
-	for (const [reported, admin] of cases) {
-		const resolved = linkMegabits(reported, admin)
+	for (const [reported, admin, expected] of cases) {
 		const port = busiestPort([
 			{
 				machineId: 'm',
@@ -75,7 +67,7 @@ test('a reported speed wins, and admin megabits are used only when the report is
 				points: [],
 			},
 		])
-		assert.equal(port?.megabits ?? null, resolved)
+		assert.equal(port?.megabits ?? null, expected)
 	}
 	const reported = busiestPort([
 		{

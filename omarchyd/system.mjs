@@ -512,9 +512,6 @@ export async function deviceName() {
 // Bytes per second across every interface except loopback, from /proc/net/dev.
 // The first sample has no rate yet.
 let lastNet = null
-export function forgetNet() {
-	lastNet = null
-}
 export function ratesFromNetDev(text, prev, t) {
 	let rx = 0
 	let tx = 0

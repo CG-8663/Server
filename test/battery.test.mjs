@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {batteryColor, batteryGaugeItem, batteryPackSub, combineBatteries} from '../web/src/battery.ts'
+import {batteryColor, batteryGaugeItem, combineBatteries} from '../web/src/battery.ts'
 
 const pack = (over = {}) => ({
 	id: 'BAT0',
@@ -97,10 +97,4 @@ test('batteryColor: low is red, high is green', () => {
 	assert.equal(batteryColor(10), 'var(--red)')
 	assert.equal(batteryColor(20), 'var(--yellow)')
 	assert.equal(batteryColor(80), 'var(--green)')
-})
-
-test('batteryPackSub: model and charging or time', () => {
-	assert.equal(batteryPackSub(pack()), 'Internal · 1h 30m')
-	assert.equal(batteryPackSub(pack({status: 'charging', secondsRemaining: 1200})), 'Internal · Charging')
-	assert.equal(batteryPackSub(pack({name: 'Bay', status: 'full', secondsRemaining: null})), 'Bay · Full')
 })

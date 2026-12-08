@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url'
 import {test} from 'node:test'
 import {spawnSync} from 'node:child_process'
 
-import {classifyFunctions, codeLines, duplicateSpans, importsIn, localExports, reportSlim, resolveImport} from '../scripts/modc.mjs'
+import {classifyFunctions, codeLines, duplicateSpans, importsIn, localExports, movedFunctions, reportSlim, resolveImport} from '../scripts/modc.mjs'
 
 test('an import line yields the relative spec', () => {
 	const specs = importsIn("import {App} from './App'\nconst Page = lazy(() => import('./AddPage'))\nimport './styles.css'\nimport x from 'react'\n")
@@ -46,6 +46,93 @@ test('a spread call counts, and a property access does not', () => {
 	const file = {path: '/repo/gauges.ts', rel: 'web/src/swarm/gauges.ts', bytes: 10, test: false, text: 'export function live() { return [...gpuItems(), items.map((x) => x)] }\nfunction gpuItems() { return 1 }\nfunction map() { return 2 }\nlive()\n'}
 	const found = classifyFunctions([file], () => null)
 	assert.deepEqual(found.dead.map((item) => item.name), ['map'])
+})
+
+test('each lazy import counts for its own file', () => {
+	const machines = {path: '/repo/Machines.tsx', rel: 'web/src/screens/Machines.tsx', bytes: 10, test: false, text: 'export function Machines() { return null }\n'}
+	const more = {path: '/repo/More.tsx', rel: 'web/src/screens/More.tsx', bytes: 10, test: false, text: 'export function More() { return null }\n'}
+	const app = {path: '/repo/App.tsx', rel: 'web/src/App.tsx', bytes: 20, test: false, text: "const Machines = lazy(() => import('./screens/Machines').then((m) => ({default: m.Machines})))\nconst More = lazy(() => import('./screens/More').then((m) => ({default: m.More})))\n"}
+	const found = classifyFunctions([machines, more, app], (from, spec) => spec.includes('More') ? more.path : spec.includes('Machines') ? machines.path : null)
+	assert.deepEqual(found.dead.map((item) => item.name), [])
+})
+
+test('a name read from a dynamic import is a call of that name', () => {
+	const office = {path: '/repo/office.ts', rel: 'web/src/screens/viewer/office.ts', bytes: 20, test: false, text: 'export function toDelimited() { return "" }\nexport function parseDelimited() { return [] }\nexport function readXlsx() { return 1 }\nexport function bom() { return 2 }\n'}
+	const viewer = {path: '/repo/FileViewer.tsx', rel: 'web/src/screens/viewer/FileViewer.tsx', bytes: 20, test: false, text: 'const { toDelimited } = await import("./office");\nencode({ bom: true })\nimport("./office").then(({ parseDelimited }) => parseDelimited())\n;(await import("./office")).readXlsx(buf)\n'}
+	const found = classifyFunctions([office, viewer], (from, spec) => spec.includes('office') ? office.path : null)
+	assert.deepEqual(found.dead.map((item) => item.name), ['bom'])
+})
+
+test('a test that reads a name before import() is test-only, not dead', () => {
+	const providers = {path: '/repo/providers.mjs', rel: 'omarchyd/assistant/providers.mjs', bytes: 10, test: false, text: 'export const forgetResponsesModels = () => {}\n'}
+	const spec = {path: '/repo/test/assistant.test.mjs', rel: 'test/assistant.test.mjs', bytes: 5, test: true, text: "const { forgetResponsesModels } = await import('../omarchyd/assistant/providers.mjs')\nforgetResponsesModels()\n"}
+	const found = classifyFunctions([providers, spec], (from, specPath) => specPath.includes('providers') ? providers.path : null)
+	assert.deepEqual(found.dead.map((item) => item.name), [])
+	assert.deepEqual(found.testOnly.map((item) => item.name), ['forgetResponsesModels'])
+})
+
+test('a call inside a url still counts, and a comment does not', () => {
+	const live = {path: '/repo/accounts.mjs', rel: 'omarchyd/accounts.mjs', bytes: 10, test: false, text: 'const base32 = (buf) => buf\nfunction totpUri() { return `otpauth://totp/a?secret=${base32(1)}` }\ntotpUri()\n'}
+	const commented = {path: '/repo/gone.mjs', rel: 'omarchyd/gone.mjs', bytes: 10, test: false, text: 'export function gone() { return 0 }\n// gone()\n'}
+	const found = classifyFunctions([live, commented], () => null)
+	assert.deepEqual(found.dead.map((item) => item.name), ['gone'])
+})
+
+test('a helper used only by unused code is unused too', () => {
+	const file = {path: '/repo/chain.mjs', rel: 'omarchyd/chain.mjs', bytes: 10, test: false, text: 'function unused() {\n\treturn helper()\n}\nfunction helper() {\n\treturn leaf()\n}\nfunction leaf() { return 1 }\nfunction live() { return kept() }\nfunction kept() { return 1 }\nlive()\nfunction a() { return b() }\nfunction b() { return a() }\n'}
+	const found = classifyFunctions([file], () => null)
+	assert.deepEqual(found.dead.map((item) => item.name), ['unused', 'helper', 'leaf', 'a', 'b'])
+})
+
+test('a call between functions stays live when the function above it is unused', () => {
+	const file = {path: '/repo/between.mjs', rel: 'omarchyd/between.mjs', bytes: 10, test: false, text: 'function dead() {\n\treturn helper()\n}\nhelper()\nfunction helper() { return 1 }\n'}
+	const found = classifyFunctions([file], () => null)
+	assert.deepEqual(found.dead.map((item) => item.name), ['dead'])
+})
+
+test('an import used only by unused code is unused too', () => {
+	const lib = {path: '/repo/lib.mjs', rel: 'omarchyd/lib.mjs', bytes: 10, test: false, text: 'export function helper() { return 1 }\nexport function kept() { return 2 }\n'}
+	const app = {path: '/repo/app.mjs', rel: 'omarchyd/app.mjs', bytes: 10, test: false, text: "import {helper, kept} from './lib.mjs'\nfunction unused() { return helper() }\nkept()\n"}
+	const found = classifyFunctions([lib, app], (from, spec) => spec.includes('lib') ? lib.path : null)
+	assert.deepEqual(found.dead.map((item) => item.name), ['unused', 'helper'])
+})
+
+test('a reset used beside a live function is a test helper', () => {
+	const sys = {path: '/repo/system.mjs', rel: 'omarchyd/system.mjs', bytes: 10, test: false, text: 'function clearSample() { return 1 }\nexport function forgetCpu() { return clearSample() }\nexport function cpuUsage() { return 1 }\ncpuUsage()\n'}
+	const spec = {path: '/repo/test/system-cpu.test.mjs', rel: 'test/system-cpu.test.mjs', bytes: 5, test: true, text: "import {forgetCpu, cpuUsage} from '../omarchyd/system.mjs'\nforgetCpu()\ncpuUsage()\n"}
+	const found = classifyFunctions([sys, spec], (from, specPath) => specPath.includes('system') ? sys.path : null)
+	assert.deepEqual(found.dead.map((item) => item.name), [])
+	assert.deepEqual(found.testOnly.map((item) => item.name), [])
+	assert.deepEqual(found.testHelper.map((item) => item.name), ['clearSample', 'forgetCpu'])
+})
+
+test('a function that leaves one file and appears in another is a move', () => {
+	const before = [
+		{rel: 'web/src/screens/Settings.tsx', text: 'export function FormSheet() { return null }\nexport function useSave() { return 1 }\n'},
+		{rel: 'web/src/screens/machineHost.tsx', text: 'export function FormSheet() { return null }\nexport function useSave() { return 1 }\n'},
+		{rel: 'web/src/backups.tsx', text: 'function useSave() { return 2 }\n'},
+	]
+	const after = [
+		{rel: 'web/src/screens/Settings.tsx', text: "import {FormSheet, useSave} from './formSheet'\n"},
+		{rel: 'web/src/screens/machineHost.tsx', text: "import {FormSheet, useSave} from './formSheet'\n"},
+		{rel: 'web/src/backups.tsx', text: 'function useSave() { return 2 }\n'},
+		{rel: 'web/src/screens/formSheet.tsx', text: 'export function useSave() { return 1 }\nexport function FormSheet() { return null }\n'},
+	]
+	const moves = movedFunctions(before, after).map((move) => `${move.name} ${move.from} -> ${move.to}`)
+	assert.deepEqual(new Set(moves), new Set([
+		'FormSheet web/src/screens/Settings.tsx -> web/src/screens/formSheet.tsx',
+		'FormSheet web/src/screens/machineHost.tsx -> web/src/screens/formSheet.tsx',
+		'useSave web/src/screens/Settings.tsx -> web/src/screens/formSheet.tsx',
+		'useSave web/src/screens/machineHost.tsx -> web/src/screens/formSheet.tsx',
+	]))
+})
+
+test('a helper only a test-only function calls is test-only', () => {
+	const file = {path: '/repo/tested.mjs', rel: 'omarchyd/tested.mjs', bytes: 10, test: false, text: 'export function onlyTest() { return hidden() }\nfunction hidden() { return 1 }\n'}
+	const spec = {path: '/repo/test/tested.test.mjs', rel: 'test/tested.test.mjs', bytes: 5, test: true, text: "import {onlyTest} from '../omarchyd/tested.mjs'\n"}
+	const found = classifyFunctions([file, spec], (from, specPath) => specPath.includes('tested.mjs') ? file.path : null)
+	assert.deepEqual(found.dead.map((item) => item.name), [])
+	assert.deepEqual(found.testOnly.map((item) => item.name), ['onlyTest', 'hidden'])
 })
 
 test('a lazy import counts as a call, and a test-only import stays test-only', () => {

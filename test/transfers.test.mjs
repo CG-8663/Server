@@ -7,7 +7,7 @@ import {test} from 'node:test'
 import {RpcError} from '../omarchyd/rpc.mjs'
 import {createToasts} from '../omarchyd/toasts.mjs'
 import {createTransfers} from '../omarchyd/transfers.mjs'
-import {jobToast, TOAST_LIFE_MS} from '../web/src/clips/transferView.ts'
+import {jobToast, TOAST_LIFE_MS} from '../omarchyd/transferRules.mjs'
 import {transferPercent} from '../web/src/transfers/counts.ts'
 
 const owner = {userId: 'owner', role: 'owner'}

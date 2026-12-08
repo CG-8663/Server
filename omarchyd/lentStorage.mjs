@@ -121,15 +121,3 @@ export function lentAttachments(guest) {
 	if (guest.kind === 'container') return containerLent(guest)
 	return []
 }
-
-/** Move-sheet choices. No lent storage keeps today's sheet, including Live. */
-export function moveChoices(lent) {
-	const items = Array.isArray(lent) ? lent : []
-	if (!items.length) return {hasLent: false, choices: []}
-	const copyable = items.every((item) => item?.copyable !== false)
-	return {
-		hasLent: true,
-		defaultChoice: 'relocate',
-		choices: copyable ? ['start', 'copy', 'relocate'] : ['start', 'relocate'],
-	}
-}

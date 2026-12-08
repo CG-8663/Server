@@ -1,60 +1,16 @@
-import {useEffect, useState, type CSSProperties, type FormEvent, type ReactNode} from 'react'
-import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
+import {useEffect, useState, type CSSProperties} from 'react'
+import {useQuery} from '@tanstack/react-query'
 
-import {mutate, query} from '../api'
+import {query} from '../api'
 import {Icon} from '../icons'
-import {Field, Row, Segmented, Sheet, SheetHeader, useConfirm, useToast} from '../ui'
+import {Field, Row, Segmented, Sheet, SheetHeader, useConfirm} from '../ui'
+import {FormSheet, useSave} from './formSheet'
 import {hostnameAddress} from './hostnameHint'
 import {TailscaleSheet} from './Tailscale'
 import {wifiRowValue} from './wifiRow'
 
 function useQ<T>(path: string, input?: unknown, opts: {enabled?: boolean; refetchInterval?: number | false} = {}) {
 	return useQuery({queryKey: [path, input], queryFn: () => query<T>(path, input), retry: false, staleTime: 15_000, ...opts})
-}
-
-function useSave() {
-	const qc = useQueryClient()
-	const toast = useToast()
-	return useMutation({
-		mutationFn: (a: {path: string; input?: unknown; done?: string; refresh?: string[]}) => mutate(a.path, a.input),
-		onSuccess: (_, a) => {
-			if (a.done) toast(a.done)
-		},
-		onError: (e: Error) => toast(e.message, true),
-		onSettled: (_, __, a) => {
-			for (const key of a.refresh ?? []) qc.invalidateQueries({queryKey: [key]})
-		},
-	})
-}
-
-function FormSheet({open, title, subtitle, onClose, onSubmit, busy, submit, danger, children, disabled}: {
-	open: boolean
-	title: string
-	subtitle?: string
-	onClose: () => void
-	onSubmit: () => void
-	busy?: boolean
-	submit: string
-	danger?: boolean
-	disabled?: boolean
-	children: ReactNode
-}) {
-	const go = (e: FormEvent) => {
-		e.preventDefault()
-		onSubmit()
-	}
-	return (
-		<Sheet open={open} onClose={onClose} label={title}>
-			<SheetHeader title={title} subtitle={subtitle} onClose={onClose} />
-			<form onSubmit={go}>
-				{children}
-				<button className={`btn block ${danger ? 'danger solid' : 'primary'}`} disabled={busy || disabled} style={{marginTop: 6}}>
-					{busy && <span className="spinner" />}
-					{submit}
-				</button>
-			</form>
-		</Sheet>
-	)
 }
 
 function HostnameSheet({open, current, onClose}: {open: boolean; current: string; onClose: () => void}) {

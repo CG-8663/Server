@@ -2,13 +2,12 @@ import type {ReactNode} from 'react'
 import {useQuery} from '@tanstack/react-query'
 
 import {query, type ThermalSensor} from '../api'
-import {useBattery, useCpu, useDisk, useGpus, useMemory, useServerPosture, useTemp, useUptime} from '../data'
+import {useBattery, useCpu, useDisk, useGpus, useMemory, useTemp, useUptime} from '../data'
 import {BatteryRing} from './BatteryRing'
 import type {FleetRings, GaugeKind} from './aggregate'
 import {Icon, type IconName} from '../icons'
 import {swarmGaugeItems, type SwarmMetrics} from '../swarm/gauges'
 import {Ring, levelColor} from '../ui'
-import {LiveStats} from './StatRegion'
 import {gaugeButtonLabel} from './gaugeLabel'
 
 export type GaugeModel = {
@@ -69,12 +68,6 @@ export function useSystemHistory(range: '1h' | '24h') {
 		queryFn: () => query<{range: '1h' | '24h'; points: SystemHistoryPoint[]}>('system.history', {range}),
 		refetchInterval: 10_000,
 	})
-}
-
-/** This server's readings on its card. The account's stat view decides the drawing. */
-export function ServerSpecs() {
-	const {metrics, temp, sensors} = useServerGaugeMetrics()
-	return <LiveStats metrics={metrics} temp={temp} sensors={sensors} />
 }
 
 function gaugeFace(g: GaugeModel): ReactNode {
@@ -163,11 +156,4 @@ export function GaugeCluster({
 			})}
 		</div>
 	)
-}
-
-/** This server's readings on its machine page, with its posture readings (restart, failed services, ports) like a joined computer's. */
-export function ServerRings({name}: {name?: string} = {}) {
-	const {metrics, temp, sensors} = useServerGaugeMetrics()
-	const posture = useServerPosture()
-	return <LiveStats metrics={metrics} temp={temp} sensors={sensors} posture={posture.data ?? null} machineName={name} />
 }

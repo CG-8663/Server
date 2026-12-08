@@ -8,7 +8,7 @@ import {test} from 'node:test'
 import {createApps} from '../omarchyd/apps.mjs'
 
 import {resolveLibraryEnv} from '../omarchyd/apps.mjs'
-import {applyMovedApp, composeWithoutLent, copyFolderInto, copyLentFolders, folderBytes, folderRead, gatherStorage, keptRecordPaths, probePlace, reportCheckedStorage, rewriteMovedEnv, storagePlan, storageQueries, unpackFolderArchive} from '../omarchyd/moveReady.mjs'
+import {applyMovedApp, composeWithoutLent, copyFolderInto, copyLentFolders, folderRead, keptRecordPaths, probePlace, reportCheckedStorage, rewriteMovedEnv, storagePlan, storageQueries, unpackFolderArchive} from '../omarchyd/moveReady.mjs'
 
 const movies = {id: 'folder:/mnt/media/movies', kind: 'folder', path: '/mnt/media/movies', copyable: true}
 const clips = {id: 'folder:/srv/clips', kind: 'folder', path: '/srv/clips', copyable: true}
@@ -270,39 +270,7 @@ services:
 	assert.match(compose, /APP_DATA_DIR/)
 })
 
-test('the server asks the destination about the typed path and the source about the size', async () => {
-	const asked = []
-	const blank = await gatherStorage({
-		choice: 'relocate',
-		items: [movies],
-		destinations: {},
-		askPlace: async (path) => {
-			asked.push(path)
-			return {...room, resolved: path}
-		},
-	})
-	assert.deepEqual(asked, [])
-	assert.equal(blank.ready, false)
-	assert.deepEqual(blank.attachments, [])
-	const places = []
-	const sizes = []
-	const ready = await gatherStorage({
-		choice: 'copy',
-		items: [movies],
-		destinations: {[movies.id]: '/mnt/new/movies'},
-		askPlace: async (path) => {
-			places.push(path)
-			return {...room, resolved: '/mnt/disk/movies', freeBytes: 80}
-		},
-		askSize: async (path) => {
-			sizes.push(path)
-			return 80
-		},
-	})
-	assert.deepEqual(places, ['/mnt/new/movies'])
-	assert.deepEqual(sizes, ['/mnt/media/movies'])
-	assert.equal(ready.ready, true)
-	assert.equal(ready.attachments[0].path, '/mnt/disk/movies')
+test('a copy asks the source for the size and the destination for the typed path', () => {
 	const queries = storageQueries('copy', [movies, usb], {[movies.id]: '/mnt/new/movies'})
 	assert.deepEqual(queries.source, [{id: movies.id, path: movies.path}])
 	assert.deepEqual(queries.destPlaces, [{id: movies.id, path: '/mnt/new/movies'}])
@@ -331,7 +299,6 @@ test('a folder on this computer reports its resolved path, free space, and size'
 		assert.equal(place.resolved, folder)
 		assert.equal(place.writable, true)
 		assert.ok(place.freeBytes > 30)
-		assert.equal(await folderBytes(folder), 30)
 		assert.deepEqual(await folderRead(folder), {bytes: 30, readable: true})
 		if (typeof process.getuid !== 'function' || process.getuid() !== 0) {
 			await chmod(folder, 0o555)

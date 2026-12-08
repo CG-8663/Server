@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {describe, test} from 'node:test'
 
-import {DIVIDER_HIT, GAP, MIN_PANE, collapse, contains, dividers, flipSplit, focusDir, hitDivider, insert, isNode, leafIds, moveWorkspace, placeTarget, ratioAt, rebuild, reconcile, rects, remove, setRatio, swapDir, tileAt} from '../web/src/desktop/hyprland/layout.ts'
+import {DIVIDER_HIT, GAP, MIN_PANE, collapse, contains, dividers, flipSplit, focusDir, insert, isNode, leafIds, moveWorkspace, placeTarget, ratioAt, rebuild, reconcile, rects, remove, setRatio, swapDir} from '../web/src/desktop/hyprland/layout.ts'
 
 const area = {x: 0, y: 0, w: 1000, h: 800}
 
@@ -27,9 +27,6 @@ describe('hyprland layout', () => {
 	test('a point lands on the tile that contains it', () => {
 		const tree = insert(insert(null, null, 'a', area), 'a', 'b', area, 0)
 		const boxes = rects(tree, area, 0)
-		assert.equal(tileAt(boxes, 10, 10), 'a')
-		assert.equal(tileAt(boxes, 900, 10), 'b')
-		assert.equal(tileAt(boxes, -1, 10), null)
 		const tile = (id, z) => ({id, z, rect: boxes[id]})
 		const cover = (rect, z) => ({id: null, z, rect})
 		const float = cover({x: 400, y: 0, w: 200, h: 800}, 2)
@@ -153,7 +150,7 @@ describe('hyprland layout', () => {
 		assert.ok(padded[0].hit.x < padded[0].rect.x)
 	})
 
-	test('a nested split exposes the inner gap, and hitDivider prefers it', () => {
+	test('a nested split exposes the inner gap', () => {
 		let t = insert(insert(null, null, 'a', area), 'a', 'b', area, 0)
 		t = insert(t, 'b', 'c', area, 0)
 		const list = dividers(t, area, 0)
@@ -161,10 +158,6 @@ describe('hyprland layout', () => {
 		const inner = list.find((d) => d.path.length > 0)
 		assert.ok(inner)
 		assert.equal(inner.axis, 'v')
-		const cx = inner.hit.x + inner.hit.w / 2
-		const cy = inner.hit.y + inner.hit.h / 2
-		const hit = hitDivider(list, cx, cy)
-		assert.equal(hit, inner)
 	})
 
 	test('setRatio moves the split and ratioAt clamps to MIN_PANE', () => {

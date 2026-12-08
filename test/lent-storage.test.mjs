@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {lentAttachments, moveChoices} from '../omarchyd/lentStorage.mjs'
+import {lentAttachments} from '../omarchyd/lentStorage.mjs'
 
 function folder(path) {
 	return {id: `folder:${path}`, kind: 'folder', label: path, path, copyable: true}
@@ -28,11 +28,6 @@ test('an app lists library folders outside its own directory', () => {
 		folder('/home/chris/Videos'),
 		folder('/mnt/media/movies'),
 	])
-	assert.deepEqual(moveChoices(lent), {
-		hasLent: true,
-		defaultChoice: 'relocate',
-		choices: ['start', 'copy', 'relocate'],
-	})
 })
 
 test('a saved folder is kept once when the same path is also a bind', () => {
@@ -80,11 +75,6 @@ test('several app folders are sorted by path and a usb device is not copyable', 
 		folder('/home/chris/Videos'),
 		usb('usb-9', 'Scanner', '/dev/bus/usb/001/003'),
 	])
-	assert.deepEqual(moveChoices(lent), {
-		hasLent: true,
-		defaultChoice: 'relocate',
-		choices: ['start', 'relocate'],
-	})
 })
 
 test('a usb device with no name is labeled by its path', () => {
@@ -119,11 +109,6 @@ test('a virtual machine lists shared folders, passed-through disks, and usb', ()
 		disk('/dev/sdb'),
 		usb('usb-1', 'Backup disk'),
 	])
-	assert.deepEqual(moveChoices(lent), {
-		hasLent: true,
-		defaultChoice: 'relocate',
-		choices: ['start', 'relocate'],
-	})
 })
 
 test('qcow2 disks and cdrom media are the virtual machine’s own data', () => {
@@ -175,11 +160,6 @@ test('a system container lists host folders and skips its root disk', () => {
 		],
 	})
 	assert.deepEqual(lent, [folder('/mnt/media/movies')])
-	assert.deepEqual(moveChoices(lent), {
-		hasLent: true,
-		defaultChoice: 'relocate',
-		choices: ['start', 'copy', 'relocate'],
-	})
 })
 
 test('a container path under the root disk is own data, and a sibling is lent', () => {
@@ -204,6 +184,4 @@ test('a guest with only its own data has nothing lent', () => {
 	assert.deepEqual(lentAttachments({kind: 'app', appDir: '/var/lib/apps/jellyfin', binds: [], folders: {}, usb: []}), [])
 	assert.deepEqual(lentAttachments({kind: 'vm', guestDir: '/var/lib/machines/win', disks: [], usbDevices: [], filesystems: []}), [])
 	assert.deepEqual(lentAttachments({kind: 'container', devices: [{name: 'root', type: 'disk', source: '/var/lib/incus/containers/web'}]}), [])
-	assert.deepEqual(moveChoices([]), {hasLent: false, choices: []})
-	assert.deepEqual(moveChoices(undefined), {hasLent: false, choices: []})
 })

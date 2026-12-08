@@ -206,7 +206,3 @@ export function fleetList(input: {
 	const all = [server, ...computers, ...guests, ...containers]
 	return [...all.filter((m) => m.online).sort(byName), ...all.filter((m) => !m.online).sort(byName)]
 }
-
-export function fleetAbility(member: FleetMember, key: FleetAbilityKey): FleetAbility {
-	return member.abilities.find((a) => a.key === key) ?? {key, granted: false, reason: ''}
-}

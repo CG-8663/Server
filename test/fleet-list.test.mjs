@@ -4,12 +4,13 @@ import {test} from 'node:test'
 
 import {batteryGroups, batterySweep, computerSample, fleetRings, samplePercent, serverSample} from '../web/src/fleet/aggregate.ts'
 import {hostedVms} from '../web/src/fleet/hostedVms.ts'
-import {computerParent, computerPlacePath, filePlaces, filesParent, guestPlacePath, parseComputerPlace, parseGuestPlace, scopeRoot, SERVER_FILES, withinScope} from '../web/src/fleet/filePlaces.ts'
-import {fittingCrumbCount} from '../web/src/fleet/fittingCrumbs.ts'
+import {computerParent, computerPlacePath, filePlaces, filesParent, parseComputerPlace, parseGuestPlace, SERVER_FILES, withinScope} from '../web/src/fleet/filePlaces.ts'
 import {groupApps} from '../web/src/fleet/groupApps.ts'
-import {computerFleetInput, containerFleetId, containerFleetInput, fleetAbility, fleetList, guestFleetInput, SERVER_FLEET_ID} from '../web/src/fleet/list.ts'
+import {computerFleetInput, containerFleetId, containerFleetInput, fleetList, guestFleetInput, SERVER_FLEET_ID} from '../web/src/fleet/list.ts'
 import {cleanPins, hasPin, loadPins, pinsStillThere, pinsToUpload, togglePin, visiblePins} from '../web/src/fleet/pins.ts'
 import {isFileComputer} from '../web/src/swarm/guestLink.ts'
+
+const fleetAbility = (member, key) => member?.abilities.find((a) => a.key === key) ?? {key, granted: false, reason: ''}
 
 test('the fleet list is online names, then offline names', () => {
 	const members = fleetList({
@@ -272,12 +273,8 @@ test('file places list only machines whose files can be read', () => {
 	assert.deepEqual(parseGuestPlace('::guest/vm1'), {id: 'vm1'})
 	assert.equal(parseGuestPlace('::guest/vm1/disk'), null)
 	assert.equal(parseGuestPlace('::guest/..'), null)
-	assert.equal(guestPlacePath('..'), null)
-	assert.equal(guestPlacePath(''), null)
 	const server = {kind: 'server'}
 	const kitchen = {kind: 'computer', id: 'kitchen', name: 'Kitchen'}
-	assert.equal(scopeRoot(server), SERVER_FILES)
-	assert.equal(scopeRoot(kitchen), '::computer/kitchen')
 	assert.equal(withinScope(server, null), null)
 	assert.equal(withinScope(server, '::computer/kitchen'), null)
 	assert.equal(withinScope(server, '::guest/vm1'), null)
@@ -288,11 +285,6 @@ test('file places list only machines whose files can be read', () => {
 	assert.equal(withinScope(kitchen, '::computer/kitchen'), '::computer/kitchen')
 	assert.equal(withinScope(kitchen, '::computer/kitchen/Photos'), '::computer/kitchen/Photos')
 	assert.equal(withinScope(undefined, null), null)
-	assert.equal(fittingCrumbCount([10, 20, 30], 100), 3)
-	assert.equal(fittingCrumbCount([10, 20, 30], 50), 2)
-	assert.equal(fittingCrumbCount([10, 20, 30], 35), 1)
-	assert.equal(fittingCrumbCount([80], 40), 1)
-	assert.equal(fittingCrumbCount([], 40), 0)
 })
 
 test('hostedVms splits this server from a joined computer', () => {

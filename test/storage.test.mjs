@@ -44,7 +44,7 @@ function fakeRun(log, extra = {}) {
 		if (cmd === 'lsblk') return JSON.stringify(lsblk)
 		if (cmd === 'wipefs') return JSON.stringify({signatures: []})
 		if (cmd === 'blkid') return '33333333-3333-3333-3333-333333333333\n'
-		if (cmd === 'ufw') return args[0] === 'status' ? 'Status: active\n' : ''
+		if (cmd === 'ufw') return extra.ufw ? extra.ufw(args) : args[0] === 'status' ? 'Status: active\n' : ''
 		if (extra[cmd]) return extra[cmd](args)
 		return ''
 	}
@@ -193,16 +193,16 @@ describe('helper', () => {
 		assert.match(conf, /^# Managed by Omarchy Server/)
 		assert.match(conf, /\[Music\]\n {3}path = \/home\/chris\/Music\n {3}valid users = chris/)
 		assert.match(conf, /map to guest = never/)
-		assert.ok(log.some((l) => l.join(' ') === 'ufw delete allow 445/tcp'), 'older unrestricted 445 is closed when shares are applied')
+		assert.ok(!log.some((l) => l.join(' ') === 'ufw delete allow 445/tcp'), 'no world-open rule is listed, so none is deleted')
 		assert.ok(!log.some((l) => l.join(' ') === 'ufw allow 445/tcp comment Omarchy Server shares'), '445 is not opened to the world')
 		for (const cidr of ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']) {
-			assert.ok(log.some((l) => l.join(' ') === `ufw delete allow from ${cidr} to any port 445 proto tcp`), cidr)
+			assert.ok(!log.some((l) => l.join(' ') === `ufw delete allow from ${cidr} to any port 445 proto tcp`), cidr)
 			assert.ok(log.some((l) => l.join(' ') === `ufw allow from ${cidr} to any port 445 proto tcp comment Omarchy Server shares`), cidr)
 		}
 		assert.ok(!log.some((l) => /100\.64\.0\.0\/10/.test(l.join(' '))), 'Tailscale is a second network')
 		log.length = 0
 		await h.handle('shares-apply', [], JSON.stringify({shares: [{name: 'Music', path: '/home/chris/Music'}]}))
-		assert.equal(log.filter((l) => l[0] === 'ufw' && l[1] === 'allow').length, 3, 're-applying replaces the LAN rules instead of stacking them')
+		assert.equal(log.filter((l) => l[0] === 'ufw' && l[1] === 'allow').length, 0, 'the home-network rules are already there, so they are not stacked')
 		const fs2 = fakeFs({'/etc/samba/smb.conf': '[global]\n   workgroup = HOME\n'})
 		await createHelper({user, run: fakeRun([]), fs: fs2}).handle('shares-apply', [], JSON.stringify({shares: [{name: 'Music', path: '/home/chris/Music'}]}))
 		assert.match(fs2.files.get('/etc/samba/smb.conf'), /^\[global\]\n {3}workgroup = HOME\n[\s\S]*include = \/etc\/samba\/omarchy-server-shares.conf/)
@@ -238,14 +238,27 @@ describe('helper', () => {
 
 	test('shares close the old world-open 445 rule and the LAN rules when none are left', async () => {
 		const log = []
-		const h = createHelper({user, run: fakeRun(log), fs: fakeFs()})
-		await h.handle('shares-apply', [], JSON.stringify({shares: [{name: 'Music', path: '/home/chris/Music'}]}))
-		log.length = 0
+		const status = [
+			'Status: active',
+			'',
+			'To                         Action      From',
+			'--                         ------      ----',
+			'445/tcp                    ALLOW       Anywhere                   # old',
+			'445/tcp                    ALLOW       10.0.0.0/8',
+			'445/tcp                    ALLOW       172.16.0.0/12',
+			'445/tcp                    ALLOW       192.168.0.0/16',
+			'22/tcp                     ALLOW       Anywhere',
+			'445/tcp (v6)               ALLOW       Anywhere (v6)',
+			'',
+		].join('\n')
+		const h = createHelper({user, run: fakeRun(log, {ufw: (args) => (args[0] === 'status' ? status : '')}), fs: fakeFs()})
 		await h.handle('shares-apply', [], JSON.stringify({shares: []}))
 		assert.ok(log.some((l) => l.join(' ') === 'ufw delete allow 445/tcp'), 'older unrestricted 445 is closed')
 		for (const cidr of ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16']) {
 			assert.ok(log.some((l) => l.join(' ') === `ufw delete allow from ${cidr} to any port 445 proto tcp`), cidr)
 		}
+		assert.ok(!log.some((l) => l.join(' ').includes('22/tcp') && l[1] === 'delete'), 'another port is left alone')
+		assert.ok(!log.some((l) => l.join(' ').includes('v6')), 'the IPv6 rule is left alone')
 	})
 
 	test('sleep: hard drives only, valid times only, kept by serial', async () => {
@@ -462,7 +475,8 @@ errors: No known data errors
 		assert.equal(await h.handle('firewall-open', ['53']), 'ok', 'system ports, for apps you allowed to use them')
 		await assert.rejects(h.handle('firewall-close', ['7780']), /Bad port/)
 		const log = []
-		assert.equal(await createHelper({user, run: fakeRun(log), fs: fakeFs()}).handle('firewall-open', ['445']), 'ok')
+		const status = 'Status: active\n\n445/tcp                    ALLOW       Anywhere\n'
+		assert.equal(await createHelper({user, run: fakeRun(log, {ufw: (args) => (args[0] === 'status' ? status : '')}), fs: fakeFs()}).handle('firewall-open', ['445']), 'ok')
 		assert.ok(log.some((l) => l.join(' ') === 'ufw delete allow 445/tcp'), 'older unrestricted 445 is closed')
 		assert.ok(!log.some((l) => l.join(' ') === 'ufw allow 445/tcp comment Omarchy Server app'), '445 is not opened to the world')
 		assert.ok(log.some((l) => l.join(' ') === 'ufw allow from 10.0.0.0/8 to any port 445 proto tcp comment Omarchy Server app'))
@@ -473,22 +487,42 @@ errors: No known data errors
 		const h = createHelper({user, run: fakeRun(log), fs: fakeFs()})
 		assert.equal(await h.handle('firewall-open', ['38780', 'local']), 'ok')
 		const lines = log.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
-		assert.ok(lines.includes('delete allow 38780/tcp'), 'the world-open rule is removed')
+		assert.equal(lines.includes('delete allow 38780/tcp'), false, 'no world-open rule is listed, so none is deleted')
+		assert.equal(lines.filter((line) => line === 'status').length, 1, 'both protocols share one look at the rules')
 		assert.ok(lines.includes('allow from 10.0.0.0/8 to any port 38780 proto tcp comment Omarchy Server app'))
 		assert.ok(lines.includes('allow from 192.168.0.0/16 to any port 38780 proto udp comment Omarchy Server app'))
 		assert.ok(lines.includes('allow in on tailscale0 to any port 38780 proto tcp comment Omarchy Server app'))
 		assert.equal(lines.includes('allow 38780/tcp comment Omarchy Server app'), false)
+		const listed = []
+		const worldOpen = 'Status: active\n\n38780/tcp                  ALLOW IN    Anywhere\n38780/udp                  ALLOW       Anywhere\n'
+		assert.equal(await createHelper({user, run: fakeRun(listed, {ufw: (args) => (args[0] === 'status' ? worldOpen : '')}), fs: fakeFs()}).handle('firewall-open', ['38780', 'local']), 'ok')
+		const removed = listed.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
+		assert.ok(removed.includes('delete allow 38780/tcp'), 'the world-open rule is removed')
+		assert.ok(removed.includes('delete allow 38780/udp'))
 		const open = []
 		assert.equal(await createHelper({user, run: fakeRun(open), fs: fakeFs()}).handle('firewall-open', ['38780']), 'ok')
 		const world = open.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
 		assert.ok(world.includes('allow 38780/tcp comment Omarchy Server app'))
 		assert.equal(world.some((line) => line.startsWith('allow from ')), false)
+		const present = [
+			'Status: active',
+			'38780/tcp                  ALLOW       Anywhere',
+			'38780/tcp                  ALLOW       10.0.0.0/8',
+			'38780/tcp                  ALLOW       Anywhere on tailscale0',
+			'38780/tcp                  DENY        192.168.0.0/16',
+			'9/tcp                      ALLOW       Anywhere',
+		].join('\n')
 		const closed = []
-		assert.equal(await createHelper({user, run: fakeRun(closed), fs: fakeFs()}).handle('firewall-close', ['38780']), 'ok')
+		assert.equal(await createHelper({user, run: fakeRun(closed, {ufw: (args) => (args[0] === 'status' ? present : '')}), fs: fakeFs()}).handle('firewall-close', ['38780']), 'ok')
 		const gone = closed.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
 		assert.ok(gone.includes('delete allow 38780/tcp'))
 		assert.ok(gone.includes('delete allow from 10.0.0.0/8 to any port 38780 proto tcp'))
 		assert.ok(gone.includes('delete allow in on tailscale0 to any port 38780 proto tcp'))
+		assert.equal(gone.some((line) => line.includes('9/tcp') || line.startsWith('delete deny')), false, 'another port and a deny stay')
+		const hidden = []
+		assert.equal(await createHelper({user, run: fakeRun(hidden, {ufw: (args) => (args[0] === 'status' ? 'Status: inactive\n' : '')}), fs: fakeFs()}).handle('firewall-close', ['38780']), 'ok')
+		const fallback = hidden.filter((l) => l[0] === 'ufw').map((l) => l.slice(1).join(' '))
+		assert.ok(fallback.includes('delete allow 38780/tcp'), 'while ufw is off the rules are hidden, so each one is still tried')
 	})
 	test('pools never honour setuid programs or device files; older pools get hardened', async () => {
 		// New Btrfs pool line

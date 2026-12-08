@@ -6,7 +6,8 @@ import {test} from 'node:test'
 import {guestCommandOut, readPlaces, readRequestEvents, readSignIns, signInTargets} from '../omarchyd/home-reads.mjs'
 import {machinesInSet} from '../web/src/fleet/machineLimit.ts'
 import {dashboardShown, DASHBOARD_WIDGETS} from '../web/src/home/widgets.ts'
-import {addWatts, appsWidget, dialRows, graphicsWatts, machinesCount, mapWidget, networkListRank, networkListValue, performanceLines, peopleWidget, powerCaption, shownReading, transfersReading, wattsText, WIDGET_SECTIONS} from '../web/src/home/registry.ts'
+import {orderDialList} from '../web/src/fleet/dayLine.ts'
+import {addWatts, appsWidget, graphicsWatts, machinesCount, mapWidget, networkListRank, performanceLines, peopleWidget, powerCaption, shownReading, transfersReading, wattsText, WIDGET_SECTIONS} from '../web/src/home/registry.ts'
 
 const dash = readFileSync(new URL('../web/src/home/Dashboard.tsx', import.meta.url), 'utf8')
 const home = readFileSync(new URL('../web/src/screens/Home.tsx', import.meta.url), 'utf8')
@@ -228,25 +229,25 @@ test('two machines in one place render one pin, and two with none use the unplac
 })
 
 test('a performance dial lists 90 above 10, links to Machines, and a row opens Manage', () => {
-	const ordered = dialRows([
+	const ordered = orderDialList([
 		{id: 'low', name: 'Ten', value: 10},
 		{id: 'high', name: 'Ninety', value: 90},
 		{id: 'none', name: 'None', value: null},
 	])
 	assert.deepEqual(ordered.map((row) => row.name), ['Ninety', 'Ten', 'None'])
-	const fast = networkListValue({rx: 90, tx: 0, megabits: null})
-	const slow = networkListValue({rx: 10, tx: 0, megabits: null})
+	const fast = networkListRank({rx: 90, tx: 0, megabits: null}).value
+	const slow = networkListRank({rx: 10, tx: 0, megabits: null}).value
 	assert.equal(fast, 90)
 	assert.equal(slow, 10)
 	assert.deepEqual(
-		dialRows([
+		orderDialList([
 			{id: 'slow', name: 'Slow', value: slow},
 			{id: 'fast', name: 'Fast', value: fast},
 		]).map((row) => row.name),
 		['Fast', 'Slow'],
 	)
-	assert.equal(networkListValue({rx: 50_000_000, tx: 0, megabits: 1000}), 40)
-	assert.equal(networkListValue({rx: null, tx: null, megabits: 1000}), null)
+	assert.equal(networkListRank({rx: 50_000_000, tx: 0, megabits: 1000}).value, 40)
+	assert.equal(networkListRank({rx: null, tx: null, megabits: 1000}).value, null)
 	const known = networkListRank({rx: 50_000_000, tx: 0, megabits: 1000})
 	const faster = networkListRank({rx: 400_000_000, tx: 0, megabits: null})
 	const quiet = networkListRank({rx: null, tx: null, megabits: null})
@@ -255,7 +256,7 @@ test('a performance dial lists 90 above 10, links to Machines, and a row opens M
 	assert.equal(faster.group, 1)
 	assert.ok(faster.value != null && faster.value > known.value)
 	assert.deepEqual(
-		dialRows([
+		orderDialList([
 			{id: 'fast', name: 'Fast', value: faster.value, group: faster.group},
 			{id: 'zed', name: 'Zed', value: 40, group: 0},
 			{id: 'ada', name: 'Ada', value: 40, group: 0},

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
-import {appOmarchyBackground, appOmarchyColors, appOmarchySlug, cleanOmarchyApp, omarchySyncOf, withAppOmarchyTheme, withOmarchySync} from '../web/src/omarchyAppTheme.ts'
+import {appOmarchyBackground, appOmarchyColors, cleanOmarchyApp, omarchySyncOf, withAppOmarchyTheme, withOmarchySync} from '../web/src/omarchyAppTheme.ts'
 import {SYNCED_PREF_KEYS} from '../web/src/prefsSync.ts'
 
 const desktop = {background: '#1a1b26', foreground: '#c0caf5'}
@@ -15,7 +15,6 @@ const groups = [
 test('in step with the desktop by default: its theme, colours and background', () => {
 	const p = {}
 	assert.equal(omarchySyncOf(p), 'desktop')
-	assert.equal(appOmarchySlug(p, 'tokyo-night'), 'tokyo-night')
 	assert.equal(appOmarchyColors(p, desktop, {slug: 'gruvbox', colors: gruvbox}), desktop)
 	assert.equal(appOmarchyBackground(p, groups), null) // the desktop's background right now
 	// A theme saved from standalone is ignored while in step.
@@ -25,7 +24,6 @@ test('in step with the desktop by default: its theme, colours and background', (
 
 test('standalone: the app keeps its own theme, whatever the desktop has on', () => {
 	const p = {omarchySync: 'standalone', omarchyTheme: 'gruvbox'}
-	assert.equal(appOmarchySlug(p, 'tokyo-night'), 'gruvbox')
 	assert.equal(appOmarchyColors(p, desktop, {slug: 'gruvbox', colors: gruvbox}), gruvbox)
 	// Its colours not read yet (or another theme's cached): the desktop's until they are.
 	assert.equal(appOmarchyColors(p, desktop, {slug: 'nord', colors: gruvbox}), desktop)

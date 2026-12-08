@@ -2503,27 +2503,6 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	align-items: center;
 	gap: 8px;
 }
-.mrow-foot .disc {
-	margin-left: auto;
-	flex: none;
-}
-.disc {
-	width: 32px;
-	height: 32px;
-	border: 0;
-	border-radius: 10px;
-	background: var(--glass-2);
-	color: var(--fg);
-	display: grid;
-	place-items: center;
-	font: inherit;
-}
-.disc svg {
-	transition: transform 0.18s ease;
-}
-.mrow.is-open .disc svg {
-	transform: rotate(90deg);
-}
 .mrow.is-open {
 	outline: 2px solid var(--accent-text);
 	outline-offset: 2px;
@@ -2587,11 +2566,6 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	color: var(--muted);
 	font-size: 13.5px;
 	line-height: 1.45;
-}
-@media (forced-colors: active) {
-	.disc {
-		border: 1px solid ButtonText;
-	}
 }
 .spec {
 	display: inline-flex;

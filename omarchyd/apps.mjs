@@ -1365,6 +1365,8 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	const busyDelete = busy.delete.bind(busy)
 	busy.delete = (id) => (statesAt = 0, busyDelete(id))
 	const gateways = new Map() // appId -> {server, port}
+	// Set at close. An install finishes opening its page after close, and that listen must not stay up.
+	let closed = false
 	const tickets = new Map() // one-time hand-overs from the web app
 	let registryCache = null
 	let registryGen = 0
@@ -1702,9 +1704,15 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	// they can still be shown inside My Own Data Center; it passes requests on unchanged, without
 	// proxy headers (some apps, like Home Assistant, refuse requests that claim to come via a proxy).
 	const gatewayKey = (id, view) => (view ? `${id}:view` : id)
+	function dropGateway(front, server) {
+		front?.destroyConnections?.()
+		front?.close()
+		server?.closeAllConnections?.()
+		server?.close()
+	}
 	async function openGateway(app, {view = false, upstreamPort = 0, key = ''} = {}) {
 		const gateKey = key || gatewayKey(app.id, view)
-		if (gateways.has(gateKey)) return
+		if (closed || gateways.has(gateKey)) return
 		const listenPort = view ? app.viewPort : app.port
 		const target = upstreamPort || (view ? app.port : app.internalPort)
 		const headersFor = (req) => {
@@ -1783,12 +1791,23 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		})
 		// http:// and https:// on the same port (see tls.mjs).
 		await secure.start()
+		if (closed) return
 		const front = dualProtocolServer(server, secure.get)
-		await new Promise((resolve, reject) => {
-			front.once('error', reject)
-			front.listen(listenPort, gatewayHost, resolve)
-		})
+		try {
+			await new Promise((resolve, reject) => {
+				front.once('error', reject)
+				front.listen(listenPort, gatewayHost, resolve)
+			})
+		} catch (error) {
+			dropGateway(front, server)
+			throw error
+		}
+		if (closed) {
+			dropGateway(front, server)
+			return
+		}
 		gateways.set(gateKey, {server, front, port: listenPort})
+		if (closed) closeGateway(gateKey)
 	}
 	// A port for an app's view gateway (7900-7999), the same one each time where possible.
 	async function viewPortFor(app, extraTaken = []) {
@@ -1826,9 +1845,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		for (const key of [id, gatewayKey(id, true)]) {
 			const g = gateways.get(key)
 			if (!g) continue
-			g.front?.close()
-			g.server.close()
-			g.server.closeAllConnections?.()
+			dropGateway(g.front, g.server)
 			gateways.delete(key)
 		}
 	}
@@ -1836,9 +1853,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	function closeRemoteGateway(id) {
 		const g = gateways.get(`remote:${id}`)
 		if (!g) return
-		g.front?.close()
-		g.server.close()
-		g.server.closeAllConnections?.()
+		dropGateway(g.front, g.server)
 		gateways.delete(`remote:${id}`)
 	}
 	const remoteViews = new Map()
@@ -2629,6 +2644,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 	let healTimer = null
 	if (healEveryMs > 0) {
 		ready.then(() => {
+			if (closed) return
 			healTimer = setInterval(() => healPartial().catch(() => {}), healEveryMs)
 			healTimer.unref?.()
 		}, () => {})
@@ -5091,6 +5107,7 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		},
 		healPartial,
 		close: () => {
+			closed = true
 			clearInterval(healTimer)
 			publishServer?.close()
 			systemApps?.close()

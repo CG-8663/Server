@@ -112,46 +112,6 @@ export function searchMatchNote(count: number, truncated: boolean): string | nul
   return `Showing the first ${count.toLocaleString()} matches`;
 }
 
-export function viewerAfterPathChange<T extends { path: string; name: string }>(
-  viewing: { files: T[]; index: number } | null,
-  from: string,
-  to: string | null,
-): { files: T[]; index: number } | null {
-  if (!viewing) return viewing;
-  const i = viewing.files.findIndex((f) => f.path === from);
-  if (i < 0) return viewing;
-  if (to == null) {
-    const files = viewing.files.filter((f) => f.path !== from);
-    if (!files.length) return null;
-    let index = viewing.index;
-    if (i < viewing.index) index -= 1;
-    if (index >= files.length) index = files.length - 1;
-    if (index < 0) index = 0;
-    return { files, index };
-  }
-  const name = to.slice(to.lastIndexOf("/") + 1) || viewing.files[i].name;
-  const files = viewing.files.map((f, idx) => (idx === i ? { ...f, path: to, name } : f));
-  return { files, index: viewing.index };
-}
-
-export function copyTextOrToast(
-  write: ((text: string) => Promise<unknown>) | null | undefined,
-  value: string,
-  copied: () => void,
-  fallback: (value: string) => void,
-): void {
-  if (typeof write !== "function") {
-    fallback(value);
-    return;
-  }
-  Promise.resolve()
-    .then(() => write(value))
-    .then(
-      () => copied(),
-      () => fallback(value),
-    );
-}
-
 // Transfers stay on the global file manager. A folder opened on its own is pinned, and a
 // file manager embedded on a machine page passes a scope. Neither of those shows the list.
 export function showFileTransferList(where: {pinned?: boolean; scope?: unknown} = {}): boolean {

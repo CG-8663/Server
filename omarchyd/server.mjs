@@ -211,6 +211,11 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		firewall: storage.firewall,
 		...(defaultStores ? {defaultStores} : {}),
 		...appOptions,
+		// An install stays "installing" until the firewall helper returns. That helper runs about
+		// twenty ufw commands per port, so the install wait runs out and the next test finds the app
+		// still busy. These tests stand in for podman already; ufw's own rules are tested with a
+		// stand-in. A test that wants the helper passes appOptions.firewall.
+		...(process.env.NODE_TEST_CONTEXT && appOptions.firewall == null ? {firewall: {open: async () => {}, close: async () => {}, lowPorts: async () => {}}} : {}),
 		systemApps,
 		tlsDir,
 		secure,

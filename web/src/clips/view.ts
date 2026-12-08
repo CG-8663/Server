@@ -128,11 +128,6 @@ export function clipIsFolder(clip: {kind: string; dir?: boolean; ref?: {dir?: bo
 	return !!clip.dir || clip.kind === 'folder' || !!clip.ref?.dir || !!clip.ref?.items?.some((item) => item.dir)
 }
 
-/** Join clipboard clips in the order given, with a blank line between them. */
-export function joinClipText(parts: readonly string[]): string {
-	return parts.map((part) => part.trim()).filter((part) => part.length > 0).join('\n\n')
-}
-
 export function batchPlan(
 	clips: readonly {kind: string; availability: string; dir?: boolean; scope?: string; where?: string; ref?: {dir?: boolean; scope?: string; items?: {dir?: boolean}[]}}[],
 	targets: readonly ClipHere[],

@@ -243,27 +243,6 @@ export function storageQueries(choice, items = [], destinations = {}) {
 	return {source, destPlaces, destDevices}
 }
 
-/** Ask the source for sizes and the destination for the typed paths. Choice 1 asks neither. */
-export async function gatherStorage({choice, items = [], destinations = {}, askPlace, askSize, askDevice} = {}) {
-	const places = {}
-	const sizes = {}
-	const devices = {}
-	if (choice !== 'start') {
-		for (const item of items) {
-			const dest = typed(destinations, item?.id)
-			if (choice === 'copy' && item?.kind === 'folder' && item.copyable !== false) {
-				if (item.path && typeof askSize === 'function') sizes[item.id] = await askSize(item.path)
-				if (dest && typeof askPlace === 'function') places[item.id] = await askPlace(dest)
-			} else if (choice === 'relocate') {
-				if (item?.kind === 'usb') {
-					if (dest && typeof askDevice === 'function') devices[item.id] = await askDevice(dest)
-				} else if (dest && typeof askPlace === 'function') places[item.id] = await askPlace(dest)
-			}
-		}
-	}
-	return storagePlan({choice, items, destinations, places, sizes, devices})
-}
-
 function storageBody(raw) {
 	if (raw && typeof raw === 'object') return raw
 	try {
@@ -603,12 +582,6 @@ export async function folderRead(path) {
 	}
 	await walk(path)
 	return {bytes: total, readable}
-}
-
-/** Bytes in a folder, not following links out of it. */
-export async function folderBytes(path) {
-	const read = await folderRead(path)
-	return read.bytes ?? 0
 }
 
 /** Compose variable names whose value is a lent folder, or the folder that contains it. The longest value wins, so Home does not replace Videos. */

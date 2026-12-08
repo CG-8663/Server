@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs'
 import {test} from 'node:test'
 
 import {apcaContrast, contrastRatio} from '../web/src/theme/contrast.ts'
-import {applyShade, averageBehind, coverPixel, easeProgress, lerpRgb, linearShade, shadeMultiplier, wallBlurAmount, wallInkChoice, wallInkVote, WALL_INK_BIAS, WALL_INK_BLUR_PX, WALL_INK_EASE_MS, WALL_INK_LEAD, WALL_INK_READABLE, WALL_INK_SELECTOR} from '../web/src/theme/wallInk.ts'
+import {applyShade, coverPixel, easeProgress, lerpRgb, linearShade, pixelsBehind, shadeMultiplier, wallBlurAmount, wallInkChoice, wallInkVote, WALL_INK_BIAS, WALL_INK_BLUR_PX, WALL_INK_EASE_MS, WALL_INK_LEAD, WALL_INK_READABLE, WALL_INK_SELECTOR} from '../web/src/theme/wallInk.ts'
 
 const CSS = readFileSync(new URL('../web/src/styles.css', import.meta.url), 'utf8')
 const APP = readFileSync(new URL('../web/src/App.tsx', import.meta.url), 'utf8')
@@ -40,12 +40,12 @@ test('cover maps the centre of the wall onto the centre of the photo', () => {
 test('white text on a bright photo takes the card colour, and the bottom shade keeps it white', () => {
 	const wall = {left: -40, top: -40, width: 400, height: 800}
 	const backdrop = {left: 0, top: 0, width: 320, height: 720}
-	const top = averageBehind({bitmap: photo(255), solid: null, points: [{x: 160, y: 20}], wall, backdrop, shade: true})
-	const bottom = averageBehind({bitmap: photo(255), solid: null, points: [{x: 160, y: 700}], wall, backdrop, shade: true})
-	assert.equal(wallInkChoice(white, ink, top), 'panel')
-	assert.equal(wallInkChoice(white, ink, bottom), 'theme')
-	assert.ok(Math.abs(apcaContrast(white, bottom)) >= WALL_INK_READABLE)
-	assert.ok(Math.abs(apcaContrast(white, top)) < WALL_INK_READABLE)
+	const top = pixelsBehind({bitmap: photo(255), solid: null, points: [{x: 160, y: 20}], wall, backdrop, shade: true})
+	const bottom = pixelsBehind({bitmap: photo(255), solid: null, points: [{x: 160, y: 700}], wall, backdrop, shade: true})
+	assert.equal(wallInkVote(white, ink, top), 'panel')
+	assert.equal(wallInkVote(white, ink, bottom), 'theme')
+	assert.ok(Math.abs(apcaContrast(white, bottom[0])) >= WALL_INK_READABLE)
+	assert.ok(Math.abs(apcaContrast(white, top[0])) < WALL_INK_READABLE)
 })
 
 test('dark text on a dark photo takes the light card colour', () => {
@@ -76,7 +76,7 @@ test('a line that took the card colour returns once the theme colour is as clear
 })
 
 test('a solid backdrop uses that one colour', () => {
-	const behind = averageBehind({
+	const behind = pixelsBehind({
 		bitmap: null,
 		solid: [250, 250, 250],
 		points: [{x: 10, y: 10}, {x: 20, y: 12}],
@@ -84,8 +84,8 @@ test('a solid backdrop uses that one colour', () => {
 		backdrop: {left: 0, top: 0, width: 100, height: 100},
 		shade: false,
 	})
-	assert.deepEqual(behind, [250, 250, 250])
-	assert.equal(wallInkChoice(white, ink, behind), 'panel')
+	assert.deepEqual(behind, [[250, 250, 250], [250, 250, 250]])
+	assert.equal(wallInkVote(white, ink, behind), 'panel')
 })
 
 test('the phone shell watches the lines that sit on the picture', () => {
