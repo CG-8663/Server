@@ -1,6 +1,6 @@
 import {useEffect, useState, type PointerEvent as ReactPointerEvent} from 'react'
 
-import type {DesktopLimit} from './consoleHelpers'
+import {limitBannerRest, type DesktopLimit} from './consoleHelpers'
 
 function readDismissed(key: string): string {
 	try {
@@ -10,14 +10,15 @@ function readDismissed(key: string): string {
 	}
 }
 
-// A bar under the title. Dismiss keeps it hidden until the browser session ends, or until a different limit appears.
+// A bar under the title. Dismiss hides the explanation until the browser session ends, or until a different limit appears. A button on the bar stays.
 export function DesktopLimitBanner({machineId, notice, action}: {machineId: string; notice: DesktopLimit | null; action?: {label: string; onClick: () => void} | null}) {
 	const storageKey = `omarchy-server:desktop-limit:${machineId}`
 	const [dismissed, setDismissed] = useState(() => readDismissed(storageKey))
 	useEffect(() => {
 		setDismissed(readDismissed(storageKey))
 	}, [storageKey])
-	if (!notice || dismissed === notice.id) return null
+	const rest = notice ? limitBannerRest(dismissed === notice.id, !!action) : 'none'
+	if (!notice || rest === 'none') return null
 	const dismiss = () => {
 		try {
 			sessionStorage.setItem(storageKey, notice.id)
@@ -30,15 +31,17 @@ export function DesktopLimitBanner({machineId, notice, action}: {machineId: stri
 	const quiet = (e: ReactPointerEvent) => e.preventDefault()
 	return (
 		<div className="desktop-limit" role="status">
-			<p>{notice.text}</p>
+			{rest === 'all' && <p>{notice.text}</p>}
 			{action && (
 				<button type="button" tabIndex={-1} onPointerDown={quiet} onClick={action.onClick}>
 					{action.label}
 				</button>
 			)}
-			<button type="button" tabIndex={-1} onPointerDown={quiet} onClick={dismiss}>
-				Dismiss
-			</button>
+			{rest === 'all' && (
+				<button type="button" tabIndex={-1} onPointerDown={quiet} onClick={dismiss}>
+					Dismiss
+				</button>
+			)}
 		</div>
 	)
 }

@@ -245,6 +245,40 @@ export function nextTwoFingerGesture(
 	return {type: 'scroll', rebase: false}
 }
 
+const PHONE_TAP_MS = 280
+
+export type PhoneFingerLift = 'right' | 'left' | 'release' | 'arm' | 'none'
+
+// A two-finger tap in mouse mode is a right click, sent once the last finger is up.
+// Pinch, scroll, or a slow gesture does not arm one, and it must not also left-click.
+export function phoneFingerLift(input: {
+	mode: 'mouse' | 'touch'
+	fingersAfter: number
+	pinch: {type: string; elapsedMs: number} | null
+	pendingRight: boolean
+	moved: boolean
+	panning: boolean
+	holding: boolean
+	elapsedMs: number
+}): PhoneFingerLift {
+	if (input.pinch) {
+		const quick = input.pinch.elapsedMs < PHONE_TAP_MS && input.pinch.type === 'undecided' && input.mode === 'mouse'
+		if (!quick) return 'none'
+		return input.fingersAfter === 0 ? 'right' : input.fingersAfter === 1 ? 'arm' : 'none'
+	}
+	if (input.holding) return 'release'
+	if (input.pendingRight && input.mode === 'mouse') return 'right'
+	if (input.moved || input.panning) return 'none'
+	if (input.mode === 'mouse' && input.elapsedMs >= PHONE_TAP_MS) return 'none'
+	return 'left'
+}
+
+// Dismiss hides the explanation. A control that is the only way to do the thing stays.
+export function limitBannerRest(dismissed: boolean, hasAction: boolean): 'all' | 'action' | 'none' {
+	if (!dismissed) return 'all'
+	return hasAction ? 'action' : 'none'
+}
+
 // Touch.identifier and PointerEvent.pointerId usually match. When they do, drop ids the
 // screen is no longer touching. When they don't, only drop extras by age: wiping the
 // whole gesture would cancel a live pinch.

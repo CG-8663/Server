@@ -71,14 +71,32 @@ export function scoreProfileCandidate(cand, {rttMs = 15} = {}) {
 	return Math.max(0, Math.min(100, Math.round(score)))
 }
 
-// Settings of a picture that is already encoding. The profiler uses this when a second
-// hardware encode cannot start, instead of reporting that every preset failed.
+function streamList(streams) {
+	return streams && typeof streams[Symbol.iterator] === 'function' ? streams : []
+}
+
+function samePicture(a, b) {
+	return a.codec === b.codec && a.fps === b.fps && a.bitrate === b.bitrate && a.quality === b.quality && a.compression === b.compression
+}
+
+// True when any viewer already holds the hardware encoder. A second capture must not start.
+export function nativeEncoderHeld(streams) {
+	for (const s of streamList(streams)) {
+		if (s && s.native) return true
+	}
+	return false
+}
+
+// Settings of a picture that is already encoding. One native picture, or several that match,
+// can be saved when a second hardware encode cannot start. Two different native pictures are
+// not saved as this device's profile. A software picture is the fallback only when no native
+// picture matches.
 export function liveStreamPreset(streams, clientCodecs) {
 	const allowed = new Set(Array.isArray(clientCodecs) ? clientCodecs : [])
 	const codecs = new Set(['hevc444', 'hevc10', 'hevc', 'h264'])
 	let software = null
-	const list = streams && typeof streams[Symbol.iterator] === 'function' ? streams : []
-	for (const s of list) {
+	const natives = []
+	for (const s of streamList(streams)) {
 		if (!s || typeof s.codec !== 'string' || !codecs.has(s.codec) || !allowed.has(s.codec)) continue
 		const fps = Math.max(15, Math.min(60, Math.round(Number(s.fps) || 60)))
 		const bitrate = Math.max(4000, Math.min(150000, Math.round(Number(s.bitrate) || 22000)))
@@ -87,9 +105,11 @@ export function liveStreamPreset(streams, clientCodecs) {
 		const rawCompression = Math.round(Number(s.compression) || 0)
 		const compression = rawCompression >= 1 && rawCompression <= 7 ? rawCompression : 7
 		const preset = {codec: s.codec, fps, bitrate, quality, compression, native: !!s.native}
-		if (preset.native) return preset
-		if (!software) software = preset
+		if (preset.native) natives.push(preset)
+		else if (!software) software = preset
 	}
+	if (natives.length === 1) return natives[0]
+	if (natives.length > 1) return natives.every((preset) => samePicture(preset, natives[0])) ? natives[0] : null
 	return software
 }
 
@@ -2463,9 +2483,11 @@ export function createHyprland({
 
 			const CODEC_DISPLAY = {hevc444: 'HEVC 4:4:4', hevc10: 'HEVC 10-bit', hevc: 'HEVC', h264: 'H.264'}
 			const results = []
-			// The open picture already holds the hardware encoder. Another 4K encode is what makes the profiler fail while someone is watching.
+			// Any open native picture holds the hardware encoder. Another 4K encode is what makes the profiler fail while someone is watching.
+			// The saved preset is the open picture only when the native ones agree. A different viewer's picture is not saved.
+			const nativeHeld = nativeEncoderHeld(activeStreams)
 			const live = liveStreamPreset(activeStreams, clientCodecs)
-			if (!live?.native) for (const c of candidates) {
+			if (!nativeHeld) for (const c of candidates) {
 				if (runGen !== profileResetGen) break
 				const m = await runCaptureBenchmark(bin, env, {...c, outputName})
 				// Score the codec the encoder ACTUALLY used (in case hardware fell back from HEVC -> H.264), and reflect any codec fallback in the displayed label.

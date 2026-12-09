@@ -10,7 +10,7 @@ import {test} from 'node:test'
 import {fileURLToPath} from 'node:url'
 
 import {openAccounts} from '../omarchyd/accounts.mjs'
-import {backpressureBudgets, createFrameReader, createHyprland, isPcmSilent, liveStreamPreset, parseDesktopEntry, scoreProfileCandidate} from '../omarchyd/hyprland.mjs'
+import {backpressureBudgets, createFrameReader, createHyprland, isPcmSilent, liveStreamPreset, nativeEncoderHeld, parseDesktopEntry, scoreProfileCandidate} from '../omarchyd/hyprland.mjs'
 import {startOmarchyd} from '../omarchyd/server.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -1609,7 +1609,7 @@ test('scoreProfileCandidate ranks 60 FPS HEVC above stuttery 10-bit and rewards 
 	assert.ok(ultraLanOnLan > lowBitrateOnLan, `Ultra LAN 80 Mbps QP 14 (${ultraLanOnLan}) must beat 16 Mbps QP 21 (${lowBitrateOnLan}) on low-RTT LAN`)
 })
 
-test('liveStreamPreset keeps the open picture when a second encode cannot run', () => {
+test('liveStreamPreset keeps the open picture when a second encode cannot run', async () => {
 	assert.equal(liveStreamPreset([], ['h264']), null)
 	assert.equal(liveStreamPreset([{native: true, codec: 'hevc', fps: 60, bitrate: 45000, quality: 16, compression: 7}], ['h264']), null)
 	assert.deepEqual(
@@ -1630,6 +1630,42 @@ test('liveStreamPreset keeps the open picture when a second encode cannot run', 
 		compression: 7,
 		native: false,
 	})
+	assert.equal(
+		liveStreamPreset(
+			[
+				{native: true, codec: 'hevc', fps: 60, bitrate: 45000, quality: 16, compression: 7},
+				{native: true, codec: 'h264', fps: 30, bitrate: 8000, quality: 20, compression: 7},
+			],
+			['hevc', 'h264'],
+		),
+		null,
+	)
+	assert.equal(
+		liveStreamPreset(
+			[
+				{native: false, codec: 'h264', fps: 30, bitrate: 8000, quality: 20, compression: 7},
+				{native: true, codec: 'hevc', fps: 60, bitrate: 45000, quality: 16, compression: 7},
+				{native: true, codec: 'h264', fps: 30, bitrate: 8000, quality: 20, compression: 7},
+			],
+			['hevc', 'h264'],
+		),
+		null,
+	)
+	assert.deepEqual(
+		liveStreamPreset(
+			[
+				{native: true, codec: 'h264', fps: 60, bitrate: 22000, quality: 0, compression: 0},
+				{native: true, codec: 'h264', fps: 60, bitrate: 22000, quality: 0, compression: 0},
+			],
+			['h264'],
+		),
+		{codec: 'h264', fps: 60, bitrate: 22000, quality: 20, compression: 7, native: true},
+	)
+	assert.equal(nativeEncoderHeld([]), false)
+	assert.equal(nativeEncoderHeld([{native: false, codec: 'h264'}]), false)
+	assert.equal(nativeEncoderHeld([{native: true, codec: 'hevc'}]), true)
+	const profiler = await readFile(new URL('../omarchyd/hyprland.mjs', import.meta.url), 'utf8')
+	assert.match(profiler, /if \(!nativeHeld\) for \(const c of candidates\)/)
 })
 
 test('stream profiler runs benchmarks safely, handles encoder fallback, serializes concurrent saves, and rejects corrupted stores', async () => {

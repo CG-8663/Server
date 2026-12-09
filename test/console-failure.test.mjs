@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
-import {codecsFromProbeResults, consoleFailureMessage, desktopOperationNotice, evdevOfChar, evdevOfKey, nextViewerAction, phoneKeyboardInset, phoneKeyboardVisible, renderBackingSize, seatCaptureOrder} from '../web/src/consoleHelpers.ts'
+import {codecsFromProbeResults, consoleFailureMessage, desktopOperationNotice, evdevOfChar, evdevOfKey, limitBannerRest, nextViewerAction, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, renderBackingSize, seatCaptureOrder} from '../web/src/consoleHelpers.ts'
 
 test('the computer’s reason is shown, or a plain one when there is none', () => {
 	assert.equal(consoleFailureMessage(' The screen sharing program (wayvnc) stopped straight away: x '), 'The screen sharing program (wayvnc) stopped straight away: x')
@@ -106,6 +106,25 @@ test('crispness changes how many pixels the picture keeps when zoomed', async ()
 	assert.match(view, /renderBackingSize/)
 	assert.match(view, /Full resolution/)
 	assert.match(view, /zoom: zoomRef/)
+})
+
+test('a two-finger tap right-clicks after the last finger lifts, and the lock button stays', () => {
+	const base = {pendingRight: false, moved: false, panning: false, holding: false, elapsedMs: 40}
+	const tap = {type: 'undecided', elapsedMs: 100}
+	assert.equal(phoneFingerLift({...base, mode: 'mouse', fingersAfter: 1, pinch: tap}), 'arm')
+	assert.equal(phoneFingerLift({...base, mode: 'mouse', fingersAfter: 0, pinch: tap}), 'right')
+	assert.equal(phoneFingerLift({...base, mode: 'mouse', fingersAfter: 0, pinch: null, pendingRight: true, moved: true}), 'right')
+	assert.equal(phoneFingerLift({...base, mode: 'touch', fingersAfter: 1, pinch: tap}), 'none')
+	assert.equal(phoneFingerLift({...base, mode: 'mouse', fingersAfter: 1, pinch: {type: 'pinch', elapsedMs: 80}}), 'none')
+	assert.equal(phoneFingerLift({...base, mode: 'mouse', fingersAfter: 1, pinch: {type: 'scroll', elapsedMs: 40}}), 'none')
+	assert.equal(phoneFingerLift({...base, mode: 'mouse', fingersAfter: 1, pinch: {type: 'undecided', elapsedMs: 280}}), 'none')
+	assert.equal(phoneFingerLift({...base, mode: 'mouse', fingersAfter: 0, pinch: null, moved: true}), 'none')
+	assert.equal(phoneFingerLift({...base, mode: 'mouse', fingersAfter: 0, pinch: null}), 'left')
+	assert.equal(phoneFingerLift({...base, mode: 'mouse', fingersAfter: 0, pinch: null, holding: true, pendingRight: true}), 'release')
+	assert.equal(phoneFingerLift({...base, mode: 'touch', fingersAfter: 0, pinch: null, elapsedMs: 900}), 'left')
+	assert.equal(limitBannerRest(false, true), 'all')
+	assert.equal(limitBannerRest(true, true), 'action')
+	assert.equal(limitBannerRest(true, false), 'none')
 })
 
 test('every wayvnc MODC starts has its own control socket', async () => {

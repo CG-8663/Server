@@ -1859,7 +1859,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 							<Icon name="gpu" size={20} />
 						</button>
 					)}
-					<div className="mode-switch" role="radiogroup" aria-label="Input mode" onPointerDownCapture={(e) => e.preventDefault()}>
+					<div className="mode-switch" role="radiogroup" aria-label="Input mode" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR, 'horizontal')} onPointerDownCapture={(e) => e.preventDefault()}>
 						<span className="mode-thumb" style={{transform: `translateX(${mode === 'mouse' ? 100 : 0}%)`}} />
 						<button type="button" role="radio" aria-checked={mode === 'touch'} tabIndex={-1} aria-label="Touch mode: tap where you want to click" onClick={() => setMode('touch')}>
 							<Icon name="finger" size={19} />

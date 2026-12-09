@@ -14,7 +14,8 @@ import {
 	createRttStats,
 	updateRttStats,
 } from './hyprlandStreamState.mjs'
-import {bindConsoleWheel, clampZoom, desktopOperationNotice, evdevOfChar, evdevOfKey, nextTwoFingerGesture, phoneKeyboardInset, phoneKeyboardVisible, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
+import {bindConsoleWheel, clampZoom, desktopOperationNotice, evdevOfChar, evdevOfKey, nextTwoFingerGesture, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
+import {RADIO_SELECTOR, rovingKeyDown} from './roving'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {QuietMenu} from './QuietMenu'
 import {Icon} from './icons'
@@ -960,6 +961,7 @@ export function HyprlandView({
 	useEffect(() => {
 		const onWinChange = () => {
 			canvasRectRef.current = null
+			placePhoneCursorRef.current()
 		}
 		window.addEventListener('resize', onWinChange, {passive: true})
 		window.addEventListener('scroll', onWinChange, {passive: true, capture: true})
@@ -989,6 +991,7 @@ export function HyprlandView({
 					redrawRef.current()
 					noteBackingSize()
 				}
+				placePhoneCursorRef.current()
 			})
 			try {
 				ro.observe(canvasEl, {box: 'device-pixel-content-box' as ResizeObserverBoxOptions})
@@ -1125,12 +1128,13 @@ export function HyprlandView({
 		lastMid: {x: number; y: number}
 		started: number
 	}>(null)
-	const touchDragRef = useRef<null | {id: number; down: boolean; panning: boolean; moved: boolean; startTime: number; start: {x: number; y: number}; last: {x: number; y: number}}>(null)
+	const touchDragRef = useRef<null | {id: number; down: boolean; panning: boolean; moved: boolean; pendingRight?: boolean; startTime: number; start: {x: number; y: number}; last: {x: number; y: number}}>(null)
 	const phoneCursor = useRef({ux: 32768, uy: 32768})
 	const phoneCursorEl = useRef<HTMLDivElement>(null)
 	const lastPhoneTap = useRef(0)
 	const lastFrameRef = useRef<VideoFrame | null>(null)
 	const redrawRef = useRef<() => void>(() => {})
+	const placePhoneCursorRef = useRef<() => void>(() => {})
 	const lastKeyframeReq = useRef(0)
 	const onResizeRef = useRef(onResize)
 	onResizeRef.current = onResize
@@ -2032,6 +2036,7 @@ export function HyprlandView({
 		el.style.transform = `translate(${x}px, ${y}px)`
 		el.style.opacity = '1'
 	}
+	placePhoneCursorRef.current = placePhoneCursor
 
 	const nudgePhoneCursor = (dx: number, dy: number) => {
 		const r = canvasRectRef.current ?? refreshCanvasRect()
@@ -2060,6 +2065,7 @@ export function HyprlandView({
 		zoomEl.style.transform = next.z <= 1 ? '' : `translate(${next.x}px, ${next.y}px) scale(${next.z})`
 		canvasRectRef.current = null
 		if (prevZ !== next.z && noteBackingSize()) redrawRef.current()
+		placePhoneCursor()
 	}
 	const applyZoomRef = useRef(applyZoom)
 	applyZoomRef.current = applyZoom
@@ -2220,6 +2226,12 @@ export function HyprlandView({
 		if (!drag || drag.id !== e.pointerId) return
 		const travel = Math.hypot(p.x - drag.start.x, p.y - drag.start.y)
 		if (phonePointModeRef.current === 'mouse') {
+			// A two-finger tap lifts one finger first. Hold the right click until that finger moves.
+			if (drag.pendingRight && travel <= 9) {
+				drag.last = p
+				return
+			}
+			if (drag.pendingRight) drag.pendingRight = false
 			const dx = p.x - drag.last.x
 			const dy = p.y - drag.last.y
 			if (!drag.moved && travel > 9) {
@@ -2254,17 +2266,26 @@ export function HyprlandView({
 		const pinch = pinchRef.current
 		const wasPinch = !!pinch && touchPts.current.size >= 2
 		touchPts.current.delete(e.pointerId)
-		if (wasPinch) {
-			const quick = !!pinch && performance.now() - pinch.started < 280 && pinch.type === 'undecided'
+		if (wasPinch && pinch) {
+			const lift = phoneFingerLift({
+				mode: phonePointModeRef.current,
+				fingersAfter: touchPts.current.size,
+				pinch: {type: pinch.type, elapsedMs: performance.now() - pinch.started},
+				pendingRight: false,
+				moved: false,
+				panning: false,
+				holding: false,
+				elapsedMs: 0,
+			})
 			if (touchPts.current.size >= 2) rebaselineTouch()
 			else {
 				pinchRef.current = null
 				if (touchPts.current.size === 1) {
 					const [id, p] = [...touchPts.current.entries()][0]
-					touchDragRef.current = {id, down: false, panning: zoomRef.current.z > 1.01, moved: true, startTime: performance.now(), start: p, last: p}
+					touchDragRef.current = {id, down: false, panning: zoomRef.current.z > 1.01, moved: true, pendingRight: lift === 'arm', startTime: performance.now(), start: p, last: p}
 				} else touchDragRef.current = null
 			}
-			if (touchPts.current.size === 0 && quick && phonePointModeRef.current === 'mouse') {
+			if (lift === 'right') {
 				const button = mouseButtonEvdev(2)
 				sendBinaryButton(button, true, phoneCursor.current.ux, phoneCursor.current.uy)
 				sendBinaryButton(button, false, phoneCursor.current.ux, phoneCursor.current.uy)
@@ -2275,36 +2296,29 @@ export function HyprlandView({
 		const drag = touchDragRef.current
 		if (!drag || drag.id !== e.pointerId) return
 		touchDragRef.current = null
-		if (phonePointModeRef.current === 'mouse') {
-			if (drag.down) {
-				flushPendingMove()
-				const button = mouseButtonEvdev(0)
-				heldButtons.current.delete(button)
-				sendBinaryButton(button, false, phoneCursor.current.ux, phoneCursor.current.uy)
-				return
-			}
-			if (!drag.moved && !drag.panning && performance.now() - drag.startTime < 280) {
-				const {ux, uy} = phoneCursor.current
-				const button = mouseButtonEvdev(0)
-				sendBinaryButton(button, true, ux, uy)
-				sendBinaryButton(button, false, ux, uy)
-				lastPhoneTap.current = performance.now()
-			}
-			return
-		}
-		if (drag.down) {
+		const lift = phoneFingerLift({
+			mode: phonePointModeRef.current,
+			fingersAfter: 0,
+			pinch: null,
+			pendingRight: !!drag.pendingRight,
+			moved: drag.moved,
+			panning: drag.panning,
+			holding: drag.down,
+			elapsedMs: performance.now() - drag.startTime,
+		})
+		const at = phonePointModeRef.current === 'mouse' ? phoneCursor.current : normXYFromClient(e.clientX, e.clientY)
+		if (lift === 'release') {
 			flushPendingMove()
 			const button = mouseButtonEvdev(0)
 			heldButtons.current.delete(button)
-			const {ux, uy} = normXYFromClient(e.clientX, e.clientY)
-			sendBinaryButton(button, false, ux, uy)
+			sendBinaryButton(button, false, at.ux, at.uy)
 			return
 		}
-		if (!drag.moved && !drag.panning) {
-			const {ux, uy} = normXYFromClient(e.clientX, e.clientY)
-			const button = mouseButtonEvdev(0)
-			sendBinaryButton(button, true, ux, uy)
-			sendBinaryButton(button, false, ux, uy)
+		if (lift === 'right' || lift === 'left') {
+			const button = mouseButtonEvdev(lift === 'right' ? 2 : 0)
+			sendBinaryButton(button, true, at.ux, at.uy)
+			sendBinaryButton(button, false, at.ux, at.uy)
+			if (lift === 'left' && phonePointModeRef.current === 'mouse') lastPhoneTap.current = performance.now()
 		}
 	}
 
@@ -2646,7 +2660,7 @@ export function HyprlandView({
 							]}
 						/>
 					</div>
-					<div className="mode-switch" role="radiogroup" aria-label="Input mode" onPointerDownCapture={quietDown}>
+					<div className="mode-switch" role="radiogroup" aria-label="Input mode" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR, 'horizontal')} onPointerDownCapture={quietDown}>
 						<span className="mode-thumb" style={{transform: `translateX(${phonePointMode === 'mouse' ? 100 : 0}%)`}} />
 						<button type="button" role="radio" aria-checked={phonePointMode === 'touch'} tabIndex={-1} aria-label="Touch mode: tap where you want to click" onClick={() => setPhonePointMode('touch')}>
 							<Icon name="finger" size={19} />
