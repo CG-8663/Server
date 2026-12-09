@@ -17,7 +17,8 @@ import {mutate, query, type Machine} from './api'
 import {HyprlandView, supportsWebCodecs, type HyprlandStatus, type HyprlandWindow} from './HyprlandView'
 import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
 import {clipImage, clipText} from './clips'
-import {consoleShouldTakeFocus} from './consoleFocus'
+import {consoleFocusesHardwareKeyboard, consoleShouldTakeFocus} from './consoleFocus'
+import {LAYOUT_POINTER} from './layout'
 import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, desktopOperationNotice, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
@@ -101,6 +102,8 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 	// In a desktop window with a mouse, noVNC gets the real mouse and keyboard directly
 	// (like any desktop VNC client) and the console gets a desktop toolbar instead of touch controls.
 	const deskUi = !!embedded && typeof matchMedia !== 'undefined' && matchMedia('(pointer: fine)').matches
+	// A touchscreen PC still counts: any fine pointer or hover means a hardware keyboard can type.
+	const hardwarePointer = typeof matchMedia !== 'undefined' && matchMedia(LAYOUT_POINTER).matches
 	const [scale, setScaleState] = useState<Scale>(readScale)
 	// null until a connected desktop reports whether it can change resolution. false is known-no.
 	const [canResize, setCanResize] = useState<boolean | null>(null)
@@ -1130,14 +1133,16 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		if (state !== 'connected') return
 		const st = g.current
 		const p = {x: e.clientX, y: e.clientY}
+		// Clicking the picture gives the machine this computer's keyboard (noVNC),
+		// including when Mobile layout is selected and there is no on-screen keyboard.
+		if (consoleFocusesHardwareKeyboard({embedded: !!embedded, pointerType: e.pointerType, hardwarePointer, keyboardOpen})) {
+			window.setTimeout(() => rfbRef.current?.focus(), 0)
+		}
 
 		// A real mouse (desktop) maps straight through.
 		if (e.pointerType === 'mouse') {
 			const button = mouseButtonFromEvent(e.button)
 			if (button === null) return
-			// On a desktop, clicking the screen gives the VM your physical keyboard
-			// (noVNC's own handler: every key and shortcut, modifiers included).
-			if (embedded) window.setTimeout(() => rfbRef.current?.focus(), 0)
 			const fb = toFb(p, false)
 			if (!fb) return
 			st.kind = 'mouse'

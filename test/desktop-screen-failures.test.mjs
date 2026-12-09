@@ -7,7 +7,7 @@ import {desktopIconKeysApply, iconSelectionClearsOnFocus} from '../web/src/deskt
 import {ignoreRepeatedDesktopShortcut} from '../web/src/desktop/shortcutRepeat.ts'
 import {nextStarting} from '../web/src/desktop/startingWatch.ts'
 import {desktopMachineStatus, machineOpenAction} from '../web/src/desktop/machineOpen.ts'
-import {consoleShouldTakeFocus} from '../web/src/consoleFocus.ts'
+import {consoleFocusesHardwareKeyboard, consoleShouldTakeFocus} from '../web/src/consoleFocus.ts'
 import {caughtScreenError, retryScreen, screenErrorView} from '../web/src/screenError.ts'
 import {storageDrivesView, storageStatusMessage} from '../web/src/storageList.ts'
 import {backupListView} from '../web/src/machines/backupList.ts'
@@ -100,6 +100,19 @@ test('a console takes focus on the first connect, or when its window already has
 	assert.equal(consoleShouldTakeFocus({firstConnect: false, activeElement: outside, windowEl}), false)
 	assert.equal(consoleShouldTakeFocus({firstConnect: false, activeElement: null, windowEl}), false)
 	assert.equal(consoleShouldTakeFocus({firstConnect: false, activeElement: inside, windowEl: null}), false)
+})
+
+test('mobile layout on a computer gives the picture the hardware keyboard', () => {
+	const focus = consoleFocusesHardwareKeyboard
+	assert.equal(focus({embedded: false, pointerType: 'mouse', hardwarePointer: true, keyboardOpen: false}), true)
+	assert.equal(focus({embedded: false, pointerType: 'mouse', hardwarePointer: true, keyboardOpen: true}), true)
+	assert.equal(focus({embedded: false, pointerType: 'pen', hardwarePointer: true, keyboardOpen: false}), true)
+	assert.equal(focus({embedded: false, pointerType: 'touch', hardwarePointer: true, keyboardOpen: false}), true)
+	assert.equal(focus({embedded: false, pointerType: 'touch', hardwarePointer: true, keyboardOpen: true}), false)
+	assert.equal(focus({embedded: false, pointerType: 'touch', hardwarePointer: false, keyboardOpen: false}), false)
+	assert.equal(focus({embedded: false, pointerType: 'touch', hardwarePointer: false, keyboardOpen: true}), false)
+	assert.equal(focus({embedded: true, pointerType: 'mouse', hardwarePointer: false, keyboardOpen: false}), true)
+	assert.equal(focus({embedded: true, pointerType: 'touch', hardwarePointer: false, keyboardOpen: true}), false)
 })
 
 test('a screen load failure can be shown and then remounted', () => {
@@ -199,6 +212,7 @@ test('the screens call the decision helpers', async () => {
 	assert.match(desktop, /machineOpenAction\(/)
 	const consoleSrc = await read('../web/src/Console.tsx')
 	assert.match(consoleSrc, /consoleShouldTakeFocus\(/)
+	assert.match(consoleSrc, /consoleFocusesHardwareKeyboard\(/)
 	const storage = await read('../web/src/screens/Storage.tsx')
 	assert.match(storage, /storageDrivesView\(/)
 	assert.match(storage, /storageStatusMessage\(/)
