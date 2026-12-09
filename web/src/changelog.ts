@@ -4,6 +4,18 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.145',
+		date: '2026-12-09',
+		title: 'GPU on Home, and Square splits a tile',
+		added: [
+			'Home shows one GPU percent for the computers that are on, and the last day draws that same average.',
+			'On Square, drop a tile on an edge to split that space. Drop it on the middle to swap.',
+		],
+		fixed: [
+			'The Home map tells the tile server which site is asking, so the map tiles can load.',
+		],
+	},
+	{
 		version: '0.9.144',
 		date: '2026-12-08',
 		title: 'The assistant asks, and Terminal scrolls',
