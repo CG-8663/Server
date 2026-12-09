@@ -13,14 +13,16 @@ export function consoleShouldTakeFocus(opts: {
 
 // Mobile layout on a laptop or desktop still has a hardware keyboard, and no
 // on-screen keyboard to open. Clicking the picture focuses noVNC so those keys
-// reach the machine. A phone keeps the on-screen keyboard: a touch must not
-// steal focus from it.
+// reach the machine. A phone keeps the on-screen keyboard: a touch or a pen
+// must not steal focus from it.
 export function consoleFocusesHardwareKeyboard(opts: {
 	embedded: boolean
 	pointerType: string
 	hardwarePointer: boolean
 	keyboardOpen: boolean
 }): boolean {
+	// A mouse click still focuses the picture. A pen or a finger would close the keyboard.
+	if (opts.keyboardOpen && opts.pointerType !== 'mouse') return false
 	if (opts.pointerType === 'mouse' || opts.pointerType === 'pen') return opts.embedded || opts.hardwarePointer
-	return opts.hardwarePointer && !opts.keyboardOpen
+	return opts.hardwarePointer
 }

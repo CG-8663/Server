@@ -107,6 +107,8 @@ test('mobile layout on a computer gives the picture the hardware keyboard', () =
 	assert.equal(focus({embedded: false, pointerType: 'mouse', hardwarePointer: true, keyboardOpen: false}), true)
 	assert.equal(focus({embedded: false, pointerType: 'mouse', hardwarePointer: true, keyboardOpen: true}), true)
 	assert.equal(focus({embedded: false, pointerType: 'pen', hardwarePointer: true, keyboardOpen: false}), true)
+	assert.equal(focus({embedded: false, pointerType: 'pen', hardwarePointer: true, keyboardOpen: true}), false)
+	assert.equal(focus({embedded: true, pointerType: 'pen', hardwarePointer: false, keyboardOpen: true}), false)
 	assert.equal(focus({embedded: false, pointerType: 'touch', hardwarePointer: true, keyboardOpen: false}), true)
 	assert.equal(focus({embedded: false, pointerType: 'touch', hardwarePointer: true, keyboardOpen: true}), false)
 	assert.equal(focus({embedded: false, pointerType: 'touch', hardwarePointer: false, keyboardOpen: false}), false)
