@@ -285,8 +285,10 @@ class ScreenSharingStarts(unittest.TestCase):
         os.makedirs(runtime)
         sock = os.path.join(runtime, "omarchy-connector", "vnc.sock")
         env = dict(os.environ, PATH=d + os.pathsep + os.environ.get("PATH", ""))
+        agent._vnc.update(proc=None, users=0, failed=[], failed_until=0.0, stopping=False, kind="")
+        plans = [{"kind": "wlroots", "ok": True, "why": "", "tool": "wayvnc"}]
         with mock.patch.dict(os.environ, env), mock.patch.object(agent, "RUNTIME", runtime), mock.patch.object(agent, "VNC_SOCK", sock), \
-                mock.patch.object(agent, "desktop_kind", return_value={"kind": "wlroots", "ok": True, "why": ""}), \
+                mock.patch.object(agent, "choose_desktop_captures", return_value=plans), \
                 mock.patch.object(agent, "_wayland_display", return_value="wayland-1"), mock.patch.object(agent, "_hypr_signature", return_value=None):
             try:
                 agent.vnc_start()
@@ -294,6 +296,7 @@ class ScreenSharingStarts(unittest.TestCase):
             finally:
                 p, agent._vnc["proc"] = agent._vnc["proc"], None
                 agent._vnc["users"] = 0
+                agent._vnc["stopping"] = True
                 if p:
                     p.kill()
 
@@ -383,8 +386,8 @@ class MacReadings(unittest.TestCase):
         self.assertIsNone(agent._mac_cpu_percent((100, 50, 850, 0)))
         self.assertEqual(agent._mac_cpu_percent((130, 70, 900, 0)), 50.0)
 
-    def test_a_mac_offers_terminal_files_and_power(self):
+    def test_a_mac_offers_terminal_files_power_and_its_screen(self):
         everything = {k: True for k in agent.ABILITY_NAMES}
         got = agent.supported_abilities(everything, windows=False, mac=True)
-        self.assertEqual(sorted(k for k, v in got.items() if v), ["files", "manage", "terminal"])
+        self.assertEqual(sorted(k for k, v in got.items() if v), ["desktop", "files", "manage", "terminal"])
         self.assertEqual(agent.supported_abilities(everything, windows=False, mac=False, lxc=False), everything)

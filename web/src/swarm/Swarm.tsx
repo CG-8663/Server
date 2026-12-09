@@ -132,12 +132,12 @@ type SwarmAlert = {id: string; agentId: string; name: string; kind: string; seve
 // MAC_ABILITIES). The rest needs Linux; the connector on the other computer drops what it can't do.
 export const WINDOWS_ABILITIES: Ability[] = ['terminal', 'files', 'manage', 'desktop']
 const EVERYWHERE: Ability[] = ['terminal', 'files', 'manage']
-// Linux and Windows (through TightVNC), not a Mac yet.
+// Desktop is also a Mac (ffmpeg) and Windows (TightVNC), so it is not marked Linux-only.
 const NOT_MAC: Ability[] = ['desktop']
 
 export const ABILITY: Record<Ability, {label: string; icon: IconName; what: string}> = {
 	terminal: {label: 'Terminal', icon: 'terminal', what: 'A shell on it, as the person who installed the connector'},
-	desktop: {label: 'Desktop', icon: 'devices', what: 'See and use its screen (Hyprland, Sway, an X11 desktop, or Windows through TightVNC)'},
+	desktop: {label: 'Desktop', icon: 'devices', what: 'See and use its screen (Hyprland, Sway, an X11 desktop, a Mac, or Windows through TightVNC). If the program showing it stops, the next one starts.'},
 	manage: {label: 'Manage', icon: 'settings', what: 'Omarchy plugins (verified only) and themes, updates, restart, and wake up'},
 	storage: {label: 'Storage', icon: 'disk', what: 'See its drives, format extra disks, and manage pools on that computer'},
 	backup: {label: 'Backups', icon: 'history', what: 'Back up folders you choose to this server, on a schedule (open this computer and choose Backups). It can add backups, never delete them.'},
@@ -1102,6 +1102,23 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 // Why Desktop can't be used on a computer, with the fix one tap away: allow it (the computer runs a
 // command that updates its permissions), or install its screen sharing in its own terminal.
 const INSTALL: Record<string, string> = {pacman: 'sudo pacman -S --needed', apt: 'sudo apt install -y', dnf: 'sudo dnf install -y', zypper: 'sudo zypper install -y'}
+const SCREEN_PACKAGE: Record<string, Partial<Record<string, string>>> = {
+	wlroots: {pacman: 'wayvnc', apt: 'wayvnc', dnf: 'wayvnc', zypper: 'wayvnc'},
+	x11: {pacman: 'x11vnc', apt: 'x11vnc', dnf: 'x11vnc', zypper: 'x11vnc'},
+	software: {pacman: 'ffmpeg', apt: 'ffmpeg', dnf: 'ffmpeg', zypper: 'ffmpeg'},
+	portal: {
+		pacman: 'gst-plugin-pipewire',
+		apt: 'gstreamer1.0-tools gstreamer1.0-pipewire',
+		dnf: 'gstreamer1-plugin-pipewire',
+		zypper: 'gstreamer-plugin-pipewire',
+	},
+}
+function desktopInstall(kind: string, pkg: string | undefined): string | undefined {
+	if (kind === 'macos' && pkg === 'brew') return 'brew install ffmpeg'
+	const name = SCREEN_PACKAGE[kind]?.[pkg ?? '']
+	const cmd = pkg ? INSTALL[pkg] : undefined
+	return name && cmd ? `${cmd} ${name}` : undefined
+}
 export function desktopFix(a: Agent): {why: string; install?: string; switchedOff?: boolean} | null {
 	if (!a.online) return null
 	if (!a.allowed.desktop) return {why: `Seeing ${a.name}’s screen wasn’t allowed when it joined.`}
@@ -1109,10 +1126,8 @@ export function desktopFix(a: Agent): {why: string; install?: string; switchedOf
 	if (a.on?.desktop === false) return {why: `Desktop is switched off for ${a.name}.`, switchedOff: true}
 	const d = a.info?.desktop
 	if (!d || d.ok) return null
-	const pkg = d.kind === 'wlroots' ? 'wayvnc' : d.kind === 'x11' ? 'x11vnc' : null
-	const missing = pkg && /isn’t installed/.test(d.why ?? '')
-	const cmd = missing && a.info?.pkg ? INSTALL[a.info.pkg] : undefined
-	return {why: d.why ?? 'Its screen can’t be shared right now.', install: cmd && pkg ? `${cmd} ${pkg}` : undefined}
+	const missing = /isn’t installed/.test(d.why ?? '')
+	return {why: d.why ?? 'Its screen can’t be shared right now.', install: missing ? desktopInstall(d.kind, a.info?.pkg) : undefined}
 }
 export const STARTS_AT: Record<'boot' | 'sign-in' | 'session', string> = {
 	boot: 'From startup, also while signed out or locked',

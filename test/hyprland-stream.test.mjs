@@ -2215,6 +2215,114 @@ test('SSE openwindow enrichment reports RAIL metadata, floats/clamps secondary m
 	}
 })
 
+test('a GPU encoder that dies before a picture keeps the desktop on software encoding', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchy-hypr-cpu-'))
+	try {
+		await writeFile(join(root, 'wayland-1'), '')
+		await mkdir(join(root, 'hypr', 'sig123'), {recursive: true})
+		await writeFile(join(root, 'hypr', 'sig123', '.socket.sock'), '')
+		const fakeBin = join(root, 'fake-capture')
+		await writeFile(fakeBin, '#!/bin/sh\n')
+
+		const spawned = []
+		const children = []
+		const hypr = createHyprland({
+			dataDir: join(root, 'data'),
+			runtimeDir: root,
+			captureBin: fakeBin,
+			vaapiDevice: join(root, 'wayland-1'),
+			async exec(cmd, args) {
+				if (cmd === 'hyprctl' && args[0] === 'monitors') {
+					return {ok: true, stdout: JSON.stringify([{id: 0, name: 'eDP-1', x: 0, y: 0, width: 1920, height: 1080, scale: 1, refreshRate: 60, dpmsStatus: true, activeWorkspace: {id: 1}}]), stderr: ''}
+				}
+				if (cmd === 'hyprctl' && args[0] === 'clients') return {ok: true, stdout: '[]', stderr: ''}
+				if (cmd === 'ffmpeg' || cmd === 'python3') return {ok: true, stdout: 'ok', stderr: ''}
+				return {ok: true, stdout: 'ok', stderr: ''}
+			},
+			spawnImpl(cmd, args) {
+				spawned.push({cmd, args})
+				const ch = Object.assign(new EventEmitter(), {
+					stdin: new PassThrough(),
+					stdout: new PassThrough(),
+					stderr: new PassThrough(),
+					killed: false,
+					exitCode: null,
+					kill() {
+						this.killed = true
+						if (this.exitCode !== null) return
+						this.exitCode = 0
+						setImmediate(() => {
+							this.emit('exit', 0, 'SIGTERM')
+							this.emit('close', 0, 'SIGTERM')
+						})
+					},
+				})
+				children.push(ch)
+				return ch
+			},
+		})
+
+		const sent = []
+		let closed = 0
+		const ws = Object.assign(new EventEmitter(), {
+			OPEN: 1,
+			readyState: 1,
+			bufferedAmount: 0,
+			send(data, opts) {
+				sent.push({data, binary: !!opts?.binary})
+			},
+			close() {
+				closed++
+				this.readyState = 3
+			},
+		})
+
+		await hypr.attachStream(ws, {mode: 'output', fps: 30, bitrate: 8000})
+		assert.equal(spawned[0].cmd, fakeBin)
+		children[0].stdout.write(framePacket(3, Buffer.from(JSON.stringify({error: 'VA-API hardware encoder failed to initialize'}))))
+		children[0].stderr.write('enc_init: vaapi_dev failed\n')
+		children[0].exitCode = 1
+		children[0].emit('exit', 1, null)
+		children[0].emit('close', 1, null)
+		await new Promise((r) => setTimeout(r, 30))
+
+		assert.equal(closed, 0, 'the viewer stays connected while encoding moves to the CPU')
+		assert.ok(!sent.some((m) => typeof m.data === 'string' && m.data.includes('VA-API')))
+		const soft = spawned.find((s) => s.cmd === 'python3')
+		assert.ok(soft, 'software encoder starts')
+		assert.ok(soft.args.includes('--no-vaapi'))
+		assert.ok(soft.args.includes(STREAM_PY))
+
+		const py = children.at(-1)
+		py.stdout.write(framePacket(1, Buffer.from(JSON.stringify({width: 1920, height: 1080, fps: 30, encoder: 'libx264'}))))
+		const key = Buffer.concat([Buffer.from([1]), Buffer.alloc(8), Buffer.from([0, 0, 0, 1, 0x67])])
+		py.stdout.write(framePacket(2, key))
+		await new Promise((r) => setTimeout(r, 20))
+		assert.ok(sent.some((m) => typeof m.data === 'string' && JSON.parse(m.data).encoder === 'libx264'))
+		assert.ok(sent.some((m) => m.binary))
+
+		const before = spawned.length
+		const ws2 = Object.assign(new EventEmitter(), {
+			OPEN: 1,
+			readyState: 1,
+			bufferedAmount: 0,
+			send() {},
+			close() {
+				this.readyState = 3
+			},
+		})
+		await hypr.attachStream(ws2, {mode: 'output', fps: 30, bitrate: 8000})
+		assert.equal(spawned[before].cmd, 'python3')
+		assert.ok(spawned[before].args.includes('--no-vaapi'))
+		const st = await hypr.procedures['hyprland.status'].run()
+		assert.equal(st.available, true)
+		assert.equal(st.encoder, 'libx264')
+		hypr.close()
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('native C capture engine compiles cleanly with -Wall -Wextra -Werror when Linux VA-API headers are present', async (t) => {
 	const pkgs = ['gbm', 'libdrm', 'libva', 'libva-drm', 'libavcodec', 'libavfilter', 'libavutil']
 	try {
