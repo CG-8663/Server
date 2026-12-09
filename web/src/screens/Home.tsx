@@ -15,7 +15,7 @@ import {usePins} from '../fleet/PinButton'
 import {pinKey, visiblePins, type DashboardPin} from '../fleet/pins'
 import {orderDialList, powerLine} from '../fleet/dayLine'
 import {swapLine} from '../fleet/dayLine'
-import {gpuGaugeItems} from '../gauges'
+import {gpuGaugeItems, gpuReported} from '../gauges'
 import {Dashboard} from '../home/Dashboard'
 import {PlaceMap} from '../home/PlaceMap'
 import type {LinkSpeeds} from '../home/adminSave'
@@ -299,7 +299,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 		{name: serverName, swapUsed: mem.data?.swap?.used ?? 0, swapTotal: mem.data?.swap?.total ?? 0},
 		...computerAgents.map((agent) => ({name: agent.name, swapUsed: agent.metrics?.swap?.used ?? 0, swapTotal: agent.metrics?.swap?.total ?? 0})),
 	])
-	const gpuPresent = !!(rings ? rings.gpu : (gpus.data?.gpus ?? []).length)
+	const gpuPresent = !!(rings ? rings.gpu : gpuReported(gpus.data?.gpus ?? []))
 	const batteryPresent = !!(rings ? rings.battery : (battery.data?.batteries ?? []).some((item) => item.percent != null))
 	const captions = {
 		CPU: rings?.cpu.busiest ?? null,

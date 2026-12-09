@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {gpuGaugeItems, shortGpuName} from '../web/src/gauges.ts'
+import {gpuGaugeItems, gpuReported, shortGpuName} from '../web/src/gauges.ts'
 
 const gpu = (over = {}) => ({
 	id: 'gpu-0',
@@ -44,5 +44,7 @@ test('gpuGaugeItems: two cards are one average, and the caption is the busier ca
 
 test('gpuGaugeItems: a card with no reading is left out of the average', () => {
 	assert.deepEqual(gpuGaugeItems([gpu({used: null})]), [])
+	assert.equal(gpuReported([gpu({used: null})]), false)
 	assert.equal(gpuGaugeItems([gpu({used: null}), gpu({id: 'gpu-1', used: 10})])[0].p, 10)
+	assert.equal(gpuReported([gpu({used: null}), gpu({id: 'gpu-1', used: 10})]), true)
 })
