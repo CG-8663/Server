@@ -37,7 +37,16 @@ test('first tick samples every field', async () => {
 	assert.equal(counts.breakdown, 1)
 	assert.equal(s.snapshot().cpu.totalUsed, 10)
 	assert.equal(s.snapshot().gpu.gpus[0].used, 1)
+	assert.equal(s.history('1h')[0].gpuPct, 1)
 	assert.equal(s.snapshot().uptime, 60)
+})
+
+test('a history point averages the cards that reported, and leaves a silent card out', async () => {
+	const {read} = readers()
+	read.gpu = async () => ({gpus: [{id: 'g0', used: 40}, {id: 'g1', used: null}, {id: 'g2', used: 20}]})
+	const s = createSampler({now: () => 0, read})
+	await s.tick()
+	assert.equal(s.history('1h')[0].gpuPct, 30)
 })
 
 test('each field is resampled only when its interval has elapsed', async () => {

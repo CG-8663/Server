@@ -180,7 +180,7 @@ function daySample(machine: DayMachine): DaySample {
 	}
 }
 
-/** Processor, memory, and storage for the last day. GPU and battery are not lines. */
+/** Processor, memory, storage, and GPU for the last day. A computer with no graphics card is left out of that line. Battery is not a line. */
 export function performanceLines(machines: readonly DayMachine[]): FleetDayLine {
 	return fleetDayLine(machines.map(daySample))
 }

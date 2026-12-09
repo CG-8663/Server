@@ -1,8 +1,8 @@
-// Home glance rings: one GPU gauge per card, labelled like System.
+// Home glance ring: one GPU gauge for every card on this server.
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {gpuGaugeItems, shortGpuName} from '../web/src/gauges.ts'
+import {gpuGaugeItems, gpuReported, shortGpuName} from '../web/src/gauges.ts'
 
 const gpu = (over = {}) => ({
 	id: 'gpu-0',
@@ -27,25 +27,24 @@ test('gpuGaugeItems: no cards means no extra rings', () => {
 
 test('gpuGaugeItems: one card is labelled GPU, with its short name', () => {
 	assert.deepEqual(gpuGaugeItems([gpu()]), [
-		{k: 'GPU', key: 'gpu-0', icon: 'gpu', p: 40, sub: 'RTX 3060', ready: true},
+		{k: 'GPU', key: 'gpu', icon: 'gpu', p: 40, sub: 'RTX 3060', ready: true},
 	])
 })
 
-test('gpuGaugeItems: two cards are GPU 0 and GPU 1, matching System', () => {
+test('gpuGaugeItems: two cards are one average, and the caption is the busier card', () => {
 	const items = gpuGaugeItems([
 		gpu(),
-		gpu({id: 'gpu-1', index: 1, name: 'NVIDIA GeForce RTX 3060', used: 12}),
+		gpu({id: 'gpu-1', index: 1, name: 'AMD Radeon RX 6800', used: 12}),
 	])
-	assert.equal(items.length, 2)
-	assert.equal(items[0].k, 'GPU 0')
-	assert.equal(items[1].k, 'GPU 1')
-	assert.equal(items[1].p, 12)
-	assert.equal(items[0].key, 'gpu-0')
-	assert.equal(items[1].key, 'gpu-1')
+	assert.equal(items.length, 1)
+	assert.equal(items[0].k, 'GPU')
+	assert.equal(items[0].p, 26)
+	assert.equal(items[0].sub, 'RTX 3060')
 })
 
-test('gpuGaugeItems: a card with no reading is still a ring, not ready', () => {
-	assert.deepEqual(gpuGaugeItems([gpu({used: null})]), [
-		{k: 'GPU', key: 'gpu-0', icon: 'gpu', p: 0, sub: 'RTX 3060', ready: false},
-	])
+test('gpuGaugeItems: a card with no reading is left out of the average', () => {
+	assert.deepEqual(gpuGaugeItems([gpu({used: null})]), [])
+	assert.equal(gpuReported([gpu({used: null})]), false)
+	assert.equal(gpuGaugeItems([gpu({used: null}), gpu({id: 'gpu-1', used: 10})])[0].p, 10)
+	assert.equal(gpuReported([gpu({used: null}), gpu({id: 'gpu-1', used: 10})]), true)
 })

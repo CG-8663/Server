@@ -7,9 +7,9 @@ export type PerformanceDial = 'cpu' | 'memory' | 'storage' | 'gpu' | 'battery'
 
 export type PerformanceReading = {label: string; caption: string | null; opens: 'list'}
 
-export type SystemHistoryPoint = {t: number; cpu: number; memPct: number | null; diskPct: number | null; netRx: number | null; netTx: number | null}
+export type SystemHistoryPoint = {t: number; cpu: number; memPct: number | null; diskPct: number | null; gpuPct: number | null; netRx: number | null; netTx: number | null}
 
-export type SwarmHistoryPoint = {at: number; cpu: number | null; memPct: number | null; diskPct: number | null; netRx: number | null; netTx: number | null}
+export type SwarmHistoryPoint = {at: number; cpu: number | null; memPct: number | null; diskPct: number | null; gpuPct: number | null; netRx: number | null; netTx: number | null}
 
 type SystemHistory = {range: '24h'; points: SystemHistoryPoint[]}
 
