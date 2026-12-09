@@ -15,6 +15,62 @@ export function consoleFailureMessage(reason: string): string {
 	return said || 'The screen didn’t come up. The computer may be asleep, signed out of its desktop, or its screen sharing isn’t running.'
 }
 
+export type DesktopLimit = {id: string; text: string}
+
+// What a connected desktop cannot do, and the short reason. A full picture with a pointer has none.
+const DESKTOP_LIMITS: Record<string, string> = {
+	software: 'Mouse and keyboard aren’t available. The screen is copied on the CPU because the usual program for this desktop isn’t running.',
+	portal: 'Mouse and keyboard aren’t available. This desktop can only show a picture, and someone at the computer has to allow it.',
+	macos: 'Mouse and keyboard aren’t available, and only the main display is shown.',
+	'cpu-encode': 'Hardware encoding isn’t available, so the picture is encoded on the CPU.',
+	picture: 'Desktop audio isn’t on this connection. The graphics stream stopped, so only the picture is shown.',
+}
+
+export function desktopOperationNotice(input: {capture?: string | null; encoder?: string | null; handoff?: boolean}): DesktopLimit | null {
+	const capture = input.capture || ''
+	if (capture === 'software' || capture === 'portal' || capture === 'macos') return {id: capture, text: DESKTOP_LIMITS[capture]}
+	if (input.handoff) return {id: 'picture', text: DESKTOP_LIMITS.picture}
+	if (input.encoder === 'libx264') return {id: 'cpu-encode', text: DESKTOP_LIMITS['cpu-encode']}
+	return null
+}
+
+export type SeatCapture = 'direct' | 'vnc'
+
+// This server's Hyprland can draw with the GPU first. Everything else, including a virtual
+// machine, is one picture socket; the computer chooses the program behind it.
+export function seatCaptureOrder(input: {machineId: string; webCodecs: boolean; hyprlandAvailable: boolean}): SeatCapture[] {
+	if (input.machineId === 'desktop' && input.webCodecs && input.hyprlandAvailable) return ['direct', 'vnc']
+	return ['vnc']
+}
+
+export type ViewerNext = {action: 'reconnect'} | {action: 'switch'; to: SeatCapture} | {action: 'error'}
+
+// What to do when the picture's current program stops.
+// A close with no reason after a picture is a dropped connection: open the same program again.
+// A direct GPU failure moves on to the computer's picture. That picture reconnects so the computer
+// can start its next program. Three tries that never show a picture, or a 1011, stop.
+export function nextViewerAction(input: {
+	order: SeatCapture[]
+	current: SeatCapture
+	failed: SeatCapture[]
+	everShown: boolean
+	shown: boolean
+	closeReason: string
+	closeCode?: number
+	failedStarts: number
+}): ViewerNext {
+	const reason = input.closeReason.trim()
+	const pictured = input.shown || input.everShown
+	const next = input.order.find((kind, index) => index > input.order.indexOf(input.current) && !input.failed.includes(kind))
+	if (input.current === 'direct') {
+		if (pictured && reason === '') return {action: 'reconnect'}
+		return next ? {action: 'switch', to: next} : {action: 'error'}
+	}
+	if (!input.shown && input.closeCode === 1011) return {action: 'error'}
+	if (!pictured && input.failedStarts >= 3) return {action: 'error'}
+	return {action: 'reconnect'}
+}
+
 // Map browser wheel deltas to VNC mouse wheel button masks.
 export function wheelButtons(deltaX: number, deltaY: number): number[] {
 	const out: number[] = []

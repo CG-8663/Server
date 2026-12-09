@@ -18,7 +18,8 @@ import {HyprlandView, supportsWebCodecs, type HyprlandStatus, type HyprlandWindo
 import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
 import {clipImage, clipText} from './clips'
 import {consoleShouldTakeFocus} from './consoleFocus'
-import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SuperKey} from './consoleHelpers'
+import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, desktopOperationNotice, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
+import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
 import {Icon} from './icons'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from './roving'
@@ -163,12 +164,47 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		}
 	})
 	const canDirectGpu = machine.id === 'desktop' && supportsWebCodecs() && !!hyprStatus?.available
-	const directGpu = canDirectGpu && renderMode !== 'vnc'
+	// An automatic switch is not saved. Direct GPU and Use VNC instead still are.
+	const [handoff, setHandoff] = useState<SeatCapture | null>(null)
+	const failedCaptures = useRef<SeatCapture[]>([])
+	const [holdFrame, setHoldFrame] = useState<string | null>(null)
+	const [liveCapture, setLiveCapture] = useState<string | null>(null)
+	const directGpu = canDirectGpu && renderMode !== 'vnc' && handoff !== 'vnc'
 	const switchRenderMode = (next: 'direct' | 'vnc') => {
 		setRenderMode(next)
+		setHandoff(null)
+		failedCaptures.current = []
+		if (next === 'direct') setHoldFrame(null)
 		try {
 			localStorage.setItem('omarchy-server:desktop-render', next)
 		} catch {}
+	}
+	const retryDesktop = () => {
+		setHandoff(null)
+		failedCaptures.current = []
+		setHoldFrame(null)
+		setState('connecting')
+		setAttempt((a) => a + 1)
+	}
+	const onStreamFailed = (info: {reason: string; everShown: boolean; snapshot: string | null}) => {
+		const order = seatCaptureOrder({machineId: machine.id, webCodecs: supportsWebCodecs(), hyprlandAvailable: !!hyprStatus?.available})
+		const action = nextViewerAction({
+			order,
+			current: 'direct',
+			failed: failedCaptures.current,
+			everShown: info.everShown,
+			shown: info.everShown,
+			closeReason: info.reason,
+			failedStarts: 0,
+		})
+		if (info.snapshot) setHoldFrame(info.snapshot)
+		if (action.action === 'switch') {
+			failedCaptures.current = [...failedCaptures.current, 'direct']
+			setState('connecting')
+			setHandoff(action.to)
+			return
+		}
+		if (action.action === 'reconnect') setAttempt((a) => a + 1)
 	}
 	useEffect(() => {
 		if (machine.id !== 'desktop' || !supportsWebCodecs()) return
@@ -237,8 +273,18 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 
 		const connect = async () => {
 			if (disposed || !canvasHost.current) return
+			setLiveCapture(null)
 			setState((s) => (s === 'lost' ? s : 'connecting'))
 			setSignedOut(false)
+			const keepPicture = () => {
+				const canvas = canvasHost.current?.querySelector('canvas')
+				if (!canvas || canvas.width < 2 || canvas.height < 2) return
+				try {
+					setHoldFrame(canvas.toDataURL('image/jpeg', 0.72))
+				} catch {
+					/* the picture stays with the canvas until it is replaced */
+				}
+			}
 			// Ask first so a refusal comes back with a readable reason (sockets only give a code).
 			const check = await fetch(`/api/console/check?machineId=${encodeURIComponent(machine.id)}`, {credentials: 'same-origin', headers: {'x-omarchy-server': '1'}}).catch(() => null)
 			if (disposed) return
@@ -266,6 +312,9 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 			r.resizeSession = false
 			r.focusOnClick = false
 			r.background = '#000'
+			r.addEventListener('desktopname', (e: Event) => {
+				setLiveCapture(String((e as CustomEvent<{name?: string}>).detail?.name ?? ''))
+			})
 			if (deskUi) {
 				r.focusOnClick = true
 				;(r as any).showDotCursor = true
@@ -284,6 +333,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 				shown = true
 				everShown = true
 				failedStarts = 0
+				setHoldFrame(null)
 				connects += 1
 				const connectCount = connects
 				setState('connected')
@@ -330,14 +380,23 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 				})
 				if (action === 'ignore') return
 				if (action === 'superseded') return setState('superseded')
-				if (!shown && !everShown) {
-					failedStarts += 1
-					if (closeReason || failedStarts >= 3) {
-						setMessage(consoleFailureMessage(closeReason))
-						setState('error')
-						return
-					}
+				if (!shown) failedStarts += 1
+				const next = nextViewerAction({
+					order: seatCaptureOrder({machineId: machine.id, webCodecs: supportsWebCodecs(), hyprlandAvailable: !!hyprStatus?.available}),
+					current: 'vnc',
+					failed: failedCaptures.current,
+					everShown,
+					shown,
+					closeReason,
+					closeCode,
+					failedStarts,
+				})
+				if (next.action === 'error') {
+					setMessage(consoleFailureMessage(closeReason))
+					setState('error')
+					return
 				}
+				keepPicture()
 				setState('lost')
 				window.clearTimeout(retry)
 				retry = window.setTimeout(connect, 1500)
@@ -1541,6 +1600,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		{label: '⌫', sym: KEY.Backspace},
 	]
 	const live = state === 'connected'
+	const limitNotice = desktopOperationNotice({capture: liveCapture, handoff: handoff === 'vnc'})
 
 	if (directGpu) {
 		return createPortal(
@@ -1552,6 +1612,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 				aria-label={`${machine.name} direct GPU desktop`}
 			>
 				<HyprlandView
+					key={attempt}
 					mode={hyprTarget.mode}
 					address={hyprTarget.address}
 					fps={60}
@@ -1560,6 +1621,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 					windows={hyprWindows}
 					onSelectTarget={(next) => setHyprTarget(next)}
 					onFallbackVnc={() => switchRenderMode('vnc')}
+					onStreamFailed={onStreamFailed}
 					onClose={embedded ? undefined : back}
 				/>
 			</div>,
@@ -1747,6 +1809,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 			)}
 
 			<div ref={screenRef} className="console-screen">
+				{holdFrame && (state === 'connecting' || state === 'lost') && <img className="console-hold" alt="" src={holdFrame} />}
 				<div ref={stageRef} className="console-stage">
 					<div ref={canvasHost} className="console-canvas" />
 				</div>
@@ -1791,18 +1854,18 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 						</button>
 					</div>
 				)}
+				{live && <DesktopLimitBanner machineId={machine.id} notice={limitNotice} />}
 				{!live && (
-					<div className="console-overlay">
+					<div className={`console-overlay${holdFrame && (state === 'connecting' || state === 'lost') ? ' hold' : ''}`}>
 						{state === 'connecting' || state === 'lost' ? (
-							<span className="spinner" style={{width: 28, height: 28}} />
+							holdFrame ? (
+								<span className="console-switch-chip">{handoff ? 'Opening the picture another way' : 'Reconnecting…'}</span>
+							) : (
+								<span className="spinner" style={{width: 28, height: 28}} />
+							)
 						) : (
 							signedOut ? (
-								<DesktopSignIn
-									onDone={() => {
-										setState('connecting')
-										setAttempt((a) => a + 1)
-									}}
-								/>
+								<DesktopSignIn onDone={retryDesktop} />
 							) : (
 							<>
 								<Icon name={state === 'superseded' ? 'machine' : 'alert'} size={34} />
@@ -1810,10 +1873,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 								{state === 'error' && <span>{message}</span>}
 								<button
 									className="btn primary small"
-									onClick={() => {
-										setState('connecting')
-										setAttempt((a) => a + 1)
-									}}
+									onClick={retryDesktop}
 								>
 									{state === 'superseded' ? 'Use it here' : 'Try again'}
 								</button>

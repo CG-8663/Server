@@ -8,9 +8,12 @@ What it does, each only if allowed when it was installed (see ABILITIES in its c
 server can't widen):
   watch     always: CPU, memory, disks, GPU, battery, temperature, uptime, updates waiting
   terminal  a shell, as you
-  desktop   your screen (wayvnc on Hyprland/Sway and other wlroots desktops, x11vnc on X11),
-            shared only through a private socket in your runtime folder; on Windows, TightVNC
-            set to accept connections from this PC only, signed in to by the connector
+  desktop   your screen (wayvnc on Hyprland/Sway, the desktop portal on other Wayland,
+            x11vnc on X11, then ffmpeg copying that X11 screen on the CPU, and ffmpeg on a Mac).
+            If one program stops, the next starts. A virtual machine stays on QEMU’s framebuffer,
+            which needs no graphics card. Shared only through a private socket in your runtime
+            folder; on Windows, TightVNC set to accept connections from this PC only, signed in
+            to by the connector
   manage    a short fixed list: Omarchy plugins (verified, pinned), Omarchy theme, restart
   storage   extra disks: list, mount, unmount, format, pools, sleep (helper)
   backup    back up the folders in your home folder that you choose on the server, on its schedule,
@@ -1765,6 +1768,119 @@ def _xauthority():
     return None
 
 
+def _sway_running():
+    try:
+        names = os.listdir(RUNTIME)
+    except OSError:
+        return False
+    return any(name.startswith("sway-ipc.") for name in names)
+
+
+def _installed_tools(which=None):
+    find = which or shutil.which
+    return [name for name in ("wayvnc", "x11vnc", "ffmpeg", "gst-launch-1.0") if find(name)]
+
+
+def desktop_facts(env=None, which=None, wayland=None, x11=None, hypr=None, sway=None, platform_name=None):
+    """What can be seen from this seat, without deciding yet."""
+    env = os.environ if env is None else env
+    if platform_name is None:
+        platform_name = "windows" if IS_WINDOWS else "darwin" if IS_MAC else "linux"
+    if platform_name == "linux":
+        if wayland is None:
+            wayland = _wayland_display()
+        if hypr is None:
+            hypr = _hypr_signature()
+        if sway is None:
+            sway = _sway_running()
+        if x11 is None:
+            x11 = _x_display()
+    else:
+        wayland = x11 = hypr = sway = None
+    desktop = env.get("XDG_CURRENT_DESKTOP") or env.get("XDG_SESSION_DESKTOP") or ""
+    if hypr:
+        compositor = "hyprland"
+    elif sway:
+        compositor = "sway"
+    else:
+        label = desktop.upper()
+        if "GNOME" in label:
+            compositor = "gnome"
+        elif "KDE" in label or "PLASMA" in label:
+            compositor = "kde"
+        elif wayland:
+            compositor = "wayland"
+        else:
+            compositor = ""
+    return {
+        "platform": platform_name,
+        "wayland": bool(wayland),
+        "x11": bool(x11),
+        "compositor": compositor,
+        "tools": _installed_tools(which),
+    }
+
+
+def choose_desktop_captures(facts):
+    """Ordered captures for one seat. The first with ok is started.
+
+    role "guest" is a virtual machine console: always QEMU's framebuffer, never a
+    desktop capture. Callers that already have that socket do not call vnc_start.
+    Windows is not decided here. TightVNC stays the Windows screen.
+    """
+    facts = facts or {}
+    if facts.get("role") == "guest":
+        return [{"kind": "qemu", "ok": True, "why": "", "tool": ""}]
+    tools = set(facts.get("tools") or [])
+    platform_name = facts.get("platform") or "linux"
+    compositor = facts.get("compositor") or ""
+    wayland = bool(facts.get("wayland"))
+    # Xwayland sits beside a Wayland session. It is not the screen the person is looking at.
+    real_x11 = bool(facts.get("x11")) and not wayland
+    plans = []
+
+    def need(kind, tool, why):
+        ready = tool in tools
+        plans.append({"kind": kind, "ok": ready, "why": "" if ready else why, "tool": tool})
+
+    if platform_name == "windows":
+        return [{"kind": "none", "ok": False, "why": "Remote desktop on Windows needs TightVNC. Run the connector’s install command again and answer yes to remote desktop.", "tool": ""}]
+    if platform_name == "darwin":
+        need("macos", "ffmpeg", "Screen sharing (ffmpeg) isn’t installed on this computer.")
+        return plans
+    if wayland and compositor in ("hyprland", "sway"):
+        need("wlroots", "wayvnc", "Screen sharing (wayvnc) isn’t installed on this computer.")
+    if wayland:
+        need("portal", "gst-launch-1.0", "Screen sharing for this desktop isn’t installed on this computer.")
+    if real_x11:
+        need("x11", "x11vnc", "Screen sharing (x11vnc) isn’t installed on this computer.")
+        # x11grab copies the framebuffer in software. No VA-API device and no hardware encoder.
+        # Wayland is not this plan: Xwayland is not the screen the person is looking at.
+        need("software", "ffmpeg", "Screen sharing (ffmpeg) isn’t installed on this computer.")
+    if not plans:
+        plans.append({"kind": "none", "ok": False, "why": "Nobody is signed in to a desktop on this computer.", "tool": ""})
+    return plans
+
+
+def next_capture_plan(plans, failed):
+    """The next capture that can start and has not already failed during this viewing."""
+    skip = set(failed or [])
+    for plan in plans or []:
+        kind = plan.get("kind")
+        if not plan.get("ok") or kind in ("none", "qemu", "", None) or kind in skip:
+            continue
+        return plan
+    return None
+
+
+def desktop_report(plans):
+    ready = [plan for plan in plans or [] if plan.get("ok") and plan.get("kind") not in ("none", "qemu")]
+    if ready:
+        return {"kind": ready[0]["kind"], "ok": True, "why": ""}
+    first = (plans or [{"kind": "none", "why": "Nobody is signed in to a desktop on this computer."}])[0]
+    return {"kind": first.get("kind") or "none", "ok": False, "why": first.get("why") or "Nobody is signed in to a desktop on this computer."}
+
+
 def desktop_kind():
     if IS_WINDOWS:
         try:
@@ -1774,71 +1890,162 @@ def desktop_kind():
         if installed:
             return {"kind": "tightvnc", "ok": True, "why": ""}
         return {"kind": "none", "ok": False, "why": "Remote desktop on Windows needs TightVNC. Run the connector’s install command again and answer yes to remote desktop."}
-    if IS_MAC:
-        return {"kind": "none", "ok": False, "why": "Sharing a Mac’s screen isn’t available yet."}
-    wl = _wayland_display()
-    wlroots = _hypr_signature() or any(f.startswith("sway-ipc.") for f in (os.listdir(RUNTIME) if os.path.isdir(RUNTIME) else []))
-    if wl and wlroots:
-        return {"kind": "wlroots", "ok": bool(shutil.which("wayvnc")), "why": "" if shutil.which("wayvnc") else "Screen sharing (wayvnc) isn’t installed on this computer."}
-    if wl:
-        return {"kind": "wayland", "ok": False, "why": "This desktop (GNOME or KDE on Wayland) can’t be shared yet. Sign in with an X11 session, or use Hyprland or Sway."}
-    if _x_display():
-        return {"kind": "x11", "ok": bool(shutil.which("x11vnc")), "why": "" if shutil.which("x11vnc") else "Screen sharing (x11vnc) isn’t installed on this computer."}
-    return {"kind": "none", "ok": False, "why": "Nobody is signed in to a desktop on this computer."}
+    return desktop_report(choose_desktop_captures(desktop_facts()))
 
 
-_vnc = {"proc": None, "users": 0, "stop_at": None}
+def capture_argv(plan, sock):
+    kind = plan.get("kind")
+    dire = os.path.dirname(sock)
+    if kind == "wlroots":
+        # Its own control socket (-S): wayvnc won't start while another one holds the default,
+        # and MODC's own desktop sharing (or the person's) may be running on this desktop too.
+        return ["wayvnc", "--max-fps=30", "-S", os.path.join(dire, "wayvncctl"), "--unix-socket", sock]
+    if kind == "x11":
+        # -noxdamage polls the framebuffer, so a still screen still answers.
+        cmd = ["x11vnc", "-display", _x_display() or os.environ.get("DISPLAY") or ":0", "-unixsock", sock, "-rfbport", "0", "-forever", "-shared", "-nopw", "-quiet", "-noxdamage"]
+        auth = _xauthority()
+        if auth:
+            cmd[3:3] = ["-auth", auth]
+        return cmd
+    if kind in ("portal", "macos", "software"):
+        tool = plan.get("tool") or ""
+        expected = "gst-launch-1.0" if kind == "portal" else "ffmpeg"
+        if tool != expected:
+            raise RuntimeError(plan.get("why") or "Screen sharing isn’t installed on this computer.")
+        return [sys.executable, os.path.realpath(__file__), "desktop-serve", sock, kind, tool]
+    raise RuntimeError(plan.get("why") or "This desktop can’t be shared.")
+
+
+def _capture_env(plan):
+    env = dict(os.environ, XDG_RUNTIME_DIR=RUNTIME)
+    kind = plan.get("kind")
+    if kind in ("wlroots", "portal"):
+        wl = _wayland_display()
+        if wl:
+            env["WAYLAND_DISPLAY"] = wl
+        sig = _hypr_signature()
+        if sig:
+            env["HYPRLAND_INSTANCE_SIGNATURE"] = sig
+    elif kind in ("x11", "software"):
+        env["DISPLAY"] = _x_display() or env.get("DISPLAY") or ":0"
+        auth = _xauthority()
+        if auth:
+            env["XAUTHORITY"] = auth
+    return env
+
+
+_vnc = {"proc": None, "users": 0, "stop_at": None, "failed": [], "failed_until": 0.0, "stopping": False, "kind": ""}
 _vnc_lock = threading.Lock()
+_CAPTURE_RETRY_S = 45
+
+
+def _watch_capture(proc, kind):
+    try:
+        proc.wait()
+    except Exception:
+        return
+    with _vnc_lock:
+        current = _vnc.get("proc") is proc
+        if current:
+            _vnc["proc"] = None
+        # vnc_release sends SIGTERM and sets stopping. A crash does not.
+        if _vnc.get("stopping"):
+            _vnc["stopping"] = False
+            return
+        if not current:
+            return
+        failed = _vnc.setdefault("failed", [])
+        if kind not in failed:
+            failed.append(kind)
+        _vnc["failed_until"] = time.monotonic() + _CAPTURE_RETRY_S
+
+
+def _launch_capture(plan):
+    """Start one capture. None when its socket is up, otherwise a short reason."""
+    sock = VNC_SOCK
+    os.makedirs(os.path.dirname(sock), mode=0o700, exist_ok=True)
+    try:
+        os.chmod(os.path.dirname(sock), 0o700)
+    except OSError:
+        pass
+    if os.path.exists(sock):
+        try:
+            os.unlink(sock)
+        except OSError:
+            pass
+    cmd = capture_argv(plan, sock)
+    env = _capture_env(plan)
+    errlog = os.path.join(os.path.dirname(sock), "screen-sharing.log")
+    label = plan.get("tool") or cmd[0]
+    with open(errlog, "wb") as err:
+        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=err, start_new_session=True)
+    _vnc["proc"] = proc
+    _vnc["kind"] = plan.get("kind") or ""
+    _vnc["stopping"] = False
+    threading.Thread(target=_watch_capture, args=(proc, plan.get("kind")), daemon=True).start()
+    for _ in range(50):
+        if os.path.exists(sock):
+            return None
+        if proc.poll() is not None:
+            if _vnc.get("proc") is proc:
+                _vnc["proc"] = None
+            said = _last_error_line(errlog)
+            return f"The screen sharing program ({label}) stopped straight away" + (f": {said}" if said else ".")
+        time.sleep(0.1)
+    # Still running but no socket: stop it, so a retry doesn't leave another one behind.
+    _vnc["stopping"] = True
+    if _vnc.get("proc") is proc:
+        _vnc["proc"] = None
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except OSError:
+        pass
+    return "The screen sharing program didn’t start."
 
 
 def vnc_start():
     with _vnc_lock:
-        if _vnc["proc"] and _vnc["proc"].poll() is None and os.path.exists(VNC_SOCK):
+        proc = _vnc.get("proc")
+        if proc and proc.poll() is None and os.path.exists(VNC_SOCK):
             _vnc["users"] += 1
             return
-        d = desktop_kind()
-        if not d["ok"]:
-            raise RuntimeError(d["why"])
-        os.makedirs(os.path.dirname(VNC_SOCK), mode=0o700, exist_ok=True)
-        os.chmod(os.path.dirname(VNC_SOCK), 0o700)
-        if os.path.exists(VNC_SOCK):
-            os.unlink(VNC_SOCK)
-        env = dict(os.environ, XDG_RUNTIME_DIR=RUNTIME)
-        if d["kind"] == "wlroots":
-            env["WAYLAND_DISPLAY"] = _wayland_display()
-            sig = _hypr_signature()
-            if sig:
-                env["HYPRLAND_INSTANCE_SIGNATURE"] = sig
-            # Its own control socket (-S): wayvnc won't start while another one holds the default,
-            # and MODC's own desktop sharing (or the person's) may be running on this desktop too.
-            cmd = ["wayvnc", "--max-fps=30", "-S", os.path.join(os.path.dirname(VNC_SOCK), "wayvncctl"), "--unix-socket", VNC_SOCK]
-        else:
-            env["DISPLAY"] = _x_display()
-            auth = _xauthority()
-            cmd = ["x11vnc", "-display", env["DISPLAY"], "-unixsock", VNC_SOCK, "-rfbport", "0", "-forever", "-shared", "-nopw", "-quiet", "-noxdamage"]
-            if auth:
-                cmd[3:3] = ["-auth", auth]
-        # What it says when it fails is kept (a small file), so the person reads why.
-        errlog = os.path.join(os.path.dirname(VNC_SOCK), "screen-sharing.log")
-        with open(errlog, "wb") as err:
-            _vnc["proc"] = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=err, start_new_session=True)
-        for _ in range(50):
-            if os.path.exists(VNC_SOCK):
-                break
-            if _vnc["proc"].poll() is not None:
-                _vnc["proc"] = None
-                said = _last_error_line(errlog)
-                raise RuntimeError(f"The screen sharing program ({cmd[0]}) stopped straight away" + (f": {said}" if said else "."))
-            time.sleep(0.1)
-        else:
-            # Still running but no socket: stop it, so a retry doesn't leave another one behind.
-            p, _vnc["proc"] = _vnc["proc"], None
-            try:
-                os.killpg(p.pid, signal.SIGTERM)
-            except OSError:
-                pass
-            raise RuntimeError("The screen sharing program didn’t start.")
-        _vnc["users"] = 1
+        # A kind that died stays failed for a short viewing, so the next open starts the next
+        # program instead of the one that just exited. After that, a new viewing may try it again.
+        if time.monotonic() >= _vnc.get("failed_until", 0):
+            _vnc["failed"] = []
+        if proc and proc.poll() is not None:
+            kind = _vnc.get("kind") or ""
+            _vnc["proc"] = None
+            if kind:
+                failed = _vnc.setdefault("failed", [])
+                if kind not in failed:
+                    failed.append(kind)
+                _vnc["failed_until"] = time.monotonic() + _CAPTURE_RETRY_S
+        plans = choose_desktop_captures(desktop_facts())
+        plain = "The screen didn’t come up. The computer may be asleep, signed out of its desktop, or its screen sharing isn’t running."
+        last = plain
+        tried = False
+        while True:
+            plan = next_capture_plan(plans, _vnc.get("failed"))
+            if plan is None:
+                if tried:
+                    # Every mechanism that can start has failed. A later open begins at the first again.
+                    _vnc["failed"] = []
+                    _vnc["failed_until"] = 0
+                    raise RuntimeError(last)
+                why = next((p.get("why") for p in plans if p.get("why")), "")
+                raise RuntimeError(why or plain)
+            tried = True
+            err = _launch_capture(plan)
+            if err is None:
+                _vnc["users"] = 1
+                return
+            failed = _vnc.setdefault("failed", [])
+            if plan["kind"] not in failed:
+                failed.append(plan["kind"])
+            _vnc["failed_until"] = time.monotonic() + _CAPTURE_RETRY_S
+            last = err
+            log("desktop:", plan.get("kind"), "failed;", "trying the next" if next_capture_plan(plans, failed) else "nothing else can show this screen")
 
 
 def _last_error_line(path):
@@ -1859,12 +2066,19 @@ def _last_error_line(path):
 def vnc_release():
     with _vnc_lock:
         _vnc["users"] = max(0, _vnc["users"] - 1)
-        if _vnc["users"] == 0 and _vnc["proc"]:
-            p, _vnc["proc"] = _vnc["proc"], None
-            try:
-                os.killpg(p.pid, signal.SIGTERM)
-            except OSError:
-                pass
+        proc = _vnc.get("proc")
+        if _vnc["users"] != 0 or not proc:
+            return
+        # The viewer disconnects when the program exits. That is not an intentional stop:
+        # leave the process for the watcher, so the next open starts the next program.
+        if proc.poll() is not None:
+            return
+        _vnc["stopping"] = True
+        _vnc["proc"] = None
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------------------------
@@ -5332,11 +5546,11 @@ def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch
     return {"sha256": actual, "restarting": True, "helpers": helpers}
 
 
-# What a Windows computer or a Mac can do so far: its terminal, its files and power, and on Windows
-# its screen (through TightVNC). The rest (disks, backups, services) needs Linux. An LXC system
-# container keeps those, but has no desktop, host disks, or nested virtual machines.
+# What a Windows computer or a Mac can do so far: its terminal, its files and power, and its
+# screen (TightVNC on Windows, ffmpeg on a Mac). The rest (disks, backups, services) needs Linux.
+# An LXC system container keeps those, but has no desktop, host disks, or nested virtual machines.
 WINDOWS_ABILITIES = ("terminal", "files", "manage", "desktop")
-MAC_ABILITIES = ("terminal", "files", "manage")
+MAC_ABILITIES = ("terminal", "files", "manage", "desktop")
 LXC_ABILITIES = ("terminal", "files", "manage", "backup", "services")
 MAC_LABEL = "org.myowndatacenter.connector"  # its LaunchAgent (connector/install.sh)
 LXC_MARKERS = ("/dev/incus/sock", "/dev/lxd/sock")
@@ -5729,7 +5943,23 @@ def task_app_runtime_command(pkg):
 
 def task_screen_share_command(pkg, desktop):
     kind = (desktop or {}).get("kind")
-    pkg_name = "wayvnc" if kind == "wlroots" else "x11vnc" if kind == "x11" else ""
+    # The package is chosen here. A name sent by the browser is ignored.
+    if kind == "macos":
+        return "brew install ffmpeg"
+    portal_packages = {
+        "pacman": "gst-plugin-pipewire",
+        "apt": "gstreamer1.0-tools gstreamer1.0-pipewire",
+        "dnf": "gstreamer1-plugin-pipewire",
+        "zypper": "gstreamer-plugin-pipewire",
+    }
+    if kind == "portal":
+        if (pkg or "") not in portal_packages:
+            raise RuntimeError("This computer’s package manager can’t install screen sharing from here.")
+        pkg_name = portal_packages[pkg]
+    elif kind == "software":
+        pkg_name = "ffmpeg"
+    else:
+        pkg_name = "wayvnc" if kind == "wlroots" else "x11vnc" if kind == "x11" else ""
     if not pkg_name:
         why = str((desktop or {}).get("why") or "").strip()
         raise RuntimeError(why or "Screen sharing can’t be installed on this computer.")
@@ -7895,6 +8125,760 @@ def forget():
 
 
 # ---------------------------------------------------------------------------------------------
+# A VNC server that repeats the last picture. Used for a GNOME or KDE portal, a Mac, and an
+# X11 screen grabbed by ffmpeg after x11vnc. A capture that sends nothing new is a still
+# screen: the last picture is sent again, and this process stays up. The process exits
+# only when the capture program itself exits, which is what makes the connector try the next one.
+def parse_capture_size(line):
+    text = line or ""
+    sized = re.search(r"width=\(int\)(\d+).*height=\(int\)(\d+)", text)
+    if sized:
+        return int(sized.group(1)), int(sized.group(2))
+    if "Video:" in text:
+        sized = re.search(r"(\d{2,5})x(\d{2,5})", text)
+        if sized:
+            return int(sized.group(1)), int(sized.group(2))
+    return None
+
+
+def _rfb_pixel_format():
+    # 32-bit little-endian pixels, B,G,R,x in memory, which is what BGRx capture produces.
+    return struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+
+
+def _raw_frame(w, h, pixels):
+    return struct.pack(">BxH", 0, 1) + struct.pack(">HHHHi", 0, 0, w, h, 0) + pixels
+
+
+class FramePump:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.frame = None
+        self.dead = None
+        self.ready = threading.Event()
+
+    def put(self, frame):
+        with self.lock:
+            self.frame = frame
+        self.ready.set()
+
+    def fail(self, message):
+        with self.lock:
+            self.dead = message
+        self.ready.set()
+
+    def latest(self):
+        with self.lock:
+            return self.frame, self.dead
+
+    def wait_frame(self, timeout):
+        self.ready.wait(timeout)
+        frame, dead = self.latest()
+        if frame:
+            return frame
+        if dead:
+            raise RuntimeError(dead)
+        return None
+
+
+def serve_vnc_client(conn, pump, first_wait=8, name=b"desktop"):
+    """Speak RFB to one viewer. Each update request gets the newest picture, or the last one.
+
+    name is the desktop name the viewer reads. portal, macos, and software name themselves
+    so the viewer can say what that picture cannot do.
+    """
+    frame = pump.latest()[0] or pump.wait_frame(first_wait)
+    if not frame:
+        raise RuntimeError("The desktop didn’t send a picture.")
+    w, h, pixels = frame
+    conn.sendall(b"RFB 003.008\n")
+    banner = _recv_exact(conn, 12)
+    if not banner.startswith(b"RFB "):
+        raise RuntimeError("The viewer didn’t speak VNC")
+    conn.sendall(bytes([1, 1]))
+    if _recv_exact(conn, 1) != b"\x01":
+        raise RuntimeError("The viewer refused an open screen")
+    conn.sendall(struct.pack(">I", 0))
+    _recv_exact(conn, 1)
+    if not isinstance(name, bytes) or not name or len(name) > 32:
+        name = b"desktop"
+    conn.sendall(struct.pack(">HH", w, h) + _rfb_pixel_format() + struct.pack(">I", len(name)) + name)
+    while True:
+        kind = _recv_exact(conn, 1)
+        if kind == b"\x03":
+            _recv_exact(conn, 9)
+            current = pump.latest()[0] or (w, h, pixels)
+            w, h, pixels = current
+            conn.sendall(_raw_frame(w, h, pixels))
+        elif kind == b"\x00":
+            _recv_exact(conn, 19)
+        elif kind == b"\x02":
+            rest = _recv_exact(conn, 3)
+            count = struct.unpack(">H", rest[1:3])[0]
+            if count:
+                _recv_exact(conn, 4 * count)
+        elif kind == b"\x04":
+            _recv_exact(conn, 7)
+        elif kind == b"\x05":
+            _recv_exact(conn, 5)
+        elif kind == b"\x06":
+            rest = _recv_exact(conn, 7)
+            length = struct.unpack(">I", rest[3:7])[0]
+            if length:
+                _recv_exact(conn, length)
+        else:
+            raise RuntimeError("The viewer sent something this screen doesn’t use")
+
+
+def _ffmpeg_command(kind):
+    if kind == "macos":
+        return ["ffmpeg", "-hide_banner", "-loglevel", "info", "-f", "avfoundation", "-framerate", "8", "-capture_cursor", "1", "-i", "Capture screen 0", "-pix_fmt", "bgr0", "-f", "rawvideo", "pipe:1"]
+    if kind == "software":
+        # x11grab reads the X framebuffer. No -hwaccel and no VA-API: this is the path for a
+        # machine, including a virtual machine, that has no graphics card to encode with.
+        display = os.environ.get("DISPLAY") or ":0"
+        return ["ffmpeg", "-hide_banner", "-loglevel", "info", "-f", "x11grab", "-draw_mouse", "1", "-framerate", "8", "-i", display, "-pix_fmt", "bgr0", "-f", "rawvideo", "pipe:1"]
+    return None
+
+
+# High descriptors. The listening socket and the session bus take the next free numbers,
+# and those must stay open. gst-launch prints the picture size on its own stdout.
+PORTAL_PW_FD = 100
+PORTAL_FRAME_FD = 101
+
+
+def portal_capture_command(node):
+    # -v prints width and height on stdout. The frames go to their own descriptor, so that
+    # text never mixes into the picture. Quiet mode prints neither.
+    return [
+        "gst-launch-1.0", "-v",
+        "pipewiresrc", f"fd={PORTAL_PW_FD}", f"path={int(node)}", "do-timestamp=true",
+        "!", "videoconvert",
+        "!", "video/x-raw,format=BGRx",
+        "!", "fdsink", f"fd={PORTAL_FRAME_FD}", "sync=false",
+    ]
+
+
+def _drain(stream):
+    """Read a pipe until it closes, so a noisy child cannot fill it and stop."""
+    try:
+        while stream.read(65536):
+            pass
+    except Exception:
+        pass
+
+
+def _read_capture(proc, pump, frames=None):
+    # ffmpeg writes the size on stderr and the frames on stdout. The portal writes the size
+    # on stdout and the frames on their own pipe, because gst-launch's size line is on stdout.
+    # The portal's stderr is only warnings. It still has to be emptied or the picture stalls.
+    size_stream = proc.stdout if frames is not None else proc.stderr
+    frame_stream = frames if frames is not None else proc.stdout
+    if frames is not None and proc.stderr is not None:
+        threading.Thread(target=_drain, args=(proc.stderr,), daemon=True).start()
+    size = [None]
+    dead = threading.Event()
+
+    def read_size():
+        try:
+            for raw in iter(size_stream.readline, b""):
+                found = parse_capture_size(raw.decode("utf-8", "replace"))
+                if found and not size[0]:
+                    size[0] = found
+        except Exception:
+            pass
+        dead.set()
+
+    threading.Thread(target=read_size, daemon=True).start()
+    try:
+        # The program can exit as soon as it has written the size. That line can still be
+        # in the pipe, so wait until it is read or the stream closes.
+        while not size[0] and not dead.is_set():
+            time.sleep(0.05)
+        if not size[0]:
+            pump.fail("The desktop didn’t say how big the picture is.")
+            return
+        w, h = size[0]
+        need = w * h * 4
+        while True:
+            buf = bytearray()
+            while len(buf) < need:
+                chunk = frame_stream.read(need - len(buf))
+                if not chunk:
+                    pump.fail("The screen capture stopped.")
+                    return
+                buf += chunk
+            pump.put((w, h, bytes(buf)))
+    except Exception as exc:
+        pump.fail(str(exc) or "The screen capture stopped.")
+
+
+def _dbus_pad(buf, base, align):
+    pad = (-(base + len(buf))) % align
+    if pad:
+        buf.extend(b"\x00" * pad)
+
+
+def _dbus_string(buf, base, text):
+    raw = text.encode("utf-8")
+    _dbus_pad(buf, base, 4)
+    buf.extend(struct.pack("<I", len(raw)))
+    buf.extend(raw + b"\x00")
+
+
+def _dbus_signature(buf, text):
+    raw = text.encode("ascii")
+    buf.append(len(raw))
+    buf.extend(raw + b"\x00")
+
+
+def _dbus_variant_string(buf, base, text):
+    _dbus_signature(buf, "s")
+    _dbus_string(buf, base, text)
+
+
+def dbus_method_call(serial, dest, path, interface, member, body):
+    """One little-endian method call. body is (signature, bytes) or None."""
+    fields = bytearray()
+    base = 16
+
+    def field(code, sig, write):
+        _dbus_pad(fields, base, 8)
+        fields.append(code)
+        _dbus_signature(fields, sig)
+        write(fields)
+
+    def string_field(code, text):
+        field(code, "s", lambda buf: _dbus_string(buf, base, text))
+
+    def path_field(code, text):
+        field(code, "o", lambda buf: _dbus_string(buf, base, text))
+
+    path_field(1, path)
+    string_field(2, interface)
+    string_field(3, member)
+    string_field(6, dest)
+    body_sig, body_bytes = body or ("", b"")
+    if body_sig:
+        field(8, "g", lambda buf: _dbus_signature(buf, body_sig))
+    header = bytearray(16)
+    message = header + fields
+    _dbus_pad(message, 0, 8)
+    body_at = len(message)
+    message.extend(body_bytes)
+    struct.pack_into("<BBBBIII", message, 0, ord("l"), 1, 0, 1, len(body_bytes), serial, len(fields))
+    return bytes(message), body_at
+
+
+def _dbus_read_exact(sock, n, fds):
+    buf = bytearray()
+    while len(buf) < n:
+        data, anc, _flags, _addr = sock.recvmsg(n - len(buf), 512)
+        if not data:
+            raise RuntimeError("The desktop portal closed the connection")
+        buf.extend(data)
+        for _level, typ, payload in anc:
+            if typ == socket.SCM_RIGHTS:
+                for i in range(0, len(payload), 4):
+                    fds.append(struct.unpack("i", payload[i : i + 4])[0])
+    return bytes(buf)
+
+
+def dbus_read_message(sock):
+    fds = []
+    fixed = _dbus_read_exact(sock, 16, fds)
+    endian = "<" if fixed[0:1] == b"l" else ">"
+    mtype = fixed[1]
+    body_len, serial, fields_len = struct.unpack(endian + "III", fixed[4:16])
+    fields = _dbus_read_exact(sock, fields_len, fds)
+    pad = (-(16 + fields_len)) % 8
+    if pad:
+        _dbus_read_exact(sock, pad, fds)
+    body = _dbus_read_exact(sock, body_len, fds) if body_len else b""
+    return {"type": mtype, "serial": serial, "fields": fields, "body": body, "endian": endian, "fds": fds}
+
+
+def _dbus_take_string(buf, pos, endian, base):
+    pos += (-(base + pos)) % 4
+    (length,) = struct.unpack_from(endian + "I", buf, pos)
+    pos += 4
+    text = buf[pos : pos + length].decode("utf-8", "replace")
+    return text, pos + length + 1
+
+
+def dbus_field_map(fields, endian):
+    """Header fields keyed by code. Strings and object paths are decoded. Others are left raw."""
+    out = {}
+    pos = 0
+    base = 16
+    while pos < len(fields):
+        pos += (-(base + pos)) % 8
+        if pos >= len(fields):
+            break
+        code = fields[pos]
+        pos += 1
+        sig_len = fields[pos]
+        pos += 1
+        sig = fields[pos : pos + sig_len].decode("ascii", "replace")
+        pos += sig_len + 1
+        if sig in ("s", "o"):
+            text, pos = _dbus_take_string(fields, pos, endian, base)
+            out[code] = text
+        elif sig == "u":
+            pos += (-(base + pos)) % 4
+            (value,) = struct.unpack_from(endian + "I", fields, pos)
+            out[code] = value
+            pos += 4
+        elif sig == "g":
+            sig_len = fields[pos]
+            pos += 1
+            out[code] = fields[pos : pos + sig_len].decode("ascii", "replace")
+            pos += sig_len + 1
+        else:
+            break
+    return out
+
+
+def dbus_connect():
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or RUNTIME
+    addr = os.environ.get("DBUS_SESSION_BUS_ADDRESS") or ""
+    path = ""
+    if addr.startswith("unix:"):
+        for part in addr[5:].split(","):
+            if part.startswith("path="):
+                path = part[5:]
+    if not path:
+        path = os.path.join(runtime, "bus")
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.connect(path)
+    uid = str(os.getuid()).encode("ascii")
+    sock.sendall(b"\0AUTH EXTERNAL " + uid.hex().encode("ascii") + b"\r\n")
+
+    def line():
+        buf = bytearray()
+        while b"\r\n" not in buf:
+            chunk = sock.recv(1)
+            if not chunk:
+                raise RuntimeError("The session bus closed the connection")
+            buf.extend(chunk)
+            if len(buf) > 256:
+                break
+        return bytes(buf).split(b"\r\n", 1)[0].decode("ascii", "replace")
+
+    reply = line()
+    if not reply.startswith("OK"):
+        raise RuntimeError("The session bus refused this screen")
+    sock.sendall(b"NEGOTIATE_UNIX_FD\r\n")
+    agreed = line()
+    if not agreed.startswith("AGREE_UNIX_FD"):
+        raise RuntimeError("The session bus can’t hand over the screen connection")
+    sock.sendall(b"BEGIN\r\n")
+    # The bus ignores every other call until Hello. Serial 1 is that call; later calls start at 2.
+    dbus_call(sock, 1, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", None)
+    return sock
+
+
+def dbus_call(sock, serial, dest, path, interface, member, body=None):
+    payload, _at = dbus_method_call(serial, dest, path, interface, member, body)
+    sock.sendall(payload)
+    while True:
+        msg = dbus_read_message(sock)
+        fields = dbus_field_map(msg["fields"], msg["endian"])
+        if msg["type"] == 2 and fields.get(5) == serial:
+            msg["map"] = fields
+            return msg
+        if msg["type"] == 3 and fields.get(5) == serial:
+            raise RuntimeError(fields.get(4) or "The desktop portal refused the request")
+
+
+def _align_pos(pos, base, align):
+    return pos + (-(base + pos)) % align
+
+
+def _parse_variant(buf, pos, endian, base):
+    sig_len = buf[pos]
+    pos += 1
+    sig = buf[pos : pos + sig_len].decode("ascii", "replace")
+    pos += sig_len + 1
+    value, pos = _parse_one(buf, pos, sig, endian, base)
+    return value, pos
+
+
+def _parse_one(buf, pos, sig, endian, base):
+    if sig == "s" or sig == "o":
+        return _dbus_take_string(buf, pos, endian, base)
+    if sig == "u" or sig == "h":
+        pos = _align_pos(pos, base, 4)
+        (value,) = struct.unpack_from(endian + "I", buf, pos)
+        return value, pos + 4
+    if sig == "i":
+        pos = _align_pos(pos, base, 4)
+        (value,) = struct.unpack_from(endian + "i", buf, pos)
+        return value, pos + 4
+    if sig == "b":
+        pos = _align_pos(pos, base, 4)
+        (value,) = struct.unpack_from(endian + "I", buf, pos)
+        return bool(value), pos + 4
+    if sig == "d":
+        pos = _align_pos(pos, base, 8)
+        (value,) = struct.unpack_from(endian + "d", buf, pos)
+        return value, pos + 8
+    if sig == "y":
+        return buf[pos], pos + 1
+    if sig == "v":
+        return _parse_variant(buf, pos, endian, base)
+    if sig.startswith("a"):
+        pos = _align_pos(pos, base, 4)
+        (length,) = struct.unpack_from(endian + "I", buf, pos)
+        pos += 4
+        inner = sig[1:]
+        # The pad that aligns the first element is outside the length.
+        pos = _align_pos(pos, base, _array_align(inner))
+        end = pos + length
+        if inner.startswith("{"):
+            inner = inner[1:-1]
+            key_sig, val_sig = inner[0], inner[1:]
+            out = {}
+            while pos < end:
+                pos = _align_pos(pos, base, 8)
+                if pos >= end:
+                    break
+                key, pos = _parse_one(buf, pos, key_sig, endian, base)
+                val, pos = _parse_one(buf, pos, val_sig, endian, base)
+                out[key] = val
+            return out, end
+        items = []
+        while pos < end:
+            if inner.startswith("("):
+                pos = _align_pos(pos, base, 8)
+            item, pos = _parse_one(buf, pos, inner, endian, base)
+            items.append(item)
+        return items, end
+    if sig.startswith("("):
+        pos = _align_pos(pos, base, 8)
+        inner = sig[1:-1]
+        values = []
+        # Split a struct signature into complete types. Ours are "ua{sv}" only.
+        types = _split_sig(inner)
+        for part in types:
+            values.append(None)
+            values[-1], pos = _parse_one(buf, pos, part, endian, base)
+        return tuple(values), pos
+    raise RuntimeError(f"Unsupported portal value {sig}")
+
+
+def _split_sig(sig):
+    parts = []
+    i = 0
+    while i < len(sig):
+        if sig[i] == "a":
+            start = i
+            i += 1
+            if sig[i] == "{":
+                depth = 1
+                i += 1
+                while depth and i < len(sig):
+                    depth += 1 if sig[i] == "{" else -1 if sig[i] == "}" else 0
+                    i += 1
+            elif sig[i] == "(":
+                depth = 1
+                i += 1
+                while depth and i < len(sig):
+                    depth += 1 if sig[i] == "(" else -1 if sig[i] == ")" else 0
+                    i += 1
+            else:
+                i += 1
+            parts.append(sig[start:i])
+        elif sig[i] == "(":
+            start = i
+            depth = 1
+            i += 1
+            while depth and i < len(sig):
+                depth += 1 if sig[i] == "(" else -1 if sig[i] == ")" else 0
+                i += 1
+            parts.append(sig[start:i])
+        else:
+            parts.append(sig[i])
+            i += 1
+    return parts
+
+
+def _array_align(inner):
+    """Alignment of one array element. The pad before the first one is outside the length."""
+    if inner[:1] in ("{", "(", "x", "t", "d"):
+        return 8
+    if inner[:1] in ("y", "g", "v"):
+        return 1
+    return 4
+
+
+def _dict_at(buf, base, pairs):
+    """Append a{sv} at buf's end. base is the absolute message offset of buf[0].
+
+    A dict entry aligns to 8. That first pad is outside the array length. Padding between
+    entries is inside it. An empty dict still writes the pad so the next value lines up.
+    Values are strings or uint32.
+    """
+    _dbus_pad(buf, base, 4)
+    length_at = len(buf)
+    buf.extend(struct.pack("<I", 0))
+    _dbus_pad(buf, base, 8)
+    start = len(buf)
+    for key, value in pairs:
+        _dbus_pad(buf, base, 8)
+        _dbus_string(buf, base, str(key))
+        if isinstance(value, int) and not isinstance(value, bool):
+            _dbus_signature(buf, "u")
+            _dbus_pad(buf, base, 4)
+            buf.extend(struct.pack("<I", value & 0xFFFFFFFF))
+        else:
+            _dbus_variant_string(buf, base, "" if value is None else str(value))
+    struct.pack_into("<I", buf, length_at, len(buf) - start)
+
+
+def _dict_body(pairs):
+    """Encode a{sv} as a whole message body. The body starts on an 8-byte boundary."""
+    body = bytearray()
+    _dict_at(body, 0, pairs)
+    return "a{sv}", bytes(body)
+
+
+def _portal_call_body(session, parent, pairs):
+    """object path, an optional parent window, then a{sv}. base 0 matches an 8-aligned body."""
+    body = bytearray()
+    _dbus_string(body, 0, session)
+    if parent is not None:
+        _dbus_string(body, 0, parent)
+    _dict_at(body, 0, pairs)
+    return bytes(body)
+
+
+def _portal_request(sock, serial, interface, member, body, token):
+    msg = dbus_call(sock, serial, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", interface, member, body)
+    # The method returns the request path. The result arrives as a Response signal on it.
+    path, _pos = _parse_one(msg["body"], 0, "o", msg["endian"], 0)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        sock.settimeout(max(0.1, deadline - time.monotonic()))
+        event = dbus_read_message(sock)
+        fields = dbus_field_map(event["fields"], event["endian"])
+        if event["type"] == 4 and fields.get(3) == "Response" and fields.get(1) == path:
+            code, pos = _parse_one(event["body"], 0, "u", event["endian"], 0)
+            results, _pos = _parse_one(event["body"], pos, "a{sv}", event["endian"], 0)
+            if code != 0:
+                raise RuntimeError("The desktop didn’t allow sharing its screen")
+            return results
+    raise RuntimeError("The desktop didn’t answer the screen request")
+
+
+def open_portal():
+    """Ask the Wayland desktop for one monitor. Returns (pipewire node id, fd)."""
+    sock = dbus_connect()
+    token = "modc" + os.urandom(6).hex()
+    session_token = "s" + os.urandom(6).hex()
+    options = _dict_body((("handle_token", token), ("session_handle_token", session_token)))
+    created = _portal_request(sock, 2, "org.freedesktop.portal.ScreenCast", "CreateSession", options, token)
+    session = created.get("session_handle")
+    if not isinstance(session, str) or not session.startswith("/"):
+        raise RuntimeError("The desktop didn’t start a screen session")
+    # types 1 is a monitor. cursor_mode 1 hides the portal cursor; the viewer draws its own.
+    select = ("oa{sv}", _portal_call_body(session, None, (("types", 1), ("cursor_mode", 1))))
+    _portal_request(sock, 3, "org.freedesktop.portal.ScreenCast", "SelectSources", select, token + "b")
+    started = _portal_request(
+        sock,
+        4,
+        "org.freedesktop.portal.ScreenCast",
+        "Start",
+        ("osa{sv}", _portal_call_body(session, "", ())),
+        token + "c",
+    )
+    streams = started.get("streams") or []
+    if not streams:
+        raise RuntimeError("The desktop didn’t offer a screen")
+    node = streams[0][0] if isinstance(streams[0], tuple) else streams[0]
+    remote = dbus_call(
+        sock,
+        5,
+        "org.freedesktop.portal.Desktop",
+        "/org/freedesktop/portal/desktop",
+        "org.freedesktop.portal.ScreenCast",
+        "OpenPipeWireRemote",
+        ("oa{sv}", _portal_call_body(session, None, ())),
+    )
+    if not remote["fds"]:
+        raise RuntimeError("The desktop didn’t hand over the screen connection")
+    return int(node), remote["fds"][0], sock
+
+
+def _put_fd(fd, target):
+    """Move a raw descriptor onto target. The old number is closed."""
+    if fd == target:
+        return target
+    os.dup2(fd, target)
+    os.close(fd)
+    return target
+
+
+def _socket_off(sock, numbers):
+    """Duplicate a socket until its descriptor is not one of numbers. The kernel socket stays."""
+    banned = set(numbers)
+    while sock is not None and sock.fileno() in banned:
+        moved = sock.dup()
+        sock.close()
+        sock = moved
+    return sock
+
+
+def _place_portal_fds(pw, bus):
+    """Put PipeWire on PORTAL_PW_FD. The session bus stays open on some other number."""
+    bus = _socket_off(bus, (PORTAL_PW_FD, PORTAL_FRAME_FD))
+    pw = _put_fd(pw, PORTAL_PW_FD)
+    return pw, bus
+
+
+def _start_capture(kind, tool):
+    if kind == "portal":
+        node, pw, bus = open_portal()
+        pw, bus = _place_portal_fds(pw, bus)
+        frame_r = None
+        try:
+            frame_r, frame_w = os.pipe()
+            _put_fd(frame_w, PORTAL_FRAME_FD)
+            proc = subprocess.Popen(
+                portal_capture_command(node),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                pass_fds=(PORTAL_PW_FD, PORTAL_FRAME_FD),
+            )
+        except Exception:
+            if frame_r is not None:
+                os.close(frame_r)
+            raise
+        finally:
+            for fd in (PORTAL_PW_FD, PORTAL_FRAME_FD):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        return proc, bus, os.fdopen(frame_r, "rb")
+    cmd = _ffmpeg_command(kind)
+    if not cmd or tool != "ffmpeg":
+        raise RuntimeError("Screen sharing isn’t installed on this computer.")
+    proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    return proc, None, None
+
+
+def _sock_is_ours(sock):
+    root = os.path.realpath(os.path.join(RUNTIME, "omarchy-connector"))
+    parent = os.path.realpath(os.path.dirname(sock))
+    return parent == root
+
+
+def _serve_one(conn, pump, first_wait, name=b"desktop"):
+    try:
+        serve_vnc_client(conn, pump, first_wait=first_wait, name=name)
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.close()
+        except OSError:
+            pass
+
+
+def serve_desktop(sock_path, kind, tool):
+    if kind == "portal":
+        allowed = tool == "gst-launch-1.0"
+    elif kind in ("macos", "software"):
+        allowed = tool == "ffmpeg"
+    else:
+        allowed = False
+    if not allowed:
+        raise SystemExit(2)
+    if not _sock_is_ours(sock_path):
+        raise SystemExit(2)
+    os.makedirs(os.path.dirname(sock_path), mode=0o700, exist_ok=True)
+    if os.path.exists(sock_path):
+        os.unlink(sock_path)
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(sock_path)
+    os.chmod(sock_path, 0o600)
+    server.listen(2)
+    if kind == "portal":
+        # The portal's descriptors are fixed numbers. The listening socket must not be one of them.
+        server = _socket_off(server, (PORTAL_PW_FD, PORTAL_FRAME_FD))
+    pump = FramePump()
+    bus = None
+    proc = None
+    frames = None
+    try:
+        proc, bus, frames = _start_capture(kind, tool)
+        threading.Thread(target=_read_capture, args=(proc, pump, frames), daemon=True).start()
+
+        def when_capture_ends():
+            code = proc.wait()
+            pump.fail("The screen capture stopped (%s)." % code)
+
+        threading.Thread(target=when_capture_ends, daemon=True).start()
+        first_wait = 60 if kind == "portal" else 8
+        # The viewer reads this name and says what the picture cannot do.
+        label = kind.encode("ascii") if kind in ("portal", "macos", "software") else b"desktop"
+        while True:
+            # A quiet capture is a still screen: the process is alive and the last picture stays.
+            # The process exiting is a failure, even after a picture, so the connector starts the next one.
+            _frame, dead = pump.latest()
+            if dead or proc.poll() is not None:
+                if not dead:
+                    dead = "The screen capture stopped."
+                print("ERROR: %s" % dead, file=sys.stderr)
+                raise SystemExit(1)
+            server.settimeout(0.5)
+            try:
+                conn, _addr = server.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                if pump.latest()[1] or proc.poll() is not None:
+                    print("ERROR: The screen capture stopped.", file=sys.stderr)
+                    raise SystemExit(1)
+                raise
+            threading.Thread(target=_serve_one, args=(conn, pump, first_wait, label), daemon=True).start()
+    except SystemExit:
+        raise
+    except Exception as exc:
+        print("ERROR: %s" % exc, file=sys.stderr)
+        raise SystemExit(1)
+    finally:
+        try:
+            server.close()
+        except OSError:
+            pass
+        if bus is not None:
+            try:
+                bus.close()
+            except OSError:
+                pass
+        if frames is not None:
+            try:
+                frames.close()
+            except OSError:
+                pass
+        if proc is not None:
+            for stream in (proc.stdout, proc.stderr, proc.stdin):
+                if stream is None:
+                    continue
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------------------------------
 USAGE = """MODC connector: joins this Linux computer to a My Own Data Center local swarm.
 
   agent.py                                run the connector (after enrolling)
@@ -7964,6 +8948,12 @@ def main(argv=None):
             print("Use: agent.py info", file=sys.stderr)
             raise SystemExit(2)
         print(json.dumps({"info": info(), "metrics": metrics(package_manager())}, indent=2))
+        return
+    # The connector starts this for a portal, Mac, or X11 ffmpeg picture. It is not a person-facing command.
+    if args[:1] == ["desktop-serve"]:
+        if len(args) != 4:
+            raise SystemExit(2)
+        serve_desktop(args[1], args[2], args[3])
         return
     if args:
         print(f"Unknown option or command: {args[0]}\nUse: agent.py [enroll SERVER TOKEN [ABILITIES] | info | --help]", file=sys.stderr)

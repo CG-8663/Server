@@ -2,7 +2,7 @@
 //
 // Capabilities:
 //   - Zero-copy 60 FPS GPU DMA-BUF -> VA-API H.264/HEVC/AV1 C engine (`hypr-rail-capture.c`, auto-built once on demand,
-//     with transparent fallback to `hypr-stream.py` on hosts without gcc/VA-API headers).
+//     with fallback to `hypr-stream.py` libx264 when the host has no compiler, no VA-API headers, or no usable GPU encoder).
 //   - Dedicated headless 60 Hz output (`RAIL-1`) so streams render at 60 FPS even when the physical display is asleep.
 //   - Dual Hyprland 0.57+ Lua (`hyprctl eval`) + legacy `hyprctl dispatch` window control (focus, resize, close, workspace).
 //   - Silence-gated low-latency PipeWire audio, native cursor shape forwarding, full binary input fast paths, and
@@ -297,6 +297,8 @@ export function createHyprland({
 	let compilePromise = null
 	let compiledBin = captureBin || null
 	let compileFailedAt = 0
+	// Set once a render node has failed to encode, so the next viewer starts on libx264 directly.
+	let hardwareEncodeFailed = false
 
 	const iconRoots = [
 		{path: '/usr/share/icons', userOwned: false},
@@ -1306,9 +1308,10 @@ export function createHyprland({
 		if (!hasNativeCapture && env?.WAYLAND_DISPLAY && hasVaapi) {
 			ensureCaptureBinary().catch(() => {})
 		}
-		const hasFfmpeg = hasNativeCapture || (await exec('ffmpeg', ['-version'], {timeout: 3000})).ok
+		const ffmpegBin = (await exec('ffmpeg', ['-version'], {timeout: 3000})).ok
 		const hasPython = (await exec('python3', ['--version'], {timeout: 3000})).ok
-		const available = !!(env?.WAYLAND_DISPLAY && env?.HYPRLAND_INSTANCE_SIGNATURE && (hasNativeCapture || (hasFfmpeg && hasPython)))
+		const hardware = hasVaapi && !hardwareEncodeFailed
+		const available = !!(env?.WAYLAND_DISPLAY && env?.HYPRLAND_INSTANCE_SIGNATURE && ((hasNativeCapture && hardware) || (ffmpegBin && hasPython)))
 		const [monitors, rawLocked] = available ? await Promise.all([monitorsInfo(), isSessionLocked()]) : [[], false]
 		const sessionLocked = rawLocked === true
 		return {
@@ -1318,7 +1321,7 @@ export function createHyprland({
 			nativeEngine: hasNativeCapture,
 			railReady: available,
 			sessionLocked,
-			encoder: hasNativeCapture ? 'h264_vaapi_dmabuf' : hasVaapi ? 'h264_vaapi' : hasFfmpeg ? 'libx264' : null,
+			encoder: hasNativeCapture && hardware ? 'h264_vaapi_dmabuf' : hardware ? 'h264_vaapi' : ffmpegBin ? 'libx264' : null,
 			monitors,
 			activeStreams: activeStreams.size,
 		}
@@ -2637,14 +2640,17 @@ export function createHyprland({
 				}
 			}
 
-			const nativeBin = await ensureCaptureBinary().catch(() => null)
+			const nativePath = await ensureCaptureBinary().catch(() => null)
 			if (revoked || closedEarly || ws.readyState !== ws.OPEN) return
+			const deviceThere = await exists(vaapiDevice)
+			// A render node that cannot encode still gets a picture through libx264.
+			let useNative = !!(nativePath && deviceThere && !hardwareEncodeFailed)
 
 			let earlyReconfigPending = false
 			let sentReconfigGen = 0
 			let ackedReconfigGen = 0
 			if (earlyReconfig) {
-				if (nativeBin) {
+				if (useNative) {
 					if (earlyReconfig.bitrate !== undefined) curBitrate = earlyReconfig.bitrate
 					if (earlyReconfig.quality !== undefined) curQuality = earlyReconfig.quality
 					if (earlyReconfig.codec !== undefined) curCodec = earlyReconfig.codec
@@ -2658,19 +2664,25 @@ export function createHyprland({
 			if (earlyAudioCodec) wantOpus = earlyAudioCodec === 'opus'
 			let bp = backpressureBudgets(curBitrate)
 
+			const pythonArgs = (forceSoftware) => {
+				const args = [scriptPath, '--mode', cleanMode, '--fps', String(Math.min(60, cleanFps)), '--bitrate', String(curBitrate)]
+				if (forceSoftware) args.push('--no-vaapi')
+				else args.push('--vaapi-device', vaapiDevice)
+				if (cleanAddr) args.push('--address', cleanAddr)
+				if (resolvedOutput) args.push('--output', resolvedOutput)
+				return args
+			}
+
 			let child
-			if (nativeBin) {
+			if (useNative) {
 				const args = ['--mode', cleanMode, '--fps', String(cleanFps), '--bitrate', String(curBitrate), '--codec', curCodec, '--vaapi-device', vaapiDevice]
 				if (curQuality) args.push('--quality', String(curQuality))
 				if (cleanComp) args.push('--compression', String(cleanComp))
 				if (cleanAddr) args.push('--address', cleanAddr)
 				if (resolvedOutput) args.push('--output', resolvedOutput)
-				child = spawnImpl(nativeBin, args, {env, stdio: ['pipe', 'pipe', 'pipe']})
+				child = spawnImpl(nativePath, args, {env, stdio: ['pipe', 'pipe', 'pipe']})
 			} else {
-				const args = [scriptPath, '--mode', cleanMode, '--fps', String(Math.min(60, cleanFps)), '--bitrate', String(curBitrate)]
-				if (cleanAddr) args.push('--address', cleanAddr)
-				if (resolvedOutput) args.push('--output', resolvedOutput)
-				child = spawnImpl('python3', args, {env, stdio: ['pipe', 'pipe', 'pipe']})
+				child = spawnImpl('python3', pythonArgs(hardwareEncodeFailed || !deviceThere), {env, stdio: ['pipe', 'pipe', 'pipe']})
 			}
 
 			entry = {child, ws, mode: cleanMode, address: cleanAddr, output: resolvedOutput}
@@ -2688,6 +2700,8 @@ export function createHyprland({
 			let keyframeTimer = null
 			let cleaned = false
 			let childExited = false
+			let sawVideo = false
+			let softwareTried = false
 			let killTimer = null
 			// Track per-child exit state & kill timers so rapid mute/unmute toggles can never orphan parec or opus workers.
 			let audioState = null // {procs: [{proc, exited, killTimer}]}
@@ -2724,8 +2738,8 @@ export function createHyprland({
 
 			const startAudio = () => {
 				if (cleaned || audioState) return
-				// Prefer 10 ms Opus (128 kbps active, 0 kbps silent) via nativeBin --opus-stdin when supported; fallback cleanly to PCM 0x02.
-				if (wantOpus && nativeBin && !opusFailed) {
+				// Prefer 10 ms Opus (128 kbps active, 0 kbps silent) via the capture binary's --opus-stdin when supported; fallback cleanly to PCM 0x02.
+				if (wantOpus && nativePath && !opusFailed) {
 					let ac = null
 					let pItem = null
 					try {
@@ -2733,7 +2747,7 @@ export function createHyprland({
 						pItem = {proc: ac, exited: false, killTimer: null}
 						const st = {procs: [pItem]}
 						audioState = st
-						const oe = spawnImpl(nativeBin, ['--opus-stdin'], {env, stdio: ['pipe', 'pipe', 'ignore']})
+						const oe = spawnImpl(nativePath, ['--opus-stdin'], {env, stdio: ['pipe', 'pipe', 'ignore']})
 						const oItem = {proc: oe, exited: false, killTimer: null}
 						st.procs.push(oItem)
 						let opusRx = Buffer.alloc(0)
@@ -2929,9 +2943,6 @@ export function createHyprland({
 				return
 			}
 
-			// Guard against async EPIPE/broken-pipe errors on child.stdin so a crashing worker never crashes omarchyd.
-			child.stdin?.on('error', () => cleanup())
-
 			const rawWriteStdin = (line) => {
 				if (cleaned || !child.stdin?.writable) return true
 				try {
@@ -2958,11 +2969,6 @@ export function createHyprland({
 					}
 				}
 			}
-
-			child.stdin?.on('drain', () => {
-				stdinBackpressured = false
-				flushInputQueue()
-			})
 
 			const enqueueMoveLine = (line) => {
 				if (cleaned) return
@@ -3027,7 +3033,7 @@ export function createHyprland({
 				const cooldownLeft = Math.max(0, 1500 - (nowMs - lastKeyframeReqAt))
 				if (ws.bufferedAmount <= bp.keyDrainBytes && cooldownLeft === 0) {
 					lastKeyframeReqAt = nowMs
-					enqueueControlLine(nativeBin ? 'F\n' : '{"type":"keyframe"}\n')
+					enqueueControlLine(useNative ? 'F\n' : '{"type":"keyframe"}\n')
 					if (keyframeTimer) {
 						clearTimeout(keyframeTimer)
 						keyframeTimer = null
@@ -3065,14 +3071,65 @@ export function createHyprland({
 				})
 				.catch(() => {})
 
-			child.stderr?.on('data', (d) => {
-				stderrBuf = (stderrBuf + d.toString('utf8')).slice(-2048)
-			})
-
-			child.stdout?.on('data', (chunk) => {
-				if (cleaned) return
-				frameReader.push(chunk)
-				const ok = frameReader.drain((msgType, payload) => {
+			const onChildEnd = () => {
+				childExited = true
+				if (killTimer) {
+					clearTimeout(killTimer)
+					killTimer = null
+				}
+			}
+			// The GPU capture process produced no picture. Keep this websocket and encode on the CPU.
+			const beginSoftware = () => {
+				if (softwareTried || cleaned || revoked || ws.readyState !== ws.OPEN) return false
+				let next
+				try {
+					next = spawnImpl('python3', pythonArgs(true), {env, stdio: ['pipe', 'pipe', 'pipe']})
+				} catch {
+					return false
+				}
+				softwareTried = true
+				hardwareEncodeFailed = true
+				useNative = false
+				const prev = child
+				stopAudio()
+				frameReader.clear()
+				stderrBuf = ''
+				childExited = false
+				stdinBackpressured = false
+				pendingMoveLine = null
+				pendingControl.length = 0
+				child = next
+				entry.child = next
+				try {
+					prev?.stdin?.end()
+				} catch {}
+				try {
+					if (prev && prev !== next && prev.exitCode == null) prev.kill('SIGTERM')
+				} catch {}
+				attachPipes(next)
+				if (wantAudio) startAudio()
+				return true
+			}
+			const attachPipes = (proc) => {
+				// A crashing worker's EPIPE must not take down omarchyd.
+				proc.stdin?.on('error', () => {
+					if (proc !== child) return
+					cleanup()
+				})
+				proc.stdin?.on('drain', () => {
+					if (proc !== child) return
+					stdinBackpressured = false
+					flushInputQueue()
+				})
+				proc.stderr?.on('data', (d) => {
+					if (proc !== child) return
+					stderrBuf = (stderrBuf + d.toString('utf8')).slice(-2048)
+				})
+				proc.stdout?.on('data', (chunk) => {
+					if (proc !== child || cleaned) return
+					frameReader.push(chunk)
+					let switchToSoftware = false
+					const ok = frameReader.drain((msgType, payload) => {
 					if (ws.readyState !== ws.OPEN) return
 
 					if (msgType === 1) {
@@ -3103,9 +3160,18 @@ export function createHyprland({
 							}
 						} catch {}
 					} else if (msgType === 3) {
+						let errText = 'Stream error'
 						try {
 							const info = JSON.parse(payload.toString('utf8'))
-							ws.send(JSON.stringify({type: 'error', error: info.error || 'Stream error'}))
+							errText = info.error || errText
+						} catch {}
+						if (useNative && !sawVideo) {
+							stderrBuf = (stderrBuf + '\n' + errText).slice(-2048)
+							switchToSoftware = true
+							return
+						}
+						try {
+							ws.send(JSON.stringify({type: 'error', error: errText}))
 						} catch {}
 					} else if (msgType === 4) {
 						try {
@@ -3117,6 +3183,7 @@ export function createHyprland({
 							ws.send(JSON.stringify({type: 'stats', ...JSON.parse(payload.toString('utf8'))}))
 						} catch {}
 					} else if (msgType === 2 && payload.length > 9) {
+						sawVideo = true
 						const isKey = payload[0] === 1
 						// Bitrate-proportional bufferbloat ceiling (~250 ms of stream bitrate) prevents WAN lag while giving high-bitrate LAN keyframes headroom.
 						if (ws.bufferedAmount > bp.hardDropBytes) {
@@ -3150,8 +3217,40 @@ export function createHyprland({
 				if (!ok) {
 					cleanup()
 					ws.close(1011, 'Stream framing error')
+					return
 				}
+				if (switchToSoftware) beginSoftware()
 			})
+				const finishDead = () => {
+					if (proc !== child) return
+					onChildEnd()
+					if (useNative && !sawVideo && !softwareTried && !cleaned && !revoked && ws.readyState === ws.OPEN && beginSoftware()) return
+					stopAudio()
+					activeStreams.delete(entry)
+					ensureRectSyncTimer()
+					if (ws.readyState === ws.OPEN) {
+						if (stderrBuf.trim()) {
+							try {
+								ws.send(JSON.stringify({type: 'error', error: stderrBuf.trim().slice(0, 300)}))
+							} catch {}
+						}
+						ws.close(1000)
+					}
+				}
+				proc.on('exit', finishDead)
+				proc.on('close', () => {
+					if (proc !== child) return
+					onChildEnd()
+				})
+				proc.on('error', () => {
+					if (proc !== child) return
+					onChildEnd()
+					if (useNative && !sawVideo && !softwareTried && !cleaned && !revoked && ws.readyState === ws.OPEN && beginSoftware()) return
+					cleanup()
+					if (ws.readyState === ws.OPEN) ws.close(1011, 'Streamer failed to start')
+				})
+			}
+			attachPipes(child)
 
 			ws.off?.('message', onEarlyMessage)
 			ws.on('message', (data, isBinary) => {
@@ -3168,7 +3267,7 @@ export function createHyprland({
 						const ux = buf.readUInt16BE(1)
 						const uy = buf.readUInt16BE(3)
 						enqueueMoveLine(
-							nativeBin
+							useNative
 								? `M ${ux} ${uy}\n`
 								: `{"type":"pointer_move","x":${(ux / 65535).toFixed(5)},"y":${(uy / 65535).toFixed(5)}}\n`,
 						)
@@ -3179,7 +3278,7 @@ export function createHyprland({
 							const btn = 272 + btnOff
 							const ux = buf.readUInt16BE(3)
 							const uy = buf.readUInt16BE(5)
-							const line = nativeBin
+							const line = useNative
 								? `B ${btn} ${down} ${ux} ${uy}\n`
 								: `{"type":"pointer_button","button":${btn},"down":${down === 1},"x":${(ux / 65535).toFixed(5)},"y":${(uy / 65535).toFixed(5)}}\n`
 							enqueueButtonLine(line, down === 1)
@@ -3188,7 +3287,7 @@ export function createHyprland({
 						const dx256 = Math.max(-2560000, Math.min(2560000, buf.readInt32BE(1)))
 						const dy256 = Math.max(-2560000, Math.min(2560000, buf.readInt32BE(5)))
 						enqueueControlLine(
-							nativeBin
+							useNative
 								? `S ${dx256} ${dy256}\n`
 								: `{"type":"pointer_scroll","dx":${(dx256 / 256).toFixed(3)},"dy":${(dy256 / 256).toFixed(3)}}\n`,
 						)
@@ -3198,7 +3297,7 @@ export function createHyprland({
 						const mods = buf[3]
 						if (code >= 1 && code <= 247 && (down === 0 || down === 1)) {
 							enqueueControlLine(
-								nativeBin
+								useNative
 									? `K ${code} ${down} ${mods}\n`
 									: `{"type":"key","code":${code},"down":${down === 1},"mods":${mods}}\n`,
 							)
@@ -3237,7 +3336,7 @@ export function createHyprland({
 					return
 				}
 				if (clean.type === 'reconfig') {
-					if (!nativeBin) {
+					if (!useNative) {
 						if (ws.readyState === ws.OPEN) {
 							try {
 								ws.send(JSON.stringify({type: 'reconfig_unsupported'}))
@@ -3268,7 +3367,7 @@ export function createHyprland({
 					}
 					return
 				}
-				if (clean.type === 'keyframe' && nativeBin) {
+				if (clean.type === 'keyframe' && useNative) {
 					enqueueControlLine('F\n')
 					return
 				}
@@ -3282,29 +3381,6 @@ export function createHyprland({
 				}
 			})
 
-			const onChildEnd = () => {
-				childExited = true
-				if (killTimer) {
-					clearTimeout(killTimer)
-					killTimer = null
-				}
-			}
-			child.on('exit', () => {
-				onChildEnd()
-				stopAudio()
-				activeStreams.delete(entry)
-				ensureRectSyncTimer()
-				if (ws.readyState === ws.OPEN) {
-					if (stderrBuf.trim()) ws.send(JSON.stringify({type: 'error', error: stderrBuf.trim().slice(0, 300)}))
-					ws.close(1000)
-				}
-			})
-			child.on('close', onChildEnd)
-			child.on('error', () => {
-				onChildEnd()
-				cleanup()
-				if (ws.readyState === ws.OPEN) ws.close(1011, 'Streamer failed to start')
-			})
 			ws.on('close', cleanup)
 			ws.on('error', cleanup)
 		} finally {

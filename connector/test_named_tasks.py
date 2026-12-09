@@ -59,6 +59,16 @@ class NamedTaskScripts(unittest.TestCase):
         self.assertIn(b"x11vnc", x11["body"])
         self.assertNotIn(b"wayvnc", x11["body"])
 
+        with mock.patch.object(agent, "desktop_kind", return_value={"kind": "portal", "ok": False, "why": "missing"}):
+            portal = agent.build_named_task("screen-share", {"server": "https://example.test"}, {"package": "wayvnc"}, pkg="apt")
+        self.assertIn(b"gstreamer1.0-tools gstreamer1.0-pipewire", portal["body"])
+        self.assertNotIn(b"wayvnc", portal["body"])
+
+        with mock.patch.object(agent, "desktop_kind", return_value={"kind": "macos", "ok": False, "why": "missing"}):
+            macos = agent.build_named_task("screen-share", {"server": "https://example.test"}, {"package": "evil"}, pkg="brew")
+        self.assertIn(b"brew install ffmpeg", macos["body"])
+        self.assertNotIn(b"evil", macos["body"])
+
     def test_screen_share_on_arch_refreshes_missing_or_old_package_lists_safely(self):
         # A fresh install has no package lists ("database file for 'core' does not exist"): plain
         # pacman -S fails with "target not found". Refresh with a full update (-Syu), never -Sy alone.
@@ -81,6 +91,7 @@ class NamedTaskScripts(unittest.TestCase):
         # apt refreshes its lists first too.
         with mock.patch.object(agent.os, "geteuid", return_value=1000):
             self.assertEqual(agent.task_screen_share_command("apt", {"kind": "x11"}), "sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y x11vnc")
+            self.assertEqual(agent.task_screen_share_command("apt", {"kind": "software"}), "sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ffmpeg")
         # It still runs under bash -euo pipefail without stopping at the first failed try.
         body = agent._bash_task(cmd).decode()
         self.assertTrue(body.startswith("#!/usr/bin/env bash\nset -euo pipefail\nif "))

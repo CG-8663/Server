@@ -14,7 +14,8 @@ import {
 	createRttStats,
 	updateRttStats,
 } from './hyprlandStreamState.mjs'
-import {bindConsoleWheel, clampZoom, nextTwoFingerGesture, reconcilePointerIds, stalePointersOnPrimary} from './consoleHelpers'
+import {bindConsoleWheel, clampZoom, desktopOperationNotice, nextTwoFingerGesture, reconcilePointerIds, stalePointersOnPrimary} from './consoleHelpers'
+import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {Icon} from './icons'
 import {getRailDeviceId, StreamProfilerSheet, type StreamCodec, type StreamProfile, type StreamProfilesResponse} from './screens/StreamProfiler'
 
@@ -617,6 +618,7 @@ export function HyprlandView({
 	onResize,
 	initialSize,
 	onFallbackVnc,
+	onStreamFailed,
 	onClose,
 	title,
 }: {
@@ -634,6 +636,7 @@ export function HyprlandView({
 	onResize?: (width: number, height: number) => void
 	initialSize?: [number, number]
 	onFallbackVnc?: () => void
+	onStreamFailed?: (info: {reason: string; everShown: boolean; snapshot: string | null}) => void
 	onClose?: () => void
 	title?: string
 }) {
@@ -1023,6 +1026,9 @@ export function HyprlandView({
 	const lastKeyframeReq = useRef(0)
 	const onResizeRef = useRef(onResize)
 	onResizeRef.current = onResize
+	const onStreamFailedRef = useRef(onStreamFailed)
+	onStreamFailedRef.current = onStreamFailed
+	const reportedFailure = useRef(false)
 	const [status, setStatus] = useState<'connecting' | 'live' | 'error'>('connecting')
 	const statusRef = useRef<'connecting' | 'live' | 'error'>('connecting')
 	const setStatusTracked = (next: 'connecting' | 'live' | 'error') => {
@@ -1081,9 +1087,25 @@ export function HyprlandView({
 	}, [address])
 
 	useEffect(() => {
-		if (!supportsWebCodecs()) {
+		reportedFailure.current = false
+		let gotFirstFrame = false
+		const report = (reason: string) => {
+			if (reportedFailure.current) return
+			reportedFailure.current = true
+			const everShown = gotFirstFrame
 			setStatusTracked('error')
-			setError('This browser does not support WebCodecs hardware video decoding.')
+			setError(reason || (everShown ? 'Hyprland stream ended.' : 'The direct GPU stream didn’t start.'))
+			let snapshot: string | null = null
+			try {
+				const canvas = canvasRef.current
+				if (everShown && canvas && canvas.width > 1 && canvas.height > 1) snapshot = canvas.toDataURL('image/jpeg', 0.72)
+			} catch {
+				/* the last picture stays on the canvas until this view unmounts */
+			}
+			onStreamFailedRef.current?.({reason, everShown, snapshot})
+		}
+		if (!supportsWebCodecs()) {
+			report('This browser does not support WebCodecs hardware video decoding.')
 			return
 		}
 		if (!caps || !profilesReady) return
@@ -1114,7 +1136,6 @@ export function HyprlandView({
 		let blitterCanvas: HTMLCanvasElement | null = null
 		let configured = false
 		let needKey = true
-		let gotFirstFrame = false
 		let gotFrameForConfig = false
 		let codecWatchdog = 0
 		let keyframeRetryTimer = 0
@@ -1367,10 +1388,7 @@ export function HyprlandView({
 			codecWatchdog = window.setTimeout(() => {
 				codecWatchdog = 0
 				if (disposed || gotFrameForConfig) return
-				if (!triggerCodecFallback()) {
-					setStatusTracked('error')
-					setError('Hardware video decoder timed out before rendering a frame.')
-				}
+				if (!triggerCodecFallback()) report('Hardware video decoder timed out before rendering a frame.')
 			}, 3500)
 		}
 
@@ -1478,8 +1496,7 @@ export function HyprlandView({
 					needKey = true
 					configured = false
 					if (!gotFirstFrame) {
-						setStatusTracked('error')
-						setError(`Video decoder failed: ${err.message}`)
+						report(`Video decoder failed: ${err.message}`)
 						return
 					}
 					setError(`Decoder reset: ${err.message}`)
@@ -1496,10 +1513,7 @@ export function HyprlandView({
 				})
 				configured = true
 			} catch (err) {
-				if (!triggerCodecFallback()) {
-					setStatusTracked('error')
-					setError(`Hardware video decoder could not initialize (${err instanceof Error ? err.message : codec}).`)
-				}
+				if (!triggerCodecFallback()) report(`Hardware video decoder could not initialize (${err instanceof Error ? err.message : codec}).`)
 			}
 		}
 
@@ -1633,8 +1647,7 @@ export function HyprlandView({
 							else localStorage.setItem(CHROMA_444_KEY, rolledBack.chromaOverride ? '1' : '0')
 						} catch {}
 					} else if (msg.type === 'error') {
-						setStatusTracked('error')
-						setError(String(msg.error || 'Hyprland stream error'))
+						report(String(msg.error || 'Hyprland stream error'))
 					}
 				} catch {}
 				return
@@ -1713,8 +1726,7 @@ export function HyprlandView({
 					if (triggerCodecFallback()) return
 					needKey = true
 					if (!gotFirstFrame) {
-						setStatusTracked('error')
-						setError('Hardware video decoder rejected the incoming video stream.')
+						report('Hardware video decoder rejected the incoming video stream.')
 						return
 					}
 					scheduleKeyframeReq()
@@ -1723,16 +1735,10 @@ export function HyprlandView({
 		}
 
 		ws.onerror = () => {
-			if (!disposed) {
-				setStatusTracked('error')
-				setError('Lost connection to the Hyprland GPU stream.')
-			}
+			// onclose decides. A dropped socket with no reason is the same program again.
 		}
 		ws.onclose = (e) => {
-			if (!disposed && statusRef.current !== 'error') {
-				setStatusTracked('error')
-				setError(e.reason || 'Hyprland stream ended.')
-			}
+			if (!disposed && statusRef.current !== 'error') report(e.reason || '')
 		}
 
 		return () => {
@@ -2385,6 +2391,7 @@ export function HyprlandView({
 				onPointerCancel={onStagePointerCancel}
 				onPointerLeave={onStagePointerLeave}
 			>
+				{status === 'live' && <DesktopLimitBanner machineId="desktop" notice={desktopOperationNotice({encoder: meta?.encoder})} />}
 				<div ref={zoomElRef} className="hypr-zoom">
 					<canvas key={canvasMode} ref={canvasRef} className="hypr-canvas" />
 				</div>

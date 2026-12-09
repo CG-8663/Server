@@ -5,7 +5,7 @@ Direct Wayland GPU-accelerated Hyprland streamer (zero external Python deps).
 Speaks Wayland binary wire protocol directly over $XDG_RUNTIME_DIR/$WAYLAND_DISPLAY:
   - Full monitor capture via zwlr_screencopy_manager_v1
   - Single native window capture via hyprland_toplevel_export_manager_v1
-  - Hardware H.264 encoding via ffmpeg VA-API (/dev/dri/renderD128) with libx264 fallback
+  - Hardware H.264 encoding via ffmpeg VA-API, with libx264 when that GPU cannot encode
   - Direct pointer + keyboard injection via zwlr_virtual_pointer_manager_v1 and
     zwp_virtual_keyboard_manager_v1 (or hyprctl fallback for window-relative clicks)
 
@@ -428,6 +428,7 @@ class H264Encoder:
         writer: FrameWriter,
         meta_base: dict,
         prefer_vaapi: bool = True,
+        vaapi_device: str = "/dev/dri/renderD128",
     ):
         self.width = width
         self.height = height
@@ -435,6 +436,7 @@ class H264Encoder:
         self.fps = fps
         self.writer = writer
         self.meta_base = meta_base
+        self.vaapi_device = vaapi_device or ""
         self.stop_event = threading.Event()
         self.encoder_name = "libx264"
         self.proc = None
@@ -473,7 +475,7 @@ class H264Encoder:
         if use_vaapi:
             return base + [
                 "-vaapi_device",
-                "/dev/dri/renderD128",
+                self.vaapi_device,
                 "-vf",
                 f"{crop},format=nv12,hwupload",
                 "-c:v",
@@ -525,7 +527,7 @@ class H264Encoder:
         ]
 
     def _start(self, bitrate_kbps: int, prefer_vaapi: bool):
-        has_vaapi = prefer_vaapi and os.path.exists("/dev/dri/renderD128")
+        has_vaapi = prefer_vaapi and bool(self.vaapi_device) and os.path.exists(self.vaapi_device)
         tried = [True, False] if has_vaapi else [False]
         last_err = ""
         for use_vaapi in tried:
@@ -902,6 +904,7 @@ def main():
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--bitrate", type=int, default=6000)
     parser.add_argument("--no-vaapi", action="store_true")
+    parser.add_argument("--vaapi-device", default="/dev/dri/renderD128")
     parser.add_argument("--once", action="store_true", help="Capture 1 frame, encode, print meta+frames, and exit")
     parser.add_argument("--steady", action="store_true", help="On a still screen, repeat the last frame at the full rate (benchmarks)")
     args = parser.parse_args()
@@ -1097,6 +1100,7 @@ def main():
                     writer=writer,
                     meta_base={"mode": args.mode, "address": args.address},
                     prefer_vaapi=not vaapi_failed,
+                    vaapi_device=args.vaapi_device,
                 )
 
             if not encoder.write_frame(raw):
