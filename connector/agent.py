@@ -2066,13 +2066,19 @@ def _last_error_line(path):
 def vnc_release():
     with _vnc_lock:
         _vnc["users"] = max(0, _vnc["users"] - 1)
-        if _vnc["users"] == 0 and _vnc.get("proc"):
-            _vnc["stopping"] = True
-            p, _vnc["proc"] = _vnc["proc"], None
-            try:
-                os.killpg(p.pid, signal.SIGTERM)
-            except OSError:
-                pass
+        proc = _vnc.get("proc")
+        if _vnc["users"] != 0 or not proc:
+            return
+        # The viewer disconnects when the program exits. That is not an intentional stop:
+        # leave the process for the watcher, so the next open starts the next program.
+        if proc.poll() is not None:
+            return
+        _vnc["stopping"] = True
+        _vnc["proc"] = None
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
 
 
 # ---------------------------------------------------------------------------------------------
@@ -8235,25 +8241,35 @@ def _ffmpeg_command(kind):
     return None
 
 
+# High descriptors. The listening socket and the session bus take the next free numbers,
+# and those must stay open. gst-launch prints the picture size on its own stdout.
+PORTAL_PW_FD = 100
+PORTAL_FRAME_FD = 101
+
+
 def portal_capture_command(node):
-    # fd 3 is the portal's PipeWire connection. identity prints the size once.
+    # -v prints width and height on stdout. The frames go to their own descriptor, so that
+    # text never mixes into the picture. Quiet mode prints neither.
     return [
-        "gst-launch-1.0", "-q",
-        "pipewiresrc", "fd=3", f"path={int(node)}", "do-timestamp=true",
+        "gst-launch-1.0", "-v",
+        "pipewiresrc", f"fd={PORTAL_PW_FD}", f"path={int(node)}", "do-timestamp=true",
         "!", "videoconvert",
-        "!", "identity", "silent=false",
         "!", "video/x-raw,format=BGRx",
-        "!", "fdsink", "fd=1", "sync=false",
+        "!", "fdsink", f"fd={PORTAL_FRAME_FD}", "sync=false",
     ]
 
 
-def _read_capture(proc, pump):
+def _read_capture(proc, pump, frames=None):
+    # ffmpeg writes the size on stderr and the frames on stdout. The portal writes the size
+    # on stdout and the frames on their own pipe, because gst-launch's size line is on stdout.
+    size_stream = proc.stdout if frames is not None else proc.stderr
+    frame_stream = frames if frames is not None else proc.stdout
     size = [None]
     dead = threading.Event()
 
-    def read_err():
+    def read_size():
         try:
-            for raw in iter(proc.stderr.readline, b""):
+            for raw in iter(size_stream.readline, b""):
                 found = parse_capture_size(raw.decode("utf-8", "replace"))
                 if found and not size[0]:
                     size[0] = found
@@ -8261,7 +8277,7 @@ def _read_capture(proc, pump):
             pass
         dead.set()
 
-    threading.Thread(target=read_err, daemon=True).start()
+    threading.Thread(target=read_size, daemon=True).start()
     try:
         while not size[0] and not dead.is_set() and proc.poll() is None:
             time.sleep(0.05)
@@ -8273,7 +8289,7 @@ def _read_capture(proc, pump):
         while True:
             buf = bytearray()
             while len(buf) < need:
-                chunk = proc.stdout.read(need - len(buf))
+                chunk = frame_stream.read(need - len(buf))
                 if not chunk:
                     pump.fail("The screen capture stopped.")
                     return
@@ -8477,7 +8493,7 @@ def _parse_variant(buf, pos, endian, base):
 def _parse_one(buf, pos, sig, endian, base):
     if sig == "s" or sig == "o":
         return _dbus_take_string(buf, pos, endian, base)
-    if sig == "u":
+    if sig == "u" or sig == "h":
         pos = _align_pos(pos, base, 4)
         (value,) = struct.unpack_from(endian + "I", buf, pos)
         return value, pos + 4
@@ -8501,8 +8517,10 @@ def _parse_one(buf, pos, sig, endian, base):
         pos = _align_pos(pos, base, 4)
         (length,) = struct.unpack_from(endian + "I", buf, pos)
         pos += 4
-        end = pos + length
         inner = sig[1:]
+        # The pad that aligns the first element is outside the length.
+        pos = _align_pos(pos, base, _array_align(inner))
+        end = pos + length
         if inner.startswith("{"):
             inner = inner[1:-1]
             key_sig, val_sig = inner[0], inner[1:]
@@ -8571,26 +8589,37 @@ def _split_sig(sig):
     return parts
 
 
+def _array_align(inner):
+    """Alignment of one array element. The pad before the first one is outside the length."""
+    if inner[:1] in ("{", "(", "x", "t", "d"):
+        return 8
+    if inner[:1] in ("y", "g", "v"):
+        return 1
+    return 4
+
+
 def _dict_at(buf, base, pairs):
     """Append a{sv} at buf's end. base is the absolute message offset of buf[0].
 
-    Dict entries align to 8 from the start of the message, and the padding that gets them
-    there is inside the array. Values are strings or uint32.
+    A dict entry aligns to 8. That first pad is outside the array length. Padding between
+    entries is inside it. An empty dict still writes the pad so the next value lines up.
+    Values are strings or uint32.
     """
     _dbus_pad(buf, base, 4)
-    entries_base = base + len(buf) + 4
-    entries = bytearray()
+    length_at = len(buf)
+    buf.extend(struct.pack("<I", 0))
+    _dbus_pad(buf, base, 8)
+    start = len(buf)
     for key, value in pairs:
-        _dbus_pad(entries, entries_base, 8)
-        _dbus_string(entries, entries_base, str(key))
+        _dbus_pad(buf, base, 8)
+        _dbus_string(buf, base, str(key))
         if isinstance(value, int) and not isinstance(value, bool):
-            _dbus_signature(entries, "u")
-            _dbus_pad(entries, entries_base, 4)
-            entries.extend(struct.pack("<I", value & 0xFFFFFFFF))
+            _dbus_signature(buf, "u")
+            _dbus_pad(buf, base, 4)
+            buf.extend(struct.pack("<I", value & 0xFFFFFFFF))
         else:
-            _dbus_variant_string(entries, entries_base, "" if value is None else str(value))
-    buf.extend(struct.pack("<I", len(entries)))
-    buf.extend(entries)
+            _dbus_variant_string(buf, base, "" if value is None else str(value))
+    struct.pack_into("<I", buf, length_at, len(buf) - start)
 
 
 def _dict_body(pairs):
@@ -8667,20 +8696,63 @@ def open_portal():
     return int(node), remote["fds"][0], sock
 
 
+def _put_fd(fd, target):
+    """Move a raw descriptor onto target. The old number is closed."""
+    if fd == target:
+        return target
+    os.dup2(fd, target)
+    os.close(fd)
+    return target
+
+
+def _socket_off(sock, numbers):
+    """Duplicate a socket until its descriptor is not one of numbers. The kernel socket stays."""
+    banned = set(numbers)
+    while sock is not None and sock.fileno() in banned:
+        moved = sock.dup()
+        sock.close()
+        sock = moved
+    return sock
+
+
+def _place_portal_fds(pw, bus):
+    """Put PipeWire on PORTAL_PW_FD. The session bus stays open on some other number."""
+    bus = _socket_off(bus, (PORTAL_PW_FD, PORTAL_FRAME_FD))
+    pw = _put_fd(pw, PORTAL_PW_FD)
+    return pw, bus
+
+
 def _start_capture(kind, tool):
     if kind == "portal":
         node, pw, bus = open_portal()
-        if pw != 3:
-            os.dup2(pw, 3)
-            if pw != 3:
-                os.close(pw)
-        proc = subprocess.Popen(portal_capture_command(node), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=(3,))
-        return proc, bus
+        pw, bus = _place_portal_fds(pw, bus)
+        frame_r = None
+        try:
+            frame_r, frame_w = os.pipe()
+            _put_fd(frame_w, PORTAL_FRAME_FD)
+            proc = subprocess.Popen(
+                portal_capture_command(node),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                pass_fds=(PORTAL_PW_FD, PORTAL_FRAME_FD),
+            )
+        except Exception:
+            if frame_r is not None:
+                os.close(frame_r)
+            raise
+        finally:
+            for fd in (PORTAL_PW_FD, PORTAL_FRAME_FD):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        return proc, bus, os.fdopen(frame_r, "rb")
     cmd = _ffmpeg_command(kind)
     if not cmd or tool != "ffmpeg":
         raise RuntimeError("Screen sharing isn’t installed on this computer.")
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    return proc, None
+    return proc, None, None
 
 
 def _sock_is_ours(sock):
@@ -8719,12 +8791,16 @@ def serve_desktop(sock_path, kind, tool):
     server.bind(sock_path)
     os.chmod(sock_path, 0o600)
     server.listen(2)
+    if kind == "portal":
+        # The portal's descriptors are fixed numbers. The listening socket must not be one of them.
+        server = _socket_off(server, (PORTAL_PW_FD, PORTAL_FRAME_FD))
     pump = FramePump()
     bus = None
     proc = None
+    frames = None
     try:
-        proc, bus = _start_capture(kind, tool)
-        threading.Thread(target=_read_capture, args=(proc, pump), daemon=True).start()
+        proc, bus, frames = _start_capture(kind, tool)
+        threading.Thread(target=_read_capture, args=(proc, pump, frames), daemon=True).start()
 
         def when_capture_ends():
             code = proc.wait()
@@ -8767,6 +8843,11 @@ def serve_desktop(sock_path, kind, tool):
         if bus is not None:
             try:
                 bus.close()
+            except OSError:
+                pass
+        if frames is not None:
+            try:
+                frames.close()
             except OSError:
                 pass
         if proc is not None:

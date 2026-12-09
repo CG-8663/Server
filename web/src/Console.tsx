@@ -1859,7 +1859,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 					<div className={`console-overlay${holdFrame && (state === 'connecting' || state === 'lost') ? ' hold' : ''}`}>
 						{state === 'connecting' || state === 'lost' ? (
 							holdFrame ? (
-								<span className="console-switch-chip">{handoff ? 'Switching to screen sharing' : 'Reconnecting…'}</span>
+								<span className="console-switch-chip">{handoff ? 'Opening the picture another way' : 'Reconnecting…'}</span>
 							) : (
 								<span className="spinner" style={{width: 28, height: 28}} />
 							)

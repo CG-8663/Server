@@ -1,5 +1,6 @@
 """Which program shows a computer's screen, and the next one when that program exits."""
 import os
+import select
 import socket
 import struct
 import subprocess
@@ -167,6 +168,25 @@ class CaptureFailover(unittest.TestCase):
             self.assertIn("wlroots", agent._vnc["failed"])
             self.assertNotEqual(agent._vnc["proc"], proc)
 
+    def test_letting_go_of_a_live_program_stops_it(self):
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        agent._vnc.update(proc=proc, users=1, failed=[], failed_until=0, stopping=False, kind="wlroots")
+        agent.vnc_release()
+        self.assertTrue(agent._vnc["stopping"])
+        self.assertIsNone(agent._vnc["proc"])
+        self.assertEqual(agent._vnc["users"], 0)
+        proc.wait(timeout=2)
+
+    def test_a_dead_program_stays_failed_when_the_viewer_lets_go(self):
+        proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        proc.kill()
+        proc.wait(timeout=2)
+        agent._vnc.update(proc=proc, users=1, failed=[], failed_until=time.monotonic() + 45, stopping=False, kind="wlroots")
+        agent.vnc_release()
+        self.assertFalse(agent._vnc["stopping"])
+        self.assertIs(agent._vnc["proc"], proc)
+        self.assertEqual(agent._vnc["users"], 0)
+
 
 class PictureRelay(unittest.TestCase):
     def test_a_second_request_repeats_the_last_picture(self):
@@ -253,7 +273,7 @@ class PictureRelay(unittest.TestCase):
             def start(kind, tool):
                 proc = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                 held["proc"] = proc
-                return proc, None
+                return proc, None, None
 
             codes = []
 
@@ -292,11 +312,36 @@ class PictureRelay(unittest.TestCase):
 class PortalMessages(unittest.TestCase):
     def test_dict_entries_align_from_the_start_of_the_message(self):
         _sig, raw = agent._dict_body((("handle_token", "modcabc"),))
+        length = struct.unpack_from("<I", raw, 0)[0]
         self.assertEqual(raw[4:8], b"\x00\x00\x00\x00")
+        # The four pad bytes sit in the message and outside the length.
+        self.assertEqual(length, len(raw) - 8)
         self.assertEqual(struct.unpack_from("<I", raw, 8)[0], len("handle_token"))
         payload, body_at = agent.dbus_method_call(1, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.Peer", "Ping", (_sig, raw))
         self.assertEqual(body_at % 8, 0)
         self.assertEqual(payload[0:1], b"l")
+
+    def test_array_length_leaves_the_next_value_in_place(self):
+        body = bytearray()
+        agent._dict_at(body, 0, (("handle_token", "modcabc"), ("session_handle_token", "sab")))
+        agent._dbus_pad(body, 0, 4)
+        body.extend(struct.pack("<I", 7))
+        values, pos = agent._parse_one(body, 0, "a{sv}", "<", 0)
+        number, end = agent._parse_one(body, pos, "u", "<", 0)
+        self.assertEqual(values, {"handle_token": "modcabc", "session_handle_token": "sab"})
+        self.assertEqual(number, 7)
+        self.assertEqual(end, len(body))
+
+    def test_an_empty_dict_still_aligns_the_next_value(self):
+        body = bytearray()
+        agent._dict_at(body, 0, ())
+        agent._dbus_pad(body, 0, 4)
+        body.extend(struct.pack("<I", 9))
+        values, pos = agent._parse_one(body, 0, "a{sv}", "<", 0)
+        number, end = agent._parse_one(body, pos, "u", "<", 0)
+        self.assertEqual(values, {})
+        self.assertEqual(number, 9)
+        self.assertEqual(end, len(body))
 
     def test_a_session_path_does_not_shift_the_options(self):
         session = "/org/freedesktop/portal/desktop/session/s" + "ab"
@@ -321,6 +366,119 @@ class PortalMessages(unittest.TestCase):
         finally:
             sock.close()
         self.assertEqual(reply["type"], 2)
+
+    def test_the_session_bus_accepts_a_dict_and_its_reply_parses(self):
+        try:
+            sock = agent.dbus_connect()
+        except (OSError, RuntimeError):
+            self.skipTest("no session bus")
+        sock.settimeout(2)
+        try:
+            arg = bytearray()
+            agent._dbus_string(arg, 0, "org.freedesktop.DBus")
+            reply = agent.dbus_call(sock, 4, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionCredentials", ("s", bytes(arg)))
+            values, end = agent._parse_one(reply["body"], 0, "a{sv}", reply["endian"], 0)
+            self.assertIsInstance(values.get("UnixUserID"), int)
+            self.assertEqual(end, len(reply["body"]))
+            # a{sv} is the wrong type for this method. A readable refusal means the bytes were well formed.
+            sig, raw = agent._dict_body((("MODC_TEST", "1"),))
+            with self.assertRaisesRegex(RuntimeError, "InvalidArgs"):
+                agent.dbus_call(sock, 5, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "UpdateActivationEnvironment", (sig, raw))
+            ping = agent.dbus_call(sock, 6, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.Peer", "Ping", None)
+            self.assertEqual(ping["type"], 2)
+        except (OSError, RuntimeError) as exc:
+            if "InvalidArgs" in str(exc):
+                raise
+            self.skipTest("session bus did not answer: %s" % exc)
+        finally:
+            sock.close()
+
+
+class PortalFds(unittest.TestCase):
+    def test_pipewire_does_not_replace_another_socket(self):
+        listener, peer = socket.socketpair()
+        bus, bus_peer = socket.socketpair()
+        pw_holder, pw_peer = socket.socketpair()
+        try:
+            if listener.fileno() != 3:
+                os.dup2(listener.fileno(), 3)
+                listener.close()
+                listener = socket.socket(fileno=3)
+            raw_pw = pw_holder.detach()
+            pw, bus = agent._place_portal_fds(raw_pw, bus)
+            self.assertEqual(pw, agent.PORTAL_PW_FD)
+            self.assertNotIn(bus.fileno(), (agent.PORTAL_PW_FD, agent.PORTAL_FRAME_FD, 3))
+            peer.send(b"hi")
+            self.assertEqual(listener.recv(2), b"hi")
+            bus_peer.send(b"ok")
+            self.assertEqual(bus.recv(2), b"ok")
+            pw_peer.send(b"pw")
+            self.assertEqual(os.read(pw, 2), b"pw")
+        finally:
+            for sock in (listener, peer, bus, bus_peer, pw_peer):
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            for fd in (agent.PORTAL_PW_FD, agent.PORTAL_FRAME_FD):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    def test_portal_command_keeps_the_size_off_the_frames(self):
+        cmd = agent.portal_capture_command(7)
+        self.assertIn("-v", cmd)
+        self.assertNotIn("-q", cmd)
+        self.assertNotIn("identity", cmd)
+        self.assertIn("fd=%s" % agent.PORTAL_PW_FD, cmd)
+        self.assertIn("fd=%s" % agent.PORTAL_FRAME_FD, cmd)
+        joined = " ".join(cmd)
+        self.assertLess(joined.index("fd=%s" % agent.PORTAL_PW_FD), joined.index("fdsink"))
+        if not shutil_which("gst-launch-1.0"):
+            return
+        frame_r, frame_w = os.pipe()
+        os.dup2(frame_w, agent.PORTAL_FRAME_FD)
+        os.close(frame_w)
+        proc = subprocess.Popen(
+            ["gst-launch-1.0", "-v", "videotestsrc", "num-buffers=30", "!", "video/x-raw,format=BGRx,width=32,height=24", "!", "fdsink", "fd=%s" % agent.PORTAL_FRAME_FD, "sync=false"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            pass_fds=(agent.PORTAL_FRAME_FD,),
+        )
+        os.close(agent.PORTAL_FRAME_FD)
+        frames = None
+        try:
+            text = b""
+            deadline = time.time() + 3
+            while time.time() < deadline and b"width=(int)" not in text:
+                ready, _w, _e = select.select([proc.stdout], [], [], 0.2)
+                if not ready:
+                    continue
+                chunk = proc.stdout.readline()
+                if not chunk:
+                    break
+                text += chunk
+            found = agent.parse_capture_size(text.decode("utf-8", "replace"))
+            self.assertEqual(found, (32, 24))
+            frames = os.fdopen(frame_r, "rb")
+            raw = frames.read(32 * 24 * 4)
+            self.assertEqual(len(raw), 32 * 24 * 4)
+        finally:
+            if frames is not None:
+                frames.close()
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2)
+
+
+def shutil_which(name):
+    from shutil import which
+    return which(name)
 
 
 if __name__ == "__main__":
