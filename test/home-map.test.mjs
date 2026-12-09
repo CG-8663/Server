@@ -57,4 +57,5 @@ test('Home lists places and opens the map sheet with zoom controls', () => {
 	assert.match(map, /aria-label="Zoom out"/)
 	assert.match(map, /fitZoom\(points/)
 	assert.match(map, /tile\.openstreetmap\.org/)
+	assert.match(map, /referrerPolicy="strict-origin-when-cross-origin"/)
 })
