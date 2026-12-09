@@ -4,8 +4,6 @@ import {useQuery, useQueryClient} from '@tanstack/react-query'
 import {getBootstrap, query, type Bootstrap, type User, type UserApp} from './api'
 import {plural} from './plural'
 import {bootstrapPollInterval, useServerReachable} from './connection'
-import {AppSheet} from './AppSheet'
-import {AppViewer} from './AppViewer'
 import {VIEW_APP} from './openApp'
 import {OPEN_TERMINAL, terminalRequest} from './terminalEvent'
 import {machineIdsFromHash} from './fleet/machineLimit'
@@ -16,10 +14,7 @@ import {Icon, type IconName} from './icons'
 import {entrypointHost} from './entrypointHost'
 import {isOwner} from './isOwner'
 import {APP_TITLE, pageTitle} from './pageTitle'
-import {Apps} from './screens/Apps'
 import {Connect, Login} from './screens/Auth'
-import {Home} from './screens/Home'
-import {Desktop} from './desktop/Desktop'
 import {TransferDetailHost} from './transfers/TransferJobs'
 import {RemoveComputerHost} from './swarm/removeHost'
 import {MovePinSettle} from './fleet/MovePinSettle'
@@ -41,6 +36,14 @@ import {AssistantLookContext, cleanLook, DEFAULT_LOOK, type AssistantLook} from 
 import {StatViewProvider} from './fleet/StatRegion'
 import {AssistantCharacterWidget} from './character/widgets'
 
+// The desktop shell is only for the desktop layout; the phone layout never loads it.
+// Home, Apps, the app sheet and the app viewer are phone-layout screens. The desktop loads its own
+// copies when a window opens, so they stay out of the first download too.
+const Home = lazy(() => import('./screens/Home').then((m) => ({default: m.Home})))
+const Apps = lazy(() => import('./screens/Apps').then((m) => ({default: m.Apps})))
+const AppSheet = lazy(() => import('./AppSheet').then((m) => ({default: m.AppSheet})))
+const AppViewer = lazy(() => import('./AppViewer').then((m) => ({default: m.AppViewer})))
+const Desktop = lazy(() => import('./desktop/Desktop').then((m) => ({default: m.Desktop})))
 const Clips = lazy(() => import('./screens/Clips').then((m) => ({default: m.Clips})))
 const Files = lazy(() => import('./screens/Files').then((m) => ({default: m.Files})))
 const Machines = lazy(() => import('./screens/Machines').then((m) => ({default: m.Machines})))
@@ -157,7 +160,11 @@ export function App() {
 			<BootstrapContext.Provider value={b}>
 			<AssistantLookContext.Provider value={lookValue}>
 			<StatViewProvider prefs={prefs} setPrefs={setPrefs}>
-				{layout.desktop ? <Desktop boot={b} prefs={prefs} setPrefs={setPrefs} onSignedOut={refresh} reopenAssistant={reopenAssistant} /> : <Shell boot={b} prefs={prefs} setPrefs={setPrefs} onSignedOut={refresh} reopenAssistant={reopenAssistant} />}
+				{layout.desktop ? (
+					<Suspense fallback={<ScreenFallback />}>
+						<Desktop boot={b} prefs={prefs} setPrefs={setPrefs} onSignedOut={refresh} reopenAssistant={reopenAssistant} />
+					</Suspense>
+				) : <Shell boot={b} prefs={prefs} setPrefs={setPrefs} onSignedOut={refresh} reopenAssistant={reopenAssistant} />}
 				{askLayout ? <WelcomeForUser prefs={prefs} setPrefs={setPrefs} onDone={() => setAskLayout(false)} /> : <WhatsNewOnUpdate version={b.touch.version} onDone={() => setWhatsNewDone(true)} />}
 				<InstallerPrompt ready={whatsNewDone} />
 				<RemoveComputerHost />
@@ -325,6 +332,9 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 	}
 
 	const app = apps.data?.find((a) => a.id === appId) ?? null
+	// The app sheet is loaded the first time an app is opened, then stays mounted as it always was.
+	const [sheetWanted, setSheetWanted] = useState(false)
+	if (app && !sheetWanted) setSheetWanted(true)
 	const update = updates.data?.find((u) => u.id === appId)
 	const conn = useServerReachable()
 	const online = conn.reachable
@@ -411,8 +421,16 @@ function Shell({boot, prefs, setPrefs, onSignedOut, reopenAssistant}: {boot: Boo
 					</button>
 				))}
 			</nav>
-			<AppSheet app={app} update={update} onClose={() => setAppId(null)} onTerminal={openTerminal && ((t) => openTerminal({id: t.id, name: t.name, icon: t.icon}, undefined, t.agent))} />
-			{viewing && <AppViewer app={viewing} onClose={() => setViewing(null)} />}
+			{sheetWanted && (
+				<Suspense fallback={null}>
+					<AppSheet app={app} update={update} onClose={() => setAppId(null)} onTerminal={openTerminal && ((t) => openTerminal({id: t.id, name: t.name, icon: t.icon}, undefined, t.agent))} />
+				</Suspense>
+			)}
+			{viewing && (
+				<Suspense fallback={null}>
+					<AppViewer app={viewing} onClose={() => setViewing(null)} />
+				</Suspense>
+			)}
 
 			{terminal && (
 				<ScreenErrorBoundary>
