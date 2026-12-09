@@ -9,6 +9,7 @@ import '@xterm/xterm/css/xterm.css'
 
 import {clipText} from './clips'
 import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
+import {phoneKeyboardInset, phoneKeyboardVisible} from './consoleHelpers'
 import {BootstrapContext} from './data'
 import {Icon} from './icons'
 import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
@@ -35,7 +36,7 @@ export function useVisualViewport(ref: React.RefObject<HTMLElement>, enabled = t
 			el.style.height = `${vv.height}px`
 			el.style.bottom = 'auto'
 			// The on-screen keyboard is up: drop the home-indicator padding under the key row.
-			el.classList.toggle('kbd-open', window.innerHeight - vv.height > 120)
+			el.classList.toggle('kbd-open', phoneKeyboardVisible(phoneKeyboardInset(window.innerHeight, vv.height, vv.offsetTop)))
 			el.dispatchEvent(new Event('viewportchange'))
 		}
 		apply()
@@ -103,6 +104,8 @@ export function TerminalScreen({
 	const [ctrl, setCtrl] = useState(false)
 	const [alt, setAlt] = useState(false)
 	const [kbd, setKbd] = useState(false)
+	// The phone's Hide key closes the keyboard without blurring xterm's field.
+	const kbdSuppress = useRef(false)
 	const [pasteBox, setPasteBox] = useState(false)
 	// Long-press on a phone: Paste and Select text, where the finger was.
 	const [pressPaste, setPressPaste] = useState<{x: number; y: number} | null>(null)
@@ -135,6 +138,44 @@ export function TerminalScreen({
 	mods.current = {ctrl, alt}
 	const toast = useToast()
 	useVisualViewport(root, !embedded && !inline)
+	useEffect(() => {
+		const vv = window.visualViewport
+		const blurTyping = () => {
+			const ta = termRef.current?.textarea
+			if (ta && document.activeElement === ta) ta.blur()
+		}
+		const hide = () => {
+			kbdSuppress.current = true
+			setKbd(false)
+			blurTyping()
+			requestAnimationFrame(blurTyping)
+		}
+		let lastInset = 0
+		const sync = () => {
+			if (!vv) return
+			const inset = phoneKeyboardInset(window.innerHeight, vv.height, vv.offsetTop)
+			const open = phoneKeyboardVisible(inset)
+			const fell = phoneKeyboardVisible(lastInset) && !open
+			lastInset = inset
+			if (fell) {
+				hide()
+				return
+			}
+			if (!open) {
+				kbdSuppress.current = false
+				return
+			}
+			if (kbdSuppress.current) return
+			setKbd(true)
+		}
+		vv?.addEventListener('resize', sync)
+		vv?.addEventListener('scroll', sync)
+		sync()
+		return () => {
+			vv?.removeEventListener('resize', sync)
+			vv?.removeEventListener('scroll', sync)
+		}
+	}, [])
 	useScreenLock(root, true, !embedded && !inline)
 	// Phone layout only. An embedded desktop window, or a row on the Terminals page, must not push its own history entry.
 	const onCloseRef = useRef(onClose)
@@ -763,8 +804,17 @@ export function TerminalScreen({
 		haptic(8)
 		const term = termRef.current
 		if (!term) return
-		if (document.activeElement === term.textarea) term.blur()
-		else term.focus()
+		const vv = window.visualViewport
+		const shown = (vv ? phoneKeyboardVisible(phoneKeyboardInset(window.innerHeight, vv.height, vv.offsetTop)) : false) || kbd
+		if (shown) {
+			kbdSuppress.current = true
+			setKbd(false)
+			term.blur()
+			return
+		}
+		kbdSuppress.current = false
+		setKbd(true)
+		term.focus()
 	}
 	// Reading the clipboard directly only works on HTTPS (and iPhone asks first). Otherwise,
 	// open a small box the phone's own long-press → Paste works in, then send that.

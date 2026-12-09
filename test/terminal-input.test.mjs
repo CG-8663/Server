@@ -28,3 +28,9 @@ test('the terminal screen wires both guards in', async () => {
 	assert.match(src, /addEventListener\('blur', markFocusReport, true\)/)
 	assert.doesNotMatch(src, /term\.focus\(\) \/\/ types straight away/)
 })
+
+test('the terminal keyboard button follows the visible keyboard when Hide leaves the field focused', async () => {
+	const src = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
+	assert.match(src, /const fell = phoneKeyboardVisible\(lastInset\) && !open/)
+	assert.match(src, /phoneKeyboardVisible\(phoneKeyboardInset\(window\.innerHeight, vv\.height, vv\.offsetTop\)\)/)
+})
