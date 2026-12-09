@@ -8291,7 +8291,9 @@ def _read_capture(proc, pump, frames=None):
 
     threading.Thread(target=read_size, daemon=True).start()
     try:
-        while not size[0] and not dead.is_set() and proc.poll() is None:
+        # The program can exit as soon as it has written the size. That line can still be
+        # in the pipe, so wait until it is read or the stream closes.
+        while not size[0] and not dead.is_set():
             time.sleep(0.05)
         if not size[0]:
             pump.fail("The desktop didn’t say how big the picture is.")
