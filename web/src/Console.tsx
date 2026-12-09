@@ -19,7 +19,7 @@ import {isClipTarget, markClipTarget, unmarkClipTarget} from './clipPasteTarget'
 import {clipImage, clipText} from './clips'
 import {consoleFocusesHardwareKeyboard, consoleShouldTakeFocus} from './consoleFocus'
 import {LAYOUT_POINTER} from './layout'
-import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, desktopOperationNotice, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
+import {BTN, bindConsoleWheel, charKeySteps, consoleDisconnectAction, consoleFailureMessage, desktopOperationNotice, effectiveConsoleScale, handleConsoleWheel, keepSizeZoom, keysymOfChar, mouseButtonFromEvent, nextTwoFingerGesture, nextViewerAction, PASTE_STEP_MS, pasteKeySequence, pasteKeySteps, phoneKeyboardInset, phoneKeyboardVisible, pointToFb, readConsoleMetrics, reconcilePointerIds, resolveSuperKey, screenshotFilename, seatCaptureOrder, shouldSendConsoleInput, stalePointersOnPrimary, touchReleaseAction, type Pt, type SeatCapture, type SuperKey} from './consoleHelpers'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {overlayBackUsesHistory, popstateClosesOverlay} from './overlayHistory'
 import {Icon} from './icons'
@@ -243,6 +243,8 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 	// Phones: once the keyboard is opened with the keyboard button it stays up until that button
 	// puts it away. Tapping or dragging on the screen used to close it (the tap took focus).
 	const keyboardStays = useRef(false)
+	const keyboardSuppress = useRef(false)
+	const keyboardWasOpen = useRef(false)
 	const touchLostKeyboard = useRef(false)
 	const touching = useRef(false)
 	const view = useRef<View>({z: 1, x: 0, y: 0})
@@ -1514,6 +1516,52 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		}
 	}, [directGpu, state])
 
+	// The phone's Hide key closes the keyboard without blurring the field, so the highlight
+	// follows the visual viewport. Option buttons ask to keep it closed.
+	useEffect(() => {
+		if (deskUi) return
+		const vv = window.visualViewport
+		const blurTyping = () => {
+			const el = input.current
+			if (el && document.activeElement === el) el.blur()
+		}
+		const hide = () => {
+			keyboardSuppress.current = true
+			keyboardWasOpen.current = false
+			keyboardStays.current = false
+			setKeyboardOpen(false)
+			blurTyping()
+			requestAnimationFrame(blurTyping)
+		}
+		let lastInset = 0
+		const sync = () => {
+			if (!vv) return
+			const inset = phoneKeyboardInset(window.innerHeight, vv.height, vv.offsetTop)
+			const open = phoneKeyboardVisible(inset)
+			const fell = phoneKeyboardVisible(lastInset) && !open
+			lastInset = inset
+			if (fell) {
+				hide()
+				return
+			}
+			if (!open) {
+				keyboardSuppress.current = false
+				return
+			}
+			if (keyboardSuppress.current) return
+			keyboardWasOpen.current = true
+			setKeyboardOpen(true)
+		}
+		window.addEventListener('omarchy:hide-typing', hide)
+		vv?.addEventListener('resize', sync)
+		vv?.addEventListener('scroll', sync)
+		return () => {
+			window.removeEventListener('omarchy:hide-typing', hide)
+			vv?.removeEventListener('resize', sync)
+			vv?.removeEventListener('scroll', sync)
+		}
+	}, [deskUi])
+
 	// ---- keyboard ----------------------------------------------------------------
 	const tapKey = (keysym: number) => {
 		const rfb = rfbRef.current
@@ -1581,13 +1629,21 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		haptic(8)
 		const el = input.current
 		if (!el) return
-		if (document.activeElement === el) {
+		const vv = window.visualViewport
+		const shown = (vv ? phoneKeyboardVisible(phoneKeyboardInset(window.innerHeight, vv.height, vv.offsetTop)) : false) || keyboardOpen
+		if (shown) {
+			keyboardSuppress.current = true
+			keyboardWasOpen.current = false
 			keyboardStays.current = false
+			setKeyboardOpen(false)
 			el.blur()
-		} else {
-			keyboardStays.current = true
-			el.focus({preventScroll: true})
+			return
 		}
+		keyboardSuppress.current = false
+		keyboardStays.current = true
+		setKeyboardOpen(true)
+		if (document.activeElement === el) el.blur()
+		el.focus({preventScroll: true})
 	}
 
 	const keys: {label: string; sym?: number; mod?: keyof typeof mods}[] = [
@@ -1628,6 +1684,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 					onFallbackVnc={() => switchRenderMode('vnc')}
 					onStreamFailed={onStreamFailed}
 					onClose={embedded ? undefined : back}
+					barTitle={machine.name}
 				/>
 			</div>,
 			portalRoot,
@@ -1791,8 +1848,9 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 				</header>
 			) : (
 			<header className="console-bar">
-				<button className="round-btn" aria-label="Close desktop" onClick={back}>
+				<button className="round-btn" aria-label="Close desktop" tabIndex={-1} onPointerDown={(e) => e.preventDefault()} onClick={back}>
 					<Icon name="back" size={20} />
+					<i className={`dot ${live ? 'live' : state === 'connecting' ? '' : 'down'}`} />
 				</button>
 				<div className="console-title">
 					<b>{machine.name}</b>
@@ -1801,18 +1859,27 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 						{live ? 'Connected' : state === 'connecting' ? 'Connecting…' : state === 'lost' ? 'Reconnecting…' : state === 'superseded' ? 'Opened elsewhere' : 'Unavailable'}
 					</span>
 				</div>
-				<div className="mode-switch" role="radiogroup" aria-label="Input mode" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR, 'horizontal')}>
-					<span className="mode-thumb" style={{transform: `translateX(${mode === 'mouse' ? 100 : 0}%)`}} />
-					<button role="radio" aria-checked={mode === 'touch'} tabIndex={rovingTabIndex(mode === 'touch', 0, true)} aria-label="Touch mode: tap where you want to click" onClick={() => setMode('touch')}>
-						<Icon name="finger" size={19} />
-					</button>
-					<button role="radio" aria-checked={mode === 'mouse'} tabIndex={rovingTabIndex(mode === 'mouse', 1, true)} aria-label="Mouse mode: use the screen as a trackpad" onClick={() => setMode('mouse')}>
-						<Icon name="mouse" size={19} />
-					</button>
+				<div className="console-bar-end">
+					{canDirectGpu && (
+						<button type="button" className="quiet-menu-btn" aria-label="Direct GPU" title="Direct GPU" tabIndex={-1} onPointerDown={(e) => e.preventDefault()} onClick={() => switchRenderMode('direct')}>
+							<Icon name="gpu" size={20} />
+						</button>
+					)}
+					<div className="mode-switch" role="radiogroup" aria-label="Input mode" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR, 'horizontal')} onPointerDownCapture={(e) => e.preventDefault()}>
+						<span className={`mode-thumb${mode === 'mouse' ? ' mouse' : ''}`} />
+						<button type="button" role="radio" aria-checked={mode === 'touch'} tabIndex={-1} aria-label="Touch mode: tap where you want to click" onClick={() => setMode('touch')}>
+							<Icon name="finger" size={19} />
+						</button>
+						<button type="button" role="radio" aria-checked={mode === 'mouse'} tabIndex={-1} aria-label="Mouse mode: use the screen as a trackpad" onClick={() => setMode('mouse')}>
+							<Icon name="mouse" size={19} />
+						</button>
+					</div>
 				</div>
 			</header>
 			)}
 
+			{live && <DesktopLimitBanner machineId={machine.id} notice={limitNotice} />}
+			<div className="console-main">
 			<div ref={screenRef} className="console-screen">
 				{holdFrame && (state === 'connecting' || state === 'lost') && <img className="console-hold" alt="" src={holdFrame} />}
 				<div ref={stageRef} className="console-stage">
@@ -1842,24 +1909,23 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 						className="console-float right"
 						onPointerDown={(e) => {
 							e.stopPropagation()
-							if (keyboardOpen) e.preventDefault()
+							e.preventDefault()
 						}}
 					>
-						<button aria-label="Zoom out" onClick={() => zoomBy(1 / 1.5)} disabled={zoomLabel <= 100}>
+						<button type="button" tabIndex={-1} aria-label="Zoom out" onClick={() => zoomBy(1 / 1.5)} disabled={zoomLabel <= 100}>
 							<Icon name="zoom-out" size={18} />
 						</button>
-						<button className="pct" aria-label="Fit to screen" onClick={fit}>
+						<button type="button" className="pct" tabIndex={-1} aria-label="Fit to screen" onClick={fit}>
 							{zoomLabel}%
 						</button>
-						<button aria-label="Zoom in" onClick={() => zoomBy(1.5)} disabled={zoomLabel >= MAX_ZOOM * 100}>
+						<button type="button" tabIndex={-1} aria-label="Zoom in" onClick={() => zoomBy(1.5)} disabled={zoomLabel >= MAX_ZOOM * 100}>
 							<Icon name="zoom-in" size={18} />
 						</button>
-						<button aria-label="Fill the screen" title="Fill the screen" onClick={fill}>
+						<button type="button" tabIndex={-1} aria-label="Fill the screen" title="Fill the screen" onClick={fill}>
 							<Icon name="fullscreen" size={18} />
 						</button>
 					</div>
 				)}
-				{live && <DesktopLimitBanner machineId={machine.id} notice={limitNotice} />}
 				{!live && (
 					<div className={`console-overlay${holdFrame && (state === 'connecting' || state === 'lost') ? ' hold' : ''}`}>
 						{state === 'connecting' || state === 'lost' ? (
@@ -1890,7 +1956,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 			</div>
 
 			{!deskUi && <div className="console-dock">
-				<button className={`kbd-btn${keyboardOpen ? ' on' : ''}`} aria-label={keyboardOpen ? 'Hide keyboard' : 'Show keyboard'} aria-pressed={keyboardOpen} disabled={!live} onClick={toggleKeyboard}>
+				<button type="button" className={`kbd-btn${keyboardOpen ? ' on' : ''}`} aria-label={keyboardOpen ? 'Hide keyboard' : 'Show keyboard'} aria-pressed={keyboardOpen} disabled={!live} tabIndex={-1} onPointerDown={(e) => e.preventDefault()} onClick={toggleKeyboard}>
 					<Icon name={keyboardOpen ? 'keyboard-hide' : 'keyboard'} size={22} />
 				</button>
 				<div className="console-keys">
@@ -1923,6 +1989,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 							className={k.mod && mods[k.mod] ? 'on' : ''}
 							aria-pressed={k.mod ? mods[k.mod] : undefined}
 							disabled={!live}
+							tabIndex={-1}
 							onPointerDown={(e) => e.preventDefault()}
 							onClick={() => {
 								haptic(5)
@@ -1947,6 +2014,8 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 					<button
 						className="wide"
 						disabled={!live}
+						tabIndex={-1}
+						onPointerDown={(e) => e.preventDefault()}
 						onClick={() => {
 							haptic(12)
 							rfbRef.current?.sendCtrlAltDel()
@@ -1956,6 +2025,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 					</button>
 				</div>
 			</div>}
+			</div>
 			{!deskUi && <textarea
 				ref={input}
 				className="console-input"
@@ -1967,7 +2037,10 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 				onInput={onInput}
 				onCompositionEnd={onCompositionEnd}
 				onKeyDown={onKeyDown}
-				onFocus={() => setKeyboardOpen(true)}
+				onFocus={() => {
+					if (keyboardSuppress.current) return
+					setKeyboardOpen(true)
+				}}
 				onBlur={() => {
 					if (touching.current && keyboardStays.current) touchLostKeyboard.current = true
 					setKeyboardOpen(false)

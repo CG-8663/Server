@@ -14,8 +14,10 @@ import {
 	createRttStats,
 	updateRttStats,
 } from './hyprlandStreamState.mjs'
-import {bindConsoleWheel, clampZoom, desktopOperationNotice, nextTwoFingerGesture, reconcilePointerIds, stalePointersOnPrimary} from './consoleHelpers'
+import {bindConsoleWheel, clampZoom, desktopOperationNotice, evdevOfChar, evdevOfKey, nextTwoFingerGesture, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
+import {RADIO_SELECTOR, rovingKeyDown} from './roving'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
+import {QuietMenu} from './QuietMenu'
 import {Icon} from './icons'
 import {getRailDeviceId, StreamProfilerSheet, type StreamCodec, type StreamProfile, type StreamProfilesResponse} from './screens/StreamProfiler'
 
@@ -188,7 +190,7 @@ export function parseHevcCodecFromAnnexB(data: Uint8Array, fallback: string): st
 // Zero-copy WebGL2 VideoFrame texture blitter with adaptive 5-tap Catmull-Rom bicubic scaling (when scaled) +
 // single-pass AMD FidelityFX CAS 5-tap sharpening and 1:1 physical pixel HiDPI sizing (applied inside draw() so idle screens never flash black).
 type FrameDrawResult = 'ok' | 'need-2d' | 'fail'
-type DrawOpts = {backingW: number; backingH: number; contain: boolean; sharpness: number}
+type DrawOpts = {backingW: number; backingH: number; contain: boolean; sharpness: number; zoom?: number}
 type FrameBlitter = {draw: (frame: VideoFrame, opts: DrawOpts) => FrameDrawResult; destroy: () => void}
 
 const CAS_BICUBIC_FRAG_SHADER = `#version 300 es
@@ -328,6 +330,18 @@ function createFrameBlitter(canvas: HTMLCanvasElement, force2d = false): FrameBl
 			const w = frame.displayWidth || frame.codedWidth
 			const h = frame.displayHeight || frame.codedHeight
 			if (!w || !h) return 'fail'
+			const sized = renderBackingSize({
+				sharpness: opts.sharpness,
+				zoom: opts.zoom ?? 1,
+				screenW: opts.backingW,
+				screenH: opts.backingH,
+				frameW: w,
+				frameH: h,
+				maxTex,
+				contain: opts.contain,
+			})
+			const targetW = sized.w
+			const targetH = sized.h
 			if (glFailed) return 'need-2d'
 			if (gl && prog) {
 				if (gl.isContextLost()) {
@@ -340,9 +354,6 @@ function createFrameBlitter(canvas: HTMLCanvasElement, force2d = false): FrameBl
 				}
 				const ctx = gl
 				try {
-					// 1:1 physical pixel backing store when ResizeObserver reported device pixels, else video resolution.
-					const targetW = Math.max(2, Math.min(maxTex, opts.backingW > 0 ? opts.backingW : w))
-					const targetH = Math.max(2, Math.min(maxTex, opts.backingH > 0 ? opts.backingH : h))
 					let resized = false
 					if (canvas.width !== targetW || canvas.height !== targetH) {
 						canvas.width = targetW
@@ -417,9 +428,9 @@ function createFrameBlitter(canvas: HTMLCanvasElement, force2d = false): FrameBl
 			}
 			if (!ctx2d) ctx2d = canvas.getContext('2d', {alpha: false})
 			if (!ctx2d) return 'fail'
-			if (canvas.width !== w || canvas.height !== h) {
-				canvas.width = w
-				canvas.height = h
+			if (canvas.width !== targetW || canvas.height !== targetH) {
+				canvas.width = targetW
+				canvas.height = targetH
 			}
 			ctx2d.drawImage(frame, 0, 0, canvas.width, canvas.height)
 			return 'ok'
@@ -621,6 +632,7 @@ export function HyprlandView({
 	onStreamFailed,
 	onClose,
 	title,
+	barTitle,
 }: {
 	mode?: 'output' | 'window'
 	address?: string
@@ -639,6 +651,7 @@ export function HyprlandView({
 	onStreamFailed?: (info: {reason: string; everShown: boolean; snapshot: string | null}) => void
 	onClose?: () => void
 	title?: string
+	barTitle?: string
 }) {
 	const [localMuted, setLocalMuted] = useState(false)
 	const muted = controlledMuted ?? localMuted
@@ -657,6 +670,73 @@ export function HyprlandView({
 	const rttStatsRef = useRef<{rttMs: number | null; jitterMs: number; samples: number}>(createRttStats())
 	const audioResyncsRef = useRef(0)
 	const hostRef = useRef<HTMLDivElement>(null)
+	const [coarsePointer, setCoarsePointer] = useState(() => typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches)
+	useEffect(() => {
+		if (typeof matchMedia === 'undefined') return
+		const mq = matchMedia('(pointer: coarse)')
+		const onChange = () => setCoarsePointer(mq.matches)
+		mq.addEventListener('change', onChange)
+		return () => mq.removeEventListener('change', onChange)
+	}, [])
+	// A phone has no hardware pointer. The top bar and the note become buttons in one row, and that row does not take focus.
+	const phoneDock = chrome === 'full' && coarsePointer
+	const [phonePointMode, setPhonePointModeState] = useState<'touch' | 'mouse'>(() => {
+		try {
+			return localStorage.getItem('omarchy-server:console-mode') === 'mouse' ? 'mouse' : 'touch'
+		} catch {
+			return 'touch'
+		}
+	})
+	const phonePointModeRef = useRef(phonePointMode)
+	phonePointModeRef.current = phonePointMode
+	const phoneInputRef = useRef<HTMLTextAreaElement>(null)
+	const [phoneKeyboard, setPhoneKeyboard] = useState(false)
+	const phoneKeyboardSuppress = useRef(false)
+	const phoneKeyboardWasOpen = useRef(false)
+	const [phoneMods, setPhoneMods] = useState({Ctrl: false, Alt: false, Shift: false, Super: false})
+	const phoneModRef = useRef(0)
+	useEffect(() => {
+		if (!phoneDock) return
+		const vv = window.visualViewport
+		const blurTyping = () => {
+			const el = phoneInputRef.current
+			if (el && document.activeElement === el) el.blur()
+		}
+		const hide = () => {
+			phoneKeyboardSuppress.current = true
+			phoneKeyboardWasOpen.current = false
+			setPhoneKeyboard(false)
+			blurTyping()
+			requestAnimationFrame(blurTyping)
+		}
+		let lastInset = 0
+		const sync = () => {
+			if (!vv) return
+			const inset = phoneKeyboardInset(window.innerHeight, vv.height, vv.offsetTop)
+			const open = phoneKeyboardVisible(inset)
+			const fell = phoneKeyboardVisible(lastInset) && !open
+			lastInset = inset
+			if (fell) {
+				hide()
+				return
+			}
+			if (!open) {
+				phoneKeyboardSuppress.current = false
+				return
+			}
+			if (phoneKeyboardSuppress.current) return
+			phoneKeyboardWasOpen.current = true
+			setPhoneKeyboard(true)
+		}
+		window.addEventListener('omarchy:hide-typing', hide)
+		vv?.addEventListener('resize', sync)
+		vv?.addEventListener('scroll', sync)
+		return () => {
+			window.removeEventListener('omarchy:hide-typing', hide)
+			vv?.removeEventListener('resize', sync)
+			vv?.removeEventListener('scroll', sync)
+		}
+	}, [phoneDock])
 	const canvasRef = useRef<HTMLCanvasElement>(null)
 	const fpsSpanRef = useRef<HTMLSpanElement>(null)
 	const statsOverlayRef = useRef<HTMLDivElement>(null)
@@ -666,6 +746,23 @@ export function HyprlandView({
 
 	const codedSizeRef = useRef<{w: number; h: number}>({w: 0, h: 0})
 	const targetBackingRef = useRef<{w: number; h: number}>({w: 0, h: 0})
+	const backingKeyRef = useRef('')
+	const zoomRef = useRef({z: 1, x: 0, y: 0})
+	const noteBackingSize = () => {
+		const sized = renderBackingSize({
+			sharpness: sharpnessRef.current,
+			zoom: zoomRef.current.z,
+			screenW: targetBackingRef.current.w,
+			screenH: targetBackingRef.current.h,
+			frameW: codedSizeRef.current.w,
+			frameH: codedSizeRef.current.h,
+			contain: containRef.current,
+		})
+		const key = `${sized.w}x${sized.h}`
+		if (key === backingKeyRef.current) return false
+		backingKeyRef.current = key
+		return true
+	}
 	const canvasRectRef = useRef<{left: number; top: number; width: number; height: number} | null>(null)
 
 	// Reusable pre-allocated binary input buffers (zero GC allocation per mouse move / click / scroll / keypress)
@@ -732,6 +829,8 @@ export function HyprlandView({
 			else localStorage.setItem(QUALITY_TIER_KEY, nextTier)
 		} catch {}
 		sendLiveReconfig(nextTier, chromaOverrideRef.current)
+		const ws = wsRef.current
+		if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'keyframe'}))
 	}
 
 	const toggleChroma444 = () => {
@@ -762,18 +861,16 @@ export function HyprlandView({
 		sendLiveReconfig(tierOverrideRef.current, next, nextFallback)
 	}
 
-	const cycleSharpness = () => {
-		const next = SHARPNESS_PRESETS[sharpnessPreset].next
+	const setSharpness = (next: SharpnessPreset) => {
 		setSharpnessPresetState(next)
 		sharpnessRef.current = SHARPNESS_PRESETS[next].value
 		try {
 			localStorage.setItem(SHARPNESS_KEY, next)
 		} catch {}
-		// Request one immediate frame refresh so static screens show the updated sharpness uniform immediately.
+		redrawRef.current()
+		noteBackingSize()
 		const ws = wsRef.current
-		if (ws && ws.readyState === WebSocket.OPEN) {
-			ws.send(JSON.stringify({type: 'keyframe'}))
-		}
+		if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'keyframe'}))
 	}
 
 	const profilesQ = useQuery({
@@ -843,6 +940,7 @@ export function HyprlandView({
 				defaultFps: fps,
 			})
 		: null
+	const qualityChoice = resolvedConfig?.selectorValue ?? (tierOverride ?? (activeProfile ? 'profile' : 'balanced'))
 	const refreshCanvasRect = () => {
 		const el = canvasRef.current
 		if (!el) return null
@@ -863,6 +961,7 @@ export function HyprlandView({
 	useEffect(() => {
 		const onWinChange = () => {
 			canvasRectRef.current = null
+			placePhoneCursorRef.current()
 		}
 		window.addEventListener('resize', onWinChange, {passive: true})
 		window.addEventListener('scroll', onWinChange, {passive: true, capture: true})
@@ -877,15 +976,22 @@ export function HyprlandView({
 				const entry = entries[0]
 				if (!entry) return
 				const dpcb = (entry as ResizeObserverEntry & {devicePixelContentBoxSize?: ReadonlyArray<{inlineSize: number; blockSize: number}>}).devicePixelContentBoxSize?.[0]
+				let nextW = 0
+				let nextH = 0
 				if (dpcb && dpcb.inlineSize > 0 && dpcb.blockSize > 0) {
-					targetBackingRef.current = {w: Math.round(dpcb.inlineSize), h: Math.round(dpcb.blockSize)}
+					nextW = Math.round(dpcb.inlineSize)
+					nextH = Math.round(dpcb.blockSize)
 				} else if (entry.contentRect.width > 0 && entry.contentRect.height > 0) {
 					const dpr = Math.min(4, Math.max(1, window.devicePixelRatio || 1))
-					targetBackingRef.current = {
-						w: Math.round(entry.contentRect.width * dpr),
-						h: Math.round(entry.contentRect.height * dpr),
-					}
+					nextW = Math.round(entry.contentRect.width * dpr)
+					nextH = Math.round(entry.contentRect.height * dpr)
 				}
+				if (nextW > 0 && nextH > 0 && (nextW !== targetBackingRef.current.w || nextH !== targetBackingRef.current.h)) {
+					targetBackingRef.current = {w: nextW, h: nextH}
+					redrawRef.current()
+					noteBackingSize()
+				}
+				placePhoneCursorRef.current()
 			})
 			try {
 				ro.observe(canvasEl, {box: 'device-pixel-content-box' as ResizeObserverBoxOptions})
@@ -1010,19 +1116,26 @@ export function HyprlandView({
 	const stageRef = useRef<HTMLDivElement>(null)
 	const hasPointerRawRef = useRef(typeof window !== 'undefined' && 'onpointerrawupdate' in window)
 	const zoomElRef = useRef<HTMLDivElement>(null)
-	const zoomRef = useRef({z: 1, x: 0, y: 0})
 	const touchPts = useRef(new Map<number, {x: number; y: number}>())
 	const pinchRef = useRef<null | {
 		dist: number
 		mid: {x: number; y: number}
 		view: {z: number; x: number; y: number}
 		type: 'undecided' | 'pinch' | 'scroll'
+		tap?: boolean
 		scrollDist: number
 		scrollAcc: number
 		scrollAccX: number
 		lastMid: {x: number; y: number}
+		started: number
 	}>(null)
-	const touchDragRef = useRef<null | {id: number; down: boolean; panning: boolean; moved: boolean; start: {x: number; y: number}; last: {x: number; y: number}}>(null)
+	const touchDragRef = useRef<null | {id: number; down: boolean; panning: boolean; moved: boolean; pendingRight?: boolean; startTime: number; start: {x: number; y: number}; last: {x: number; y: number}}>(null)
+	const phoneCursor = useRef({ux: 32768, uy: 32768})
+	const phoneCursorEl = useRef<HTMLDivElement>(null)
+	const lastPhoneTap = useRef(0)
+	const lastFrameRef = useRef<VideoFrame | null>(null)
+	const redrawRef = useRef<() => void>(() => {})
+	const placePhoneCursorRef = useRef<() => void>(() => {})
 	const lastKeyframeReq = useRef(0)
 	const onResizeRef = useRef(onResize)
 	onResizeRef.current = onResize
@@ -1412,6 +1525,7 @@ export function HyprlandView({
 					backingH: targetBackingRef.current.h,
 					contain: containRef.current,
 					sharpness: sharpnessRef.current,
+					zoom: zoomRef.current.z,
 				})
 				if (res === 'need-2d') {
 					blitter.destroy()
@@ -1421,6 +1535,24 @@ export function HyprlandView({
 					return
 				}
 				if (res !== 'ok') return
+				try {
+					const copy = frame.clone()
+					lastFrameRef.current?.close()
+					lastFrameRef.current = copy
+				} catch {
+					/* the next frame still uses the new sharpness */
+				}
+				redrawRef.current = () => {
+					const held = lastFrameRef.current
+					if (!held || !blitter) return
+					blitter.draw(held, {
+						backingW: targetBackingRef.current.w,
+						backingH: targetBackingRef.current.h,
+						contain: containRef.current,
+						sharpness: sharpnessRef.current,
+						zoom: zoomRef.current.z,
+					})
+				}
 				const t0 = decodeStartMap.get(frame.timestamp)
 				if (t0 !== undefined) {
 					decodeStartMap.delete(frame.timestamp)
@@ -1743,6 +1875,9 @@ export function HyprlandView({
 
 		return () => {
 			disposed = true
+			redrawRef.current = () => {}
+			lastFrameRef.current?.close()
+			lastFrameRef.current = null
 			if (pendingFrame) {
 				pendingFrame.close()
 				pendingFrame = null
@@ -1858,8 +1993,7 @@ export function HyprlandView({
 		}
 	}
 
-	const handlePointerMotion = (clientX: number, clientY: number) => {
-		const {ux, uy} = normXYFromClient(clientX, clientY)
+	const queueNormPointer = (ux: number, uy: number) => {
 		if (ux === lastSentXYRef.current.ux && uy === lastSentXYRef.current.uy && !pendingPtrRef.current) return
 		const now = performance.now()
 		const elapsed = now - lastPtrSendRef.current
@@ -1882,6 +2016,44 @@ export function HyprlandView({
 		}
 	}
 
+	const handlePointerMotion = (clientX: number, clientY: number) => {
+		const {ux, uy} = normXYFromClient(clientX, clientY)
+		queueNormPointer(ux, uy)
+	}
+
+	// Mouse mode keeps a cursor on the picture and moves it like a trackpad. Touch mode taps the picture itself.
+	const placePhoneCursor = () => {
+		const el = phoneCursorEl.current
+		const stage = stageRef.current
+		if (!el || !stage) return
+		const r = canvasRectRef.current ?? refreshCanvasRect()
+		if (!r || r.width <= 0) {
+			el.style.opacity = '0'
+			return
+		}
+		const box = stage.getBoundingClientRect()
+		const x = r.left - box.left + (phoneCursor.current.ux / 65535) * r.width
+		const y = r.top - box.top + (phoneCursor.current.uy / 65535) * r.height
+		el.style.transform = `translate(${x}px, ${y}px)`
+		el.style.opacity = '1'
+	}
+	placePhoneCursorRef.current = placePhoneCursor
+
+	const nudgePhoneCursor = (dx: number, dy: number) => {
+		const r = canvasRectRef.current ?? refreshCanvasRect()
+		const width = Math.max(1, r?.width ?? 1)
+		const speed = Math.hypot(dx, dy)
+		const accel = 1.2 + Math.min(speed / 12, 1.6)
+		const scale = (65535 / width) * accel
+		const c = phoneCursor.current
+		phoneCursor.current = {
+			ux: Math.max(0, Math.min(65535, Math.round(c.ux + dx * scale))),
+			uy: Math.max(0, Math.min(65535, Math.round(c.uy + dy * scale))),
+		}
+		placePhoneCursor()
+		queueNormPointer(phoneCursor.current.ux, phoneCursor.current.uy)
+	}
+
 	// The direct GPU picture replaced the VNC console, which is what used to pinch-zoom on a phone.
 	// touch-action: none also blocks the browser's own pinch, so the zoom has to live here.
 	const applyZoom = (z: number, x: number, y: number) => {
@@ -1889,9 +2061,12 @@ export function HyprlandView({
 		const zoomEl = zoomElRef.current
 		if (!stage || !zoomEl) return
 		const next = clampZoom(z, x, y, stage.clientWidth, stage.clientHeight)
+		const prevZ = zoomRef.current.z
 		zoomRef.current = next
 		zoomEl.style.transform = next.z <= 1 ? '' : `translate(${next.x}px, ${next.y}px) scale(${next.z})`
 		canvasRectRef.current = null
+		if (prevZ !== next.z && noteBackingSize()) redrawRef.current()
+		placePhoneCursor()
 	}
 	const applyZoomRef = useRef(applyZoom)
 	applyZoomRef.current = applyZoom
@@ -1924,13 +2099,13 @@ export function HyprlandView({
 			pinchRef.current = null
 			if (touchPts.current.size === 1) {
 				const [id, p] = [...touchPts.current.entries()][0]
-				touchDragRef.current = {id, down: false, panning: zoomRef.current.z > 1.01, moved: true, start: p, last: p}
+				touchDragRef.current = {id, down: false, panning: zoomRef.current.z > 1.01, moved: true, startTime: performance.now(), start: p, last: p}
 			} else touchDragRef.current = null
 			return
 		}
 		const t = touchPair()
 		if (!t) return
-		pinchRef.current = {dist: t.dist, mid: t.mid, view: {...zoomRef.current}, type: 'undecided', scrollDist: t.dist, scrollAcc: 0, scrollAccX: 0, lastMid: t.mid}
+		pinchRef.current = {dist: t.dist, mid: t.mid, view: {...zoomRef.current}, type: 'undecided', tap: true, scrollDist: t.dist, scrollAcc: 0, scrollAccX: 0, lastMid: t.mid, started: performance.now()}
 		touchDragRef.current = null
 	}
 
@@ -1962,7 +2137,7 @@ export function HyprlandView({
 		if (e.pointerType === 'mouse') {
 			e.preventDefault()
 			ensureAudioCtx()
-			hostRef.current?.focus({preventScroll: true})
+			if (!phoneDock) hostRef.current?.focus({preventScroll: true})
 			flushPendingMove()
 			const {ux, uy} = normXYFromClient(e.clientX, e.clientY)
 			const button = mouseButtonEvdev(e.button)
@@ -1972,21 +2147,35 @@ export function HyprlandView({
 		}
 		e.preventDefault()
 		ensureAudioCtx()
-		hostRef.current?.focus({preventScroll: true})
+		if (!phoneDock) hostRef.current?.focus({preventScroll: true})
 		if (stalePointersOnPrimary(e.isPrimary, touchPts.current.size)) abandonTouchGesture()
 		const p = {x: e.clientX, y: e.clientY}
 		touchPts.current.set(e.pointerId, p)
 		if (touchPts.current.size === 1) {
 			pinchRef.current = null
-			touchDragRef.current = {id: e.pointerId, down: false, panning: false, moved: false, start: p, last: p}
+			const now = performance.now()
+			const drag = {id: e.pointerId, down: false, panning: false, moved: false, startTime: now, start: p, last: p}
+			// Mouse mode: a second tap while the first is still recent holds the button down so the drag can move a window.
+			if (phonePointModeRef.current === 'mouse' && now - lastPhoneTap.current < 320) {
+				drag.down = true
+				const button = mouseButtonEvdev(0)
+				heldButtons.current.add(button)
+				sendBinaryButton(button, true, phoneCursor.current.ux, phoneCursor.current.uy)
+			}
+			touchDragRef.current = drag
 			return
 		}
 		// The first finger may already have pressed the remote button. Let it go before zooming.
+		// A drag that already moved is not a two-finger tap, so lifting it must not right-click.
+		// The gesture stays undecided, so a later spread can still pinch.
+		const prior = touchDragRef.current
+		const now = performance.now()
 		releaseTouchButtons()
 		touchDragRef.current = null
 		if (touchPts.current.size === 2) {
 			const t = touchPair()
-			if (t) pinchRef.current = {dist: t.dist, mid: t.mid, view: {...zoomRef.current}, type: 'undecided', scrollDist: t.dist, scrollAcc: 0, scrollAccX: 0, lastMid: t.mid}
+			const tap = phoneSecondFingerTap(prior ? {moved: prior.moved, down: prior.down, panning: prior.panning, elapsedMs: now - prior.startTime} : null)
+			if (t) pinchRef.current = {dist: t.dist, mid: t.mid, view: {...zoomRef.current}, type: 'undecided', tap, scrollDist: t.dist, scrollAcc: 0, scrollAccX: 0, lastMid: t.mid, started: now}
 		}
 	}
 
@@ -2042,6 +2231,26 @@ export function HyprlandView({
 		const drag = touchDragRef.current
 		if (!drag || drag.id !== e.pointerId) return
 		const travel = Math.hypot(p.x - drag.start.x, p.y - drag.start.y)
+		if (phonePointModeRef.current === 'mouse') {
+			// A two-finger tap lifts one finger first. Hold the right click until that finger moves.
+			if (drag.pendingRight && travel <= 9) {
+				drag.last = p
+				return
+			}
+			if (drag.pendingRight) drag.pendingRight = false
+			const dx = p.x - drag.last.x
+			const dy = p.y - drag.last.y
+			if (!drag.moved && travel > 9) {
+				drag.moved = true
+				if (!drag.down && zoomRef.current.z > 1.01) drag.panning = true
+			}
+			if (drag.moved) {
+				if (drag.panning) applyZoom(zoomRef.current.z, zoomRef.current.x + dx, zoomRef.current.y + dy)
+				else nudgePhoneCursor(dx, dy)
+			}
+			drag.last = p
+			return
+		}
 		if (!drag.moved && travel > 9) {
 			drag.moved = true
 			if (zoomRef.current.z > 1.01) drag.panning = true
@@ -2060,16 +2269,32 @@ export function HyprlandView({
 
 	const finishTouchPointer = (e: StagePointer) => {
 		if (!touchPts.current.has(e.pointerId)) return
-		const wasPinch = !!pinchRef.current && touchPts.current.size >= 2
+		const pinch = pinchRef.current
+		const wasPinch = !!pinch && touchPts.current.size >= 2
 		touchPts.current.delete(e.pointerId)
-		if (wasPinch) {
+		if (wasPinch && pinch) {
+			const lift = phoneFingerLift({
+				mode: phonePointModeRef.current,
+				fingersAfter: touchPts.current.size,
+				pinch: {type: pinch.type, elapsedMs: performance.now() - pinch.started, tap: pinch.tap},
+				pendingRight: false,
+				moved: false,
+				panning: false,
+				holding: false,
+				elapsedMs: 0,
+			})
 			if (touchPts.current.size >= 2) rebaselineTouch()
 			else {
 				pinchRef.current = null
 				if (touchPts.current.size === 1) {
 					const [id, p] = [...touchPts.current.entries()][0]
-					touchDragRef.current = {id, down: false, panning: zoomRef.current.z > 1.01, moved: true, start: p, last: p}
+					touchDragRef.current = {id, down: false, panning: zoomRef.current.z > 1.01, moved: true, pendingRight: lift === 'arm', startTime: performance.now(), start: p, last: p}
 				} else touchDragRef.current = null
+			}
+			if (lift === 'right') {
+				const button = mouseButtonEvdev(2)
+				sendBinaryButton(button, true, phoneCursor.current.ux, phoneCursor.current.uy)
+				sendBinaryButton(button, false, phoneCursor.current.ux, phoneCursor.current.uy)
 			}
 			if (touchPts.current.size === 0 && zoomRef.current.z < 1.05) applyZoom(1, 0, 0)
 			return
@@ -2077,19 +2302,29 @@ export function HyprlandView({
 		const drag = touchDragRef.current
 		if (!drag || drag.id !== e.pointerId) return
 		touchDragRef.current = null
-		if (drag.down) {
+		const lift = phoneFingerLift({
+			mode: phonePointModeRef.current,
+			fingersAfter: 0,
+			pinch: null,
+			pendingRight: !!drag.pendingRight,
+			moved: drag.moved,
+			panning: drag.panning,
+			holding: drag.down,
+			elapsedMs: performance.now() - drag.startTime,
+		})
+		const at = phonePointModeRef.current === 'mouse' ? phoneCursor.current : normXYFromClient(e.clientX, e.clientY)
+		if (lift === 'release') {
 			flushPendingMove()
 			const button = mouseButtonEvdev(0)
 			heldButtons.current.delete(button)
-			const {ux, uy} = normXYFromClient(e.clientX, e.clientY)
-			sendBinaryButton(button, false, ux, uy)
+			sendBinaryButton(button, false, at.ux, at.uy)
 			return
 		}
-		if (!drag.moved && !drag.panning) {
-			const {ux, uy} = normXYFromClient(e.clientX, e.clientY)
-			const button = mouseButtonEvdev(0)
-			sendBinaryButton(button, true, ux, uy)
-			sendBinaryButton(button, false, ux, uy)
+		if (lift === 'right' || lift === 'left') {
+			const button = mouseButtonEvdev(lift === 'right' ? 2 : 0)
+			sendBinaryButton(button, true, at.ux, at.uy)
+			sendBinaryButton(button, false, at.ux, at.uy)
+			if (lift === 'left' && phonePointModeRef.current === 'mouse') lastPhoneTap.current = performance.now()
 		}
 	}
 
@@ -2228,6 +2463,89 @@ export function HyprlandView({
 		})
 	}, [canvasMode])
 
+	phoneModRef.current = (phoneMods.Shift ? 1 : 0) | (phoneMods.Ctrl ? 4 : 0) | (phoneMods.Alt ? 8 : 0) | (phoneMods.Super ? 64 : 0)
+	const tapPhoneCode = (code: number) => {
+		const mods = phoneModRef.current
+		sendBinaryKey(code, true, mods)
+		sendBinaryKey(code, false, mods)
+		if (mods) setPhoneMods({Ctrl: false, Alt: false, Shift: false, Super: false})
+	}
+	const togglePhoneKeyboard = () => {
+		const el = phoneInputRef.current
+		if (!el) return
+		const vv = window.visualViewport
+		const shown = (vv ? phoneKeyboardVisible(phoneKeyboardInset(window.innerHeight, vv.height, vv.offsetTop)) : false) || phoneKeyboard
+		if (shown) {
+			phoneKeyboardSuppress.current = true
+			phoneKeyboardWasOpen.current = false
+			setPhoneKeyboard(false)
+			el.blur()
+			return
+		}
+		phoneKeyboardSuppress.current = false
+		setPhoneKeyboard(true)
+		if (document.activeElement === el) el.blur()
+		el.focus({preventScroll: true})
+	}
+	const sendPhoneText = (text: string) => {
+		const chars = [...text.replace(/\r\n?/g, '\n')]
+		chars.forEach((ch, i) => {
+			const step = evdevOfChar(ch)
+			if (!step) return
+			const mods = step.mods | phoneModRef.current
+			window.setTimeout(() => {
+				sendBinaryKey(step.code, true, mods)
+				sendBinaryKey(step.code, false, mods)
+			}, i * 20)
+		})
+	}
+	const onPhoneInput = (e: React.FormEvent<HTMLTextAreaElement>) => {
+		const native = e.nativeEvent
+		const isComposing = native instanceof InputEvent && native.isComposing
+		if (native instanceof InputEvent && native.inputType === 'deleteContentBackward') {
+			const code = evdevOfKey('Backspace')
+			if (code != null) tapPhoneCode(code)
+			return
+		}
+		if (!shouldSendConsoleInput({type: 'input', isComposing})) return
+		const el = e.currentTarget
+		const value = el.value
+		el.value = ''
+		if (value) {
+			sendPhoneText(value)
+			if (phoneModRef.current) setPhoneMods({Ctrl: false, Alt: false, Shift: false, Super: false})
+		}
+	}
+	const onPhoneCompositionEnd = (e: React.CompositionEvent<HTMLTextAreaElement>) => {
+		if (!shouldSendConsoleInput({type: 'compositionend', isComposing: true})) return
+		const el = e.currentTarget
+		const value = el.value
+		el.value = ''
+		if (value) {
+			sendPhoneText(value)
+			if (phoneModRef.current) setPhoneMods({Ctrl: false, Alt: false, Shift: false, Super: false})
+		}
+	}
+	const onPhoneKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+		const code = evdevOfKey(e.key)
+		if (code == null) return
+		e.preventDefault()
+		tapPhoneCode(code)
+	}
+	const quietDown = (e: React.PointerEvent) => e.preventDefault()
+	const setPhonePointMode = (next: 'touch' | 'mouse') => {
+		setPhonePointModeState(next)
+		try {
+			localStorage.setItem('omarchy-server:console-mode', next)
+		} catch {
+			/* the button still switches for this view */
+		}
+		if (next === 'mouse') {
+			const last = lastSentXYRef.current
+			phoneCursor.current = last.ux >= 0 ? {ux: last.ux, uy: last.uy} : {ux: 32768, uy: 32768}
+			requestAnimationFrame(() => placePhoneCursor())
+		}
+	}
 	const encoderLabel =
 		meta?.encoder === 'hevc444_vaapi_dmabuf'
 			? 'HEVC 4:4:4 DMA-BUF'
@@ -2244,8 +2562,8 @@ export function HyprlandView({
 	return (
 		<div
 			ref={hostRef}
-			className={`hypr-view${chrome === 'rail' ? ' rail' : ''}`}
-			tabIndex={0}
+			className={`hypr-view${chrome === 'rail' ? ' rail' : ''}${phoneDock ? ' phone' : ''}`}
+			tabIndex={phoneDock ? -1 : 0}
 			onFocus={() => {
 				if (effectiveMode === 'window' && effectiveAddress) {
 					mutate('hyprland.dispatch', {action: 'focus', address: effectiveAddress}).catch(() => {})
@@ -2276,7 +2594,91 @@ export function HyprlandView({
 				sendBinaryKey(code, false, modsMask(e))
 			}}
 		>
-			{chrome === 'full' ? (
+			{phoneDock && (
+				<header className="console-bar">
+					{onClose && (
+						<button type="button" className="round-btn" aria-label="Back" tabIndex={-1} onPointerDown={quietDown} onClick={onClose}>
+							<Icon name="back" size={20} />
+							<i className={`dot ${status === 'live' ? 'live' : status === 'connecting' ? '' : 'down'}`} />
+						</button>
+					)}
+					<div className="console-title">
+						<b>{barTitle || title || 'Desktop'}</b>
+						<span>
+							<i className={`dot ${status === 'live' ? 'live' : status === 'connecting' ? '' : 'down'}`} />
+							<span>
+								{status === 'live'
+									? `${mode === 'window' ? title || 'Window' : 'Desktop'} · ${qualityChoice === 'profile' ? 'Profile' : qualityChoice === 'ultra' ? 'Ultra' : qualityChoice === 'high' ? 'High' : 'Balanced'} · ${sharpnessPreset === 'off' ? 'Off' : sharpnessPreset === 'max' ? 'Max' : 'Crisp'}`
+									: status === 'connecting'
+										? 'Connecting…'
+										: 'Unavailable'}
+							</span>
+						</span>
+					</div>
+					<div className="console-bar-menus">
+						<QuietMenu
+							icon="gauge"
+							label="Quality"
+							value={qualityChoice}
+							options={[
+								...(activeProfile ? [{value: 'profile', label: `Profile (${Math.round(activeProfile.bitrate / 1000)} Mbps)`}] : []),
+								{value: 'balanced', label: QUALITY_TIERS.balanced.label},
+								{value: 'high', label: QUALITY_TIERS.high.label},
+								{value: 'ultra', label: QUALITY_TIERS.ultra.label},
+							]}
+							onChange={(value) => setQualityChoice(value as 'profile' | StreamQualityTier)}
+						/>
+						{onSelectTarget && windows.length > 0 && (
+							<QuietMenu
+								icon={mode === 'window' ? 'window' : 'machine'}
+								label="Display"
+								value={mode === 'window' ? address : '__output__'}
+								options={[{value: '__output__', label: 'Desktop'}, ...windows.map((w) => ({value: w.address, label: w.title || 'Window'}))]}
+								onChange={(value) => {
+									if (!onSelectTarget) return
+									if (value === '__output__') onSelectTarget({mode: 'output', address: '', title: 'Full Desktop'})
+									else {
+										const picked = windows.find((item) => item.address === value)
+										if (picked) onSelectTarget({mode: 'window', address: picked.address, title: picked.title})
+									}
+								}}
+							/>
+						)}
+						<QuietMenu
+							icon="contrast"
+							label="Sharpness"
+							value={sharpnessPreset}
+							options={[
+								{value: 'off', label: 'Screen resolution'},
+								{value: 'crisp', label: 'Sharp when zoomed'},
+								{value: 'max', label: 'Full resolution'},
+							]}
+							onChange={(value) => setSharpness(value as SharpnessPreset)}
+						/>
+						<QuietMenu
+							icon="settings"
+							label="Options"
+							actions={[
+								...(caps?.supports444 ? [{id: 'chroma', label: '4:4:4', pressed: confirmedCodec !== null ? confirmedCodec === 'hevc444' : !!resolvedConfig?.chroma444, onPick: toggleChroma444}] : []),
+								{id: 'profiles', label: 'Profiles', pressed: showProfiler, onPick: () => { releaseHeldInputs(); setShowProfiler(true) }},
+								{id: 'stats', label: 'Stats', pressed: showStats, onPick: () => setShowStats((on) => !on)},
+								{id: 'audio', label: muted ? 'Audio off' : 'Audio on', pressed: !muted, onPick: toggleMute},
+								...(onFallbackVnc ? [{id: 'vnc', label: 'Another way', onPick: onFallbackVnc}] : []),
+							]}
+						/>
+					</div>
+					<div className="mode-switch" role="radiogroup" aria-label="Input mode" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR, 'horizontal')} onPointerDownCapture={quietDown}>
+						<span className={`mode-thumb${phonePointMode === 'mouse' ? ' mouse' : ''}`} />
+						<button type="button" role="radio" aria-checked={phonePointMode === 'touch'} tabIndex={-1} aria-label="Touch mode: tap where you want to click" onClick={() => setPhonePointMode('touch')}>
+							<Icon name="finger" size={19} />
+						</button>
+						<button type="button" role="radio" aria-checked={phonePointMode === 'mouse'} tabIndex={-1} aria-label="Mouse mode: use the screen as a trackpad" onClick={() => setPhonePointMode('mouse')}>
+							<Icon name="mouse" size={19} />
+						</button>
+					</div>
+				</header>
+			)}
+			{phoneDock ? null : chrome === 'full' ? (
 				<div className="hypr-hud">
 					<span className="hypr-pill">
 						<Icon name="gpu" size={14} />
@@ -2347,9 +2749,11 @@ export function HyprlandView({
 						>
 							Profiles
 						</button>
-						<button type="button" className="btn small" onClick={cycleSharpness} title="Cycle WebGL2 AMD FidelityFX CAS sharpening">
-							{SHARPNESS_PRESETS[sharpnessPreset].label}
-						</button>
+						<select className="hypr-select" aria-label="Sharpness" value={sharpnessPreset} onChange={(e) => setSharpness(e.target.value as SharpnessPreset)} title="Picture resolution">
+							<option value="off">Screen resolution</option>
+							<option value="crisp">Sharp when zoomed</option>
+							<option value="max">Full resolution</option>
+						</select>
 						<button type="button" className={`btn small${showStats ? ' primary' : ''}`} onClick={() => setShowStats((s) => !s)} title="Toggle live GPU engine telemetry overlay">
 							Stats
 						</button>
@@ -2378,6 +2782,15 @@ export function HyprlandView({
 				)
 			)}
 
+			{status === 'live' && <DesktopLimitBanner machineId="desktop" notice={desktopOperationNotice({encoder: meta?.encoder})} />}
+			{sessionLocked && status !== 'error' && (phoneDock || showingLockScreen || mode === 'output') && (
+				<DesktopLimitBanner
+					machineId="desktop-lock"
+					notice={{id: 'locked', text: 'Click the lock screen and type your Linux password. Your app returns automatically.'}}
+					action={mode === 'window' ? {label: showingLockScreen ? 'Hide lock screen' : 'Show lock screen', onClick: () => setShowingLockScreen((shown) => !shown)} : null}
+				/>
+			)}
+			<div className="console-main">
 			<div
 				ref={stageRef}
 				className="hypr-stage"
@@ -2391,12 +2804,16 @@ export function HyprlandView({
 				onPointerCancel={onStagePointerCancel}
 				onPointerLeave={onStagePointerLeave}
 			>
-				{status === 'live' && <DesktopLimitBanner machineId="desktop" notice={desktopOperationNotice({encoder: meta?.encoder})} />}
 				<div ref={zoomElRef} className="hypr-zoom">
 					<canvas key={canvasMode} ref={canvasRef} className="hypr-canvas" />
 				</div>
-			</div>
-
+				{phoneDock && phonePointMode === 'mouse' && (
+					<div ref={phoneCursorEl} className="console-cursor" aria-hidden="true">
+						<svg width="22" height="22" viewBox="0 0 24 24">
+							<path d="M4 2.5v17.2l4.7-4.4 3 6.7 3.1-1.4-3-6.6 6.4-.4z" fill="#fff" stroke="#111" strokeWidth="1.4" strokeLinejoin="round" />
+						</svg>
+					</div>
+				)}
 			{showStats && (
 				<div
 					ref={statsOverlayRef}
@@ -2424,48 +2841,9 @@ export function HyprlandView({
 					Collecting engine telemetry…
 				</div>
 			)}
+			</div>
 
-			{sessionLocked && status !== 'error' &&
-				(showingLockScreen || mode === 'output' ? (
-					<div
-						role="status"
-						onPointerDown={(e) => e.stopPropagation()}
-						onKeyDown={(e) => e.stopPropagation()}
-						onKeyUp={(e) => e.stopPropagation()}
-						style={{
-							position: 'absolute',
-							top: 10,
-							left: '50%',
-							transform: 'translateX(-50%)',
-							zIndex: 8,
-							background: 'rgba(18, 20, 26, 0.94)',
-							color: '#f8fafc',
-							border: '1px solid rgba(251, 191, 36, 0.5)',
-							borderRadius: 999,
-							padding: '6px 12px',
-							fontSize: 12,
-							display: 'flex',
-							alignItems: 'center',
-							gap: 8,
-							backdropFilter: 'blur(10px)',
-							maxWidth: 'calc(100% - 24px)',
-							boxShadow: '0 8px 24px rgba(0, 0, 0, 0.45)',
-						}}
-					>
-						<Icon name="key" size={14} />
-						<span>Click the lock screen and type your Linux password. Your app returns automatically</span>
-						{mode === 'window' && (
-							<button
-								type="button"
-								className="btn small"
-								style={{padding: '3px 10px', fontSize: 12}}
-								onClick={() => setShowingLockScreen(false)}
-							>
-								Hide lock screen
-							</button>
-						)}
-					</div>
-				) : (
+			{sessionLocked && status !== 'error' && !phoneDock && mode === 'window' && !showingLockScreen && (
 					<div
 						role="dialog"
 						aria-label="Desktop locked"
@@ -2520,7 +2898,67 @@ export function HyprlandView({
 							</div>
 						</div>
 					</div>
-				))}
+			)}
+
+			{phoneDock && (
+				<div className="console-dock">
+					<button type="button" className={`kbd-btn${phoneKeyboard ? ' on' : ''}`} aria-label={phoneKeyboard ? 'Hide keyboard' : 'Show keyboard'} aria-pressed={phoneKeyboard} disabled={status !== 'live'} tabIndex={-1} onPointerDown={quietDown} onClick={togglePhoneKeyboard}>
+						<Icon name={phoneKeyboard ? 'keyboard-hide' : 'keyboard'} size={22} />
+					</button>
+					<div className="console-keys">
+						{(
+							[
+								{label: 'esc', code: 1},
+								{label: 'tab', code: 15},
+								{label: 'ctrl', mod: 'Ctrl' as const},
+								{label: 'alt', mod: 'Alt' as const},
+								{label: 'shift', mod: 'Shift' as const},
+								{label: 'super', mod: 'Super' as const},
+								{label: '←', code: 105},
+								{label: '↑', code: 103},
+								{label: '↓', code: 108},
+								{label: '→', code: 106},
+								{label: '⏎', code: 28},
+								{label: '⌫', code: 14},
+							] as {label: string; code?: number; mod?: 'Ctrl' | 'Alt' | 'Shift' | 'Super'}[]
+						).map((key) => (
+							<button
+								key={key.label}
+								type="button"
+								className={key.mod && phoneMods[key.mod] ? 'on' : ''}
+								aria-pressed={key.mod ? phoneMods[key.mod] : undefined}
+								disabled={status !== 'live'}
+								tabIndex={-1}
+								onPointerDown={quietDown}
+								onClick={() => {
+									if (key.mod) setPhoneMods((mods) => ({...mods, [key.mod!]: !mods[key.mod!]}))
+									else if (key.code) tapPhoneCode(key.code)
+								}}
+							>
+								{key.label}
+							</button>
+						))}
+					</div>
+					<textarea
+						ref={phoneInputRef}
+						className="console-input"
+						aria-label="Type into the desktop"
+						autoCapitalize="off"
+						autoCorrect="off"
+						autoComplete="off"
+						spellCheck={false}
+						onInput={onPhoneInput}
+						onCompositionEnd={onPhoneCompositionEnd}
+						onKeyDown={onPhoneKeyDown}
+						onFocus={() => {
+							if (phoneKeyboardSuppress.current) return
+							setPhoneKeyboard(true)
+						}}
+						onBlur={() => setPhoneKeyboard(false)}
+					/>
+				</div>
+			)}
+			</div>
 
 			{status !== 'live' && (
 				<div className="console-overlay">

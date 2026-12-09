@@ -71,6 +71,48 @@ export function scoreProfileCandidate(cand, {rttMs = 15} = {}) {
 	return Math.max(0, Math.min(100, Math.round(score)))
 }
 
+function streamList(streams) {
+	return streams && typeof streams[Symbol.iterator] === 'function' ? streams : []
+}
+
+function samePicture(a, b) {
+	return a.codec === b.codec && a.fps === b.fps && a.bitrate === b.bitrate && a.quality === b.quality && a.compression === b.compression
+}
+
+// True when any viewer already holds the hardware encoder. A second capture must not start.
+export function nativeEncoderHeld(streams) {
+	for (const s of streamList(streams)) {
+		if (s && s.native) return true
+	}
+	return false
+}
+
+// Settings of a picture that is already encoding. One native picture, or several that match,
+// can be saved when a second hardware encode cannot start. Two different native pictures are
+// not saved as this device's profile. A software picture is the fallback only when no native
+// picture matches.
+export function liveStreamPreset(streams, clientCodecs) {
+	const allowed = new Set(Array.isArray(clientCodecs) ? clientCodecs : [])
+	const codecs = new Set(['hevc444', 'hevc10', 'hevc', 'h264'])
+	let software = null
+	const natives = []
+	for (const s of streamList(streams)) {
+		if (!s || typeof s.codec !== 'string' || !codecs.has(s.codec) || !allowed.has(s.codec)) continue
+		const fps = Math.max(15, Math.min(60, Math.round(Number(s.fps) || 60)))
+		const bitrate = Math.max(4000, Math.min(150000, Math.round(Number(s.bitrate) || 22000)))
+		const rawQuality = Math.round(Number(s.quality) || 0)
+		const quality = rawQuality >= 10 && rawQuality <= 34 ? rawQuality : 20
+		const rawCompression = Math.round(Number(s.compression) || 0)
+		const compression = rawCompression >= 1 && rawCompression <= 7 ? rawCompression : 7
+		const preset = {codec: s.codec, fps, bitrate, quality, compression, native: !!s.native}
+		if (preset.native) natives.push(preset)
+		else if (!software) software = preset
+	}
+	if (natives.length === 1) return natives[0]
+	if (natives.length > 1) return natives.every((preset) => samePicture(preset, natives[0])) ? natives[0] : null
+	return software
+}
+
 // O(1)-amortized chunk queue for framed stdout streams ([u8 type][u32be len][payload]), avoiding O(N^2) Buffer.concat and Array.shift().
 export function createFrameReader() {
 	let chunks = []
@@ -2441,7 +2483,11 @@ export function createHyprland({
 
 			const CODEC_DISPLAY = {hevc444: 'HEVC 4:4:4', hevc10: 'HEVC 10-bit', hevc: 'HEVC', h264: 'H.264'}
 			const results = []
-			for (const c of candidates) {
+			// Any open native picture holds the hardware encoder. Another 4K encode is what makes the profiler fail while someone is watching.
+			// The saved preset is the open picture only when the native ones agree. A different viewer's picture is not saved.
+			const nativeHeld = nativeEncoderHeld(activeStreams)
+			const live = liveStreamPreset(activeStreams, clientCodecs)
+			if (!nativeHeld) for (const c of candidates) {
 				if (runGen !== profileResetGen) break
 				const m = await runCaptureBenchmark(bin, env, {...c, outputName})
 				// Score the codec the encoder ACTUALLY used (in case hardware fell back from HEVC -> H.264), and reflect any codec fallback in the displayed label.
@@ -2456,7 +2502,26 @@ export function createHyprland({
 				return {winner: null, results: [], rttMs: measuredRttMs, profiles: [], activeByDevice: {}, defaultProfileId: null}
 			}
 			results.sort((a, b) => b.score - a.score)
-			const best = results.find((r) => r.ok && r.score > 0 && clientCodecs.includes(r.codec)) ?? null
+			let best = results.find((r) => r.ok && r.score > 0 && clientCodecs.includes(r.codec)) ?? null
+			if (!best && live) {
+				best = {
+					label: 'Current picture',
+					codec: live.codec,
+					fps: live.fps,
+					targetFps: live.fps,
+					bitrate: live.bitrate,
+					quality: live.quality,
+					compression: live.compression,
+					ok: true,
+					frames: 0,
+					p50Ms: 0,
+					p95Ms: 0,
+					mbps: 0,
+					keyKb: 0,
+					encoder: live.native ? 'live' : 'libx264',
+					score: 0,
+				}
+			}
 
 			let store = await readProfilesStore()
 			if (!best) {
@@ -2476,12 +2541,16 @@ export function createHyprland({
 					bitrate: best.bitrate,
 					quality: best.quality,
 					compression: best.compression,
-					measuredFps: best.fps,
-					measuredP95Ms: best.p95Ms,
+					...(best.frames > 0
+						? {
+								measuredFps: best.fps,
+								measuredP95Ms: best.p95Ms,
+								measuredMbps: best.mbps,
+								encoder: best.encoder || undefined,
+								score: best.score,
+							}
+						: {}),
 					...(measuredRttMs !== null ? {measuredRttMs} : {}),
-					measuredMbps: best.mbps,
-					encoder: best.encoder || undefined,
-					score: best.score,
 					testedAt: Date.now(),
 					autoSelected: true,
 				},
@@ -2685,7 +2754,7 @@ export function createHyprland({
 				child = spawnImpl('python3', pythonArgs(hardwareEncodeFailed || !deviceThere), {env, stdio: ['pipe', 'pipe', 'pipe']})
 			}
 
-			entry = {child, ws, mode: cleanMode, address: cleanAddr, output: resolvedOutput}
+			entry = {child, ws, mode: cleanMode, address: cleanAddr, output: resolvedOutput, native: useNative, codec: curCodec, fps: cleanFps, bitrate: curBitrate, quality: curQuality, compression: cleanComp}
 			if (disconnectLockRetryTimer) {
 				clearTimeout(disconnectLockRetryTimer)
 				disconnectLockRetryTimer = null
@@ -3347,6 +3416,11 @@ export function createHyprland({
 					if (clean.bitrate !== undefined) curBitrate = clean.bitrate
 					if (clean.quality !== undefined) curQuality = clean.quality
 					if (clean.codec !== undefined) curCodec = clean.codec
+					if (entry) {
+						entry.codec = curCodec
+						entry.bitrate = curBitrate
+						entry.quality = curQuality
+					}
 					bp = backpressureBudgets(curBitrate)
 					sentReconfigGen++
 					enqueueControlLine(`R ${curBitrate} ${curQuality} ${curCodec}\n`)
