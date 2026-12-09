@@ -275,15 +275,15 @@ test('a performance dial lists 90 above 10, links to Machines, and a row opens M
 	assert.match(home, /import \{orderDialList, powerLine\} from '\.\.\/fleet\/dayLine'/)
 })
 
-test('the day line attaches totals and a guest flag, and GPU and battery have no line', () => {
+test('the day line attaches totals and a guest flag, and battery has no line', () => {
 	const line = performanceLines([
-		{id: 'host', name: 'Den', cores: 4, online: true, kind: 'server', memTotal: 100, diskTotal: 100, points: [{t: 1, cpu: 50, memPct: 50, diskPct: 25}]},
-		{id: 'guest', name: 'Ubuntu', cores: 2, online: true, kind: 'guest', memTotal: 10, diskTotal: 10, points: [{t: 1, cpu: 100, memPct: 100, diskPct: 100}]},
+		{id: 'host', name: 'Den', cores: 4, online: true, kind: 'server', memTotal: 100, diskTotal: 100, points: [{t: 1, cpu: 50, memPct: 50, diskPct: 25, gpuPct: 40}]},
+		{id: 'guest', name: 'Ubuntu', cores: 2, online: true, kind: 'guest', memTotal: 10, diskTotal: 10, points: [{t: 1, cpu: 100, memPct: 100, diskPct: 100, gpuPct: 100}]},
 	])
 	assert.deepEqual(line.cpu, [50])
 	assert.deepEqual(line.memory, [50])
 	assert.deepEqual(line.storage, [25])
-	assert.equal(Object.hasOwn(line, 'gpu'), false)
+	assert.deepEqual(line.gpu, [40])
 	assert.equal(Object.hasOwn(line, 'battery'), false)
 	assert.equal(peopleWidget([{machineId: 'vm-1', kind: 'guest', user: 'ada'}])?.count, 1)
 	assert.equal(peopleWidget(null), null)
