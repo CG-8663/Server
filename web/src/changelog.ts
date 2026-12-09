@@ -4,6 +4,21 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.147',
+		date: '2026-12-09',
+		title: 'The phone desktop stays sharp',
+		added: [
+			'On a phone, the desktop can stay sharp as you zoom, or keep the desktop’s own pixels.',
+			'In landscape, the desktop controls sit on the sides.',
+			'Clicking a remote desktop in Mobile layout uses this computer’s keyboard.',
+		],
+		fixed: [
+			'A second finger on a drag does not right-click, and it can still pinch.',
+			'The terminal keyboard button follows the phone’s Hide key.',
+			'A pen tap leaves the on-screen keyboard open.',
+		],
+	},
+	{
 		version: '0.9.146',
 		date: '2026-12-09',
 		title: 'The next desktop program starts',
