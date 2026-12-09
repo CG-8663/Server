@@ -254,7 +254,7 @@ export type PhoneFingerLift = 'right' | 'left' | 'release' | 'arm' | 'none'
 export function phoneFingerLift(input: {
 	mode: 'mouse' | 'touch'
 	fingersAfter: number
-	pinch: {type: string; elapsedMs: number} | null
+	pinch: {type: string; elapsedMs: number; tap?: boolean} | null
 	pendingRight: boolean
 	moved: boolean
 	panning: boolean
@@ -262,7 +262,7 @@ export function phoneFingerLift(input: {
 	elapsedMs: number
 }): PhoneFingerLift {
 	if (input.pinch) {
-		const quick = input.pinch.elapsedMs < PHONE_TAP_MS && input.pinch.type === 'undecided' && input.mode === 'mouse'
+		const quick = input.pinch.tap !== false && input.pinch.elapsedMs < PHONE_TAP_MS && input.pinch.type === 'undecided' && input.mode === 'mouse'
 		if (!quick) return 'none'
 		return input.fingersAfter === 0 ? 'right' : input.fingersAfter === 1 ? 'arm' : 'none'
 	}

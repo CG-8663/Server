@@ -1122,6 +1122,7 @@ export function HyprlandView({
 		mid: {x: number; y: number}
 		view: {z: number; x: number; y: number}
 		type: 'undecided' | 'pinch' | 'scroll'
+		tap?: boolean
 		scrollDist: number
 		scrollAcc: number
 		scrollAccX: number
@@ -2104,7 +2105,7 @@ export function HyprlandView({
 		}
 		const t = touchPair()
 		if (!t) return
-		pinchRef.current = {dist: t.dist, mid: t.mid, view: {...zoomRef.current}, type: 'undecided', scrollDist: t.dist, scrollAcc: 0, scrollAccX: 0, lastMid: t.mid, started: performance.now()}
+		pinchRef.current = {dist: t.dist, mid: t.mid, view: {...zoomRef.current}, type: 'undecided', tap: true, scrollDist: t.dist, scrollAcc: 0, scrollAccX: 0, lastMid: t.mid, started: performance.now()}
 		touchDragRef.current = null
 	}
 
@@ -2166,6 +2167,7 @@ export function HyprlandView({
 		}
 		// The first finger may already have pressed the remote button. Let it go before zooming.
 		// A drag that already moved is not a two-finger tap, so lifting it must not right-click.
+		// The gesture stays undecided, so a later spread can still pinch.
 		const prior = touchDragRef.current
 		const now = performance.now()
 		releaseTouchButtons()
@@ -2173,7 +2175,7 @@ export function HyprlandView({
 		if (touchPts.current.size === 2) {
 			const t = touchPair()
 			const tap = phoneSecondFingerTap(prior ? {moved: prior.moved, down: prior.down, panning: prior.panning, elapsedMs: now - prior.startTime} : null)
-			if (t) pinchRef.current = {dist: t.dist, mid: t.mid, view: {...zoomRef.current}, type: tap ? 'undecided' : 'scroll', scrollDist: t.dist, scrollAcc: 0, scrollAccX: 0, lastMid: t.mid, started: now}
+			if (t) pinchRef.current = {dist: t.dist, mid: t.mid, view: {...zoomRef.current}, type: 'undecided', tap, scrollDist: t.dist, scrollAcc: 0, scrollAccX: 0, lastMid: t.mid, started: now}
 		}
 	}
 
@@ -2274,7 +2276,7 @@ export function HyprlandView({
 			const lift = phoneFingerLift({
 				mode: phonePointModeRef.current,
 				fingersAfter: touchPts.current.size,
-				pinch: {type: pinch.type, elapsedMs: performance.now() - pinch.started},
+				pinch: {type: pinch.type, elapsedMs: performance.now() - pinch.started, tap: pinch.tap},
 				pendingRight: false,
 				moved: false,
 				panning: false,
