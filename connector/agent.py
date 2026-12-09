@@ -8259,11 +8259,23 @@ def portal_capture_command(node):
     ]
 
 
+def _drain(stream):
+    """Read a pipe until it closes, so a noisy child cannot fill it and stop."""
+    try:
+        while stream.read(65536):
+            pass
+    except Exception:
+        pass
+
+
 def _read_capture(proc, pump, frames=None):
     # ffmpeg writes the size on stderr and the frames on stdout. The portal writes the size
     # on stdout and the frames on their own pipe, because gst-launch's size line is on stdout.
+    # The portal's stderr is only warnings. It still has to be emptied or the picture stalls.
     size_stream = proc.stdout if frames is not None else proc.stderr
     frame_stream = frames if frames is not None else proc.stdout
+    if frames is not None and proc.stderr is not None:
+        threading.Thread(target=_drain, args=(proc.stderr,), daemon=True).start()
     size = [None]
     dead = threading.Event()
 

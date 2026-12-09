@@ -426,6 +426,42 @@ class PortalFds(unittest.TestCase):
                 except OSError:
                     pass
 
+    def test_a_noisy_error_stream_still_delivers_the_picture(self):
+        frame_r, frame_w = os.pipe()
+        script = (
+            "import os, sys\n"
+            "sys.stdout.write('width=(int)2 height=(int)2\\n')\n"
+            "sys.stdout.flush()\n"
+            "sys.stderr.write('x' * (1 << 18))\n"
+            "sys.stderr.flush()\n"
+            "os.write(%d, b'\\x11' * 16)\n" % frame_w
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", script],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            pass_fds=(frame_w,),
+        )
+        os.close(frame_w)
+        frames = os.fdopen(frame_r, "rb")
+        pump = agent.FramePump()
+        threading.Thread(target=agent._read_capture, args=(proc, pump, frames), daemon=True).start()
+        try:
+            frame = pump.wait_frame(3)
+            self.assertIsNotNone(frame)
+            self.assertEqual(frame[0], 2)
+            self.assertEqual(frame[1], 2)
+            self.assertEqual(frame[2], b"\x11" * 16)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=2)
+            frames.close()
+            for stream in (proc.stdout, proc.stderr):
+                if stream is not None:
+                    stream.close()
+
     def test_portal_command_keeps_the_size_off_the_frames(self):
         cmd = agent.portal_capture_command(7)
         self.assertIn("-v", cmd)
