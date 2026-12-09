@@ -2697,6 +2697,9 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	backdrop-filter: none;
 	-webkit-backdrop-filter: none;
 }
+.console-bar .round-btn .dot {
+	display: none;
+}
 .console-title {
 	flex: 1;
 	min-width: 0;
@@ -2877,6 +2880,9 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	background: var(--accent);
 	box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 45%, transparent);
 	transition: transform 0.35s var(--spring);
+}
+.mode-switch .mode-thumb.mouse {
+	transform: translateX(100%);
 }
 .mode-switch button {
 	position: relative;
@@ -3088,8 +3094,119 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 .hypr-view.phone .console-bar-menus > .quiet-menu {
 	flex: none;
 }
-/* Landscape phones: the key row becomes a rail on the right so the picture keeps its height. */
+/* Phone bar controls share one size in portrait and landscape. */
+.hypr-view.phone .console-bar .round-btn,
+.console:not(.desk-ui):not(.terminal) .console-bar .round-btn,
+.hypr-view.phone .console-bar .quiet-menu-btn,
+.console:not(.desk-ui):not(.terminal) .console-bar .quiet-menu-btn,
+.hypr-view.phone .console-bar .mode-switch button,
+.console:not(.desk-ui):not(.terminal) .console-bar .mode-switch button {
+	width: 32px;
+	height: 32px;
+	flex: none;
+}
+.hypr-view.phone .console-bar .round-btn svg,
+.console:not(.desk-ui):not(.terminal) .console-bar .round-btn svg,
+.hypr-view.phone .console-bar .quiet-menu-btn svg,
+.console:not(.desk-ui):not(.terminal) .console-bar .quiet-menu-btn svg,
+.hypr-view.phone .console-bar .mode-switch svg,
+.console:not(.desk-ui):not(.terminal) .console-bar .mode-switch svg {
+	width: 18px;
+	height: 18px;
+}
+/* Landscape phones: controls on the left, keys on the right, picture at full height. */
 @media (orientation: landscape) and (pointer: coarse) {
+	.hypr-view.phone,
+	.console:not(.desk-ui):not(.terminal) {
+		flex-direction: row;
+	}
+	.hypr-view.phone .console-bar,
+	.console:not(.desk-ui):not(.terminal) .console-bar {
+		position: relative;
+		flex-direction: column;
+		flex-wrap: nowrap;
+		align-items: center;
+		justify-content: flex-start;
+		width: 72px;
+		min-width: 72px;
+		flex: none;
+		align-self: stretch;
+		min-height: 0;
+		gap: 4px;
+		padding: calc(var(--safe-t) + 4px) 4px calc(var(--safe-b) + 4px);
+		border-bottom: 0;
+		border-right: 1px solid rgba(255, 255, 255, 0.08);
+		z-index: 12;
+		touch-action: manipulation;
+	}
+	.hypr-view.phone .console-title,
+	.console:not(.desk-ui):not(.terminal) .console-title {
+		display: none;
+	}
+	.hypr-view.phone .console-bar .round-btn .dot,
+	.console:not(.desk-ui):not(.terminal) .console-bar .round-btn .dot {
+		display: block;
+		position: absolute;
+		top: 2px;
+		right: 0;
+		width: 8px;
+		height: 8px;
+		box-shadow: 0 0 0 2px #111114;
+	}
+	.hypr-view.phone .console-bar-menus,
+	.console:not(.desk-ui):not(.terminal) .console-bar-end {
+		flex-direction: column;
+		flex-wrap: nowrap;
+		align-items: center;
+		justify-content: flex-start;
+		flex: 1 1 auto;
+		min-height: 0;
+		width: 100%;
+		margin-left: 0;
+		gap: 4px;
+		overflow: visible;
+		touch-action: manipulation;
+	}
+	.hypr-view.phone .mode-switch,
+	.console:not(.desk-ui):not(.terminal) .console-bar .mode-switch {
+		margin-left: 0;
+		margin-top: auto;
+		flex: none;
+		grid-template-columns: 1fr;
+		grid-template-rows: 1fr 1fr;
+		touch-action: manipulation;
+	}
+	.hypr-view.phone .mode-switch .mode-thumb,
+	.console:not(.desk-ui):not(.terminal) .console-bar .mode-switch .mode-thumb {
+		width: calc(100% - 6px);
+		height: calc(50% - 3px);
+		bottom: auto;
+	}
+	.hypr-view.phone .mode-switch .mode-thumb.mouse,
+	.console:not(.desk-ui):not(.terminal) .console-bar .mode-switch .mode-thumb.mouse {
+		transform: translateY(100%);
+	}
+	.hypr-view.phone > .desktop-limit,
+	.console:not(.desk-ui):not(.terminal) > .desktop-limit {
+		position: absolute;
+		z-index: 7;
+		top: 8px;
+		left: 80px;
+		right: 80px;
+		margin: 0;
+		border-bottom: 0;
+		border-radius: 12px;
+		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+	}
+	.hypr-view.phone > .desktop-limit ~ .desktop-limit,
+	.console:not(.desk-ui):not(.terminal) > .desktop-limit ~ .desktop-limit {
+		top: auto;
+		bottom: 8px;
+	}
+	.hypr-view.phone > .console-overlay {
+		left: 72px;
+		right: 72px;
+	}
 	.console:not(.desk-ui):not(.terminal) .console-main,
 	.hypr-view.phone .console-main {
 		flex-direction: row;
@@ -3176,6 +3293,14 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	border: 1px solid rgba(255, 255, 255, 0.14);
 	border-radius: 12px;
 	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+/* The desktop console is position:fixed at z-index 50, so a menu portaled to the page sits above it. */
+.quiet-menu-list.docked {
+	position: fixed;
+	right: auto;
+	z-index: 70;
+	overflow-y: auto;
+	touch-action: manipulation;
 }
 .quiet-menu-list button {
 	width: 100%;

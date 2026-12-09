@@ -108,6 +108,28 @@ test('crispness changes how many pixels the picture keeps when zoomed', async ()
 	assert.match(view, /zoom: zoomRef/)
 })
 
+test('a landscape phone puts controls on the left and keeps the name off the picture', async () => {
+	const css = await readFile(new URL('../web/src/styles.css', import.meta.url), 'utf8')
+	const land = css.slice(css.indexOf('Landscape phones: controls on the left'))
+	assert.match(land, /\.hypr-view\.phone,\n\t\.console:not\(\.desk-ui\):not\(\.terminal\) \{\n\t\tflex-direction: row;/)
+	assert.match(land, /\.console-title \{\n\t\tdisplay: none;/)
+	assert.match(land, /grid-template-rows: 1fr 1fr;/)
+	assert.match(land, /\.desktop-limit \{/)
+	assert.match(land, /translateY\(100%\)/)
+	assert.match(land, /flex-wrap: nowrap;/)
+	const phoneBar = css.slice(css.indexOf('Phone bar controls share one size'), css.indexOf('Landscape phones: controls on the left'))
+	assert.match(phoneBar, /\.quiet-menu-btn,\n\.console:not\(\.desk-ui\):not\(\.terminal\) \.console-bar \.quiet-menu-btn,\n\.hypr-view\.phone \.console-bar \.mode-switch button/)
+	assert.match(phoneBar, /width: 32px;\n\theight: 32px;/)
+	assert.match(css, /\.quiet-menu-list\.docked \{[^}]*z-index: 70;/s)
+	const menu = await readFile(new URL('../web/src/QuietMenu.tsx', import.meta.url), 'utf8')
+	assert.match(menu, /quiet-menu-list\$\{box \? ' docked' : ''\}/)
+	const view = await readFile(new URL('../web/src/HyprlandView.tsx', import.meta.url), 'utf8')
+	assert.match(view, /mode-thumb\$\{phonePointMode === 'mouse' \? ' mouse' : ''\}/)
+	assert.match(view, /aria-label="Back"/)
+	const vnc = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
+	assert.match(vnc, /mode-thumb\$\{mode === 'mouse' \? ' mouse' : ''\}/)
+})
+
 test('a two-finger tap right-clicks after the last finger lifts, and the lock button stays', () => {
 	const base = {pendingRight: false, moved: false, panning: false, holding: false, elapsedMs: 40}
 	const tap = {type: 'undecided', elapsedMs: 100}

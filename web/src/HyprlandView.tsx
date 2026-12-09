@@ -2593,6 +2593,7 @@ export function HyprlandView({
 					{onClose && (
 						<button type="button" className="round-btn" aria-label="Back" tabIndex={-1} onPointerDown={quietDown} onClick={onClose}>
 							<Icon name="back" size={20} />
+							<i className={`dot ${status === 'live' ? 'live' : status === 'connecting' ? '' : 'down'}`} />
 						</button>
 					)}
 					<div className="console-title">
@@ -2661,7 +2662,7 @@ export function HyprlandView({
 						/>
 					</div>
 					<div className="mode-switch" role="radiogroup" aria-label="Input mode" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR, 'horizontal')} onPointerDownCapture={quietDown}>
-						<span className="mode-thumb" style={{transform: `translateX(${phonePointMode === 'mouse' ? 100 : 0}%)`}} />
+						<span className={`mode-thumb${phonePointMode === 'mouse' ? ' mouse' : ''}`} />
 						<button type="button" role="radio" aria-checked={phonePointMode === 'touch'} tabIndex={-1} aria-label="Touch mode: tap where you want to click" onClick={() => setPhonePointMode('touch')}>
 							<Icon name="finger" size={19} />
 						</button>

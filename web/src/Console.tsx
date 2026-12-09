@@ -1845,6 +1845,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 			<header className="console-bar">
 				<button className="round-btn" aria-label="Close desktop" tabIndex={-1} onPointerDown={(e) => e.preventDefault()} onClick={back}>
 					<Icon name="back" size={20} />
+					<i className={`dot ${live ? 'live' : state === 'connecting' ? '' : 'down'}`} />
 				</button>
 				<div className="console-title">
 					<b>{machine.name}</b>
@@ -1860,7 +1861,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 						</button>
 					)}
 					<div className="mode-switch" role="radiogroup" aria-label="Input mode" onKeyDown={(e) => rovingKeyDown(e, RADIO_SELECTOR, 'horizontal')} onPointerDownCapture={(e) => e.preventDefault()}>
-						<span className="mode-thumb" style={{transform: `translateX(${mode === 'mouse' ? 100 : 0}%)`}} />
+						<span className={`mode-thumb${mode === 'mouse' ? ' mouse' : ''}`} />
 						<button type="button" role="radio" aria-checked={mode === 'touch'} tabIndex={-1} aria-label="Touch mode: tap where you want to click" onClick={() => setMode('touch')}>
 							<Icon name="finger" size={19} />
 						</button>
