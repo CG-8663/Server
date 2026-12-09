@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
-import {consoleFailureMessage, desktopOperationNotice, nextViewerAction, seatCaptureOrder} from '../web/src/consoleHelpers.ts'
+import {codecsFromProbeResults, consoleFailureMessage, desktopOperationNotice, evdevOfChar, evdevOfKey, nextViewerAction, phoneKeyboardInset, phoneKeyboardVisible, renderBackingSize, seatCaptureOrder} from '../web/src/consoleHelpers.ts'
 
 test('the computer’s reason is shown, or a plain one when there is none', () => {
 	assert.equal(consoleFailureMessage(' The screen sharing program (wayvnc) stopped straight away: x '), 'The screen sharing program (wayvnc) stopped straight away: x')
@@ -58,6 +58,54 @@ test('a desktop that cannot do everything says what is missing', async () => {
 	assert.match(direct, /DesktopLimitBanner/)
 	const banner = await readFile(new URL('../web/src/DesktopLimitBanner.tsx', import.meta.url), 'utf8')
 	assert.match(banner, /sessionStorage/)
+	assert.match(banner, /Dismiss/)
+	assert.match(direct, /console-bar/)
+	assert.match(direct, /QuietMenu/)
+	assert.match(direct, /mode-switch/)
+	assert.match(view, /mode-switch/)
+	assert.match(view, /aria-label="Direct GPU"/)
+	assert.match(direct, /redrawRef/)
+})
+
+test('phone typing uses an evdev key and does not need a focused picture', () => {
+	assert.deepEqual(evdevOfChar('a'), {code: 30, mods: 0})
+	assert.deepEqual(evdevOfChar('A'), {code: 30, mods: 1})
+	assert.deepEqual(evdevOfChar('!'), {code: 2, mods: 1})
+	assert.deepEqual(evdevOfChar('\n'), {code: 28, mods: 0})
+	assert.equal(evdevOfChar('é'), null)
+	assert.equal(evdevOfKey('Backspace'), 14)
+})
+
+test('the phone keyboard highlight follows the visible keyboard, not a focused field', () => {
+	assert.equal(phoneKeyboardVisible(phoneKeyboardInset(800, 800)), false)
+	assert.equal(phoneKeyboardVisible(phoneKeyboardInset(800, 740, 20)), false)
+	assert.equal(phoneKeyboardVisible(phoneKeyboardInset(800, 500)), true)
+	assert.equal(phoneKeyboardVisible(phoneKeyboardInset(800, 470, 30)), true)
+})
+
+test('crispness changes how many pixels the picture keeps when zoomed', async () => {
+	const screen = {zoom: 1, screenW: 1170, screenH: 2100, frameW: 3840, frameH: 2160, contain: true}
+	const off = renderBackingSize({...screen, sharpness: 0, zoom: 3})
+	const crisp = renderBackingSize({...screen, sharpness: 0.35, zoom: 1})
+	const zoomed = renderBackingSize({...screen, sharpness: 0.35, zoom: 2})
+	const maxed = renderBackingSize({...screen, sharpness: 0.72, zoom: 1})
+	assert.deepEqual(off, {w: 1170, h: 658})
+	assert.deepEqual(crisp, off)
+	assert.deepEqual(zoomed, {w: 2340, h: 1316})
+	assert.deepEqual(maxed, {w: 3840, h: 2160})
+	const step = renderBackingSize({...screen, sharpness: 0.35, zoom: 1.1})
+	assert.deepEqual(step, renderBackingSize({...screen, sharpness: 0.35, zoom: 1.24}))
+	assert.ok(renderBackingSize({...screen, sharpness: 0.35, zoom: 1.3}).w > step.w)
+	const capped = renderBackingSize({...screen, sharpness: 0.35, zoom: 5})
+	assert.ok(capped.w <= 3840 && capped.h <= 2160)
+	assert.deepEqual(renderBackingSize({...screen, sharpness: 0.72, maxTex: 1920}), {w: 1920, h: 1080})
+	assert.deepEqual(codecsFromProbeResults(['h264', 'hevc'], true), ['hevc', 'h264'])
+	assert.deepEqual(codecsFromProbeResults([], true), ['h264'])
+	assert.deepEqual(codecsFromProbeResults([], false), [])
+	const view = await readFile(new URL('../web/src/HyprlandView.tsx', import.meta.url), 'utf8')
+	assert.match(view, /renderBackingSize/)
+	assert.match(view, /Full resolution/)
+	assert.match(view, /zoom: zoomRef/)
 })
 
 test('every wayvnc MODC starts has its own control socket', async () => {

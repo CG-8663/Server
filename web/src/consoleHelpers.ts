@@ -319,6 +319,116 @@ export function keysymOfChar(ch: string): number {
 }
 
 // One typed character as key down then key up, with Shift around it when the character needs it.
+// US evdev code for one character typed on the phone keyboard. mods bit 0 is Shift.
+const EVDEV_UNSHIFTED: Record<string, number> = {
+	'`': 41, '1': 2, '2': 3, '3': 4, '4': 5, '5': 6, '6': 7, '7': 8, '8': 9, '9': 10, '0': 11, '-': 12, '=': 13,
+	q: 16, w: 17, e: 18, r: 19, t: 20, y: 21, u: 22, i: 23, o: 24, p: 25, '[': 26, ']': 27,
+	a: 30, s: 31, d: 32, f: 33, g: 34, h: 35, j: 36, k: 37, l: 38, ';': 39, "'": 40, '\\': 43,
+	z: 44, x: 45, c: 46, v: 47, b: 48, n: 49, m: 50, ',': 51, '.': 52, '/': 53, ' ': 57,
+}
+const EVDEV_SHIFTED: Record<string, number> = {
+	'~': 41, '!': 2, '@': 3, '#': 4, $: 5, '%': 6, '^': 7, '&': 8, '*': 9, '(': 10, ')': 11, _: 12, '+': 13,
+	'{': 26, '}': 27, '|': 43, ':': 39, '"': 40, '<': 51, '>': 52, '?': 53,
+}
+const EVDEV_NAMED: Record<string, number> = {
+	Escape: 1, Backspace: 14, Tab: 15, Enter: 28,
+	ArrowUp: 103, ArrowDown: 108, ArrowLeft: 105, ArrowRight: 106,
+}
+
+export function evdevOfChar(ch: string): {code: number; mods: number} | null {
+	if (ch === '\n') return {code: EVDEV_NAMED.Enter, mods: 0}
+	if (ch === '\t') return {code: EVDEV_NAMED.Tab, mods: 0}
+	const plain = EVDEV_UNSHIFTED[ch]
+	if (plain) return {code: plain, mods: 0}
+	if (ch.length === 1 && ch >= 'A' && ch <= 'Z') {
+		const code = EVDEV_UNSHIFTED[ch.toLowerCase()]
+		if (code) return {code, mods: 1}
+	}
+	const shifted = EVDEV_SHIFTED[ch]
+	if (shifted) return {code: shifted, mods: 1}
+	return null
+}
+
+export function evdevOfKey(name: string): number | null {
+	return EVDEV_NAMED[name] ?? null
+}
+
+// How much of the layout viewport the phone keyboard covers. The phone's own Hide key
+// often leaves the typing field focused, so the highlight follows this inset, not focus.
+// The address bar moves the viewport by less than the threshold; a keyboard is taller.
+export function phoneKeyboardInset(innerHeight: number, viewportHeight: number, offsetTop = 0): number {
+	return Math.max(0, innerHeight - viewportHeight - Math.max(0, offsetTop))
+}
+
+export function phoneKeyboardVisible(inset: number): boolean {
+	return inset > 120
+}
+
+function fitBacking(w: number, h: number, maxW: number, maxH: number): {w: number; h: number} {
+	const sx = w > 0 && maxW > 0 ? Math.min(1, maxW / w) : 1
+	const sy = h > 0 && maxH > 0 ? Math.min(1, maxH / h) : 1
+	const s = Math.min(sx, sy)
+	return {w: Math.max(2, Math.round(w * s)), h: Math.max(2, Math.round(h * s))}
+}
+
+// Off keeps the pixels on the screen, so zoom stays blocky. Crisp grows that store with the zoom,
+// in quarter steps, and never past the desktop frame. Max keeps the desktop's own pixels.
+export function renderBackingSize(input: {
+	sharpness: number
+	zoom: number
+	screenW: number
+	screenH: number
+	frameW: number
+	frameH: number
+	maxTex?: number
+	contain?: boolean
+}): {w: number; h: number} {
+	const frameW = Math.max(0, Math.round(input.frameW) || 0)
+	const frameH = Math.max(0, Math.round(input.frameH) || 0)
+	const screenW = Math.max(0, Math.round(input.screenW) || 0)
+	const screenH = Math.max(0, Math.round(input.screenH) || 0)
+	const maxTex = input.maxTex && input.maxTex >= 2 ? Math.round(input.maxTex) : 8192
+	const contain = input.contain !== false
+	if (frameW < 2 || frameH < 2) {
+		return fitBacking(screenW >= 2 ? screenW : 2, screenH >= 2 ? screenH : 2, maxTex, maxTex)
+	}
+	let baseW = frameW
+	let baseH = frameH
+	if (screenW >= 2 && screenH >= 2) {
+		if (contain) {
+			const scale = Math.min(screenW / frameW, screenH / frameH)
+			baseW = Math.max(2, Math.round(frameW * scale))
+			baseH = Math.max(2, Math.round(frameH * scale))
+		} else {
+			baseW = screenW
+			baseH = screenH
+		}
+	}
+	const sharp = Number(input.sharpness) || 0
+	let wantW = frameW
+	let wantH = frameH
+	if (sharp < 0.55 && screenW >= 2 && screenH >= 2) {
+		const zoom = sharp > 0.01 ? Math.min(8, Math.ceil(Math.max(1, Number(input.zoom) || 1) * 4) / 4) : 1
+		wantW = Math.max(2, Math.round(baseW * zoom))
+		wantH = Math.max(2, Math.round(baseH * zoom))
+	}
+	const framed = fitBacking(wantW, wantH, frameW, frameH)
+	return fitBacking(framed.w, framed.h, maxTex, maxTex)
+}
+
+const PROBE_CODEC_ORDER = ['hevc444', 'hevc', 'hevc10', 'h264'] as const
+
+// A phone that is already showing the picture can fail a strict decoder probe.
+// An existing VideoDecoder still means H.264 is safe to ask the server for.
+export function codecsFromProbeResults(found: Iterable<string>, decoderPresent: boolean): Array<(typeof PROBE_CODEC_ORDER)[number]> {
+	const have = new Set(found)
+	const supported = PROBE_CODEC_ORDER.filter((id) => have.has(id))
+	if (supported.length) return supported
+	if (decoderPresent) return ['h264']
+	return []
+}
+
+// One typed character as key down then key up, with Shift around it when the character needs it.
 export function charKeySteps(ch: string, shiftHeld = false): {keysym: number; down: boolean}[] {
 	const keysym = ch === '\n' ? PASTE_ENTER : ch === '\t' ? PASTE_TAB : keysymOfChar(ch)
 	const shift = !shiftHeld && ch !== '\n' && ch !== '\t' && NEEDS_SHIFT.test(ch)

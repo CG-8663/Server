@@ -3,6 +3,7 @@ import {useEffect, useMemo, useState, type CSSProperties, type FormEvent} from '
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
+import {codecsFromProbeResults} from '../consoleHelpers'
 import {Icon} from '../icons'
 import {Card, Field, Group, Segmented, Sheet, SheetHeader, useConfirm, useToast} from '../ui'
 
@@ -50,6 +51,7 @@ export type ProfileBenchResult = {
 	keyKb: number
 	encoder: string | null
 	score: number
+	error?: string
 }
 
 const DEVICE_ID_KEY = 'omarchy-server:rail-device-id'
@@ -82,31 +84,66 @@ export function getRailDeviceId(): string {
 	}
 }
 
+async function decoderSupports(
+	isConfigSupported: (config: {
+		codec: string
+		codedWidth: number
+		codedHeight: number
+		optimizeForLatency: boolean
+		hardwareAcceleration?: 'prefer-hardware'
+	}) => Promise<{supported?: boolean} | undefined>,
+	codec: string,
+	width: number,
+	height: number,
+	hardware: boolean,
+): Promise<boolean> {
+	try {
+		const res = await isConfigSupported({
+			codec,
+			codedWidth: width,
+			codedHeight: height,
+			optimizeForLatency: true,
+			...(hardware ? {hardwareAcceleration: 'prefer-hardware' as const} : {}),
+		})
+		return !!res?.supported
+	} catch {
+		return false
+	}
+}
+
 export async function probeClientCodecs(): Promise<StreamCodec[]> {
-	const out: StreamCodec[] = []
 	const VD = (globalThis as {VideoDecoder?: typeof VideoDecoder}).VideoDecoder
-	if (typeof VD?.isConfigSupported !== 'function') return out
-	const tests: [StreamCodec, string][] = [
+	const decoderPresent = typeof VD === 'function'
+	if (typeof VD?.isConfigSupported !== 'function') return codecsFromProbeResults([], decoderPresent)
+	const found = new Set<StreamCodec>()
+	const primary: [StreamCodec, string][] = [
 		['hevc444', 'hev1.4.10.L153.BE.8'],
 		['hevc', 'hev1.1.6.L153.B0'],
 		['hevc10', 'hev1.2.4.L153.B0'],
 		['h264', 'avc1.640033'],
 	]
 	await Promise.all(
-		tests.map(async ([id, codec]) => {
-			try {
-				const res = await VD.isConfigSupported({
-					codec,
-					codedWidth: 1920,
-					codedHeight: 1080,
-					hardwareAcceleration: 'prefer-hardware',
-					optimizeForLatency: true,
-				})
-				if (res?.supported) out.push(id)
-			} catch {}
+		primary.map(async ([id, codec]) => {
+			if (await decoderSupports(VD.isConfigSupported, codec, 1920, 1080, true)) found.add(id)
 		}),
 	)
-	return out
+	const missing = primary.filter(([id]) => !found.has(id))
+	if (missing.length) {
+		await Promise.all(
+			missing.map(async ([id, codec]) => {
+				if (await decoderSupports(VD.isConfigSupported, codec, 1280, 720, false)) found.add(id)
+			}),
+		)
+	}
+	if (!found.has('h264')) {
+		for (const codec of ['avc1.640028', 'avc1.4d001f', 'avc1.42E01E']) {
+			if (await decoderSupports(VD.isConfigSupported, codec, 1280, 720, false)) {
+				found.add('h264')
+				break
+			}
+		}
+	}
+	return codecsFromProbeResults(found, decoderPresent)
 }
 
 export async function measureServerRtt(): Promise<number | null> {
@@ -236,9 +273,13 @@ function StreamProfilerBody({onProfileActivated}: {onProfileActivated?: () => vo
 				try {
 					window.dispatchEvent(new Event('omarchy:stream-profile-activated'))
 				} catch {}
-				toast(`Selected ${CODEC_LABELS[res.winner.codec]} (${Math.round(res.winner.bitrate / 1000)} Mbps, score ${res.winner.score ?? 0}/100)`)
+				const measured = (res.results ?? []).some((row) => row.ok && row.score > 0)
+				const codec = CODEC_LABELS[res.winner.codec]
+				const rate = Math.round(res.winner.bitrate / 1000)
+				toast(measured ? `Selected ${codec} (${rate} Mbps, score ${res.winner.score ?? 0}/100)` : `Using the picture already open (${codec}, ${rate} Mbps)`)
 			} else {
-				toast('No stream preset passed GPU benchmarking; existing profile kept', true)
+				const reason = (res.results ?? []).find((row) => row.error)?.error
+				toast(reason ? `No stream preset passed GPU benchmarking. ${reason}` : 'No stream preset passed GPU benchmarking; existing profile kept', true)
 			}
 		},
 		onError: (e: Error) => toast(e.message, true),

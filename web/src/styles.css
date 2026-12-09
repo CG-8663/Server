@@ -2717,9 +2717,17 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	color: rgba(255, 255, 255, 0.6);
 	margin-top: 1px;
 }
+.console-main {
+	display: flex;
+	flex-direction: column;
+	flex: 1;
+	min-width: 0;
+	min-height: 0;
+}
 .console-screen {
 	position: relative;
 	flex: 1;
+	min-width: 0;
 	min-height: 0;
 	overflow: hidden;
 	background: #000;
@@ -2839,10 +2847,22 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 .mouse-buttons button:first-child {
 	border-radius: 999px 0 0 999px;
 }
+.console-bar-end {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex: none;
+	margin-left: auto;
+}
+.console-bar-end .mode-switch {
+	margin-left: 0;
+}
 .mode-switch {
 	position: relative;
 	display: grid;
 	grid-template-columns: 1fr 1fr;
+	flex: none;
+	margin-left: auto;
 	padding: 3px;
 	border-radius: 999px;
 	background: rgba(255, 255, 255, 0.09);
@@ -2949,6 +2969,18 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 .console-keys button.wide {
 	padding: 0 14px;
 }
+.console-keys button.note {
+	font-family: var(--sans);
+	font-size: 12.5px;
+	font-weight: 550;
+	white-space: nowrap;
+}
+.hypr-view .console-dock {
+	flex: none;
+}
+.console-dock .mode-switch {
+	flex: none;
+}
 .console-overlay {
 	position: absolute;
 	inset: 0;
@@ -2992,39 +3024,173 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	font-size: 13px;
 }
 .desktop-limit {
-	position: absolute;
-	z-index: 6;
-	top: 10px;
-	left: 10px;
-	right: 10px;
 	display: flex;
-	align-items: flex-start;
+	align-items: center;
 	gap: 12px;
+	flex: none;
 	margin: 0;
-	padding: 10px 12px;
-	border-radius: 12px;
-	background: rgba(0, 0, 0, 0.55);
+	padding: 8px 12px;
+	background: rgba(20, 22, 28, 0.94);
 	color: #fff;
 	font-size: 13.5px;
-	line-height: 1.4;
+	line-height: 1.35;
 	text-align: left;
-	pointer-events: none;
-	backdrop-filter: blur(8px);
+	border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 .desktop-limit p {
 	margin: 0;
 	flex: 1;
 }
 .desktop-limit button {
-	pointer-events: auto;
 	flex: none;
 	border: 0;
 	background: transparent;
 	color: #fff;
-	font: inherit;
+	font: 650 13.5px var(--sans);
 	text-decoration: underline;
 	cursor: pointer;
+	padding: 6px 0;
+}
+.console-bar-menus {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+	flex: none;
+	margin-left: auto;
+}
+/* The title keeps a sliver; the menus use the rest of the bar and wrap inside it. */
+.hypr-view.phone .console-bar {
+	flex-wrap: nowrap;
+	align-items: flex-start;
+}
+.hypr-view.phone .console-title {
+	flex: 1 1 72px;
+	min-width: 72px;
+}
+.hypr-view.phone .console-title span span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.hypr-view.phone .console-bar-menus {
+	flex: 0 1 auto;
+	min-width: 0;
+	margin-left: 0;
+}
+/* The finger/mouse pill stays in the upper right. The option icons wrap beside it. */
+.hypr-view.phone .mode-switch {
+	z-index: 10;
+	flex: none;
+	margin-left: 8px;
+}
+.hypr-view.phone .console-bar-menus > .quiet-menu {
+	flex: none;
+}
+/* Landscape phones: the key row becomes a rail on the right so the picture keeps its height. */
+@media (orientation: landscape) and (pointer: coarse) {
+	.console:not(.desk-ui):not(.terminal) .console-main,
+	.hypr-view.phone .console-main {
+		flex-direction: row;
+	}
+	.console:not(.desk-ui):not(.terminal) .console-dock,
+	.hypr-view.phone .console-dock {
+		flex-direction: column;
+		align-items: center;
+		justify-content: flex-start;
+		width: 72px;
+		max-height: 100%;
+		order: 1;
+		gap: 6px;
+		padding: 8px 6px calc(var(--safe-b) + 8px);
+		border-top: 0;
+		border-left: 1px solid rgba(255, 255, 255, 0.08);
+	}
+	.console:not(.desk-ui):not(.terminal) .console-main .console-keys,
+	.hypr-view.phone .console-main .console-keys {
+		flex-direction: column;
+		align-items: stretch;
+		align-self: stretch;
+		width: 100%;
+		min-height: 0;
+		overflow-x: hidden;
+		overflow-y: auto;
+		padding: 0;
+		mask-image: none;
+		-webkit-mask-image: none;
+		touch-action: pan-y;
+	}
+	.console:not(.desk-ui):not(.terminal) .console-main .console-keys button,
+	.hypr-view.phone .console-main .console-keys button {
+		min-width: 0;
+		padding: 0 4px;
+	}
+	.console:not(.desk-ui):not(.terminal) .console-main .console-keys button.wide {
+		height: auto;
+		min-height: 44px;
+		padding: 6px 4px;
+		white-space: normal;
+		line-height: 1.15;
+		text-align: center;
+	}
+	.console:not(.desk-ui):not(.terminal) .console-main .paste-key {
+		min-width: 0;
+		width: 100%;
+		padding: 0 4px;
+	}
+}
+.quiet-menu {
+	position: relative;
+	z-index: 9;
+}
+.quiet-menu-btn {
+	width: 44px;
+	height: 44px;
 	padding: 0;
+	display: grid;
+	place-items: center;
+	border: 1px solid rgba(255, 255, 255, 0.16);
+	border-radius: 10px;
+	background: rgba(255, 255, 255, 0.08);
+	color: #fff;
+	font: 600 13px var(--sans);
+}
+.quiet-menu-btn span {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.quiet-menu-list {
+	position: absolute;
+	top: calc(100% + 4px);
+	right: 0;
+	z-index: 9;
+	min-width: 168px;
+	max-width: 260px;
+	margin: 0;
+	padding: 4px;
+	list-style: none;
+	background: #1c1c22;
+	border: 1px solid rgba(255, 255, 255, 0.14);
+	border-radius: 12px;
+	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.quiet-menu-list button {
+	width: 100%;
+	min-height: 44px;
+	padding: 0 12px;
+	border: 0;
+	border-radius: 8px;
+	background: transparent;
+	color: #fff;
+	font: 600 14px var(--sans);
+	text-align: left;
+}
+.quiet-menu-list button[aria-selected='true'],
+.quiet-menu-list button[aria-pressed='true'] {
+	background: rgba(255, 255, 255, 0.12);
 }
 .console-overlay-actions {
 	display: flex;
@@ -3049,6 +3215,9 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	padding: 0;
 	font-size: 16px;
 	resize: none;
+	min-width: 0;
+	min-height: 0;
+	pointer-events: none;
 }
 
 /* ---- System --------------------------------------------------------------- */
