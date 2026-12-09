@@ -273,10 +273,27 @@ export function phoneFingerLift(input: {
 	return 'left'
 }
 
+// A second finger on a tap that has not moved can still be a right click.
+// A drag, a held button, a pan, or a finger that has already rested is not a tap.
+export function phoneSecondFingerTap(prior: {moved: boolean; down: boolean; panning: boolean; elapsedMs: number} | null): boolean {
+	if (!prior) return true
+	if (prior.moved || prior.down || prior.panning) return false
+	return prior.elapsedMs < PHONE_TAP_MS
+}
+
 // Dismiss hides the explanation. A control that is the only way to do the thing stays.
 export function limitBannerRest(dismissed: boolean, hasAction: boolean): 'all' | 'action' | 'none' {
 	if (!dismissed) return 'all'
 	return hasAction ? 'action' : 'none'
+}
+
+// A landscape menu sits on its button. The height is the list that opened, not the tallest it is allowed to be.
+export function dockedMenuBox(buttonTop: number, buttonRight: number, menuHeight: number, viewportHeight: number): {top: number; left: number; maxHeight: number} {
+	const maxHeight = Math.min(320, Math.max(0, viewportHeight - 16))
+	const height = Math.min(maxHeight, Math.max(0, menuHeight))
+	let top = buttonTop
+	if (top + height > viewportHeight - 8) top = Math.max(8, viewportHeight - 8 - height)
+	return {top, left: buttonRight + 6, maxHeight}
 }
 
 // Touch.identifier and PointerEvent.pointerId usually match. When they do, drop ids the

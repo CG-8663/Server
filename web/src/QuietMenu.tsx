@@ -1,5 +1,6 @@
 import {useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent} from 'react'
 import {createPortal} from 'react-dom'
+import {dockedMenuBox} from './consoleHelpers'
 import {Icon, type IconName} from './icons'
 
 export type QuietChoice = {value: string; label: string}
@@ -40,11 +41,10 @@ export function QuietMenu({
 				return
 			}
 			const r = btn.getBoundingClientRect()
-			const maxHeight = Math.min(320, window.innerHeight - 16)
-			let top = r.top
-			if (top + maxHeight > window.innerHeight - 8) top = Math.max(8, window.innerHeight - 8 - maxHeight)
-			const left = r.right + 6
-			setBox((prev) => (prev && prev.top === top && prev.left === left && prev.maxHeight === maxHeight ? prev : {top, left, maxHeight}))
+			const measured = listRef.current?.getBoundingClientRect().height ?? 0
+			const height = measured > 0 ? measured : Math.min(320, window.innerHeight - 16)
+			const next = dockedMenuBox(r.top, r.right, height, window.innerHeight)
+			setBox((prev) => (prev && prev.top === next.top && prev.left === next.left && prev.maxHeight === next.maxHeight ? prev : next))
 		}
 		place()
 		window.addEventListener('resize', place)
@@ -54,6 +54,17 @@ export function QuietMenu({
 			window.removeEventListener('scroll', place, true)
 		}
 	}, [open])
+	useLayoutEffect(() => {
+		if (!open || !box) return
+		const list = listRef.current
+		const btn = btnRef.current
+		if (!list || !btn) return
+		const measured = list.getBoundingClientRect().height
+		if (measured <= 0) return
+		const r = btn.getBoundingClientRect()
+		const next = dockedMenuBox(r.top, r.right, measured, window.innerHeight)
+		setBox((prev) => (prev && prev.top === next.top && prev.left === next.left && prev.maxHeight === next.maxHeight ? prev : next))
+	}, [open, box])
 	useEffect(() => {
 		if (!open) return
 		const onDown = (e: PointerEvent) => {

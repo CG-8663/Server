@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
-import {codecsFromProbeResults, consoleFailureMessage, desktopOperationNotice, evdevOfChar, evdevOfKey, limitBannerRest, nextViewerAction, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, renderBackingSize, seatCaptureOrder} from '../web/src/consoleHelpers.ts'
+import {codecsFromProbeResults, consoleFailureMessage, desktopOperationNotice, dockedMenuBox, evdevOfChar, evdevOfKey, limitBannerRest, nextViewerAction, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, renderBackingSize, seatCaptureOrder} from '../web/src/consoleHelpers.ts'
 
 test('the computer’s reason is shown, or a plain one when there is none', () => {
 	assert.equal(consoleFailureMessage(' The screen sharing program (wayvnc) stopped straight away: x '), 'The screen sharing program (wayvnc) stopped straight away: x')
@@ -123,6 +123,14 @@ test('a landscape phone puts controls on the left and keeps the name off the pic
 	assert.match(css, /\.quiet-menu-list\.docked \{[^}]*z-index: 70;/s)
 	const menu = await readFile(new URL('../web/src/QuietMenu.tsx', import.meta.url), 'utf8')
 	assert.match(menu, /quiet-menu-list\$\{box \? ' docked' : ''\}/)
+	assert.match(menu, /listRef\.current\?\.getBoundingClientRect\(\)/)
+	assert.match(menu, /dockedMenuBox/)
+	const fitted = dockedMenuBox(200, 40, 80, 400)
+	assert.equal(fitted.top, 200)
+	assert.equal(fitted.left, 46)
+	assert.equal(fitted.maxHeight, 320)
+	assert.equal(dockedMenuBox(360, 40, 80, 400).top, 312)
+	assert.equal(dockedMenuBox(200, 40, 500, 400).top, 72)
 	const view = await readFile(new URL('../web/src/HyprlandView.tsx', import.meta.url), 'utf8')
 	assert.match(view, /mode-thumb\$\{phonePointMode === 'mouse' \? ' mouse' : ''\}/)
 	assert.match(view, /aria-label="Back"/)
@@ -130,7 +138,7 @@ test('a landscape phone puts controls on the left and keeps the name off the pic
 	assert.match(vnc, /mode-thumb\$\{mode === 'mouse' \? ' mouse' : ''\}/)
 })
 
-test('a two-finger tap right-clicks after the last finger lifts, and the lock button stays', () => {
+test('a two-finger tap right-clicks after the last finger lifts, and the lock button stays', async () => {
 	const base = {pendingRight: false, moved: false, panning: false, holding: false, elapsedMs: 40}
 	const tap = {type: 'undecided', elapsedMs: 100}
 	assert.equal(phoneFingerLift({...base, mode: 'mouse', fingersAfter: 1, pinch: tap}), 'arm')
@@ -144,6 +152,15 @@ test('a two-finger tap right-clicks after the last finger lifts, and the lock bu
 	assert.equal(phoneFingerLift({...base, mode: 'mouse', fingersAfter: 0, pinch: null}), 'left')
 	assert.equal(phoneFingerLift({...base, mode: 'mouse', fingersAfter: 0, pinch: null, holding: true, pendingRight: true}), 'release')
 	assert.equal(phoneFingerLift({...base, mode: 'touch', fingersAfter: 0, pinch: null, elapsedMs: 900}), 'left')
+	const fresh = {moved: false, down: false, panning: false, elapsedMs: 40}
+	assert.equal(phoneSecondFingerTap(null), true)
+	assert.equal(phoneSecondFingerTap(fresh), true)
+	assert.equal(phoneSecondFingerTap({...fresh, moved: true}), false)
+	assert.equal(phoneSecondFingerTap({...fresh, down: true}), false)
+	assert.equal(phoneSecondFingerTap({...fresh, panning: true}), false)
+	assert.equal(phoneSecondFingerTap({...fresh, elapsedMs: 280}), false)
+	const view = await readFile(new URL('../web/src/HyprlandView.tsx', import.meta.url), 'utf8')
+	assert.match(view, /phoneSecondFingerTap/)
 	assert.equal(limitBannerRest(false, true), 'all')
 	assert.equal(limitBannerRest(true, true), 'action')
 	assert.equal(limitBannerRest(true, false), 'none')

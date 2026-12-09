@@ -510,6 +510,7 @@ export function TerminalScreen({
 				term.blur()
 				return
 			}
+			if (kbdSuppress.current) return
 			setKbd(true)
 		}
 		const onBlur = () => setKbd(false)
@@ -814,6 +815,8 @@ export function TerminalScreen({
 		}
 		kbdSuppress.current = false
 		setKbd(true)
+		const ta = term.textarea
+		if (ta && document.activeElement === ta) ta.blur()
 		term.focus()
 	}
 	// Reading the clipboard directly only works on HTTPS (and iPhone asks first). Otherwise,

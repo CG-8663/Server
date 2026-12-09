@@ -14,7 +14,7 @@ import {
 	createRttStats,
 	updateRttStats,
 } from './hyprlandStreamState.mjs'
-import {bindConsoleWheel, clampZoom, desktopOperationNotice, evdevOfChar, evdevOfKey, nextTwoFingerGesture, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
+import {bindConsoleWheel, clampZoom, desktopOperationNotice, evdevOfChar, evdevOfKey, nextTwoFingerGesture, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
 import {RADIO_SELECTOR, rovingKeyDown} from './roving'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {QuietMenu} from './QuietMenu'
@@ -2165,11 +2165,15 @@ export function HyprlandView({
 			return
 		}
 		// The first finger may already have pressed the remote button. Let it go before zooming.
+		// A drag that already moved is not a two-finger tap, so lifting it must not right-click.
+		const prior = touchDragRef.current
+		const now = performance.now()
 		releaseTouchButtons()
 		touchDragRef.current = null
 		if (touchPts.current.size === 2) {
 			const t = touchPair()
-			if (t) pinchRef.current = {dist: t.dist, mid: t.mid, view: {...zoomRef.current}, type: 'undecided', scrollDist: t.dist, scrollAcc: 0, scrollAccX: 0, lastMid: t.mid, started: performance.now()}
+			const tap = phoneSecondFingerTap(prior ? {moved: prior.moved, down: prior.down, panning: prior.panning, elapsedMs: now - prior.startTime} : null)
+			if (t) pinchRef.current = {dist: t.dist, mid: t.mid, view: {...zoomRef.current}, type: tap ? 'undecided' : 'scroll', scrollDist: t.dist, scrollAcc: 0, scrollAccX: 0, lastMid: t.mid, started: now}
 		}
 	}
 
@@ -2657,7 +2661,7 @@ export function HyprlandView({
 								{id: 'profiles', label: 'Profiles', pressed: showProfiler, onPick: () => { releaseHeldInputs(); setShowProfiler(true) }},
 								{id: 'stats', label: 'Stats', pressed: showStats, onPick: () => setShowStats((on) => !on)},
 								{id: 'audio', label: muted ? 'Audio off' : 'Audio on', pressed: !muted, onPick: toggleMute},
-								...(onFallbackVnc ? [{id: 'vnc', label: 'Switch to VNC', onPick: onFallbackVnc}] : []),
+								...(onFallbackVnc ? [{id: 'vnc', label: 'Another way', onPick: onFallbackVnc}] : []),
 							]}
 						/>
 					</div>

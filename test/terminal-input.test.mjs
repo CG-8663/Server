@@ -33,4 +33,6 @@ test('the terminal keyboard button follows the visible keyboard when Hide leaves
 	const src = await readFile(new URL('../web/src/Terminal.tsx', import.meta.url), 'utf8')
 	assert.match(src, /const fell = phoneKeyboardVisible\(lastInset\) && !open/)
 	assert.match(src, /phoneKeyboardVisible\(phoneKeyboardInset\(window\.innerHeight, vv\.height, vv\.offsetTop\)\)/)
+	assert.match(src, /if \(kbdSuppress\.current\) return/)
+	assert.match(src, /if \(ta && document\.activeElement === ta\) ta\.blur\(\)/)
 })
