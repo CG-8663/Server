@@ -4,6 +4,18 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.146',
+		date: '2026-12-09',
+		title: 'The next desktop program starts',
+		added: [
+			'When the program showing a computer’s desktop stops, the next one starts. A still screen stays on the last picture.',
+			'This server’s desktop encodes on the CPU when the graphics card cannot, and opens the picture another way if that also stops.',
+		],
+		fixed: [
+			'A note on the picture says what Desktop cannot do, such as the pointer, a permission at the computer, or only the main display.',
+		],
+	},
+	{
 		version: '0.9.145',
 		date: '2026-12-09',
 		title: 'GPU on Home, and Square splits a tile',
