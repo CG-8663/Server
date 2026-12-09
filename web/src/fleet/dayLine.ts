@@ -12,6 +12,7 @@ export type DayPoint = {
 	diskPct?: number | null
 	netRx?: number | null
 	netTx?: number | null
+	gpuPct?: number | null
 	power?: number | null
 	memUsed?: number | null
 	memTotal?: number | null
@@ -36,10 +37,12 @@ export type FleetDayLine = {
 	cpu: number[]
 	memory: number[]
 	storage: number[]
+	gpu: number[]
 	cpuAt: number[]
 	memoryAt: number[]
 	storageAt: number[]
-	busiest: {cpu: string | null; memory: string | null; storage: string | null}
+	gpuAt: number[]
+	busiest: {cpu: string | null; memory: string | null; storage: string | null; gpu: string | null}
 }
 
 export type PowerPoint = {t: number; watts: number}
@@ -49,7 +52,7 @@ type Parts = {used: number; total: number}
 // A stored percent has no byte size. Machines in that state share one weight.
 const UNTOTALED = 100
 
-type Held = {cpu: number | null; mem: Parts | null; disk: Parts | null}
+type Held = {cpu: number | null; mem: Parts | null; disk: Parts | null; gpu: number | null}
 
 function finite(n: unknown): n is number {
 	return typeof n === 'number' && Number.isFinite(n)
@@ -95,7 +98,7 @@ function toFleet(sample: DaySample, held: Held): FleetSample {
 		diskUsed: held.disk?.used ?? null,
 		diskTotal: held.disk?.total ?? null,
 		temp: null,
-		gpus: [],
+		gpus: held.gpu == null ? [] : [{id: sample.id, used: held.gpu}],
 		battery: null,
 	}
 }
@@ -112,16 +115,19 @@ export function fleetDayLine(samples: readonly DaySample[]): FleetDayLine {
 		}))
 	const times = [...new Set(series.flatMap((row) => row.points.map((point) => point.t)))].sort((a, b) => a - b)
 	const cursor = series.map(() => 0)
-	const held = series.map((): Held => ({cpu: null, mem: null, disk: null}))
+	const held = series.map((): Held => ({cpu: null, mem: null, disk: null, gpu: null}))
 	const cpu: number[] = []
 	const memory: number[] = []
 	const storage: number[] = []
+	const gpu: number[] = []
 	const cpuAt: number[] = []
 	const memoryAt: number[] = []
 	const storageAt: number[] = []
+	const gpuAt: number[] = []
 	let cpuBusiest: string | null = null
 	let memoryBusiest: string | null = null
 	let storageBusiest: string | null = null
+	let gpuBusiest: string | null = null
 	for (const t of times) {
 		const snap: FleetSample[] = []
 		for (let i = 0; i < series.length; i++) {
@@ -134,10 +140,11 @@ export function fleetDayLine(samples: readonly DaySample[]): FleetDayLine {
 				if (mem) held[i].mem = mem
 				const disk = diskParts(series[i].sample, point)
 				if (disk) held[i].disk = disk
+				if (finite(point.gpuPct)) held[i].gpu = point.gpuPct
 				at++
 			}
 			cursor[i] = at
-			if (held[i].cpu == null && !held[i].mem && !held[i].disk) continue
+			if (held[i].cpu == null && !held[i].mem && !held[i].disk && held[i].gpu == null) continue
 			snap.push(toFleet(series[i].sample, held[i]))
 		}
 		if (!snap.length) continue
@@ -157,8 +164,13 @@ export function fleetDayLine(samples: readonly DaySample[]): FleetDayLine {
 			storageAt.push(t)
 			storageBusiest = rings.storage.busiest
 		}
+		if (rings.gpu) {
+			gpu.push(rings.gpu.percent)
+			gpuAt.push(t)
+			gpuBusiest = rings.gpu.busiest
+		}
 	}
-	return {cpu, memory, storage, cpuAt, memoryAt, storageAt, busiest: {cpu: cpuBusiest, memory: memoryBusiest, storage: storageBusiest}}
+	return {cpu, memory, storage, gpu, cpuAt, memoryAt, storageAt, gpuAt, busiest: {cpu: cpuBusiest, memory: memoryBusiest, storage: storageBusiest, gpu: gpuBusiest}}
 }
 
 /** Fleet watts over the last day. A guest is already inside its host. The last reading is held. */

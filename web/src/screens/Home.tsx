@@ -390,6 +390,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 		shownReading('cpu', picks, cpuPerf) ? dayCard('CPU', day.cpu, day.cpuAt) : null,
 		shownReading('memory', picks, memoryPerf) ? dayCard('Memory', day.memory, day.memoryAt) : null,
 		shownReading('storage', picks, storagePerf) ? dayCard('Storage', day.storage, day.storageAt) : null,
+		shownReading('gpu', picks, day.gpu.length >= 2 ? day : null) ? dayCard('GPU', day.gpu, day.gpuAt) : null,
 	].filter((card) => card != null)
 	const powerHit = scrub?.id === 'Power' ? scrub : null
 	const powerSeries = traced.power

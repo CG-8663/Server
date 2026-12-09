@@ -44,6 +44,18 @@ test('two machines, memory 10 of 10 and 0 of 10, name the first as busiest', () 
 	assert.equal(line.busiest.storage, first.name)
 })
 
+test('gpu is the average of computers that have one, and a computer without one stays out', () => {
+	const line = fleetDayLine([
+		{id: 'den', name: 'Den', cores: 4, online: true, points: [{t: 1, cpu: 10, gpuPct: 80}, {t: 3, cpu: 10, gpuPct: 40}]},
+		{id: 'kitchen', name: 'Kitchen', cores: 8, online: true, points: [{t: 2, cpu: 10, gpuPct: 20}]},
+		{id: 'loft', name: 'Loft', cores: 4, online: true, points: [{t: 1, cpu: 10}]},
+		{id: 'guest', name: 'Ubuntu', cores: 2, online: true, guest: true, points: [{t: 1, cpu: 10, gpuPct: 100}]},
+	])
+	assert.deepEqual(line.gpu, [80, 50, 30])
+	assert.deepEqual(line.gpuAt, [1, 2, 3])
+	assert.equal(line.busiest.gpu, 'Den')
+})
+
 test('an offline machine stays out of the line', () => {
 	const line = fleetDayLine([
 		{id: 'on', name: 'Den', cores: 4, online: true, points: [{t: 1, cpu: 50, memPct: 10, diskPct: 10}]},

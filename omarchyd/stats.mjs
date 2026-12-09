@@ -130,6 +130,13 @@ export function createSampler({
 		return snap
 	}
 
+	// Cards that did not report a percent are left out. None at all is null, not zero.
+	function gpuPercent(gpus) {
+		const known = (Array.isArray(gpus) ? gpus : []).map((gpu) => gpu?.used).filter((n) => typeof n === 'number' && Number.isFinite(n))
+		if (!known.length) return null
+		return Math.round((10 * known.reduce((sum, n) => sum + n, 0)) / known.length) / 10
+	}
+
 	// One hour and one day of the readings the machine page charts. A point is kept about every 10 seconds.
 	function noteHistory() {
 		const cpu = snap.cpu
@@ -148,6 +155,7 @@ export function createSampler({
 			cpu: cpu.totalUsed,
 			memPct,
 			diskPct,
+			gpuPct: gpuPercent(gpus),
 			netRx: snap.net?.rx ?? null,
 			netTx: snap.net?.tx ?? null,
 			power: sumWatts([snap.cpuPower?.watts, ...gpus.map((gpu) => gpu?.power)]),

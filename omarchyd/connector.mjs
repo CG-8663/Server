@@ -468,6 +468,12 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 	const history = new Map() // agentId -> {fine: Point[], coarse: Point[]}
 	const wss = new WebSocketServer({noServer: true, maxPayload: 16 * 1024 * 1024})
 
+	function gpuPercent(gpus) {
+		const known = (Array.isArray(gpus) ? gpus : []).map((gpu) => gpu?.used).filter((n) => typeof n === 'number' && Number.isFinite(n))
+		if (!known.length) return null
+		return known.reduce((sum, n) => sum + n, 0) / known.length
+	}
+
 	function recordHistory(agentId, m) {
 		const root = m.disks?.find((d) => d.mount === '/') ?? m.disks?.[0]
 		const pt = {
@@ -475,7 +481,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			cpu: m.cpu,
 			memPct: m.mem?.total > 0 && m.mem?.used != null ? Math.round((1000 * m.mem.used) / m.mem.total) / 10 : null,
 			diskPct: root?.total > 0 && root?.used != null ? Math.round((1000 * root.used) / root.total) / 10 : null,
-			gpuPct: m.gpus?.length ? (m.gpus.reduce((s, g) => s + (g.used ?? 0), 0) / m.gpus.length) : null,
+			gpuPct: gpuPercent(m.gpus),
 			temp: m.temp,
 			netRx: m.net?.rx ?? null,
 			netTx: m.net?.tx ?? null,
