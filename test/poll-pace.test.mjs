@@ -431,6 +431,161 @@ test('a failed counter read does not use up the pace gap', async () => {
 	}
 })
 
+test('an empty counter read does not use up the pace gap', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'poll-vm-empty-'))
+	tempDirs.push(root)
+	const dataDir = join(root, 'data')
+	await mkdir(join(dataDir, 'machines'), {recursive: true})
+	const id = 'abcd1234'
+	const domain = `omarchy-${id}`
+	await writeFile(
+		join(dataDir, 'machines', 'machines.json'),
+		JSON.stringify({
+			machines: [{id, name: 'Box', state: 'running', cores: 2, sockets: 1, memoryMb: 2048, layout: {machineType: 'q35', disks: [{id: 'disk0', device: 'disk', bus: 'virtio', file: 'disk.qcow2', sizeGb: 10}]}}],
+		}),
+	)
+	const {pace} = await paceFile()
+	await pace.setSystem('ultra')
+	let domstats = 0
+	let empty = false
+	const run = async (cmd, args) => {
+		const a = args[0] === '-c' ? args.slice(2) : args
+		if (cmd === 'virsh' && a[0] === 'domstats') {
+			domstats++
+			if (empty) return ''
+			return `Domain: '${domain}'\n  cpu.time=${domstats}000000000\n  balloon.rss=${64 * 1024 * 1024}\n  net.0.rx.bytes=0\n  net.0.tx.bytes=0\n  block.0.rd.bytes=0\n  block.0.wr.bytes=0\n`
+		}
+		if (cmd === 'virsh' && a[0] === 'list') return ` Id   Name   State\n------------------\n -    ${domain}   running\n`
+		if (cmd === 'virsh' && a[0] === 'version') return 'Compiled against library: libvirt 10.0.0\nRunning hypervisor: QEMU 9.0.0\n'
+		if (cmd === 'virsh' && a[0] === '--version') return '10.0.0\n'
+		return ''
+	}
+	const realNow = Date.now
+	const clock = {t: 10_000_000_000}
+	Date.now = () => clock.t
+	try {
+		const mx = createMachines({dataDir, run, pace, catalogUrl: 'https://example.test/catalog.json', fetchImpl: async () => new Response('{}'), statsIntervalMs: 20, watchIdleMs: 600_000})
+		await mx.procedures['machines.list'].run()
+		await new Promise((r) => setTimeout(r, 80))
+		assert.equal(domstats, 1)
+		empty = true
+		clock.t += 60_000
+		await new Promise((r) => setTimeout(r, 80))
+		const missed = domstats
+		assert.ok(missed > 1)
+		await new Promise((r) => setTimeout(r, 80))
+		assert.ok(domstats > missed, 'an empty counter read is tried again inside the same gap')
+	} finally {
+		Date.now = realNow
+	}
+})
+
+test('an empty counter read on another computer does not use up the pace gap', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'poll-vm-remote-'))
+	tempDirs.push(root)
+	const dataDir = join(root, 'data')
+	await mkdir(join(dataDir, 'machines'), {recursive: true})
+	const id = 'abcd1234'
+	const host = '0123456789ab'
+	const domain = `omarchy-${id}`
+	await writeFile(
+		join(dataDir, 'machines', 'machines.json'),
+		JSON.stringify({
+			machines: [{id, name: 'Box', hostId: host, state: 'running', cores: 2, sockets: 1, memoryMb: 2048, layout: {machineType: 'q35', disks: [{id: 'disk0', device: 'disk', bus: 'virtio', file: 'disk.qcow2', sizeGb: 10}]}}],
+		}),
+	)
+	const {pace} = await paceFile()
+	await pace.setSystem('ultra')
+	let stats = 0
+	let empty = false
+	const connector = {
+		list: async () => [{id: host, online: true, name: 'Other'}],
+		call: async (_id, name) => {
+			if (name === 'vm-state') return {[domain]: 'running'}
+			if (name === 'vm-stats') {
+				stats++
+				if (empty) return ''
+				return `Domain: '${domain}'\n  cpu.time=${stats}000000000\n  balloon.rss=${64 * 1024 * 1024}\n  net.0.rx.bytes=0\n  net.0.tx.bytes=0\n  block.0.rd.bytes=0\n  block.0.wr.bytes=0\n`
+			}
+			return ''
+		},
+	}
+	const run = async (cmd, args) => {
+		const a = args[0] === '-c' ? args.slice(2) : args
+		if (cmd === 'virsh' && a[0] === 'version') return 'Compiled against library: libvirt 10.0.0\nRunning hypervisor: QEMU 9.0.0\n'
+		if (cmd === 'virsh' && a[0] === '--version') return '10.0.0\n'
+		return ''
+	}
+	const realNow = Date.now
+	const clock = {t: 10_000_000_000}
+	Date.now = () => clock.t
+	try {
+		const mx = createMachines({dataDir, run, pace, connector, catalogUrl: 'https://example.test/catalog.json', fetchImpl: async () => new Response('{}'), statsIntervalMs: 20, watchIdleMs: 600_000})
+		await mx.procedures['machines.list'].run()
+		await new Promise((r) => setTimeout(r, 80))
+		assert.ok(stats >= 1)
+		const first = stats
+		empty = true
+		clock.t += 60_000
+		await new Promise((r) => setTimeout(r, 80))
+		const missed = stats
+		assert.ok(missed > first)
+		await new Promise((r) => setTimeout(r, 80))
+		assert.ok(stats > missed, 'an empty counter read is tried again inside the same gap')
+	} finally {
+		Date.now = realNow
+	}
+})
+
+test('a state read while a machine is starting is not kept for the slow pace', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'poll-vm-settle-'))
+	tempDirs.push(root)
+	const dataDir = join(root, 'data')
+	await mkdir(join(dataDir, 'machines'), {recursive: true})
+	const id = 'abcd1234'
+	const domain = `omarchy-${id}`
+	await writeFile(
+		join(dataDir, 'machines', 'machines.json'),
+		JSON.stringify({
+			machines: [{id, name: 'Box', state: 'stopped', cores: 2, sockets: 1, memoryMb: 2048, layout: {machineType: 'q35', disks: [{id: 'disk0', device: 'disk', bus: 'virtio', file: 'disk.qcow2', sizeGb: 10}]}}],
+		}),
+	)
+	const {pace} = await paceFile()
+	await pace.setSystem('ultra')
+	let lists = 0
+	let word = 'shut off'
+	const run = async (cmd, args) => {
+		const a = args[0] === '-c' ? args.slice(2) : args
+		if (cmd === 'virsh' && a[0] === 'list') {
+			lists++
+			return ` Id   Name   State\n------------------\n -    ${domain}   ${word}\n`
+		}
+		if (cmd === 'virsh' && (a[0] === 'version' || a[0] === '--version' || a[0] === 'domuuid' || a[0] === 'define' || a[0] === 'start')) return a[0] === 'version' ? 'Compiled against library: libvirt 10.0.0\nRunning hypervisor: QEMU 9.0.0\n' : '10.0.0\n'
+		return ''
+	}
+	const realNow = Date.now
+	const clock = {t: 10_000_000_000}
+	Date.now = () => clock.t
+	try {
+		const mx = createMachines({dataDir, run, pace, catalogUrl: 'https://example.test/catalog.json', fetchImpl: async () => new Response('{}'), statsIntervalMs: 60_000, watchIdleMs: 600_000})
+		await mx.procedures['machines.start'].run({id})
+		const stateOf = async () => (await mx.procedures['machines.list'].run()).find((row) => row.id === id)?.state
+		assert.equal(await stateOf(), 'starting')
+		await new Promise((r) => setTimeout(r, 50))
+		const cached = lists
+		await new Promise((r) => setTimeout(r, 1700))
+		clock.t += 500
+		assert.equal(await stateOf(), 'stopped')
+		assert.equal(lists, cached, 'the short busy-window reading is still in date')
+		clock.t += 2_500
+		word = 'running'
+		assert.equal(await stateOf(), 'running')
+		assert.ok(lists > cached, 'the slow pace does not keep the state from before the machine started')
+	} finally {
+		Date.now = realNow
+	}
+})
+
 test('a member can read the check rate, and only the owner can change it', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'poll-pace-auth-'))
 	tempDirs.push(root)

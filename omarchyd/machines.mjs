@@ -442,10 +442,23 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		const ids = [hostId === 'server' ? 'server' : hostId, ...machines.filter((m) => hostOf(m) === hostId).map((m) => m.id)]
 		return hostIsBusy(hostId) ? 2_000 : pace.vm(pace.fastest(ids)).sample
 	}
+	// A reading taken while a machine was starting or stopping only lasts for that short gap.
+	// Once the machine settles, the slower pace must not keep the earlier state.
+	function cacheLimit(entry, hostId) {
+		const current = vmGap(hostId)
+		const stored = Number.isFinite(entry?.gap) ? entry.gap : current
+		return Math.min(stored, current)
+	}
 	function hostDue(hostId, stamp) {
 		if (!pace) return true
-		const last = hostSampleAt.get(hostId) ?? -Infinity
-		return stamp - last >= vmGap(hostId)
+		const last = hostSampleAt.get(hostId)
+		if (last == null) return true
+		const at = typeof last === 'number' ? last : last.at
+		const gap = typeof last === 'number' ? vmGap(hostId) : Math.min(last.gap, vmGap(hostId))
+		return stamp - at >= gap
+	}
+	function stampHost(hostId, stamp) {
+		hostSampleAt.set(hostId, {at: stamp, gap: vmGap(hostId)})
 	}
 	if (pace && typeof pace.subscribe === 'function') {
 		pace.subscribe(() => {
@@ -458,13 +471,19 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	// A failed virsh keeps that list and does not extend its clock, so the next look tries again.
 	async function domainStates(opts) {
 		const paced = Boolean(opts?.paced && pace)
-		if (paced && domainCache && Date.now() - domainCache.at < vmGap('server')) {
-			if (opts) opts.failed = false
+		if (paced && domainCache && Date.now() - domainCache.at < cacheLimit(domainCache, 'server')) {
+			if (opts) {
+				opts.failed = false
+				opts.cached = true
+			}
 			return domainCache.map
 		}
 		const out = new Map()
 		if (!machines.some((m) => hostOf(m) === 'server')) {
-			if (opts) opts.failed = false
+			if (opts) {
+				opts.failed = false
+				opts.cached = false
+			}
 			return out
 		}
 		let failed = false
@@ -477,9 +496,12 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		} catch {
 			failed = true
 		}
-		if (opts) opts.failed = failed
+		if (opts) {
+			opts.failed = failed
+			opts.cached = false
+		}
 		if (failed) return domainCache?.map ?? out
-		if (pace) domainCache = {at: Date.now(), map: out}
+		if (pace) domainCache = {at: Date.now(), map: out, gap: vmGap('server')}
 		return out
 	}
 	const STATE = {running: 'running', 'shut off': 'stopped', paused: 'suspended', pmsuspended: 'suspended', 'in shutdown': 'stopping', crashed: 'error', blocked: 'running'}
@@ -844,13 +866,13 @@ function domainXml(m, kvm, uuid = '') {
 				if (pace) {
 					const hit = remoteStateCache.get(hostId)
 					const t = Date.now()
-					if (hit && t - hit.at < vmGap(hostId)) {
+					if (hit && t - hit.at < cacheLimit(hit, hostId)) {
 						remoteState.set(hostId, hit.value)
 						continue
 					}
 				}
 				const parsed = parseVmState(await remoteCall(hostId, 'vm-state', {}))
-				if (pace) remoteStateCache.set(hostId, {at: Date.now(), value: parsed})
+				if (pace) remoteStateCache.set(hostId, {at: Date.now(), gap: vmGap(hostId), value: parsed})
 				remoteState.set(hostId, parsed)
 			} catch {}
 		}
@@ -2038,21 +2060,27 @@ function domainXml(m, kvm, uuid = '') {
 			if (localDue) {
 				const stateOpts = pace ? {paced: true} : undefined
 				const states = await domainStates(stateOpts)
-				// A failed list or a failed counter read does not use up the gap. The next tick tries again.
-				let sampled = !stateOpts?.failed
+				// A failed list, an empty counter read, or a list reused from a busy window does not
+				// use up the gap. The next tick tries again. A fresh list with nothing running does.
+				let failed = Boolean(stateOpts?.failed)
+				const counted = machines.some((m) => hostOf(m) === 'server' && !isBusy(m.id) && COUNTED.has(states.get(domain(m.id))))
+				let got = false
 				// Counters are read when virsh starts. Stamp that moment, not the moment the call returns,
 				// or a slow read divides the same counters by too much time and the rate collapses.
-				if (sampled && machines.some((m) => hostOf(m) === 'server' && !isBusy(m.id) && COUNTED.has(states.get(domain(m.id))))) {
+				if (!failed && counted) {
 					try {
 						const now = Date.now()
 						const mono = performance.now()
 						const text = await virsh('domstats', '--list-running', '--cpu-total', '--balloon', '--interface', '--block')
-						if (text) texts.push({text, now, mono})
+						if (text) {
+							texts.push({text, now, mono})
+							got = true
+						}
 					} catch {
-						sampled = false
+						failed = true
 					}
 				}
-				if (pace && sampled) hostSampleAt.set('server', stamp)
+				if (pace && (got || (!failed && !counted && !stateOpts?.cached))) stampHost('server', stamp)
 			}
 			const remoteHosts = [...new Set(machines.filter((m) => hostOf(m) !== 'server' && !isBusy(m.id)).map((m) => hostOf(m)))]
 			const dueRemote = pace ? remoteHosts.filter((hostId) => hostDue(hostId, stamp)) : remoteHosts
@@ -2061,17 +2089,27 @@ function domainXml(m, kvm, uuid = '') {
 				const agents = await listedAgents()
 				for (const hostId of dueRemote) {
 					const online = Boolean(agents.find((a) => a.id === hostId)?.online)
-					let sampled = false
+					let failed = !online
+					let got = false
 					if (online) {
 						try {
 							const now = Date.now()
 							const mono = performance.now()
 							const text = await remoteCall(hostId, 'vm-stats', {})
-							if (text) texts.push({text: String(text), now, mono})
-							sampled = true
-						} catch {}
+							if (text) {
+								texts.push({text: String(text), now, mono})
+								got = true
+							}
+						} catch {
+							failed = true
+						}
 					}
-					if (pace && sampled) hostSampleAt.set(hostId, stamp)
+					const counted = machines.some((m) => {
+						if (hostOf(m) !== hostId || isBusy(m.id)) return false
+						const live = m.hostState ?? m.state
+						return live === 'running' || live === 'suspended'
+					})
+					if (pace && (got || (!failed && !counted))) stampHost(hostId, stamp)
 				}
 			}
 			if (!texts.length) return
