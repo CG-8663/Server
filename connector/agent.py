@@ -1325,7 +1325,7 @@ def _check_updates(pkg):
 _net_last = None
 
 
-def net_io(read_file=read, now=time.monotonic):
+def net_io(read_file=read, now=time.monotonic, max_gap=None):
     """Aggregate bytes/sec across non-virtual interfaces from /proc/net/dev."""
     global _net_last
     raw = read_file("/proc/net/dev")
@@ -1356,6 +1356,10 @@ def net_io(read_file=read, now=time.monotonic):
     if not prev or t <= prev[0]:
         return {"rx": 0, "tx": 0}
     dt = t - prev[0]
+    # A gap longer than the sample is the idle stretch, not a live rate. The
+    # counters above are already stored, so the next pair is a short one.
+    if max_gap is not None and dt > max_gap:
+        return None
     return {"rx": max(0, int(round((rx_total - prev[1]) / dt))), "tx": max(0, int(round((tx_total - prev[2]) / dt)))}
 
 
@@ -1464,6 +1468,36 @@ _TICK = 0.25
 IDLE_S = 15
 
 
+def clamp_intervals(raw):
+    """Nothing faster than this connector's Normal column. Package watts stay at 5s."""
+    if not isinstance(raw, dict):
+        return dict(DEFAULT_INTERVALS)
+    out = {}
+    for key, floor in DEFAULT_INTERVALS.items():
+        try:
+            value = float(raw[key]) if key in raw else float(floor)
+        except (TypeError, ValueError):
+            value = float(floor)
+        if value != value or value == float("inf") or value == float("-inf"):
+            value = float(floor)
+        if value < floor:
+            value = float(floor)
+        if value > 3600:
+            value = 3600.0
+        out[key] = value
+    return out
+
+
+def clamp_report(value):
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return 3.0
+    if n != n or n <= 0 or n == float("inf"):
+        return 3.0
+    return min(3600.0, max(3.0, n))
+
+
 def empty_snapshot():
     return {
         "cpu": None,
@@ -1513,8 +1547,22 @@ class Sampler:
         self._last_read = 0
         self._primed = False
         self._gpu_running = False
+        self._net_max_gap = None
+        self._net_gap_retry = False
         if spawn is not None:
             self._spawn = spawn
+
+    def set_intervals(self, intervals):
+        cleaned = clamp_intervals(intervals)
+        self._intervals.update(cleaned)
+        self._net_max_gap = float(cleaned["net"]) * 2
+
+    def _call_read(self, key):
+        fn = self._read[key]
+        # Tests replace the network reader. Only the real one rejects a long gap.
+        if key == "net" and fn is net_io and self._net_max_gap:
+            return fn(max_gap=self._net_max_gap, now=self._now)
+        return fn()
 
     def _due(self, key):
         last = self._last.get(key)
@@ -1529,9 +1577,19 @@ class Sampler:
         # Record the attempt first, so a failure waits out the interval.
         self._last[key] = t
         try:
-            apply(self._read[key]())
+            value = self._call_read(key)
         except Exception:
-            pass
+            return
+        # A long gap is stored in the counters and is not a rate. Read once more on the
+        # next tick, while the sampler is still awake, and keep the previous rate until then.
+        # A second miss waits the full interval, so a missing file does not spin every tick.
+        if key == "net" and value is None and self._net_max_gap and not self._net_gap_retry:
+            self._net_gap_retry = True
+            self._last.pop("net", None)
+            return
+        if key == "net":
+            self._net_gap_retry = False
+        apply(value)
 
     def tick(self, wait_gpu=True):
         if self._stopped:
@@ -7204,6 +7262,18 @@ DESKTOP_CHECK_INTERVAL = 10.0
 HELLO_INTERVAL = 300
 
 
+def report_wait(report_interval, desktop_check=None):
+    """Wake often enough for the desktop check. Metrics still wait for their own gap."""
+    desk = DESKTOP_CHECK_INTERVAL if desktop_check is None else desktop_check
+    try:
+        n = float(report_interval)
+    except (TypeError, ValueError):
+        n = float(REPORT_INTERVAL)
+    if n != n or n <= 0 or n == float("inf"):
+        n = float(REPORT_INTERVAL)
+    return min(n, desk)
+
+
 # Remote services & containers (ability "services").
 UNIT_NAME = re.compile(r"^[A-Za-z0-9@._:-]{1,128}$")
 CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -7793,17 +7863,45 @@ class Connection:
 
         threading.Thread(target=start, daemon=True).start()
 
+    def _report_every(self):
+        try:
+            n = float(getattr(self, "_report_interval", REPORT_INTERVAL))
+        except (TypeError, ValueError):
+            n = float(REPORT_INTERVAL)
+        if n != n or n <= 0 or n == float("inf"):
+            return float(REPORT_INTERVAL)
+        return n
+
+    def _apply_pace(self, msg):
+        # Once the server has named a pace, an idle connector must not sample forever.
+        self._paced = True
+        intervals = clamp_intervals(msg.get("intervals") if isinstance(msg, dict) else None)
+        self._report_interval = clamp_report(msg.get("report") if isinstance(msg, dict) else None)
+        sampler = getattr(self, "sampler", None)
+        if sampler is not None and hasattr(sampler, "set_intervals"):
+            sampler.set_intervals(intervals)
+
+    def _report_wait(self):
+        return report_wait(getattr(self, "_report_interval", REPORT_INTERVAL))
+
     def _report_step(self, live_sampler, last_hello, now):
         # Push the last snapshot only while someone is reading. Calling metrics()
         # here would count as a read and the sampler would never go idle.
-        if live_sampler.active():
-            snap = dict(live_sampler.peek())
-            snap["updates"] = updates_waiting(self.pkg)
-            self.send({"op": "metrics", "metrics": snap})
-        elif not getattr(self, "_watched", False):
-            # A server older than 0.9.52 never sends `watch`. Until one arrives, read and push
-            # on the old schedule so a connector newer than its server still reports.
-            self.send({"op": "metrics", "metrics": metrics(self.pkg, sampler=live_sampler)})
+        # Desktop presence and hello stay on their own clocks, so a slow pace
+        # does not hide the Desktop button.
+        every = self._report_every()
+        last_metrics = getattr(self, "_metrics_at", None)
+        if last_metrics is None or now - last_metrics >= every:
+            if live_sampler.active():
+                snap = dict(live_sampler.peek())
+                snap["updates"] = updates_waiting(self.pkg)
+                self.send({"op": "metrics", "metrics": snap})
+                self._metrics_at = now
+            elif not getattr(self, "_watched", False) and not getattr(self, "_paced", False):
+                # A server older than 0.9.52 never sends `watch`. Until one arrives, read and push
+                # on the old schedule so a connector newer than its server still reports.
+                self.send({"op": "metrics", "metrics": metrics(self.pkg, sampler=live_sampler)})
+                self._metrics_at = now
         # Facts change now and then (plugins, theme, a desktop session starting).
         if now - last_hello >= HELLO_INTERVAL:
             self.send({"op": "hello", "info": info(self.allowed), "abilities": self.allowed})
@@ -7844,7 +7942,8 @@ class Connection:
 
         def report():
             last_hello = time.monotonic()
-            while not stop.wait(REPORT_INTERVAL):
+            self._metrics_at = last_hello
+            while not stop.wait(self._report_wait()):
                 # One failed reading (a folder that vanished, a command that errored) must not end
                 # the reporting for as long as this connection lasts.
                 try:
@@ -8005,9 +8104,13 @@ class Connection:
                     tokens.pop(ch_id, None)
             if existing:
                 existing.close()
+        elif op == "pace":
+            self._apply_pace(msg)
         elif op == "watch":
             # The server asks while a screen is open. Return the last snapshot now and refresh.
             self._watched = True
+            if isinstance(msg, dict) and isinstance(msg.get("intervals"), dict):
+                self._apply_pace(msg)
             if getattr(self, "sampler", None) is not None:
                 self.send({"op": "metrics", "metrics": metrics(self.pkg, sampler=self.sampler)})
         elif op == "call":
