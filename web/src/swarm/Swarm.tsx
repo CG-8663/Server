@@ -47,6 +47,7 @@ import {MachinePage} from '../machines/page/MachinePage'
 import {Readings} from '../machines/page/Readings'
 import {featuresFor, type FeatureId, type MachineCaps, type PowerActionId} from '../machines/page/features'
 import {AddressList, AgentHourly} from '../machines/page/HourlyCharts'
+import {ProcessesRow} from '../fleet/Processes'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
 import {usePhoneStack} from '../machines/page/PhoneStack'
 import {useSectionPlace} from '../machines/page/sectionPlace'
@@ -756,7 +757,16 @@ export function ComputerMachinePage({
 					<DesktopHelp a={a} onTerminal={onTerminal} />
 				</>
 			}
-			stats={<LiveBand metrics={a.online ? m : null} temp={typeof m?.temp === 'number' ? m.temp : null} posture={a.info?.posture} machineName={a.name} online={a.online} />}
+			stats={
+				<>
+					<LiveBand metrics={a.online ? m : null} temp={typeof m?.temp === 'number' ? m.temp : null} posture={a.info?.posture} machineName={a.name} online={a.online} />
+					{a.online && a.allowed?.manage && (
+						<div className="glass group" style={{marginTop: 12}}>
+							<ProcessesRow target={{api: 'swarm', id: a.id, name: a.name}} disabled={!may(a, 'manage')} sub={may(a, 'manage') ? undefined : 'Switched off. Turn Manage on under Manage.'} />
+						</div>
+					)}
+				</>
+			}
 			facts={<LiveFacts online={a.online} uptime={m?.uptime} lastSeen={a.lastSeen} rx={m?.net?.rx} tx={m?.net?.tx} address={a.info?.hostname ? <AddressList addresses={[a.info.hostname]} /> : null} />}
 			onBack={onBack}
 		>

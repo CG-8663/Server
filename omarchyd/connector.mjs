@@ -2370,6 +2370,27 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 					return call(a.id, 'services-logs', {kind: String(input?.kind ?? ''), name: String(input?.name ?? ''), lines: Number(input?.lines) || 200}, 30_000)
 				},
 			},
+			// What's using that computer's memory and processor, and closing one of its user's programs.
+			'swarm.processes': {
+				kind: 'query',
+				run: async (input) => {
+					const a = await requireAbility(input, 'manage', 'Manage')
+					try {
+						return await call(a.id, 'processes-list', {}, 20_000)
+					} catch (e) {
+						if (/Unknown action/i.test(String(e?.message))) throw new RpcError('PRECONDITION_FAILED', `Update the connector on ${a.name} to see what’s running there.`)
+						throw e
+					}
+				},
+			},
+			'swarm.endProcesses': {
+				kind: 'mutation',
+				run: async (input) => {
+					const a = await requireAbility(input, 'manage', 'Manage')
+					const pids = (Array.isArray(input?.pids) ? input.pids : []).map(Number).filter((n) => Number.isInteger(n) && n > 1).slice(0, 500)
+					return call(a.id, 'processes-end', {name: String(input?.name ?? '').slice(0, 200), pids, force: input?.force === true}, 20_000)
+				},
+			},
 			'swarm.services.control': {
 				kind: 'mutation',
 				run: async (input) => {

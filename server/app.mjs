@@ -449,6 +449,10 @@ export const ALLOWED = {
 	'apps.setOidc': 'mutation',
 	// Settings: advanced (omarchyd itself re-checks the password for factory reset)
 	'system.logs': 'query',
+	'system.processes': 'query',
+	'system.endProcesses': 'mutation',
+	'swarm.processes': 'query',
+	'swarm.endProcesses': 'mutation',
 	'system.services.list': 'query',
 	'system.services.logs': 'query',
 	'system.services.control': 'mutation',

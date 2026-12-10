@@ -5642,7 +5642,161 @@ def sign_in_loginctl(args):
     return result.stdout or ""
 
 
-ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs, "sign-ins": sign_in_loginctl}
+# ---------------------------------------------------------------------------------------------
+# What's using this computer's memory and processor, grouped by program, and closing one (ability
+# "manage"). The same rules as the server's omarchyd/processes.mjs: read /proc twice, half a second
+# apart; only this user's programs can be closed, never the connector or the sign-in session.
+_PROC_HZ = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") and not IS_WINDOWS else 100
+_PROC_PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") and not IS_WINDOWS else 4096
+_PROC_SESSION = {"systemd", "(sd-pam)", "sd-pam", "dbus-daemon", "dbus-broker", "dbus-broker-launch", "Hyprland", "hyprland", "sway", "gnome-shell", "kwin_wayland", "plasmashell", "Xorg", "uwsm", "login", "sshd", "tmux: server"}
+_PROC_MODC = re.compile(r"omarchyd|omarchy-server|server/cli\.mjs|myowndatacenter|omarchy-connector|connector/agent\.py|/agent\.py\b", re.I)
+
+
+def _proc_snapshot(proc="/proc"):
+    out = {}
+    try:
+        ids = [d for d in os.listdir(proc) if d.isdigit()]
+    except OSError:
+        return out
+    for d in ids:
+        try:
+            uid = os.stat(f"{proc}/{d}").st_uid
+            with open(f"{proc}/{d}/stat", encoding="utf-8", errors="replace") as f:
+                raw = f.read()
+            with open(f"{proc}/{d}/cmdline", "rb") as f:
+                args = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+        except OSError:
+            continue
+        if not args:
+            continue  # a kernel thread
+        close = raw.rfind(")")
+        fields = raw[close + 2 :].split(" ")
+        try:
+            out[int(d)] = {"pid": int(d), "uid": uid, "comm": raw[raw.find("(") + 1 : close], "ppid": int(fields[1]), "ticks": int(fields[11]) + int(fields[12]), "rss": int(fields[21]) * _PROC_PAGE, "args": args}
+        except (IndexError, ValueError):
+            continue
+    return out
+
+
+def _proc_name(p):
+    # Chrome and others rewrite their command line into one string with spaces: the program is before the first one.
+    first = os.path.basename(p["args"][0].split(" ")[0]) if p["args"] else ""
+    return first or p["comm"]
+
+
+def _proc_line(snap, me):
+    line = {me}
+    pid = me
+    for _ in range(64):
+        p = snap.get(pid)
+        if not p or p["ppid"] <= 1 or p["ppid"] in line:
+            break
+        line.add(p["ppid"])
+        pid = p["ppid"]
+    return line
+
+
+def _proc_user(uid):
+    try:
+        import pwd
+
+        return pwd.getpwuid(uid).pw_name
+    except Exception:  # noqa: BLE001
+        return str(uid)
+
+
+def _proc_keep(p, line):
+    if p["pid"] == 1:
+        return "The system"
+    if p["uid"] != os.getuid():
+        return f"Runs as {_proc_user(p['uid'])}"
+    if p["pid"] in line or _PROC_MODC.search(" ".join(p["args"])):
+        return "My Own Data Center"
+    if p["comm"] in _PROC_SESSION or _proc_name(p) in _PROC_SESSION:
+        return "Your sign-in session"
+    return ""
+
+
+def processes_list(_args=None, sample=0.5, proc="/proc", limit=40):
+    if IS_WINDOWS or IS_MAC:
+        raise RuntimeError("Seeing what’s running works on Linux computers for now.")
+    first = _proc_snapshot(proc)
+    time.sleep(sample)
+    now = _proc_snapshot(proc)
+    line = _proc_line(now, os.getpid())
+    cores = os.cpu_count() or 1
+    groups = {}
+    for p in now.values():
+        before = first.get(p["pid"])
+        ticks = p["ticks"] - before["ticks"] if before and before["ticks"] <= p["ticks"] else 0
+        keep = _proc_keep(p, line)
+        modc = keep == "My Own Data Center"
+        name = "My Own Data Center" if modc else _proc_name(p)
+        key = (p["uid"], modc, name)
+        g = groups.get(key)
+        if not g:
+            g = groups[key] = {"id": f"{p['uid']}:{'My Own Data Center' if modc else ''}:{name}", "name": name, "user": _proc_user(p["uid"]), "mine": p["uid"] == os.getuid(), "keep": "", "count": 0, "mem": 0, "cpu": 0.0, "pids": []}
+        g["count"] += 1
+        g["mem"] += p["rss"]
+        g["cpu"] += 100.0 * ticks / _PROC_HZ / sample / cores
+        g["pids"].append(p["pid"])
+        if keep and not g["keep"]:
+            g["keep"] = keep
+    listed = sorted(groups.values(), key=lambda g: -g["mem"])
+    for g in listed:
+        g["cpu"] = round(g["cpu"], 1)
+    mem_total = 0
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for row in f:
+                if row.startswith("MemTotal:"):
+                    mem_total = int(row.split()[1]) * 1024
+                    break
+    except OSError:
+        pass
+    return {"groups": listed[:limit], "more": max(0, len(listed) - limit), "memTotal": mem_total, "cores": cores, "at": int(time.time() * 1000)}
+
+
+def processes_end(args, proc="/proc", kill=None):
+    if IS_WINDOWS or IS_MAC:
+        raise RuntimeError("Closing programs works on Linux computers for now.")
+    kill = kill or os.kill
+    name = str((args or {}).get("name") or "")
+    pids = []
+    for n in (args or {}).get("pids") or []:
+        try:
+            n = int(n)
+        except (TypeError, ValueError):
+            continue
+        if n > 1 and n not in pids:
+            pids.append(n)
+    pids = pids[:500]
+    if not name or not pids:
+        raise RuntimeError("Nothing to close")
+    snap = _proc_snapshot(proc)
+    line = _proc_line(snap, os.getpid())
+    sig = signal.SIGKILL if (args or {}).get("force") is True else signal.SIGTERM
+    ended, refused = 0, ""
+    for pid in pids:
+        p = snap.get(pid)
+        # Gone, or the number now belongs to another program: leave it.
+        if not p or _proc_name(p) != name:
+            continue
+        keep = _proc_keep(p, line)
+        if keep:
+            refused = keep
+            continue
+        try:
+            kill(pid, sig)
+            ended += 1
+        except OSError:
+            pass
+    if not ended and refused:
+        raise RuntimeError(f"{name} can’t be closed from here: {refused.lower()}.")
+    return {"ended": ended}
+
+
+ACTIONS = {"plugin-install": plugin_install, "plugin-remove": plugin_remove, "theme-set": theme_set, "reboot": reboot, "shutdown": shutdown, "suspend": suspend, "host-logs": host_logs, "sign-ins": sign_in_loginctl, "processes-list": processes_list, "processes-end": processes_end}
 HELPER = "/usr/local/libexec/omarchy-connector/helper.py"
 VM_HELPER = os.path.join(DATA_DIR, "vm-helper.py")
 LXC_HELPER = os.path.join(DATA_DIR, "lxc-helper.py")
