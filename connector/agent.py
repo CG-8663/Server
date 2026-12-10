@@ -1258,7 +1258,9 @@ def _with_indexes(rows):
 def gpus(run=None, list_dir=os.listdir, read_file=read, now=time.monotonic):
     def _run(cmd, args):
         try:
-            return subprocess.run([cmd, *args], capture_output=True, text=True, timeout=8).stdout or ""
+            # nvidia-smi is a console program. Without this, Windows Terminal opens on every sample.
+            flags = {"creationflags": _WIN_NO_WINDOW} if IS_WINDOWS else {}
+            return subprocess.run([cmd, *args], capture_output=True, text=True, timeout=8, **flags).stdout or ""
         except (OSError, subprocess.SubprocessError):
             return ""
 
