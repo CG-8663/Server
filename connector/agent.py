@@ -1705,6 +1705,17 @@ class Sampler:
     def peek(self):
         return self._snap
 
+    def wake(self):
+        """Sample once if the timer has stopped, then return the snapshot to send."""
+        if self._stopped:
+            return self._snap
+        # A cold sampler still primes through get(). A running timer already has a fresh tick.
+        if self.active() or self._last.get("cpu") is None:
+            return self.get()
+        self.tick(wait_gpu=False)
+        self._note(False)
+        return self._snap
+
     def snapshot(self):
         self._note(True)
         return self._snap
@@ -8107,12 +8118,21 @@ class Connection:
         elif op == "pace":
             self._apply_pace(msg)
         elif op == "watch":
-            # The server asks while a screen is open. Return the last snapshot now and refresh.
+            # The server asks while a screen is open. An idle sampler's last snapshot is the
+            # previous wake, so take one sample before sending. The tick stays off this thread.
             self._watched = True
             if isinstance(msg, dict) and isinstance(msg.get("intervals"), dict):
                 self._apply_pace(msg)
-            if getattr(self, "sampler", None) is not None:
-                self.send({"op": "metrics", "metrics": metrics(self.pkg, sampler=self.sampler)})
+            sampler = getattr(self, "sampler", None)
+            if sampler is not None:
+                def publish():
+                    try:
+                        snap = dict(sampler.wake())
+                        snap["updates"] = updates_waiting(self.pkg)
+                        self.send({"op": "metrics", "metrics": snap})
+                    except Exception:
+                        pass
+                threading.Thread(target=publish, daemon=True).start()
         elif op == "call":
             threading.Thread(target=self.call, args=(msg,), daemon=True).start()
         elif op == "removed":

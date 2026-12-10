@@ -972,3 +972,31 @@ test('deleting a container removes its NixOS share and names it for the trace sw
 		await rm(dir, {recursive: true, force: true})
 	}
 })
+
+test('a failed container list keeps the previous pace and retries', async () => {
+	let lists = 0
+	let fail = false
+	const run = async (args) => {
+		if (args[0] === 'list') {
+			lists++
+			if (fail) throw new Error('incus down')
+			return JSON.stringify([{name: 'web', type: 'container', status: 'Running', state: {cpu: {usage: 1}}}])
+		}
+		return ''
+	}
+	const clock = {t: 0}
+	const pace = {
+		fastest: () => 'normal',
+		systemLevel: () => 'ultra',
+		containerMs: (level) => (level === 'normal' ? 4_000 : 60_000),
+	}
+	const ct = createContainers({run, now: () => clock.t, pace})
+	await ct.procedures['containers.stats'].run()
+	assert.equal(lists, 1)
+	clock.t = 5_000
+	fail = true
+	await ct.procedures['containers.stats'].run()
+	assert.equal(lists, 2)
+	await ct.procedures['containers.stats'].run()
+	assert.equal(lists, 3, 'a failed list does not wait out the slower system rate')
+})

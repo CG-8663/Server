@@ -458,9 +458,15 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	// A failed virsh keeps that list and does not extend its clock, so the next look tries again.
 	async function domainStates(opts) {
 		const paced = Boolean(opts?.paced && pace)
-		if (paced && domainCache && Date.now() - domainCache.at < vmGap('server')) return domainCache.map
+		if (paced && domainCache && Date.now() - domainCache.at < vmGap('server')) {
+			if (opts) opts.failed = false
+			return domainCache.map
+		}
 		const out = new Map()
-		if (!machines.some((m) => hostOf(m) === 'server')) return out
+		if (!machines.some((m) => hostOf(m) === 'server')) {
+			if (opts) opts.failed = false
+			return out
+		}
 		let failed = false
 		try {
 			const text = await virsh('list', '--all')
@@ -471,6 +477,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		} catch {
 			failed = true
 		}
+		if (opts) opts.failed = failed
 		if (failed) return domainCache?.map ?? out
 		if (pace) domainCache = {at: Date.now(), map: out}
 		return out
@@ -2029,18 +2036,23 @@ function domainXml(m, kvm, uuid = '') {
 			// A slower guest does not slow that call. A faster guest does not speed another computer.
 			const localDue = hostDue('server', stamp)
 			if (localDue) {
-				const states = await domainStates(pace ? {paced: true} : undefined)
+				const stateOpts = pace ? {paced: true} : undefined
+				const states = await domainStates(stateOpts)
+				// A failed list or a failed counter read does not use up the gap. The next tick tries again.
+				let sampled = !stateOpts?.failed
 				// Counters are read when virsh starts. Stamp that moment, not the moment the call returns,
 				// or a slow read divides the same counters by too much time and the rate collapses.
-				if (machines.some((m) => hostOf(m) === 'server' && !isBusy(m.id) && COUNTED.has(states.get(domain(m.id))))) {
+				if (sampled && machines.some((m) => hostOf(m) === 'server' && !isBusy(m.id) && COUNTED.has(states.get(domain(m.id))))) {
 					try {
 						const now = Date.now()
 						const mono = performance.now()
 						const text = await virsh('domstats', '--list-running', '--cpu-total', '--balloon', '--interface', '--block')
 						if (text) texts.push({text, now, mono})
-					} catch {}
+					} catch {
+						sampled = false
+					}
 				}
-				if (pace) hostSampleAt.set('server', stamp)
+				if (pace && sampled) hostSampleAt.set('server', stamp)
 			}
 			const remoteHosts = [...new Set(machines.filter((m) => hostOf(m) !== 'server' && !isBusy(m.id)).map((m) => hostOf(m)))]
 			const dueRemote = pace ? remoteHosts.filter((hostId) => hostDue(hostId, stamp)) : remoteHosts
@@ -2049,15 +2061,17 @@ function domainXml(m, kvm, uuid = '') {
 				const agents = await listedAgents()
 				for (const hostId of dueRemote) {
 					const online = Boolean(agents.find((a) => a.id === hostId)?.online)
+					let sampled = false
 					if (online) {
 						try {
 							const now = Date.now()
 							const mono = performance.now()
 							const text = await remoteCall(hostId, 'vm-stats', {})
 							if (text) texts.push({text: String(text), now, mono})
+							sampled = true
 						} catch {}
 					}
-					if (pace) hostSampleAt.set(hostId, stamp)
+					if (pace && sampled) hostSampleAt.set(hostId, stamp)
 				}
 			}
 			if (!texts.length) return

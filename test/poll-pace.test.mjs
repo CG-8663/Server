@@ -382,6 +382,55 @@ test('a failed virsh list is not remembered as every machine stopped', async () 
 	}
 })
 
+test('a failed counter read does not use up the pace gap', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'poll-vm-retry-'))
+	tempDirs.push(root)
+	const dataDir = join(root, 'data')
+	await mkdir(join(dataDir, 'machines'), {recursive: true})
+	const id = 'abcd1234'
+	const domain = `omarchy-${id}`
+	await writeFile(
+		join(dataDir, 'machines', 'machines.json'),
+		JSON.stringify({
+			machines: [{id, name: 'Box', state: 'running', cores: 2, sockets: 1, memoryMb: 2048, layout: {machineType: 'q35', disks: [{id: 'disk0', device: 'disk', bus: 'virtio', file: 'disk.qcow2', sizeGb: 10}]}}],
+		}),
+	)
+	const {pace} = await paceFile()
+	await pace.setSystem('ultra')
+	let domstats = 0
+	let throwStats = false
+	const run = async (cmd, args) => {
+		const a = args[0] === '-c' ? args.slice(2) : args
+		if (cmd === 'virsh' && a[0] === 'domstats') {
+			domstats++
+			if (throwStats) throw new Error('domstats down')
+			return `Domain: '${domain}'\n  cpu.time=${domstats}000000000\n  balloon.rss=${64 * 1024 * 1024}\n  net.0.rx.bytes=0\n  net.0.tx.bytes=0\n  block.0.rd.bytes=0\n  block.0.wr.bytes=0\n`
+		}
+		if (cmd === 'virsh' && a[0] === 'list') return ` Id   Name   State\n------------------\n -    ${domain}   running\n`
+		if (cmd === 'virsh' && a[0] === 'version') return 'Compiled against library: libvirt 10.0.0\nRunning hypervisor: QEMU 9.0.0\n'
+		if (cmd === 'virsh' && a[0] === '--version') return '10.0.0\n'
+		return ''
+	}
+	const realNow = Date.now
+	const clock = {t: 10_000_000_000}
+	Date.now = () => clock.t
+	try {
+		const mx = createMachines({dataDir, run, pace, catalogUrl: 'https://example.test/catalog.json', fetchImpl: async () => new Response('{}'), statsIntervalMs: 20, watchIdleMs: 600_000})
+		await mx.procedures['machines.list'].run()
+		await new Promise((r) => setTimeout(r, 80))
+		assert.equal(domstats, 1)
+		throwStats = true
+		clock.t += 60_000
+		await new Promise((r) => setTimeout(r, 80))
+		const failedAt = domstats
+		assert.ok(failedAt > 1)
+		await new Promise((r) => setTimeout(r, 80))
+		assert.ok(domstats > failedAt, 'a failed counter read is tried again inside the same gap')
+	} finally {
+		Date.now = realNow
+	}
+})
+
 test('a member can read the check rate, and only the owner can change it', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'poll-pace-auth-'))
 	tempDirs.push(root)

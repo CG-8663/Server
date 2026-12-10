@@ -125,6 +125,28 @@ class Pace(unittest.TestCase):
             builtins.open = real_open
             agent._net_last = saved
 
+    def test_an_idle_warm_sampler_wakes_with_a_fresh_cpu(self):
+        clock = {"t": 0.0}
+        reads = {"n": 0}
+
+        def cpu():
+            reads["n"] += 1
+            return float(reads["n"])
+
+        sampler = agent.Sampler(now=lambda: clock["t"], read={"cpu": cpu}, spawn=lambda _target: None)
+        sampler.tick()
+        self.assertEqual(reads["n"], 1)
+        self.assertEqual(sampler.peek()["cpu"], 1.0)
+        # Inside the interval an idle sampler keeps the reading it already has.
+        clock["t"] = 0.5
+        self.assertEqual(sampler.wake()["cpu"], 1.0)
+        self.assertEqual(reads["n"], 1)
+        # Past the interval, the snapshot sent on wake is the new reading.
+        clock["t"] = 2.0
+        snap = sampler.wake()
+        self.assertEqual(reads["n"], 2)
+        self.assertEqual(snap["cpu"], 2.0)
+
     def test_a_paced_connector_does_not_sample_forever_while_idle(self):
         sampler = agent.create_sampler(now=lambda: 0, read={"cpu": lambda: 1.0}, spawn=lambda target: object())
         conn = agent.Connection({"abilities": {}})

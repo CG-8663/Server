@@ -1435,9 +1435,9 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 	async function sampleHost(hostId, t) {
 		const last = hostSampleAt.get(hostId) ?? -Infinity
 		if (t - last < containerGap(hostId)) return
-		hostSampleAt.set(hostId, t)
 		const running = []
 		const cores = os.cpus().length
+		let failed = false
 		const take = (c, id) => {
 			sampleContainer(c, cores, t, id)
 			if (String(c?.status).toLowerCase() === 'running') {
@@ -1446,15 +1446,23 @@ export function createContainers({run = defaultRun, reservedPorts = [], user = o
 			}
 		}
 		if (hostId === 'server') {
-			for (const c of await raw().catch(() => [])) take(c, 'server')
+			try {
+				for (const c of await raw()) take(c, 'server')
+			} catch {
+				failed = true
+			}
 		} else {
 			try {
 				const remoteRaw = await remoteContainerCall(connector, hostId, 'lxc-list', {}, 15_000)
 				for (const c of parseRemoteContainerList(remoteRaw)) take(c, hostId)
 			} catch {
-				/* that computer’s graph waits until the next look */
+				failed = true
 			}
 		}
+		// A failed list keeps the previous clock and the previous running set, so the next look retries
+		// at the same pace instead of falling back to the slower system rate.
+		if (failed) return
+		hostSampleAt.set(hostId, t)
 		runningByHost.set(hostId, running)
 	}
 	async function stats(input) {
