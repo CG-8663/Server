@@ -324,10 +324,6 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const osInfo = createOsInfo({release})
 	const posture = createPosture()
 
-	// This server's day and week for its charts: one cheap point a minute, saved across restarts.
-	const dayHistory = createDayHistory({dataDir, home})
-	void dayHistory.start().catch(() => {})
-
 	// Live gauges: hardware is sampled on its own interval while a screen is reading.
 	// The timer starts on the first read and stops about 15s after the last one,
 	// so an idle server is not running nvidia-smi or podman stats.
@@ -352,6 +348,11 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			},
 		},
 	})
+	// This server's day and week for its charts: one cheap point a minute, saved across restarts.
+	// GPU percent and watts come from the points the sampler above already kept. Reading them
+	// here does not count as a read, so it never starts a graphics reading.
+	const dayHistory = createDayHistory({dataDir, home, live: () => sampler.history('1h')})
+	void dayHistory.start().catch(() => {})
 	sampler.setIntervals(pace.hardware('server'))
 	pace.subscribe(() => {
 		sampler.setIntervals(pace.hardware('server'))

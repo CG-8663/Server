@@ -3,6 +3,8 @@
 // for every hour nobody looked, and a restart empties it. This keeps one point a minute whether or
 // not anyone is looking, as a joined computer's history already does. A point costs two small /proc
 // reads, /proc/meminfo and one statfs: nothing that wakes a GPU or a drive.
+// GPU percent and watts are not read here. They are taken from the live sampler's own points for
+// that minute, so they are the gauges' numbers while a screen is reading and missing while none is.
 //   1 min points for the last day, 5 min points for the last week.
 // Saved to <dataDir>/day-history.json every 5 minutes, so a restart keeps the charts. systemd stops
 // omarchyd without a chance to save, so a restart can lose up to the last 5 minutes.
@@ -16,7 +18,9 @@ export const WEEK = {stepMs: 300_000, keep: 2016}
 const SAVE_EVERY_MS = 5 * 60_000
 // A longer gap than this is a suspend or a stalled clock: the average across it would be wrong.
 const MAX_GAP_MS = 3 * DAY.stepMs
-const KEYS = ['cpu', 'memPct', 'diskPct', 'netRx', 'netTx']
+const KEYS = ['cpu', 'memPct', 'diskPct', 'gpuPct', 'netRx', 'netTx', 'power']
+// Readings the live sampler already took. This never asks it for a new one.
+const LIVE_KEYS = ['gpuPct', 'power']
 
 const tenth = (n) => Math.round(n * 10) / 10
 const pct = (used, size) => (size > 0 ? tenth(Math.max(0, Math.min(100, (100 * used) / size))) : null)
@@ -50,6 +54,17 @@ export function pointFrom(prev, cur, t) {
 	}
 }
 
+/** GPU percent and watts for the minute ending at `t`: the mean of the live sampler's points in it, or null. */
+export function liveFor(points, after, t) {
+	const inMinute = (Array.isArray(points) ? points : []).filter((p) => p && p.t > after && p.t <= t)
+	const out = {}
+	for (const key of LIVE_KEYS) {
+		const vals = inMinute.map((p) => p[key]).filter((v) => typeof v === 'number' && Number.isFinite(v))
+		out[key] = vals.length ? tenth(vals.reduce((x, y) => x + y, 0) / vals.length) : null
+	}
+	return out
+}
+
 /** The mean of several points, for the week. A reading that is missing from all of them stays missing. */
 export function averagePoints(points, t) {
 	const out = {t}
@@ -68,7 +83,7 @@ function cleanPoint(p) {
 	return out
 }
 
-export function createDayHistory({dataDir, home, now = Date.now, read = () => readNow(home), setIntervalFn = setInterval, clearIntervalFn = clearInterval} = {}) {
+export function createDayHistory({dataDir, home, now = Date.now, read = () => readNow(home), live = () => [], setIntervalFn = setInterval, clearIntervalFn = clearInterval} = {}) {
 	const file = dataDir ? join(dataDir, 'day-history.json') : null
 	let day = []
 	let week = []
@@ -92,7 +107,13 @@ export function createDayHistory({dataDir, home, now = Date.now, read = () => re
 		const t = now()
 		const line = String(raw.stat ?? '').split('\n')[0]
 		const cur = {...raw, t, cpu: line.startsWith('cpu') ? cpuFromStat(line) : null}
-		if (prev && t > prev.t && t - prev.t <= MAX_GAP_MS) push(pointFrom(prev, cur, t))
+		if (prev && t > prev.t && t - prev.t <= MAX_GAP_MS) {
+			let seen = []
+			try {
+				seen = live()
+			} catch {}
+			push({...pointFrom(prev, cur, t), ...liveFor(seen, prev.t, t)})
+		}
 		else pending = []
 		// The network mark is the counters this reading saw, so the next point is the rate since now.
 		cur.net = ratesFromNetDev(raw.netDev, null, t).mark

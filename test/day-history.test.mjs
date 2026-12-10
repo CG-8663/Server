@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 
-import {DAY, WEEK, averagePoints, createDayHistory, pointFrom} from '../omarchyd/dayHistory.mjs'
+import {DAY, WEEK, averagePoints, createDayHistory, liveFor, pointFrom} from '../omarchyd/dayHistory.mjs'
 
 const MIN = 60_000
 
@@ -38,7 +38,7 @@ test('a point is the average since the reading before it', async () => {
 	assert.deepEqual(history.points('24h'), [], 'one reading is not a point yet')
 	await run(history, server, 2)
 	const [first, second] = history.points('24h')
-	assert.deepEqual({...first, t: 0}, {t: 0, cpu: 25, memPct: 25, diskPct: 30, netRx: 100, netTx: 20})
+	assert.deepEqual({...first, t: 0}, {t: 0, cpu: 25, memPct: 25, diskPct: 30, gpuPct: null, netRx: 100, netTx: 20, power: null})
 	assert.equal(second.t - first.t, MIN)
 })
 
@@ -50,7 +50,7 @@ test('the week keeps one point for every five of the day', async () => {
 	assert.equal(history.points('24h').length, 11)
 	const week = history.points('7d')
 	assert.equal(week.length, 2)
-	assert.deepEqual({...week[0], t: 0}, {t: 0, cpu: 25, memPct: 25, diskPct: 30, netRx: 100, netTx: 20})
+	assert.deepEqual({...week[0], t: 0}, {t: 0, cpu: 25, memPct: 25, diskPct: 30, gpuPct: null, netRx: 100, netTx: 20, power: null})
 	assert.equal(week[1].t - week[0].t, WEEK.stepMs)
 })
 
@@ -88,7 +88,7 @@ test('a reading missing from every point stays missing in the average', () => {
 		{t: 1, cpu: 10, memPct: 50, diskPct: null, netRx: 100, netTx: null},
 		{t: 2, cpu: 20, memPct: null, diskPct: null, netRx: 201, netTx: null},
 	]
-	assert.deepEqual(averagePoints(points, 2), {t: 2, cpu: 15, memPct: 50, diskPct: null, netRx: 151, netTx: null})
+	assert.deepEqual(averagePoints(points, 2), {t: 2, cpu: 15, memPct: 50, diskPct: null, gpuPct: null, netRx: 151, netTx: null, power: null})
 })
 
 test('a restart keeps the day and the week; the file is private', async () => {
@@ -140,11 +140,83 @@ test('a damaged file starts the charts empty and is replaced at the next save', 
 
 test('the server answers the day and week from the kept points, and offers 7d on its own page only', () => {
 	const server = readFileSync(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
-	assert.match(server, /createDayHistory\(\{dataDir, home\}\)/)
+	assert.match(server, /createDayHistory\(\{dataDir, home, live: \(\) => sampler\.history\('1h'\)\}\)/)
 	assert.match(server, /dayHistory\.points\(range\)/)
 	assert.match(server, /void dayHistory\.stop\(\)/)
 	const sheet = readFileSync(new URL('../web/src/fleet/ServerSheet.tsx', import.meta.url), 'utf8')
 	assert.match(sheet, /SERVER_RANGES: readonly ChartRange\[\] = \['1h', '24h', '7d'\]/)
 	const charts = readFileSync(new URL('../web/src/machines/page/HourlyCharts.tsx', import.meta.url), 'utf8')
 	assert.match(charts, /ranges = \['1h', '24h'\]/, 'a joined computer keeps a day, so it is offered no week')
+})
+
+test('GPU percent and watts are the live sampler\'s own readings for that minute', async () => {
+	const server = fakeServer()
+	let asked = 0
+	let seen = []
+	const history = createDayHistory({
+		now: server.now,
+		read: server.read,
+		live: () => {
+			asked++
+			return seen
+		},
+	})
+	await history.sample()
+	const start = server.now()
+	// A screen was reading during the first minute: three points, one from before it began.
+	seen = [
+		{t: start - 5_000, gpuPct: 90, power: 300},
+		{t: start + 10_000, gpuPct: 40, power: 100},
+		{t: start + 20_000, gpuPct: 50, power: 110},
+		{t: start + 30_000, gpuPct: null, power: 120},
+	]
+	await run(history, server, 1)
+	// Nobody was reading during the second minute: the sampler kept nothing new.
+	await run(history, server, 1)
+	const [watched, unwatched] = history.points('24h')
+	assert.equal(watched.gpuPct, 45)
+	assert.equal(watched.power, 110)
+	assert.equal(unwatched.gpuPct, null, 'no reading is a gap, not zero')
+	assert.equal(unwatched.power, null)
+	assert.equal(unwatched.cpu, 25, 'the cheap readings carry on')
+	assert.equal(asked, 2, 'one look at the kept points a minute')
+})
+
+test('the week averages GPU percent over the minutes that had one', () => {
+	const week = averagePoints([{t: 1, cpu: 10, gpuPct: 20, power: 50}, {t: 2, cpu: 20, gpuPct: null, power: null}, {t: 3, cpu: 30, gpuPct: 40, power: 70}], 3)
+	assert.equal(week.gpuPct, 30)
+	assert.equal(week.power, 60)
+	assert.equal(averagePoints([{t: 1, cpu: 10, gpuPct: null}], 1).gpuPct, null)
+})
+
+test('a sampler that throws or returns nothing leaves the reading out', async () => {
+	assert.deepEqual(liveFor(null, 0, 10), {gpuPct: null, power: null})
+	const server = fakeServer()
+	const history = createDayHistory({
+		now: server.now,
+		read: server.read,
+		live: () => {
+			throw new Error('stopped')
+		},
+	})
+	await history.sample()
+	await run(history, server, 1)
+	assert.equal(history.points('24h').length, 1)
+	assert.equal(history.points('24h')[0].gpuPct, null)
+})
+
+test('looking at the sampler\'s kept points does not start it', async () => {
+	const {createSampler} = await import('../omarchyd/stats.mjs')
+	let gpuReads = 0
+	let timers = 0
+	const sampler = createSampler({
+		now: () => 1000,
+		read: {cpu: async () => ({threads: 1, totalUsed: 5}), gpu: async () => (gpuReads++, {gpus: []})},
+		setIntervalFn: () => (timers++, {unref() {}}),
+		clearIntervalFn: () => {},
+		setTimeoutFn: () => ({unref() {}}),
+	})
+	assert.deepEqual(sampler.history('1h'), [])
+	assert.equal(gpuReads, 0)
+	assert.equal(timers, 0)
 })
