@@ -5,7 +5,8 @@ import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {lazy, Suspense, useEffect, useMemo, useState, type CSSProperties, type ReactNode} from 'react'
 
 import {mutate, query, type Machine, type UserApp} from '../api'
-import {useUser} from '../data'
+import {usePaceInterval, useUser} from '../data'
+import {PollPaceControl} from '../PollPaceControl'
 import {isOwner} from '../isOwner'
 import {ClipBook} from '../clips/ClipBook'
 import {computerHere} from '../clips/view'
@@ -151,7 +152,10 @@ const may = agentMay
 const look = (a: Agent) => osLook(a.info?.omarchy ? 'omarchy' : (a.info?.osId ?? ''))
 const ago = (t: number | null) => (!t ? 'never' : Date.now() - t < 60_000 ? 'just now' : `${duration((Date.now() - t) / 1000)} ago`)
 
-export const useSwarm = () => useQuery({queryKey: ['swarm.list'], queryFn: () => query<Agent[]>('swarm.list'), refetchInterval: 3000})
+export const useSwarm = () => {
+	const refetchInterval = usePaceInterval('list', 'swarm', 3_000)
+	return useQuery({queryKey: ['swarm.list'], queryFn: () => query<Agent[]>('swarm.list'), refetchInterval})
+}
 
 export function useSwarmAction() {
 	const qc = useQueryClient()
@@ -215,7 +219,8 @@ export function LocalSwarm({
 	const selected = (swarm.data ?? []).find((a) => a.id === selectedId && !isGuestAgent(a) && !isContainerAgent(a)) ?? null
 	const online = list.filter((a) => a.online).length
 	const outdated = list.filter((a) => a.online && may(a, 'manage') && a.updateAvailable)
-	const alertsQuery = useQuery({queryKey: ['swarm.alerts'], queryFn: () => query<SwarmAlert[]>('swarm.alerts'), refetchInterval: 10_000, enabled: list.length > 0})
+	const alertPace = usePaceInterval('list', 'alerts', 10_000)
+	const alertsQuery = useQuery({queryKey: ['swarm.alerts'], queryFn: () => query<SwarmAlert[]>('swarm.alerts'), refetchInterval: alertPace, enabled: list.length > 0})
 	const alerts = (alertsQuery.data ?? []).filter((al) => (al.severity === 'warning' || al.severity === 'critical') && list.some((a) => a.id === al.agentId))
 	const act = useSwarmAction()
 	const sheets = (
@@ -765,6 +770,7 @@ export function ComputerMachinePage({
 					<AgentServices id={a.id} name={a.name} onClose={() => setServices(false)} chrome="page" />
 				) : (
 				<>
+					<PollPaceControl kind="computer" id={a.id} />
 					<Readings status={null} charts={a.online ? <AgentHourly agentId={a.id} /> : undefined} />
 					{wake?.enabled && (
 						<button

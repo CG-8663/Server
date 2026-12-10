@@ -12,6 +12,7 @@ import {Row, haptic, useConfirm, useToast} from '../ui'
 import {openStore} from './openStore'
 import {MachineApps} from './MachineApps'
 import {SERVER_FLEET_ID} from './list'
+import {PollPaceControl} from '../PollPaceControl'
 import {reachLabel} from './machineManagerLogic'
 import {StoragePage} from '../screens/Storage'
 import {useNode} from '../machines/api'
@@ -214,6 +215,7 @@ export function ServerSheet({
 					<AgentServices api="server" name={name} onClose={() => setServices(false)} chrome="page" />
 				) : (
 				<>
+					<PollPaceControl kind="server" id={SERVER_FLEET_ID} />
 					{n?.performanceWarning && (
 						<div className="error" role="alert">
 							<Icon name="alert" size={18} />

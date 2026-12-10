@@ -109,6 +109,8 @@ export const ALLOWED = {
 	'home.linkSpeeds': 'query',
 	'home.setLinkSpeed': 'mutation',
 	'system.posture': 'query',
+	'system.pollPace': 'query',
+	'system.setPollPace': 'mutation',
 	'system.bootStart': 'query',
 	'system.enableBootStart': 'mutation',
 	'system.cpuUsage': 'query',
