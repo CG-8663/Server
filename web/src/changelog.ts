@@ -4,6 +4,17 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.152',
+		date: '2026-12-12',
+		title: 'Your own names and icons',
+		added: [
+			'Tapping the update note on Home opens this server’s page at System update. Tapping “apps need attention” opens the app, or Apps when there are several.',
+			'Give this server, a computer, a virtual machine or a container its own name and icon, or a picture. Tap the icon on its page. Pins and Machines show it.',
+			'Add a computer, New virtual machine and New container can choose the name and icon up front.',
+			'Settings → Appearance → Browser icon: this server’s own icon on tabs, bookmarks and home screens.',
+		],
+	},
+	{
 		version: '0.9.151',
 		date: '2026-12-11',
 		title: 'Back on the phone, and a check before updating',
