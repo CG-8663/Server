@@ -117,3 +117,38 @@ export function gdriveSignInFinished(status: {connected: boolean; email?: string
 	if (!status.connected) return false
 	return !before.connected || (status.email ?? '') !== (before.email ?? '')
 }
+
+export type S3Provider = 'r2' | 'backblaze'
+
+export function s3ProviderLabel(provider: S3Provider): string {
+	return provider === 'backblaze' ? 'Backblaze B2' : 'Cloudflare R2'
+}
+
+export function s3DerivedEndpoint(provider: S3Provider, accountIdOrEndpoint: string): string {
+	const clean = accountIdOrEndpoint.trim().replace(/\/+$/, '')
+	if (!clean) return ''
+	if (provider === 'r2') {
+		if (/^https?:\/\//i.test(clean)) return clean
+		if (clean.includes('.')) return `https://${clean}`
+		return `https://${clean}.r2.cloudflarestorage.com`
+	}
+	return /^https?:\/\//i.test(clean) ? clean : `https://${clean}`
+}
+
+export type S3RunResult = {ok: boolean; mode?: string; error?: string; uploaded?: number; uploadedBytes?: number; removed?: number}
+
+export function s3HistorySummary(s3: Partial<Record<S3Provider, S3RunResult>> | null | undefined, formatBytes: (n: number) => string): string {
+	if (!s3) return ''
+	const parts: string[] = []
+	for (const p of ['r2', 'backblaze'] as const) {
+		const r = s3[p]
+		if (!r?.ok) continue
+		const name = p === 'r2' ? 'R2' : 'Backblaze B2'
+		if (r.uploaded) {
+			parts.push(` · ${r.uploaded} file${r.uploaded === 1 ? '' : 's'}${r.uploadedBytes ? ` (${formatBytes(r.uploadedBytes)})` : ''} to ${name}`)
+		} else if (r.mode === 'direct') {
+			parts.push(` · direct to ${name}`)
+		}
+	}
+	return parts.join('')
+}
