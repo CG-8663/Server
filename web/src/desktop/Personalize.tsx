@@ -10,6 +10,7 @@ import {OmarchySyncSwitch} from '../OmarchyThemes'
 import {omarchySyncOf, withOmarchySync} from '../omarchyAppTheme'
 import {applyPrefsUpdate, prefsAfterPhotoUpload} from '../photoPrefs'
 import {Appearance} from '../screens/More'
+import {BrowserIconSection} from '../branding'
 import {Row, Segmented, Sheet, SheetHeader, SolidColors, Switch, customBackgroundUrl, haptic, preparePhoto, setLayoutPref, useLayout, useOmarchyThemes, useToast, wallpaperUrl, type Prefs} from '../ui'
 import {takeAppearanceFocus} from './settingsPage'
 import {solidOf, SYSTEM_DOCK, useDeskConfig, withTerminals, type DeskConfig, type DeskShell, type DockHover, type DockPos, DOCK_ICON_MAX, DOCK_ICON_MIN} from './config'
@@ -89,6 +90,11 @@ export function Personalize({tab: initial, prefs, setPrefs, embedded, onOpenThem
 			</div>
 			<div id="appearance-background">
 				<Background cfg={cfg} setCfg={setCfg} prefs={prefs} setPrefs={setPrefs} />
+			</div>
+			<div id="appearance-icon">
+				<Section title="Browser icon">
+					<BrowserIconSection />
+				</Section>
 			</div>
 			{desktop ? (
 				<>
