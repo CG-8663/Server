@@ -21,7 +21,7 @@ import {ServerLogs, ServerNetwork} from '../screens/machineHost'
 import {AgentServices} from '../swarm/AgentServices'
 import {LogsCard} from '../machines/page/LogsCard'
 import {HostStatus} from '../machines/page/HostStatus'
-import {UpdateReadyCard} from './UpdateReady'
+import {UpdateReadyCard, useUpdateFocusAsk} from './UpdateReady'
 import {usePhoneStack} from '../machines/page/PhoneStack'
 import {useSectionPlace} from '../machines/page/sectionPlace'
 import {ContainersPanel} from '../containers/Containers'
@@ -86,6 +86,8 @@ export function ServerSheet({
 	const [picked, setPicked] = useState<FeatureId | null>(null)
 	const [logsOpen, setLogsOpen] = useState(false)
 	const [services, setServices] = useState(false)
+	// The update note on Home asks for System update, which is on Summary.
+	useUpdateFocusAsk(() => (setPicked('summary'), setServices(false)), owner)
 	const place = useSectionPlace()
 	const phone = usePhoneStack()
 	const openServices = () => {
@@ -203,6 +205,7 @@ export function ServerSheet({
 			kind="server"
 			name={name}
 			pageKey={SERVER_FLEET_ID}
+			lookId={SERVER_FLEET_ID}
 			status={reach}
 			caps={caps}
 			powerState={online ? 'running' : 'stopped'}

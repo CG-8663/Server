@@ -17,6 +17,8 @@ import {FilterBar} from '../FilterBar'
 import {StatusPill, haptic, useConfirm} from '../ui'
 import {MACHINES_FILTER_TIP, type TutorialId} from '../tutorials'
 import {PinButton} from './PinButton'
+import {LookIcon, lookKey, useLooks} from './looks'
+import type {FleetKind} from './list'
 import {containerFleetId, SERVER_FLEET_ID, type FleetMember} from './list'
 import {containerPill, containerState, NewContainerSheet, osColor, type Container, useContainerAction} from '../containers/Containers'
 import {
@@ -228,6 +230,7 @@ function LineButton({
 	memory,
 	icon,
 	iconBg,
+	look,
 	reach,
 	selected,
 	onSelect,
@@ -236,17 +239,17 @@ function LineButton({
 	memory?: string | null
 	icon: IconName
 	iconBg: string
+	look: {kind: FleetKind; id: string}
 	reach: {kind: 'running' | 'stopped' | 'busy' | 'error' | 'update'; label: string}
 	selected: boolean
 	onSelect: () => void
 }) {
+	const own = useLooks().data?.[lookKey(look.kind, look.id)]
 	return (
 		<button type="button" className={selected ? 'mm-line on' : 'mm-line'} aria-current={selected ? 'true' : undefined} onClick={() => (haptic(6), onSelect())}>
-			<span className="vm-os mm-ico" style={{background: iconBg}}>
-				<Icon name={icon} size={16} />
-			</span>
+			<LookIcon look={own} icon={icon} bg={iconBg} size={16} className="vm-os mm-ico" />
 			<span className="mm-name">
-				{name}
+				{own?.name || name}
 				{memory ? <span className="muted" style={{fontWeight: 450}}>{` · ${memory}`}</span> : null}
 			</span>
 			<StatusPill {...reach} />
@@ -261,6 +264,7 @@ function RowFrame({
 	memory,
 	icon,
 	iconBg,
+	look,
 	reach,
 	health,
 	onToggle,
@@ -271,19 +275,21 @@ function RowFrame({
 	memory?: string | null
 	icon: IconName
 	iconBg: string
+	/** Which machine, for its own name and icon. */
+	look: {kind: FleetKind; id: string}
 	reach: {kind: 'running' | 'stopped' | 'busy' | 'error' | 'update'; label: string}
 	health: {kind: 'running' | 'stopped' | 'busy' | 'error' | 'update'; label: string}
 	onToggle: () => void
 	children: ReactNode
 }) {
+	const own = useLooks().data?.[lookKey(look.kind, look.id)]
+	const shown = own?.name || name
 	return (
 		<article className={open ? 'mm-row is-open' : 'mm-row'}>
 			<button type="button" className="mm-head" aria-expanded={open} onClick={onToggle}>
-				<span className="vm-os mm-ico" style={{background: iconBg}}>
-					<Icon name={icon} size={22} />
-				</span>
+				<LookIcon look={own} icon={icon} bg={iconBg} className="vm-os mm-ico" />
 				<span className="mm-name">
-					{name}
+					{shown}
 					{memory ? <span className="muted" style={{fontWeight: 450}}>{` · ${memory}`}</span> : null}
 				</span>
 				<span className="mm-pills">
@@ -333,10 +339,10 @@ function ServerRow({
 }) {
 	const {metrics, temp, sensors, uptime} = useServerGaugeMetrics()
 	const posture = useServerPosture()
-	if (lines) return <LineButton name={member.name} icon="server" iconBg="linear-gradient(140deg,#2b2b2b,#0b0b0b)" reach={reachLabel('server', member.online)} selected={selected} onSelect={onManage} />
+	if (lines) return <LineButton name={member.name} icon="server" iconBg="linear-gradient(140deg,#2b2b2b,#0b0b0b)" look={{kind: 'server', id: SERVER_FLEET_ID}} reach={reachLabel('server', member.online)} selected={selected} onSelect={onManage} />
 	const seen = seenFact(member.online, uptime, null, Date.now())
 	return (
-		<RowFrame open={open} name={member.name} icon="server" iconBg="linear-gradient(140deg,#2b2b2b,#0b0b0b)" reach={reachLabel('server', member.online)} health={healthPill(health)} onToggle={onToggle}>
+		<RowFrame open={open} name={member.name} icon="server" iconBg="linear-gradient(140deg,#2b2b2b,#0b0b0b)" look={{kind: 'server', id: SERVER_FLEET_ID}} reach={reachLabel('server', member.online)} health={healthPill(health)} onToggle={onToggle}>
 			<div className="mm-panel">
 				<LiveStats metrics={metrics} temp={temp} sensors={sensors} posture={posture.data ?? null} machineName={member.name} empty={noReadings} />
 				<ActionRow
@@ -387,7 +393,7 @@ function ComputerRow({
 	const confirm = useConfirm()
 	const act = useSwarmAction()
 	const metrics = agent.metrics
-	if (lines) return <LineButton name={member.name} icon="machine" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" reach={reachLabel('computer', agent.online)} selected={selected} onSelect={onManage} />
+	if (lines) return <LineButton name={member.name} icon="machine" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'computer', id: agent.id}} reach={reachLabel('computer', agent.online)} selected={selected} onSelect={onManage} />
 	const seen = seenFact(agent.online, metrics?.uptime, agent.lastSeen, Date.now())
 	const powers = managerPower({kind: 'computer', online: agent.online, manage: agentMay(agent, 'manage')})
 	const run = (id: ManagerPower) => {
@@ -400,7 +406,7 @@ function ComputerRow({
 		if (id === 'shutdown') void go('shutdown', `Shut down ${name}?`, 'Anything open on it closes and the computer powers off.', 'Shut down', `Shutting down ${name}…`)
 	}
 	return (
-		<RowFrame open={open} name={member.name} icon="machine" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" reach={reachLabel('computer', agent.online)} health={healthPill(health)} onToggle={onToggle}>
+		<RowFrame open={open} name={agent.name} icon="machine" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'computer', id: agent.id}} reach={reachLabel('computer', agent.online)} health={healthPill(health)} onToggle={onToggle}>
 			<div className="mm-panel">
 				<LiveStats metrics={metrics} temp={metrics?.temp ?? null} machineName={member.name} posture={agent.info?.posture} empty={noReadings} />
 				<ActionRow
@@ -471,7 +477,7 @@ function GuestRow({
 	const metrics = connectorOnline ? agent?.metrics : host
 	const memory = guestMemory(machine)
 	const power = usePowerActions({id: machine.id, name: machine.name, state: machine.state, protected: machine.protected})!
-	if (lines) return <LineButton name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" reach={reachLabel('guest', machine.state === 'running', machine.state)} selected={selected} onSelect={onManage} />
+	if (lines) return <LineButton name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'guest', id: machine.id}} reach={reachLabel('guest', machine.state === 'running', machine.state)} selected={selected} onSelect={onManage} />
 	const seen = seenFact(machine.state === 'running', connectorOnline ? agent?.metrics?.uptime : undefined, agent?.lastSeen, Date.now())
 	const busy = managerBusy('guest', machine.state, !!(power.pending || machine.pending))
 	const powers = managerPower({kind: 'guest', online: machine.state === 'running', manage: false, state: machine.state, pending: busy})
@@ -484,7 +490,7 @@ function GuestRow({
 		else if (id === 'stop') void power.stop()
 	}
 	return (
-		<RowFrame open={open} name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" reach={reachLabel('guest', machine.state === 'running', machine.state)} health={healthPill(health)} onToggle={onToggle}>
+		<RowFrame open={open} name={machine.name} memory={memory} icon="vm" iconBg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" look={{kind: 'guest', id: machine.id}} reach={reachLabel('guest', machine.state === 'running', machine.state)} health={healthPill(health)} onToggle={onToggle}>
 			<div className="mm-panel">
 				<LiveStats metrics={metrics} temp={connectorOnline ? (agent?.metrics?.temp ?? null) : null} diskSizeGb={machine.diskSizeGb ?? null} machineName={machine.name} empty={noReadings} />
 				<ActionRow
@@ -546,7 +552,7 @@ function ContainerFleetRow({
 	const busy = action.isPending || containerPill(c).kind === 'busy'
 	const run = (path: string, done: string) =>
 		action.mutate({path, input: {name: c.name, ...(c.hostId && c.hostId !== SERVER_FLEET_ID ? {hostId: c.hostId} : {})}, done})
-	if (lines) return <LineButton name={c.name} icon="category" iconBg={osColor(c.os)} reach={reach} selected={selected} onSelect={onManage} />
+	if (lines) return <LineButton name={c.name} icon="category" iconBg={osColor(c.os)} look={{kind: 'container', id: containerFleetId(c)}} reach={reach} selected={selected} onSelect={onManage} />
 	const quiet = (
 		<p className="quiet" style={{margin: 0, overflowWrap: 'anywhere'}}>
 			{c.progress ||
@@ -557,7 +563,7 @@ function ContainerFleetRow({
 		</p>
 	)
 	return (
-		<RowFrame open={open} name={c.name} icon="category" iconBg={osColor(c.os)} reach={reach} health={healthPill(health)} onToggle={onToggle}>
+		<RowFrame open={open} name={c.name} icon="category" iconBg={osColor(c.os)} look={{kind: 'container', id: containerFleetId(c)}} reach={reach} health={healthPill(health)} onToggle={onToggle}>
 			<div className="mm-panel">
 				{connectorOnline ? (
 					<LiveStats metrics={agent?.metrics} temp={typeof agent?.metrics?.temp === 'number' ? agent.metrics.temp : null} diskSizeGb={containerDiskGb(c.disk)} posture={agent?.info?.posture} machineName={c.name} empty={noReadings} />

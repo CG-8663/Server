@@ -26,6 +26,7 @@ import {containerPaceId} from './poll-pace.mjs'
 import {readJsonState, writeAtomic} from './atomic.mjs'
 import {GUEST_PAIR_TTL} from './guest-install.mjs'
 import {createKeyedLock} from './locks.mjs'
+import {cleanLook} from './looks.mjs'
 import {updateNics} from './nics.mjs'
 import {sumWatts} from './cpu-energy.mjs'
 import {RpcError} from './rpc.mjs'
@@ -369,7 +370,7 @@ function serverAddresses() {
 	return out
 }
 
-export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null}) {
+export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null}) {
 	const file = join(dataDir, 'swarm.json')
 	let state = {agents: []}
 	// Set when swarm.json exists but cannot be used. Nothing may write it until the owner repairs it.
@@ -609,9 +610,22 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const token = randomBytes(24).toString('base64url')
 		for (const [k, p] of pairings) if (p.expires < now()) pairings.delete(k)
 		const ttl = linked || linkedContainer ? GUEST_PAIR_TTL : PAIR_TTL
+		// A name and an icon chosen in Add a computer, for when it joins.
+		const joinName = typeof input?.name === 'string' ? input.name.replace(/\s+/g, ' ').trim().slice(0, 60) : ''
+		let joinLook = null
+		if (input?.look && typeof input.look === 'object') {
+			try {
+				const look = cleanLook({glyph: input.look.glyph, color: input.look.color, picture: input.look.picture})
+				joinLook = Object.keys(look).length ? look : null
+			} catch (e) {
+				throw new RpcError('BAD_REQUEST', e.message)
+			}
+		}
 		pairings.set(sha(token), {
 			abilities,
 			expires: now() + ttl,
+			...(joinName ? {name: joinName} : {}),
+			...(joinLook ? {look: joinLook} : {}),
 			...(linked ? {guestOf: linked} : {}),
 			...(linkedContainer ? {containerOf: linkedContainer} : {}),
 			...(linkedHost ? {containerHost: linkedHost} : {}),
@@ -1109,8 +1123,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		}
 		const id = randomBytes(6).toString('hex')
 		const key = randomBytes(32).toString('base64url')
-		let name = info.hostname || 'computer'
-		for (let n = 2; state.agents.some((a) => a.name === name); n++) name = `${info.hostname || 'computer'} ${n}`
+		const wanted = p.name || info.hostname || 'computer'
+		let name = wanted
+		for (let n = 2; state.agents.some((a) => a.name === name); n++) name = `${wanted} ${n}`
 		const agent = {id, name, keyHash: sha(key), allowed, on: {...allowed}, enrolledAt: t, lastSeen: null, info}
 		tickNics(agent, reportedMacs(body?.info ?? info))
 		if (p.guestOf) agent.guestOf = p.guestOf
@@ -1118,6 +1133,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (p.containerHost) agent.containerHost = p.containerHost
 		state.agents.push(agent)
 		await save()
+		if (p.look) onJoined?.(id, p.look)
 		if (p.addSession && addMode?.session === p.addSession) addMode.joined++
 		// A code from add mode was handed out after a password check; joining with it isn't guessing,
 		// so a room of computers joining at once isn't held to the per-minute limit.
