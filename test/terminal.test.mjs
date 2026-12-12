@@ -82,6 +82,20 @@ async function open(params) {
 		while (!re.test(term.out) && Date.now() < end) await new Promise((r) => setTimeout(r, 30))
 		assert.match(term.out, re)
 	}
+	// A control message arrives on its own schedule. Wait for the one being asserted instead of
+	// sleeping and then reading a fixed position in the list, which is where this file used to
+	// fail: the message had not arrived yet (undefined), or a different message sat at that index.
+	term.controlUntil = async (match, ms = 5000) => {
+		const same = (m) => m && Object.keys(match).every((key) => m[key] === match[key])
+		const end = Date.now() + ms
+		let found = term.control.find(same)
+		while (!found && Date.now() < end) {
+			await new Promise((r) => setTimeout(r, 20))
+			found = term.control.find(same)
+		}
+		assert.ok(found, `no control message ${JSON.stringify(match)} arrived; got ${JSON.stringify(term.control)}`)
+		return found
+	}
 	term.close = () => new Promise((r) => (ws.once('close', r), ws.close()))
 	return term
 }
@@ -99,8 +113,7 @@ test('closing the terminal leaves the shell running; opening it again resumes it
 	const b = await open({cols: '100', rows: '30'})
 	assert.deepEqual(b.control[0], {type: 'session', resumed: true, cols: 91, rows: 27})
 	await b.until(/ready-kept-7[\s\S]*tick-3/)
-	await new Promise((r) => setTimeout(r, 300))
-	assert.deepEqual(b.control[1], {type: 'size', cols: 100, rows: 30})
+	await b.controlUntil({type: 'size', cols: 100, rows: 30})
 	b.ws.send('echo still-$MARK $(tput cols)x$(tput lines)\n')
 	await b.until(/still-kept-7 100x30/)
 	assert.equal(d.terminals.list().length, 1)
@@ -152,12 +165,10 @@ test('the window changes size: the shell takes it at once (and a resumed shell d
 test('two devices on one shell: whoever resizes, the other is told the size', async () => {
 	const a = await open({cols: '120', rows: '40'})
 	const b = await open({cols: '60', rows: '30'})
-	await new Promise((r) => setTimeout(r, 400))
 	// b joining resized the shell to b's window: a hears about it.
-	assert.deepEqual(a.control.at(-1), {type: 'size', cols: 60, rows: 30})
+	await a.controlUntil({type: 'size', cols: 60, rows: 30})
 	a.ws.send(Buffer.from(JSON.stringify({type: 'resize', cols: 120, rows: 40})), {binary: true})
-	await new Promise((r) => setTimeout(r, 400))
-	assert.deepEqual(b.control.at(-1), {type: 'size', cols: 120, rows: 40})
+	await b.controlUntil({type: 'size', cols: 120, rows: 40})
 	a.ws.send('exit\n')
 	await Promise.all([new Promise((r) => a.ws.once('close', r)), new Promise((r) => b.ws.once('close', r))])
 })
