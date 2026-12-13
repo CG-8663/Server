@@ -2,6 +2,7 @@ import {lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type 
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {getBootstrap, query, type Bootstrap, type User, type UserApp} from './api'
+import {useBrandingLinks} from './branding'
 import {plural} from './plural'
 import {bootstrapPollInterval, useServerReachable} from './connection'
 import {VIEW_APP} from './openApp'
@@ -96,6 +97,7 @@ export function App() {
 	const account = boot.data?.accounts.find((a) => a.userId === (signedIn ? boot.data?.session?.accountId : loginId)) ?? boot.data?.accounts[0]
 	const wallpaper = (signedIn ? user.data?.wallpaper : null) ?? account?.wallpaper ?? null
 	const [prefs, setPrefs] = usePrefs(wallpaper?.brandColorHsl, signedIn)
+	useBrandingLinks(signedIn)
 	// The assistant's look (character, name, motion), saved with this account's preferences.
 	const look = useMemo(() => cleanLook(prefs.assistantLook ?? DEFAULT_LOOK), [prefs.assistantLook])
 	const lookValue = useMemo(() => ({look, setLook: (next: AssistantLook) => setPrefs({...prefs, assistantLook: next})}), [look, prefs, setPrefs])

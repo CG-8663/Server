@@ -29,7 +29,7 @@ import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 import {allowUploadBody} from '../omarchyd/upload-body.mjs'
 
-export const VERSION = '0.9.151'
+export const VERSION = '0.9.152'
 
 /** Close codes the browser may see. 1011 carries why a console was refused. */
 export function relayCloseCode(code) {
@@ -459,6 +459,10 @@ export const ALLOWED = {
 	// Settings: advanced (omarchyd itself re-checks the password for factory reset)
 	'system.logs': 'query',
 	'system.processes': 'query',
+	'looks.list': 'query',
+	'looks.set': 'mutation',
+	'branding.icon': 'query',
+	'branding.setIcon': 'mutation',
 	'system.endProcesses': 'mutation',
 	'swarm.processes': 'query',
 	'swarm.endProcesses': 'mutation',
@@ -1113,11 +1117,15 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const jsonClipboard = express.json({limit: '256kb'})
 	// omarchyd takes up to 100,000 bytes for one assistant message, so the proxy must not cut it at 64 KB.
 	const jsonAssistant = express.json({limit: 100_000})
+	const jsonIcon = express.json({limit: 990_000})
 	api.use((req, res, next) => {
 		if (req.path === '/rpc/hyprland.clipboardWrite') return jsonClipboard(req, res, next)
 		// A pasted docker-compose.yml can be up to 200 KB.
 		if (req.path === '/rpc/apps.importCompose') return jsonClipboard(req, res, next)
 		if (req.path === '/assistant/stream') return jsonAssistant(req, res, next)
+		// A machine's own picture (under 96 KB), and this server's icon at five sizes (under 1 MB together).
+		if (req.path === '/rpc/looks.set' || req.path === '/rpc/swarm.pair') return jsonClipboard(req, res, next)
+		if (req.path === '/rpc/branding.setIcon') return jsonIcon(req, res, next)
 		return json64k(req, res, next)
 	})
 	api.use((req, res, next) => {
@@ -3465,6 +3473,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const data = await authedCall(req, path, kind, input)
 			// Remote access switched (here or after a check): the gate learns it now, not in 10 s.
 			if (path.startsWith('connect.')) gate.refresh().catch(() => {})
+			if (path === 'branding.setIcon') app.brandingChanged()
 			res.json({data: data ?? null})
 		} catch (error) {
 			if (error instanceof BackendError && error.code === 'UNAUTHORIZED' && !store.getSession(req.sid)) setCookie(res, '', 0)
@@ -3916,6 +3925,37 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	app.use('/api', api)
 
 	// ---- PWA -----------------------------------------------------------------
+	// This server's own icon, when the owner set one: served at the standard icon paths, so the browser
+	// tab, the home-screen icon and the installed app all pick it up. The standard icon otherwise.
+	const ICON_PATHS = {'/favicon.ico': 32, '/favicon-32.png': 32, '/favicon-64.png': 64, '/icon-180.png': 180, '/icon-192.png': 192, '/icon-512.png': 512, '/icon-512-maskable.png': 512}
+	let brandingSeen = {at: 0, icon: null}
+	const brandingIcon = async () => {
+		if (Date.now() - brandingSeen.at < 10_000) return brandingSeen.icon
+		const base = getClient()?.baseUrl
+		let icon = null
+		if (base) {
+			try {
+				const r = await fetchImpl(`${base}/internal/branding`, {signal: AbortSignal.timeout(3000)})
+				icon = r.ok ? ((await r.json())?.icon ?? null) : null
+			} catch {
+				icon = brandingSeen.icon
+			}
+		}
+		brandingSeen = {at: Date.now(), icon}
+		return icon
+	}
+	app.brandingChanged = () => (brandingSeen = {at: 0, icon: null})
+	app.get(Object.keys(ICON_PATHS), async (req, res, next) => {
+		try {
+			if (!(await brandingIcon())) return next()
+			const r = await fetchImpl(`${getClient().baseUrl}/internal/branding/icon-${ICON_PATHS[req.path]}.png`, {signal: AbortSignal.timeout(3000)})
+			if (!r.ok) return next()
+			res.set({'Content-Type': 'image/png', 'Cache-Control': 'no-cache'}).send(Buffer.from(await r.arrayBuffer()))
+		} catch {
+			next()
+		}
+	})
+
 	if (staticDir && existsSync(staticDir)) {
 		app.use('/assets', express.static(join(staticDir, 'assets'), {immutable: true, maxAge: '1y'}))
 		app.use('/assets', (_req, res) => res.status(404).end())

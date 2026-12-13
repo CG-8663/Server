@@ -3,7 +3,8 @@ import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {AddFile, type Download} from '../AddFile'
 import {mutate, query} from '../api'
-import {SERVER_FLEET_ID} from '../fleet/list'
+import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'
+import {LookPicker, saveChosenLook, type Look} from '../fleet/looks'
 import {Icon} from '../icons'
 import {isNixosOs, NIXOS_EXAMPLE_LXC} from '../nixos/example'
 import {isContainerAgent, isGuestAgent, linuxConnectorOs} from '../swarm/guestLink'
@@ -262,6 +263,7 @@ export function CreateContainer({
 	const [password, setPassword] = useState('')
 	const [sshKey, setSshKey] = useState('')
 	const [nixosConfig, setNixosConfig] = useState('')
+	const [chosenLook, setChosenLook] = useState<Look>({})
 	const nixosImage = image ? isNixosOs(image.os) : false
 	const canInstallConnector = !!image && linuxConnectorOs(image.os)
 	const nameProblem = nameProblemOf(name, existing)
@@ -287,7 +289,12 @@ export function CreateContainer({
 				},
 				done: `Creating ${name}. The first container of a system takes a minute to download.`,
 			},
-			{onSuccess: onDone},
+			{
+				onSuccess: () => {
+					void saveChosenLook('container', containerFleetId({name, hostId: host?.id}), chosenLook, qc)
+					onDone()
+				},
+			},
 		)
 	if (!host) {
 		return (
@@ -379,6 +386,7 @@ export function CreateContainer({
 				<div className="glass group" style={{padding: '12px 14px'}}>
 					<Row icon="category" color={osColor(image.os)} label={image.label} sub="Change" onClick={() => setImage(null)} />
 					<TextField id="ct-name" label="Name" value={name} onChange={(v) => setName(v.toLowerCase())} hint={name && nameProblem} />
+					<LookPicker flat value={chosenLook} onChange={setChosenLook} icon="category" bg={osColor(image.os)} />
 					<TextField id="ct-cpu" label="CPUs" value={cpus} onChange={setCpus} numeric />
 					<TextField id="ct-mem" label="Memory (MB)" value={memory} onChange={setMemory} numeric />
 					<TextField id="ct-disk" label="Disk (GB)" value={disk} onChange={setDisk} numeric />

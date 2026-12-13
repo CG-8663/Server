@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
-import {ACTION_BUTTON, NAME_CAP, extraActionCount} from '../web/src/fleet/rowFit.ts'
+import {ACTION_BUTTON, NAME_CAP, extraActionCount, fittedExtras} from '../web/src/fleet/rowFit.ts'
 
-test('a capped name leaves room for copy, paste, more, and open before any extra action', () => {
+test('a capped name leaves room for the reserved buttons before any extra action', () => {
 	const leading = 80
 	const reserved = 4
 	const tight = leading + NAME_CAP + reserved * ACTION_BUTTON
@@ -20,4 +20,21 @@ test('a short name frees a slot the long name would have used', () => {
 
 test('an unmeasured row shows no extra actions', () => {
 	assert.equal(extraActionCount(0, 40, 80, 4), 0)
+})
+
+test('the more button is left off when every extra action fits beside the pinned buttons', () => {
+	const leading = 80
+	const pinned = 3
+	const row = leading + NAME_CAP + (pinned + 2) * ACTION_BUTTON
+	assert.equal(fittedExtras(row, 400, leading, pinned, 2), 2)
+	assert.equal(fittedExtras(row, 400, leading, pinned, 3), 1)
+	assert.equal(fittedExtras(row, 400, leading, pinned, 0), 0)
+})
+
+test('a short name fits every extra action without reserving an empty more button', () => {
+	const leading = 80
+	const pinned = 3
+	const row = leading + NAME_CAP + pinned * ACTION_BUTTON
+	assert.equal(fittedExtras(row, 400, leading, pinned, 2), 0)
+	assert.equal(fittedExtras(row, 40, leading, pinned, 2), 2)
 })
