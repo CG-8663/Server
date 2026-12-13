@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
 import {configuredGuestCapacity, mergeCapacity, serverCapacity, storageFit, storageFitText, swarmCapacity} from '../web/src/fleet/installFit.ts'
-import {installHasSettings, installWizardMove, installWizardPages} from '../web/src/fleet/installWizard.ts'
+import {installHasSettings, installWizardDepth, installWizardMove, installWizardPages} from '../web/src/fleet/installWizard.ts'
 
 const GiB = 1024 * 1024 * 1024
 
@@ -46,27 +46,39 @@ test('settings are a page only when the app asks for something, and back skips a
 	assert.equal(installWizardMove(installWizardPages(true), 'install', -1), 'settings')
 	assert.equal(installWizardMove(installWizardPages(false), 'install', -1), 'destination')
 	assert.equal(installWizardMove(installWizardPages(false), 'about', -1), 'about')
+	const three = installWizardPages(false)
+	assert.equal(installWizardDepth(three, 'install', 'about'), 2)
+	assert.equal(installWizardDepth(three, 'install', 'destination'), 1)
+	assert.equal(installWizardDepth(three, 'install', 'install'), 0)
+	assert.equal(installWizardDepth(three, 'destination', 'install'), null)
+	assert.equal(installWizardDepth(installWizardPages(true), 'install', 'about'), null)
 	assert.equal(installHasSettings(null), false)
 	assert.equal(installHasSettings({requiredFolders: [], gpuAccess: false, alsoInstalls: [{id: 'dep', name: 'Dep'}]}), false)
 	assert.equal(installHasSettings({requiredFolders: [], gpuAccess: false, oidc: {supported: true, mode: 'auto', issuerUrl: 'https://id.example', defaultOn: false}}), true)
 	assert.equal(installHasSettings({requiredFolders: [{id: 'media', name: 'Media', note: null, defaultSourcePath: '/mnt', readOnly: true}], gpuAccess: false}), true)
 })
 
-test('the store sheet slides the next page in from the right and runs that slide backward for Back', async () => {
+test('each install step is its own square and earlier windows stay partly in view', async () => {
 	const store = await readFile(new URL('../web/src/screens/Store.tsx', import.meta.url), 'utf8')
 	const css = await readFile(new URL('../web/src/styles.css', import.meta.url), 'utf8')
 	assert.match(store, /installWizardPages\(/)
+	assert.match(store, /installWizardDepth\(/)
 	assert.match(store, /Install Now/)
 	assert.match(store, /className="store-wizard"/)
 	assert.match(store, /store-wizard-frame/)
 	assert.match(store, /<Sheet bare/)
 	assert.match(store, /aria-label="Back"/)
-	assert.match(store, /slide-in/)
-	assert.match(store, /leave-back/)
-	assert.match(css, /store-slide-in/)
-	assert.match(css, /translateX\(20%\)/)
+	assert.match(store, /stack-enter/)
+	assert.match(store, /stack-exit/)
+	assert.match(css, /html\.desk-mode > body > \.sheet\.store-wizard-stage/)
+	assert.match(css, /overflow: visible/)
+	assert.match(css, /aspect-ratio:\s*1/)
+	assert.match(css, /store-recede-0-1/)
+	assert.match(css, /translate3d\(-20%, 8%, -110px\)/)
+	assert.match(css, /translate3d\(-30%, 14%, -220px\)/)
 	assert.match(css, /animation-direction: reverse/)
-	assert.match(css, /680ms/)
+	assert.match(css, /760ms/)
+	assert.doesNotMatch(css, /store-slide-in/)
 	assert.doesNotMatch(css, /store-wipe-forward/)
 	assert.doesNotMatch(store, /setReviewing/)
 	assert.doesNotMatch(store, /scrollIntoView/)

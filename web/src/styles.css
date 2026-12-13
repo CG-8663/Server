@@ -11751,63 +11751,125 @@ button.file-tree-chev {
 .store-machine-list .row[aria-pressed='true'] {
 	background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
+/* The stage is only the open space the windows move through. It is not a window. */
+html.desk-mode > body > .sheet.store-wizard-stage,
 .sheet.store-wizard-stage {
+	inset: 0;
+	left: 0;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	width: 100%;
+	height: 100%;
+	max-height: none;
+	transform: none;
+	overflow: visible;
 	background: transparent;
 	border: 0;
+	border-radius: 0;
 	box-shadow: none;
 	padding: 0;
+	margin: 0;
+	animation: none;
 	backdrop-filter: none;
 	-webkit-backdrop-filter: none;
-	justify-content: flex-end;
+	display: flex;
+	align-items: flex-end;
+	justify-content: center;
 	pointer-events: none;
+	container-type: size;
+	container-name: wizard;
 }
 html:not(.desk-mode) .sheet.store-wizard-stage {
-	height: 92dvh;
+	padding-bottom: max(72px, var(--safe-b));
+}
+html.desk-mode > body > .sheet.store-wizard-stage {
+	align-items: center;
+	padding-bottom: 0;
 }
 .store-wizard {
 	position: relative;
-	width: 100%;
+	width: min(72cqw, 64cqh, 520px);
+	aspect-ratio: 1;
+	flex: none;
+	pointer-events: none;
+	perspective: 1200px;
+	perspective-origin: 50% 40%;
+	transform: translateX(15%);
 }
-.sheet.store-wizard-frame {
-	position: relative;
-	left: auto;
-	right: auto;
-	bottom: auto;
+/* Each step is the same square. The previous window sits one step left, so about 20% of it
+   stays in view, then down and back. The one before that shows about 10%. */
+.sheet.store-wizard-stage .sheet.store-wizard-frame {
+	position: absolute;
+	inset: 0;
+	left: 0;
+	top: 0;
+	right: 0;
+	bottom: 0;
 	width: 100%;
-	max-height: 92dvh;
-	transform: none;
+	height: 100%;
+	max-height: none;
+	margin: 0;
+	padding: 18px 18px 16px;
+	border: 1px solid var(--line);
+	border-bottom: 1px solid var(--line);
+	border-radius: 26px;
+	background: var(--sheet);
+	box-shadow: 0 22px 60px rgba(0, 0, 0, 0.42);
+	overflow: hidden;
+	transform: translate3d(0, 0, 0);
+	transform-origin: 50% 40%;
 	animation: none;
 	transition: none;
-	z-index: auto;
-	pointer-events: auto;
+	pointer-events: none;
+	visibility: visible;
+	opacity: 1;
 }
-html.desk-mode .sheet.store-wizard-frame {
-	border-radius: 22px;
-	border-bottom: 1px solid var(--line);
-	box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
-}
-html.desk-mode .sheet.store-wizard-frame .grabber {
+html.desk-mode .sheet.store-wizard-stage .sheet.store-wizard-frame .grabber {
 	display: none;
 }
-.store-wizard > .store-wizard-frame.is-idle {
-	position: absolute;
-	left: 0;
-	right: 0;
-	bottom: 0;
-	width: 100%;
-	height: 0;
-	overflow: hidden;
-	visibility: hidden;
-	pointer-events: none;
+.sheet.store-wizard-stage .sheet.store-wizard-frame > .sheet-scroll {
+	flex: 1 1 auto;
+	min-height: 0;
 }
-.store-wizard > .store-wizard-frame.is-under {
+.sheet.store-wizard-stage .sheet.store-wizard-frame.is-idle {
+	visibility: hidden;
+	opacity: 0;
+	transform: translate3d(-36%, 20%, -280px);
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-0,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-enter {
+	z-index: 3;
+	pointer-events: auto;
+	transform: translate3d(0, 0, 0);
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-1 {
+	z-index: 2;
+	transform: translate3d(-20%, 8%, -110px);
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2 {
+	z-index: 1;
+	transform: translate3d(-30%, 14%, -220px);
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame::after {
+	content: '';
 	position: absolute;
-	left: 0;
-	right: 0;
-	bottom: 0;
-	width: 100%;
-	height: auto;
+	inset: 0;
+	border-radius: inherit;
+	background: #000;
+	opacity: 0;
 	pointer-events: none;
+	z-index: 4;
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-1::after,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-2::after,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-2-1::after {
+	opacity: 0.12;
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2::after,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-bury::after,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-unbury::after {
+	opacity: 0.24;
 }
 .store-wizard-nav {
 	position: sticky;
@@ -11817,74 +11879,80 @@ html.desk-mode .sheet.store-wizard-frame .grabber {
 	padding-top: 12px;
 	background: var(--sheet);
 }
-/* Next: the new page eases in from the right. Both pages slide left until the new one covers about 80% and the old one is dark and faint, then the new page settles. Back plays the same motion backward. */
+/* Next: the current window shifts left, then down and away. The new window, the same square,
+   slides in from the right on top. Back runs that motion backward. */
 @media (prefers-reduced-motion: no-preference) {
-	.sheet.store-wizard-stage .store-wizard-frame.slide-in,
-	.sheet.store-wizard-stage .store-wizard-frame.leave-back {
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-enter,
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-exit {
+		z-index: 3;
+		animation: store-enter 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
+	}
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-exit {
+		animation-direction: reverse;
+	}
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-0-1,
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-0 {
 		z-index: 2;
-		background: var(--sheet);
-		box-shadow: -32px 0 40px rgba(0, 0, 0, 0.35), 0 -24px 70px rgba(0, 0, 0, 0.5);
-		animation: store-slide-in 680ms cubic-bezier(0.22, 1, 0.36, 1) both;
+		animation: store-recede-0-1 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
 	}
-	.sheet.store-wizard-stage .store-wizard-frame.leave-back {
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-0 {
 		animation-direction: reverse;
 	}
-	.sheet.store-wizard-stage .store-wizard-frame.leave-forward,
-	.sheet.store-wizard-stage .store-wizard-frame.slide-back {
-		animation: store-leave 680ms cubic-bezier(0.22, 1, 0.36, 1) both;
-	}
-	.sheet.store-wizard-stage .store-wizard-frame.slide-back {
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-2,
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-2-1 {
 		z-index: 1;
+		animation: store-recede-1-2 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
+	}
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-2-1 {
 		animation-direction: reverse;
 	}
-	.sheet.store-wizard-stage .store-wizard-frame.leave-forward::after,
-	.sheet.store-wizard-stage .store-wizard-frame.slide-back::after {
-		content: '';
-		position: absolute;
-		inset: 0;
-		border-radius: inherit;
-		background: #000;
-		pointer-events: none;
-		animation: store-dim 680ms cubic-bezier(0.22, 1, 0.36, 1) both;
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-bury,
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-unbury {
+		z-index: 0;
+		animation: store-bury 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
 	}
-	.sheet.store-wizard-stage .store-wizard-frame.slide-back::after {
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-unbury {
 		animation-direction: reverse;
 	}
 }
-@keyframes store-slide-in {
+@keyframes store-enter {
 	0% {
-		transform: translateX(104%);
-	}
-	62% {
-		transform: translateX(20%);
+		transform: translate3d(112%, 0, 24px);
 	}
 	100% {
-		transform: translateX(0);
+		transform: translate3d(0, 0, 0);
 	}
 }
-@keyframes store-leave {
+@keyframes store-recede-0-1 {
 	0% {
-		transform: translateX(0);
+		transform: translate3d(0, 0, 0);
+	}
+	45% {
+		transform: translate3d(-20%, 0, 0);
+	}
+	100% {
+		transform: translate3d(-20%, 8%, -110px);
+	}
+}
+@keyframes store-recede-1-2 {
+	0% {
+		transform: translate3d(-20%, 8%, -110px);
+	}
+	45% {
+		transform: translate3d(-30%, 8%, -110px);
+	}
+	100% {
+		transform: translate3d(-30%, 14%, -220px);
+	}
+}
+@keyframes store-bury {
+	0% {
+		transform: translate3d(-30%, 14%, -220px);
 		opacity: 1;
 	}
-	62% {
-		transform: translateX(-14%);
-		opacity: 0.62;
-	}
 	100% {
-		transform: translateX(-20%);
+		transform: translate3d(-36%, 20%, -280px);
 		opacity: 0;
-	}
-}
-@keyframes store-dim {
-	0% {
-		opacity: 0;
-	}
-	62% {
-		opacity: 0.48;
-	}
-	100% {
-		opacity: 0.55;
 	}
 }
 .store-trust {

@@ -20,3 +20,13 @@ export function installWizardMove(pages: readonly InstallWizardPage[], page: Ins
 	if (index < 0) return page
 	return pages[index + dir] ?? page
 }
+
+/** 0 is the front window. 1 and 2 stay partly in view behind it. Anything older is off the stack. */
+export function installWizardDepth(pages: readonly InstallWizardPage[], current: InstallWizardPage, id: InstallWizardPage): 0 | 1 | 2 | null {
+	const at = pages.indexOf(current)
+	const index = pages.indexOf(id)
+	if (at < 0 || index < 0) return null
+	const depth = at - index
+	if (depth < 0 || depth > 2) return null
+	return depth as 0 | 1 | 2
+}

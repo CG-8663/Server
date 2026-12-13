@@ -10,7 +10,7 @@ import {isOwner} from '../isOwner'
 import {FilterBar} from '../FilterBar'
 import {configuredGuestCapacity, mergeCapacity, serverCapacity, storageFit, storageFitText, swarmCapacity} from '../fleet/installFit.ts'
 import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, pickerInstallTargets, installsOf, machineCountLabel, type InstallTarget, type InstallTargetFilter} from '../fleet/installTargets'
-import {installHasSettings, installWizardMove, installWizardPages, type InstallWizardPage} from '../fleet/installWizard.ts'
+import {installHasSettings, installWizardDepth, installWizardMove, installWizardPages, type InstallWizardPage} from '../fleet/installWizard.ts'
 import {reviewInstallInput, type ReviewInstallInput} from '../installReview.ts'
 import {useMachineAction} from '../machines/api'
 import {type StoreBinding} from '../fleet/openStore'
@@ -686,8 +686,13 @@ const MACHINE_SLOTS: {id: InstallTargetFilter; label: string}[] = [
 ]
 
 function InstallFrame({className, hidden, children}: {className: string; hidden: boolean; children: ReactNode}) {
+	const ref = useRef<HTMLDivElement>(null)
+	useEffect(() => {
+		// Parked windows stay on screen, but their buttons are not in the tab order.
+		ref.current?.toggleAttribute('inert', hidden)
+	}, [hidden])
 	return (
-		<div className={`sheet store-wizard-frame ${className}`} aria-hidden={hidden}>
+		<div ref={ref} className={`sheet store-wizard-frame ${className}`} aria-hidden={hidden}>
 			<div className="sheet-chrome">
 				<span className="grabber" />
 			</div>
@@ -741,7 +746,6 @@ function StoreSheet({
 	const power = useMachineAction()
 	const [page, setPage] = useState<InstallWizardPage>('about')
 	const [cover, setCover] = useState<InstallWizardPage | null>(null)
-	const [dir, setDir] = useState<1 | -1>(1)
 	const [chosenId, setChosenId] = useState<string | null>(bound?.id ?? null)
 	const [machineQuery, setMachineQuery] = useState('')
 	const [machineSlot, setMachineSlot] = useState<InstallTargetFilter>('all')
@@ -766,11 +770,11 @@ function StoreSheet({
 	}, [bound, chosenId, listsSettled, targets])
 	useEffect(() => {
 		if (!cover) return
-		const timer = window.setTimeout(() => setCover(null), 700)
+		const timer = window.setTimeout(() => setCover(null), 800)
 		return () => window.clearTimeout(timer)
 	}, [cover, page])
 	useEffect(() => {
-		wizardRef.current?.querySelector('.store-wizard-frame:not(.is-under):not(.is-idle) .sheet-scroll')?.scrollTo({top: 0})
+		wizardRef.current?.querySelector('.store-wizard-frame.depth-0 .sheet-scroll, .store-wizard-frame.stack-enter .sheet-scroll')?.scrollTo({top: 0})
 	}, [page])
 	const [more, setMore] = useState(false)
 	const proseRef = useRef<HTMLDivElement>(null)
@@ -820,22 +824,21 @@ function StoreSheet({
 		return mergeCapacity(swarmCapacity(guestAgent(computers.data ?? [], chosen.id)?.metrics), configuredGuestCapacity(guest))
 	}, [chosen, cpu.data, memory.data, disk.data, computers.data, machines.data])
 	const installInput = !chosenReady || !named ? null : hasSettings ? choice : preview.isSuccess && preview.data ? reviewInstallInput(preview.data, true, {}, false) : null
-	const go = (next: InstallWizardPage, direction: 1 | -1) => {
+	const go = (next: InstallWizardPage) => {
 		if (next === page) return
 		if (motionOk.current) setCover(page)
-		setDir(direction)
 		setPage(next)
 	}
 	const forward = () => {
 		if (page === 'about') {
-			go('destination', 1)
+			go('destination')
 			return
 		}
 		if (page === 'destination') {
-			go(installWizardMove(pages, 'destination', 1), 1)
+			go(installWizardMove(pages, 'destination', 1))
 			return
 		}
-		if (page === 'settings') go('install', 1)
+		if (page === 'settings') go('install')
 	}
 	const startGuest = (target: InstallTarget) => {
 		if (!target.start) return
@@ -851,7 +854,7 @@ function StoreSheet({
 	const runInstall = () => {
 		const target = confirmInstallTarget(chosen)
 		if (!target || !installInput) {
-			if (!target) go('destination', -1)
+			if (!target) go('destination')
 			return
 		}
 		action.mutate(
@@ -867,11 +870,16 @@ function StoreSheet({
 		)
 	}
 	const frame = (id: InstallWizardPage) => {
-		const on = id === page
-		const under = id === cover
-		const motion = cover != null && motionOk.current
-		const role = motion && on ? (dir > 0 ? ' slide-in' : ' slide-back') : motion && under ? (dir > 0 ? ' leave-forward' : ' leave-back') : ''
-		return `store-wizard-page${role}${under ? ' is-under' : on ? '' : ' is-idle'}`
+		const to = installWizardDepth(pages, page, id)
+		const motion = cover != null && cover !== page && motionOk.current
+		const from = motion && cover ? installWizardDepth(pages, cover, id) : to
+		if (!motion) return to == null ? 'is-idle' : `depth-${to}`
+		if (from == null && to === 0) return 'stack-enter'
+		if (to == null && from === 0) return 'stack-exit'
+		if (to == null && from === 2) return 'stack-bury'
+		if (from == null && to === 2) return 'stack-unbury'
+		if (from != null && to != null && from !== to) return `stack-${from}-${to}`
+		return to == null ? 'is-idle' : `depth-${to}`
 	}
 	const visible = (id: InstallWizardPage) => id === page || id === cover
 	const nextDisabled = page === 'destination' ? !(chosenReady && (preview.isSuccess || preview.isError)) : page === 'settings' ? choice == null : false
@@ -883,7 +891,7 @@ function StoreSheet({
 			icon={
 				<>
 					{id !== 'about' && (
-						<button type="button" className="icon-btn" aria-label="Back" onClick={() => go(installWizardMove(pages, page, -1), -1)}>
+						<button type="button" className="icon-btn" aria-label="Back" onClick={() => go(installWizardMove(pages, page, -1))}>
 							<Icon name="back" size={18} />
 						</button>
 					)}
@@ -1196,7 +1204,7 @@ function StoreSheet({
 							hideActions
 							onChoice={setChoice}
 							onInstall={() => {}}
-							onCancel={() => go('destination', -1)}
+							onCancel={() => go('destination')}
 						/>
 						{frameAction('settings')}
 					</InstallFrame>
