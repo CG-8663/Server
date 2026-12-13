@@ -13631,3 +13631,161 @@ input.temp-unit-box.fallback:checked {
 	width: 26px;
 	height: 26px;
 }
+
+/* ---- A machine's name and icon (fleet/looks.tsx) ---- */
+.look-edit {
+	padding: 4px 16px 24px;
+	display: grid;
+	gap: 10px;
+}
+.look-edit .field {
+	margin-bottom: 4px;
+}
+.look-label {
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--fg-2);
+	padding-left: 4px;
+}
+.look-glyphs {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+	gap: 8px;
+}
+.look-glyph {
+	height: 44px;
+	border-radius: 12px;
+	border: 1px solid var(--line-2);
+	background: var(--glass);
+	color: var(--fg);
+	display: grid;
+	place-items: center;
+	cursor: pointer;
+}
+.look-glyph.is-on {
+	border-color: var(--accent, #3ddc4a);
+	box-shadow: 0 0 0 2px var(--accent, #3ddc4a) inset;
+}
+.look-colors {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+}
+.look-color {
+	width: 32px;
+	height: 32px;
+	border-radius: 50%;
+	border: 2px solid var(--line-2);
+	cursor: pointer;
+}
+.look-color.is-on {
+	box-shadow: 0 0 0 3px var(--bg, #000), 0 0 0 5px var(--accent, #3ddc4a);
+}
+.look-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+}
+.look-actions {
+	justify-content: space-between;
+	margin-top: 8px;
+}
+.machine-page-look-btn {
+	position: relative;
+	padding: 0;
+	border: 0;
+	background: none;
+	cursor: pointer;
+	flex: none;
+	border-radius: 12px;
+}
+.machine-page-look {
+	width: 36px;
+	height: 36px;
+	border-radius: 12px;
+}
+.machine-page-look-pen {
+	position: absolute;
+	right: -4px;
+	bottom: -4px;
+	width: 18px;
+	height: 18px;
+	border-radius: 50%;
+	display: grid;
+	place-items: center;
+	background: var(--bg-2, #2c2c2e);
+	color: var(--fg);
+	border: 1px solid var(--line-2);
+}
+/* The note on Home about the system update opens the server's page (fleet/UpdateReady.tsx). */
+.update-note-btn {
+	width: 100%;
+	font: inherit;
+	cursor: pointer;
+	align-items: center;
+}
+.update-note-btn > span {
+	flex: 1;
+	min-width: 0;
+}
+.error .update-note-chev {
+	color: var(--fg-2);
+}
+.home-attention {
+	all: unset;
+	cursor: pointer;
+	text-decoration: underline;
+	text-underline-offset: 3px;
+	text-decoration-thickness: 1px;
+}
+.home-attention:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 3px;
+	border-radius: 4px;
+}
+.update-card-wrap {
+	border-radius: var(--r-lg, 20px);
+	transition: box-shadow 0.4s ease;
+}
+.update-card-wrap.is-flash {
+	box-shadow: 0 0 0 3px var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+	.update-card-wrap {
+		transition: none;
+	}
+}
+/* Settings → Appearance → Browser icon (branding.tsx) */
+.brand-icon-now {
+	width: 40px;
+	height: 40px;
+	border-radius: 10px;
+	flex: none;
+}
+.brand-icon-body {
+	display: grid;
+	gap: 12px;
+	padding: 4px 14px 14px;
+}
+.brand-icon-preview {
+	width: 48px;
+	height: 48px;
+	border-radius: 12px;
+	display: grid;
+	place-items: center;
+}
+.look-picker {
+	margin-bottom: 16px;
+	border-radius: 18px;
+}
+.look-picker .look-edit {
+	padding: 4px 14px 14px;
+}
+.look-picker.is-flat {
+	margin: 4px 0 12px;
+}
+.look-picker.is-flat > .row {
+	padding-left: 0;
+	padding-right: 0;
+}

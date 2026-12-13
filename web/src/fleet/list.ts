@@ -150,8 +150,11 @@ export function fleetList(input: {
 	computers: readonly ComputerFleetInput[]
 	guests: readonly GuestFleetInput[]
 	containers?: readonly ContainerFleetInput[]
+	/** Names chosen here (Name and icon), keyed `${kind}:${id}`, shown in place of the machines' own. */
+	looks?: Readonly<Record<string, {name?: string}>>
 }): FleetMember[] {
-	const serverName = input.server.name.trim() || 'This server'
+	const named = (kind: FleetKind, id: string, own: string) => input.looks?.[`${kind}:${id}`]?.name || own
+	const serverName = named('server', SERVER_FLEET_ID, input.server.name.trim() || 'This server')
 	const serverOnline = input.server.online !== false
 	const server: FleetMember = {
 		id: SERVER_FLEET_ID,
@@ -166,7 +169,7 @@ export function fleetList(input: {
 	const computers: FleetMember[] = input.computers.map((row) => ({
 		id: row.id,
 		kind: 'computer',
-		name: row.name,
+		name: named('computer', row.id, row.name),
 		online: row.online,
 		entrypoint: false,
 		hostId: '',
@@ -178,7 +181,7 @@ export function fleetList(input: {
 		return {
 			id: row.id,
 			kind: 'guest',
-			name: row.name,
+			name: named('guest', row.id, row.name),
 			online,
 			entrypoint: false,
 			hostId: row.hostId || SERVER_FLEET_ID,
@@ -195,7 +198,7 @@ export function fleetList(input: {
 		return {
 			id: row.id,
 			kind: 'container',
-			name: row.name,
+			name: named('container', row.id, row.name),
 			online,
 			entrypoint: false,
 			hostId: row.hostId || SERVER_FLEET_ID,

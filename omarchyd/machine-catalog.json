@@ -3,6 +3,33 @@
   "about": "Operating systems this server can create machines from, with one tap. Every download comes from its publisher and must match a checksum: either the publisher's own checksum list (entries that track 'latest') or a sha256 pinned here (versioned files). Cloud images set themselves up with cloud-init, and the connector is installed once the guest agent answers. Desktops add their desktop on first start. Omarchy installs itself from its official ISO. CachyOS and Linux Mint boot their own installers; the connector is added after that desktop is up.",
   "images": [
     {
+      "id": "ubuntu-26.10-desktop-amd64",
+      "familyId": "ubuntu",
+      "name": "Ubuntu",
+      "variantName": "Desktop",
+      "version": "26.10",
+      "arch": "amd64",
+      "kind": "cloud",
+      "url": "https://cloud-images.ubuntu.com/releases/stonking/release/ubuntu-26.10-server-cloudimg-amd64.img",
+      "checksums": {"url": "https://cloud-images.ubuntu.com/releases/stonking/release/SHA256SUMS", "algorithm": "sha256"},
+      "sizeMb": 861,
+      "adminGroup": "sudo",
+      "cloudInit": {"packages": ["ubuntu-desktop-minimal"], "commands": [["systemctl", "set-default", "graphical.target"]], "graphical": true}
+    },
+    {
+      "id": "ubuntu-26.10-server-amd64",
+      "familyId": "ubuntu",
+      "name": "Ubuntu",
+      "variantName": "Server",
+      "version": "26.10",
+      "arch": "amd64",
+      "kind": "cloud",
+      "url": "https://cloud-images.ubuntu.com/releases/stonking/release/ubuntu-26.10-server-cloudimg-amd64.img",
+      "checksums": {"url": "https://cloud-images.ubuntu.com/releases/stonking/release/SHA256SUMS", "algorithm": "sha256"},
+      "sizeMb": 861,
+      "adminGroup": "sudo"
+    },
+    {
       "id": "ubuntu-26.04-desktop-amd64",
       "familyId": "ubuntu",
       "name": "Ubuntu",
@@ -70,6 +97,36 @@
       "adminGroup": "sudo"
     },
     {
+      "id": "fedora-45-desktop-amd64",
+      "familyId": "fedora",
+      "name": "Fedora",
+      "variantName": "Desktop",
+      "version": "45",
+      "arch": "amd64",
+      "kind": "cloud",
+      "url": "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2",
+      "sha256": "50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0",
+      "sizeMb": 607,
+      "adminGroup": "wheel",
+      "cloudInit": {
+        "commands": [["dnf", "install", "-y", "@workstation-product-environment", "kernel-modules"], ["systemctl", "enable", "gdm.service"], ["systemctl", "set-default", "graphical.target"]],
+        "graphical": true
+      }
+    },
+    {
+      "id": "fedora-45-server-amd64",
+      "familyId": "fedora",
+      "name": "Fedora",
+      "variantName": "Server",
+      "version": "45",
+      "arch": "amd64",
+      "kind": "cloud",
+      "url": "https://download.fedoraproject.org/pub/fedora/linux/releases/45/Cloud/x86_64/images/Fedora-Cloud-Base-Generic-45-1.4.x86_64.qcow2",
+      "sha256": "50bdc5e70f6a24f540932d15411c1c6ae9fcfa40fb990d876d83c5cc823b2ad0",
+      "sizeMb": 607,
+      "adminGroup": "wheel"
+    },
+    {
       "id": "fedora-44-desktop-amd64",
       "familyId": "fedora",
       "name": "Fedora",
@@ -111,6 +168,20 @@
       "checksums": {"url": "https://geo.mirror.pkgbuild.com/images/latest/Arch-Linux-x86_64-cloudimg.qcow2.SHA256", "algorithm": "sha256"},
       "sizeMb": 520,
       "adminGroup": "wheel"
+    },
+    {
+      "id": "alpine-3.25.0-amd64",
+      "familyId": "alpine",
+      "name": "Alpine Linux",
+      "version": "3.25.0",
+      "arch": "amd64",
+      "kind": "cloud",
+      "firmware": "efi",
+      "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/cloud/alpine-3.25.0-x86_64-cloudinit-r0.qcow2",
+      "sha256": "395378f97b91a9badf8e01594f6e6347a285d94996ce51142069fc2c1484b23e",
+      "sizeMb": 160,
+      "adminGroup": "wheel",
+      "cloudInit": {"shell": "/bin/ash", "adminGroup": "wheel", "packages": ["sudo"]}
     },
     {
       "id": "alpine-3.24.1-amd64",
@@ -228,6 +299,35 @@
       "checksums": {"url": "https://cloud-images.ubuntu.com/releases/jammy/release/SHA256SUMS", "algorithm": "sha256"},
       "sizeMb": 718,
       "adminGroup": "sudo"
+    },
+    {
+      "id": "ubuntu-26.10-desktop-arm64",
+      "familyId": "ubuntu",
+      "name": "Ubuntu",
+      "variantName": "Desktop",
+      "version": "26.10",
+      "arch": "arm64",
+      "kind": "cloud",
+      "url": "https://cloud-images.ubuntu.com/releases/stonking/release/ubuntu-26.10-server-cloudimg-arm64.img",
+      "checksums": {"url": "https://cloud-images.ubuntu.com/releases/stonking/release/SHA256SUMS", "algorithm": "sha256"},
+      "sizeMb": 962,
+      "adminGroup": "sudo",
+      "cloudInit": {"packages": ["ubuntu-desktop-minimal"], "commands": [["systemctl", "set-default", "graphical.target"]], "graphical": true},
+      "firmware": "efi"
+    },
+    {
+      "id": "ubuntu-26.10-server-arm64",
+      "familyId": "ubuntu",
+      "name": "Ubuntu",
+      "variantName": "Server",
+      "version": "26.10",
+      "arch": "arm64",
+      "kind": "cloud",
+      "url": "https://cloud-images.ubuntu.com/releases/stonking/release/ubuntu-26.10-server-cloudimg-arm64.img",
+      "checksums": {"url": "https://cloud-images.ubuntu.com/releases/stonking/release/SHA256SUMS", "algorithm": "sha256"},
+      "sizeMb": 962,
+      "adminGroup": "sudo",
+      "firmware": "efi"
     },
     {
       "id": "ubuntu-26.04-desktop-arm64",
