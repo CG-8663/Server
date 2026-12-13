@@ -755,7 +755,7 @@ function StoreSheet({
 	}, [bound, chosenId, listsSettled, targets])
 	useEffect(() => {
 		if (!cover) return
-		const timer = window.setTimeout(() => setCover(null), 840)
+		const timer = window.setTimeout(() => setCover(null), 700)
 		return () => window.clearTimeout(timer)
 	}, [cover, page])
 	useEffect(() => {
@@ -858,8 +858,9 @@ function StoreSheet({
 	const frame = (id: InstallWizardPage) => {
 		const on = id === page
 		const under = id === cover
-		const wiping = on && cover != null && motionOk.current
-		return `store-wizard-page${wiping ? (dir > 0 ? ' wipe-forward' : ' wipe-back') : ''}${under ? ' is-under' : on ? '' : ' is-idle'}`
+		const motion = cover != null && motionOk.current
+		const role = motion && on ? (dir > 0 ? ' slide-in' : ' slide-back') : motion && under ? (dir > 0 ? ' leave-forward' : ' leave-back') : ''
+		return `store-wizard-page${role}${under ? ' is-under' : on ? '' : ' is-idle'}`
 	}
 	const visible = (id: InstallWizardPage) => id === page || id === cover
 	const nextDisabled = page === 'destination' ? !(chosenReady && (preview.isSuccess || preview.isError)) : page === 'settings' ? choice == null : false
