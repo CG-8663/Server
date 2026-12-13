@@ -8,7 +8,8 @@ import {plural} from '../plural'
 import {appUrl, useAction, useApps, useBootstrap, useMachines, useRegistry, useUser} from '../data'
 import {isOwner} from '../isOwner'
 import {FilterBar} from '../FilterBar'
-import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, installTargets, installsOf, machineCountLabel, type InstallTargetFilter} from '../fleet/installTargets'
+import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, pickerInstallTargets, installsOf, machineCountLabel, type InstallTarget, type InstallTargetFilter} from '../fleet/installTargets'
+import {useMachineAction} from '../machines/api'
 import {type StoreBinding} from '../fleet/openStore'
 import {isContainerAgent} from '../swarm/guestLink'
 import {BeforeInstall} from '../beforeInstall'
@@ -705,7 +706,7 @@ function StoreSheet({
 	const computers = useQuery({queryKey: ['swarm.list'], queryFn: () => query<{id: string; name: string; online: boolean; guestOf?: string; containerOf?: string; allowed?: {apps?: boolean}; on?: {apps?: boolean}}[]>('swarm.list')})
 	const targets = useMemo(
 		() =>
-			installTargets({
+			pickerInstallTargets({
 				serverName: boot.server?.device || 'This server',
 				// System containers are not App Store targets (no Podman on stock LXC images).
 				computers: (computers.data ?? []).filter((a) => !a.guestOf && !isContainerAgent(a)).map(computerInstallInput),
@@ -720,13 +721,19 @@ function StoreSheet({
 	const openTerminal = desk ? (input: string) => openMachineTerminal(desk, {kind: 'server', input}) : onTerminal
 	const toast = useToast()
 	const action = useAction()
+	const power = useMachineAction()
 	const [choosing, setChoosing] = useState(false)
 	const [reviewing, setReviewing] = useState(false)
 	const [chosenId, setChosenId] = useState<string | null>(bound?.id ?? null)
 	const [machineQuery, setMachineQuery] = useState('')
 	const [machineSlot, setMachineSlot] = useState<InstallTargetFilter>('all')
+	const [startingId, setStartingId] = useState<string | null>(null)
 	const started = useRef(false)
-	const openChooser = () => {
+	const listRef = useRef<HTMLDivElement>(null)
+	const scrollList = useRef(false)
+	const openChooser = (scroll = false) => {
+		if (scroll && listRef.current) listRef.current.scrollIntoView({block: 'start', behavior: 'smooth'})
+		scrollList.current = scroll && !listRef.current
 		setMachineQuery('')
 		setMachineSlot('all')
 		setChosenId(null)
@@ -756,7 +763,7 @@ function StoreSheet({
 			return
 		}
 		const only = targets[0]
-		if (!only) return
+		if (only?.ability !== 'ready') return
 		setChosenId(only.id)
 		setReviewing(true)
 	}, [startInstall, bound, boundTarget, listsSettled, targets, machines.isError, computers.isError])
@@ -765,11 +772,25 @@ function StoreSheet({
 		// disappeared is left on the list so this server is never substituted for it.
 		if (!choosing || bound || chosenId || !listsSettled || installAsksForMachine(false, targets.length)) return
 		const only = targets[0]
-		if (!only) return
+		if (only?.ability !== 'ready') return
 		setChosenId(only.id)
 		setChoosing(false)
 		setReviewing(true)
 	}, [choosing, bound, chosenId, listsSettled, targets])
+	useEffect(() => {
+		if (!choosing || !scrollList.current) return
+		scrollList.current = false
+		listRef.current?.scrollIntoView({block: 'start', behavior: 'smooth'})
+	}, [choosing])
+	useEffect(() => {
+		if (!startingId) return
+		const target = targets.find((row) => row.id === startingId)
+		if (target?.ability !== 'ready') return
+		setStartingId(null)
+		setChosenId(target.id)
+		setChoosing(false)
+		setReviewing(true)
+	}, [startingId, targets])
 	const [more, setMore] = useState(false)
 	const proseRef = useRef<HTMLDivElement>(null)
 	const [clipped, setClipped] = useState(false)
@@ -804,7 +825,7 @@ function StoreSheet({
 	const machineName = bound?.name || chosen?.name || ''
 	const shownTargets = filterInstallTargets(targets, machineQuery, machineSlot)
 	const targetGone = reviewing && canInstall && !chosenReady
-	const showChooser = canInstall && (choosing || (targetGone && !bound))
+	const showList = canInstall && !bound && (choosing || targetGone)
 	// The confirmation, and its install button, stay hidden until a machine is chosen.
 	const showReview = reviewing && canInstall && chosenReady && machineName !== '' && (!bound || boundTarget?.ability === 'ready')
 	const blockedReason = bound && !boundReady ? (boundTarget?.reason || (machines.isLoading || computers.isLoading ? '' : `${bound.name} isn’t available for an install.`)) : ''
@@ -821,57 +842,33 @@ function StoreSheet({
 			return
 		}
 		if (!listsSettled || installAsksForMachine(false, targets.length)) {
-			openChooser()
+			openChooser(true)
 			return
 		}
 		const only = targets[0]
-		if (!only) return
+		if (only?.ability !== 'ready') {
+			openChooser(true)
+			return
+		}
 		setChosenId(only.id)
 		setReviewing(true)
+	}
+	const startGuest = (target: InstallTarget) => {
+		if (!target.start) return
+		haptic(8)
+		setStartingId(target.id)
+		power.mutate({
+			path: target.start === 'resume' ? 'machines.resume' : 'machines.start',
+			input: {id: target.id},
+			done: target.start === 'resume' ? `${target.name} resumed` : `${target.name} is starting`,
+		})
 	}
 
 	return (
 		<Sheet open onClose={onClose} label={app.name}>
 			<SheetHeader icon={<AppIcon src={app.icon} name={app.name} size={72} />} title={app.name} subtitle={app.developer ?? sourceName} onClose={onClose} />
 
-			{showChooser ? (
-				<>
-					<button type="button" className="btn small" onClick={() => (setChoosing(false), setReviewing(false))}>
-						<Icon name="back" size={16} /> Back
-					</button>
-					<div className="section-head" style={{margin: '14px 0 8px'}}>
-						<h2>Install on</h2>
-					</div>
-					{targetGone && (
-						<p className="footer-note" style={{textAlign: 'left'}}>
-							{chosen?.reason || 'That computer isn’t available for an install.'}
-						</p>
-					)}
-					<FilterBar
-						query={machineQuery}
-						onQuery={setMachineQuery}
-						queryLabel="Find a machine"
-						placeholder="Name"
-						slotsLabel="Which machines"
-						slots={MACHINE_SLOTS.map((slot) => ({id: slot.id, label: slot.label, pressed: machineSlot === slot.id}))}
-						onSlot={setMachineSlot}
-					/>
-					{shownTargets.length === 0 ? (
-						<p className="quiet">No machines match.</p>
-					) : (
-						<div className="glass group store-machine-list">
-							{shownTargets.map((t) => (
-								<button key={`${t.kind}:${t.id}`} type="button" className="row" disabled={t.ability !== 'ready'} onClick={() => (setChosenId(t.id), setChoosing(false), setReviewing(true))}>
-									<span className="main">
-										<b>{t.name}</b>
-										<span>{t.ability === 'ready' ? installKindLabel(t.kind) : t.reason}</span>
-									</span>
-								</button>
-							))}
-						</div>
-					)}
-				</>
-			) : showReview ? (
+			{showReview ? (
 				<BeforeInstall
 					appId={app.id}
 					appName={app.name}
@@ -955,13 +952,22 @@ function StoreSheet({
 						</div>
 					) : (
 						<>
-							<div className="primary-row">
-								<button className="btn primary" onClick={beginInstall} disabled={action.isPending || !!blockedReason}>
-									<Icon name="download" size={20} />
-									Install{bound?.name ? ` on ${bound.name}` : ''}
-								</button>
-							</div>
-							{blockedReason && <p className="footer-note" style={{textAlign: 'left'}}>{blockedReason}</p>}
+							{bound && boundTarget?.start && !boundReady ? (
+								<div className="primary-row">
+									<button className="btn primary" onClick={() => startGuest(boundTarget)} disabled={power.isPending}>
+										<Icon name="play" size={20} />
+										{boundTarget.start === 'resume' ? 'Resume' : 'Start'} {bound.name}
+									</button>
+								</div>
+							) : (
+								<div className="primary-row">
+									<button className="btn primary" onClick={beginInstall} disabled={action.isPending || !!blockedReason}>
+										<Icon name="download" size={20} />
+										Install{bound?.name ? ` on ${bound.name}` : ''}
+									</button>
+								</div>
+							)}
+							{blockedReason && !boundTarget?.start && <p className="footer-note" style={{textAlign: 'left'}}>{blockedReason}</p>}
 							{missingDeps.length > 0 && (
 								<div className="glass" style={{marginBottom: 16, borderRadius: 18, overflow: 'hidden'}}>
 									<div style={{padding: '14px 16px 4px', fontSize: 13, fontWeight: 650, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '.05em'}}>
@@ -1060,6 +1066,55 @@ function StoreSheet({
 						</p>
 					)}
 					{app.repo && <p className="footer-note" style={{textAlign: 'left', marginTop: 18}}>From {sourceName}</p>}
+					{showList && (
+						<div className="store-machine-pick" ref={listRef}>
+							<div className="section-head" style={{margin: '18px 0 8px'}}>
+								<h2>Install on</h2>
+							</div>
+							{targetGone && (
+								<p className="footer-note" style={{textAlign: 'left'}}>
+									{chosen?.reason || 'That computer isn’t available for an install.'}
+								</p>
+							)}
+							<FilterBar
+								query={machineQuery}
+								onQuery={setMachineQuery}
+								queryLabel="Find a machine"
+								placeholder="Name"
+								slotsLabel="Which machines"
+								slots={MACHINE_SLOTS.map((slot) => ({id: slot.id, label: slot.label, pressed: machineSlot === slot.id}))}
+								onSlot={setMachineSlot}
+							/>
+							{shownTargets.length === 0 ? (
+								<p className="quiet">No machines match.</p>
+							) : (
+								<div className="glass group store-machine-list">
+									{shownTargets.map((t) =>
+										t.ability === 'ready' ? (
+											<button key={`${t.kind}:${t.id}`} type="button" className="row" onClick={() => (setChosenId(t.id), setChoosing(false), setReviewing(true))}>
+												<span className="main">
+													<b>{t.name}</b>
+													<span>{installKindLabel(t.kind)}</span>
+												</span>
+											</button>
+										) : (
+											<div key={`${t.kind}:${t.id}`} className="row static">
+												<span className="main">
+													<b>{t.name}</b>
+													<span>{t.reason}</span>
+												</span>
+												{t.start && (
+													<button type="button" className="btn small" disabled={power.isPending && startingId === t.id} onClick={() => startGuest(t)}>
+														{power.isPending && startingId === t.id ? <span className="spinner" /> : t.start === 'resume' ? 'Resume' : 'Start'}
+													</button>
+												)}
+											</div>
+										),
+									)}
+								</div>
+							)}
+						</div>
+					)}
 				</>
 			)}
 		</Sheet>

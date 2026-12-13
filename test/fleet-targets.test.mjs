@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
 import {installTargetId} from '../omarchyd/install-target.mjs'
-import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, installTargets, installsOf, machineCountLabel, SERVER_INSTALL_ID} from '../web/src/fleet/installTargets.ts'
+import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, installTargets, installsOf, machineCountLabel, pickerInstallTargets, SERVER_INSTALL_ID} from '../web/src/fleet/installTargets.ts'
 import {matchThemeName} from '../web/src/swarm/themePicker.ts'
 import {themeAction} from '../web/src/theme/themeAction.ts'
 
@@ -56,6 +56,34 @@ test('a guest without an online connector is never an install target', () => {
 		targets.map((t) => t.id),
 		[SERVER_INSTALL_ID],
 	)
+})
+
+test('the store lists a virtual machine that is not running and offers start', () => {
+	const targets = pickerInstallTargets({
+		serverName: 'Den',
+		computers: [
+			computerInstallInput({id: 'kitchen', name: 'Kitchen', online: true}),
+			computerInstallInput({id: 'garage', name: 'Garage', online: false}),
+		],
+		guests: [
+			guestInstallInput({id: 'ubuntu', name: 'Ubuntu lab', state: 'running', connector: true}),
+			guestInstallInput({id: 'haos', name: 'HA OS', state: 'stopped', connector: true}),
+			guestInstallInput({id: 'win', name: 'Windows', state: 'running', connector: false}),
+			guestInstallInput({id: 'pause', name: 'Paused box', state: 'suspended', connector: false}),
+		],
+	})
+	assert.deepEqual(
+		targets.map((t) => [t.id, t.ability, t.start ?? '', t.reason]),
+		[
+			[SERVER_INSTALL_ID, 'ready', '', ''],
+			['kitchen', 'ready', '', ''],
+			['haos', 'offline', 'start', 'Offline'],
+			['pause', 'offline', 'resume', 'Paused'],
+			['ubuntu', 'ready', '', ''],
+			['win', 'needs-connector', '', 'Install the connector on Windows before apps can be installed there.'],
+		],
+	)
+	assert.equal(targets.some((t) => t.id === 'garage'), false)
 })
 
 test('install asks for a machine only when the store is not already aimed and more than one can take it', () => {

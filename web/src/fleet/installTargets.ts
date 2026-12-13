@@ -7,6 +7,8 @@
 export type InstallKind = 'server' | 'computer' | 'guest'
 export type InstallAbility = 'ready' | 'offline' | 'refused' | 'needs-connector'
 
+export type GuestStart = 'start' | 'resume'
+
 export type InstallTarget = {
 	id: string
 	kind: InstallKind
@@ -14,6 +16,8 @@ export type InstallTarget = {
 	ability: InstallAbility
 	/** Empty when the install can proceed. */
 	reason: string
+	/** Set when a virtual machine has to be started before it can take the install. */
+	start?: GuestStart
 }
 
 export const SERVER_INSTALL_ID = 'server'
@@ -63,6 +67,26 @@ export function installTargets(input: {serverName: string; computers: readonly C
 	// A guest needs its own connector online and the VM running; a host alone is not enough.
 	const guests = input.guests.filter((row) => row.connector && row.state === 'running').sort(byName).map(readyGuest)
 	return [server, ...computers, ...guests]
+}
+
+function guestPickerTarget(row: GuestInstallInput): InstallTarget {
+	if (row.connector && row.state === 'running') return readyGuest(row)
+	if (row.state === 'running') {
+		return {id: row.id, kind: 'guest', name: row.name, ability: 'needs-connector', reason: `Install the connector on ${row.name} before apps can be installed there.`}
+	}
+	if (row.state === 'stopped') return {id: row.id, kind: 'guest', name: row.name, ability: 'offline', reason: 'Offline', start: 'start'}
+	if (row.state === 'hibernated') return {id: row.id, kind: 'guest', name: row.name, ability: 'offline', reason: 'Hibernated', start: 'start'}
+	if (row.state === 'error') return {id: row.id, kind: 'guest', name: row.name, ability: 'offline', reason: 'Error', start: 'start'}
+	if (row.state === 'suspended' || row.state === 'frozen') return {id: row.id, kind: 'guest', name: row.name, ability: 'offline', reason: 'Paused', start: 'resume'}
+	const word = row.state === 'starting' ? 'Starting' : row.state === 'stopping' ? 'Stopping' : row.state === 'restarting' ? 'Restarting' : row.state === 'installing' ? 'Installing' : row.state ? row.state.charAt(0).toUpperCase() + row.state.slice(1) : 'Offline'
+	return {id: row.id, kind: 'guest', name: row.name, ability: 'offline', reason: word}
+}
+
+/** Ready machines, plus virtual machines that still need to be started. Offline computers stay out. */
+export function pickerInstallTargets(input: {serverName: string; computers: readonly ComputerInstallInput[]; guests: readonly GuestInstallInput[]}): InstallTarget[] {
+	const ready = installTargets(input).filter((target) => target.kind !== 'guest')
+	const guests = input.guests.map(guestPickerTarget).sort(byName)
+	return [...ready, ...guests]
 }
 
 export type InstallTargetFilter = 'all' | InstallKind

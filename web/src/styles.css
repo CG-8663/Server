@@ -11744,6 +11744,10 @@ button.file-tree-chev {
 	max-height: min(52vh, 440px);
 	overflow: auto;
 }
+.store-machine-pick .row .btn.small {
+	flex: none;
+	margin-left: auto;
+}
 .store-trust {
 	display: flex;
 	flex-wrap: wrap;
