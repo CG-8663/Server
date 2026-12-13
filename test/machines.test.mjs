@@ -13,9 +13,17 @@ import WebSocket from 'ws'
 
 import {openAccounts} from '../omarchyd/accounts.mjs'
 import {cloudUserData, isWindowsClientLabel, omarchyConfiguration, windowsAnswerFile} from '../omarchyd/machine-media.mjs'
-import {backupProgress, createMachines, findChecksum} from '../omarchyd/machines.mjs'
+import {backupProgress, createMachines, findChecksum, minDiskGb} from '../omarchyd/machines.mjs'
 import {RpcError} from '../omarchyd/rpc.mjs'
 import {startOmarchyd} from '../omarchyd/server.mjs'
+
+test('minDiskGb keeps a published disk from being shrunk', () => {
+	assert.equal(minDiskGb('cloud', {kind: 'cloud'}), 4)
+	assert.equal(minDiskGb('omarchy', {kind: 'iso', install: 'omarchy'}), 20)
+	assert.equal(minDiskGb('windows', {kind: 'windows'}), 64)
+	assert.equal(minDiskGb('cloud', {kind: 'cloud', minDiskGb: 40}), 40)
+	assert.equal(minDiskGb('cloud', {kind: 'cloud', minDiskGb: 0}), 4)
+})
 
 test('catalog: reads a local file:// catalog without GitHub', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-cat-'))
@@ -1728,6 +1736,14 @@ test('an x86 server’s machines are unchanged', async () => {
 	assert.equal(alpine325.version, '3.25.0')
 	assert.equal(alpine325.firmware, 'efi')
 	assert.deepEqual(alpine325.cloudInit, alpine324.cloudInit)
+	const up = catalog.images.find((i) => i.id === 'up-0.2.0-dev-amd64')
+	assert.equal(up.familyId, 'up')
+	assert.equal(up.kind, 'cloud')
+	assert.equal(up.firmware, 'efi')
+	assert.equal(up.adminGroup, 'wheel')
+	assert.equal(up.minDiskGb, 40)
+	assert.match(up.sha256, /^[a-f0-9]{64}$/)
+	assert.match(up.url, /^https:\/\/github\.com\/calledtoconstruct\/up\/releases\/download\/0\.2\.0-dev\//)
 	const cachy = catalog.images.find((i) => i.id === 'cachyos-desktop-261123-amd64')
 	assert.equal(cachy.version, '261123')
 	assert.equal(cachy.install, 'manual')

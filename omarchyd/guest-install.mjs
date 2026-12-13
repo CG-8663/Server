@@ -246,7 +246,7 @@ export function isNixosGuest(osId = '', nixos = false) {
 export function connectorCloudInit(img = {}) {
 	const alpine = isAlpine(img.osId, img.familyId)
 	const fedora = isFedora(img.osId, img.familyId)
-	const python = img.familyId === 'arch' ? 'python' : 'python3'
+	const python = img.familyId === 'arch' || img.familyId === 'up' ? 'python' : 'python3'
 	const given = img.cloudInit && typeof img.cloudInit === 'object' ? img.cloudInit : {}
 	const extra = Array.isArray(given.packages) ? given.packages : []
 	const safeExtra = extra.map((n) => String(n)).filter((n) => PACKAGE_NAME.test(n))
