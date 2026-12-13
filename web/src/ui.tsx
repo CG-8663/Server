@@ -428,7 +428,7 @@ export function useScreenLock(ref: RefObject<HTMLElement>, guardTouch = true, en
 }
 
 // ---- bottom sheet -----------------------------------------------------------
-export function Sheet({open, onClose, label, children, tall, parked = false}: {open: boolean; onClose: () => void; label: string; children: ReactNode; tall?: boolean; parked?: boolean}) {
+export function Sheet({open, onClose, label, children, tall, parked = false, bare = false}: {open: boolean; onClose: () => void; label: string; children: ReactNode; tall?: boolean; parked?: boolean; bare?: boolean}) {
 	const ref = useRef<HTMLDivElement>(null)
 	const scrollRef = useRef<HTMLDivElement>(null)
 	const portalRoot = usePortalRoot()
@@ -457,7 +457,8 @@ export function Sheet({open, onClose, label, children, tall, parked = false}: {o
 	// Disabled on centered desktop dialogs so a touch drag cannot drop the centering transform.
 	const onTouchStart = (e: React.TouchEvent) => {
 		if (document.documentElement.classList.contains('desk-mode')) return
-		if ((scrollRef.current?.scrollTop ?? 0) > 0) return
+		const scroller = scrollRef.current ?? (e.target as HTMLElement).closest('.sheet-scroll')
+		if ((scroller?.scrollTop ?? 0) > 0) return
 		const target = e.target as HTMLElement
 		if (target.closest('.logs, .gallery, input, textarea')) return
 		if (!target.closest('.sheet-chrome, .sheet-head, .page-head, .sheet-drag')) return
@@ -489,18 +490,24 @@ export function Sheet({open, onClose, label, children, tall, parked = false}: {o
 				aria-modal="true"
 				aria-label={label}
 				tabIndex={-1}
-				className={`sheet${tall ? ' tall' : ''}`}
-				style={drag ? {transform: `translate(-50%, ${drag}px)`, transition: 'none'} : undefined}
+				className={`sheet${tall ? ' tall' : ''}${bare ? ' store-wizard-stage' : ''}`}
+				style={drag ? {transform: bare ? `translateY(${drag}px)` : `translate(-50%, ${drag}px)`, transition: 'none'} : undefined}
 				onTouchStart={onTouchStart}
 				onTouchMove={onTouchMove}
 				onTouchEnd={onTouchEnd}
 			>
-				<div className="sheet-chrome">
-					<span className="grabber" />
-				</div>
-				<div className="sheet-scroll" ref={scrollRef}>
-					{children}
-				</div>
+				{bare ? (
+					children
+				) : (
+					<>
+						<div className="sheet-chrome">
+							<span className="grabber" />
+						</div>
+						<div className="sheet-scroll" ref={scrollRef}>
+							{children}
+						</div>
+					</>
+				)}
 			</div>
 		</div>,
 		portalRoot,

@@ -23,6 +23,9 @@ export function BeforeInstall({
 	onCancel,
 	openTerminal,
 	target,
+	heading = 'Before you install',
+	hideActions = false,
+	onChoice,
 }: {
 	appId: string
 	appName: string
@@ -36,6 +39,11 @@ export function BeforeInstall({
 	openTerminal?: (command: string) => void
 	/** Where the app will be installed. Omitted, or "server", checks folders on this server. */
 	target?: string
+	/** Wizard step title. The assistant keeps "Before you install". */
+	heading?: string
+	/** The store wizard draws Next itself. The assistant keeps Install and Back. */
+	hideActions?: boolean
+	onChoice?: (input: ReviewInstallInput | null) => void
 }) {
 	const toast = useToast()
 	const confirm = useConfirm()
@@ -62,13 +70,13 @@ export function BeforeInstall({
 		}
 		setEnableOidc(on)
 	}
-	useEffect(() => setConsentAt(null), [appId])
+	useEffect(() => setConsentAt(null), [appId, target])
 	useEffect(() => {
 		heldNote.current = {}
-	}, [appId])
-	useEffect(() => setPlaced({}), [appId])
+	}, [appId, target])
+	useEffect(() => setPlaced({}), [appId, target])
 	// Never auto-enable OIDC from defaultOn — sharing accounts needs the same confirm as flipping the switch.
-	useEffect(() => setEnableOidc(false), [appId])
+	useEffect(() => setEnableOidc(false), [appId, target])
 	const data = review.data
 	const access = data?.permissions ?? []
 	const setup = data?.setup ?? []
@@ -79,6 +87,14 @@ export function BeforeInstall({
 	const signature = accessSignature(access, placed)
 	const allowed = accessSignatureMatches(consentAt, signature)
 	const choice = data && !review.isPlaceholderData ? reviewInstallInput(data, allowed, placed, enableOidc) : null
+	const choiceKey = choice ? JSON.stringify(choice) : ''
+	const choiceRef = useRef(choice)
+	const onChoiceRef = useRef(onChoice)
+	choiceRef.current = choice
+	onChoiceRef.current = onChoice
+	useEffect(() => {
+		onChoiceRef.current?.(choiceRef.current)
+	}, [choiceKey])
 	// The line under a path box. While the next check is on its way, a "not there" line stays put
 	// so the box does not lose focus. A path this user cannot open uses that same line.
 	const pathMessage = (key: string, folderAppId: string, id: string, value: string | null | undefined, mode: FolderPlaceMode) => {
@@ -105,7 +121,7 @@ export function BeforeInstall({
 	}
 	return (
 		<div className="screen">
-			<h3 style={{margin: '0 0 6px', fontSize: 18, fontWeight: 680}}>Before you install</h3>
+			<h3 style={{margin: '0 0 6px', fontSize: 18, fontWeight: 680}}>{heading}</h3>
 			<p className="prose" style={{margin: '0 0 16px'}}>
 				{appName} will be installed on {machineName || 'your server'}{installSize ? ` (${bytes(installSize)} download)` : ''}.
 			</p>
@@ -306,15 +322,17 @@ export function BeforeInstall({
 					)}
 				</div>
 			)}
-			<div className="stack">
-				<button className="btn primary block" onClick={install} disabled={!data || !!pending || choice == null}>
-					<Icon name="download" size={20} />
-					{data?.alsoInstalls?.length ? `Install all ${data.alsoInstalls.length + 1}${machineName ? ` on ${machineName}` : ''}` : `Install ${appName}${machineName ? ` on ${machineName}` : ''}`}
-				</button>
-				<button className="btn block ghost" onClick={onCancel}>
-					{cancelLabel}
-				</button>
-			</div>
+			{!hideActions && (
+				<div className="stack">
+					<button className="btn primary block" onClick={install} disabled={!data || !!pending || choice == null}>
+						<Icon name="download" size={20} />
+						{data?.alsoInstalls?.length ? `Install all ${data.alsoInstalls.length + 1}${machineName ? ` on ${machineName}` : ''}` : `Install ${appName}${machineName ? ` on ${machineName}` : ''}`}
+					</button>
+					<button className="btn block ghost" onClick={onCancel}>
+						{cancelLabel}
+					</button>
+				</div>
+			)}
 		</div>
 	)
 }

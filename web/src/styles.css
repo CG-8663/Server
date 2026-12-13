@@ -11765,8 +11765,7 @@ button.file-tree-chev {
 .store-picker {
 	margin-bottom: 10px;
 }
-.store-picker .store-count,
-.store-target-picker .store-count {
+.store-picker .store-count {
 	margin-left: 2px;
 	padding: 0 7px;
 	border-radius: 999px;
@@ -11774,22 +11773,294 @@ button.file-tree-chev {
 	font-weight: 700;
 	background: color-mix(in srgb, currentColor 14%, transparent);
 }
-/* Which machine receives Get / Install — visible before tapping Get. */
-.store-install-on {
+.store-machine-list {
+	max-height: min(52vh, 440px);
+	overflow: auto;
+}
+.store-machine-pick .row .btn.small {
+	flex: none;
+	margin-left: auto;
+}
+.store-machine-list .row[aria-pressed='true'] {
+	background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+/* The stage is only the open space the windows move through. It is not a window. */
+html.desk-mode > body > .sheet.store-wizard-stage,
+.sheet.store-wizard-stage {
+	inset: 0;
+	left: 0;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	width: 100%;
+	height: 100%;
+	max-height: none;
+	transform: none;
+	overflow: visible;
+	background: transparent;
+	border: 0;
+	border-radius: 0;
+	box-shadow: none;
+	padding: 0;
+	margin: 0;
+	animation: none;
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
 	display: flex;
-	flex-direction: column;
-	gap: 6px;
-	margin: 0 0 12px;
+	align-items: center;
+	justify-content: center;
+	pointer-events: none;
+	container-type: size;
+	container-name: wizard;
 }
-.store-install-label {
-	font-size: 12.5px;
-	font-weight: 650;
-	color: var(--muted);
-	letter-spacing: 0.02em;
-	padding-inline: 4px;
+html:not(.desk-mode) .sheet.store-wizard-stage {
+	padding-top: var(--safe-t);
+	padding-bottom: var(--safe-b);
 }
-.store-target-picker {
-	margin-bottom: 0;
+html.desk-mode > body > .sheet.store-wizard-stage {
+	align-items: center;
+	padding-bottom: 0;
+}
+.store-wizard {
+	position: relative;
+	width: min(72cqw, 64cqh, 520px);
+	aspect-ratio: 1;
+	flex: none;
+	pointer-events: none;
+	perspective: 1200px;
+	perspective-origin: 50% 40%;
+}
+/* Phone cards use the screen: tall in portrait, wide in landscape. The front window stays centered. */
+html:not(.desk-mode) .store-wizard {
+	width: min(92cqw, 560px);
+	height: min(78cqh, 760px);
+	aspect-ratio: auto;
+}
+@media (orientation: landscape) {
+	html:not(.desk-mode) .store-wizard {
+		width: min(88cqw, 840px);
+		height: min(82cqh, 480px);
+	}
+}
+/* Each step matches the front window. The previous one sits one step left, so about 20% of it
+   stays in view, then down and back. The one before that shows about 10%. */
+.sheet.store-wizard-stage .sheet.store-wizard-frame {
+	position: absolute;
+	inset: 0;
+	left: 0;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	width: 100%;
+	height: 100%;
+	max-height: none;
+	margin: 0;
+	padding: 18px 18px 16px;
+	border: 1px solid var(--line);
+	border-bottom: 1px solid var(--line);
+	border-radius: 26px;
+	background: var(--sheet);
+	box-shadow: 0 22px 60px rgba(0, 0, 0, 0.42);
+	overflow: hidden;
+	transform: translate3d(0, 0, 0);
+	transform-origin: 50% 40%;
+	animation: none;
+	transition: none;
+	pointer-events: none;
+	visibility: visible;
+	opacity: 1;
+}
+html.desk-mode .sheet.store-wizard-stage .sheet.store-wizard-frame .grabber {
+	display: none;
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame > .sheet-scroll {
+	flex: 1 1 auto;
+	min-height: 0;
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame.is-idle {
+	visibility: hidden;
+	opacity: 0;
+	transform: translate3d(-36%, 20%, -280px);
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-0,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-enter {
+	z-index: 3;
+	pointer-events: auto;
+	transform: translate3d(0, 0, 0);
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-1 {
+	z-index: 2;
+	transform: translate3d(-20%, 8%, -110px);
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2 {
+	z-index: 1;
+	transform: translate3d(-30%, 14%, -220px);
+}
+/* A phone card is nearly as wide as the screen, so a 20% shift would leave the earlier
+   windows off the edge. Shift by the side margin, and no more than a short peek. */
+html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-1 {
+	transform: translate3d(max(-4cqw, -24px), 8%, -110px);
+}
+html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2 {
+	transform: translate3d(max(-4cqw, -36px), 14%, -220px);
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-1,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-exit,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-0-1,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-0,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-2,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-2-1 {
+	pointer-events: auto;
+}
+.sheet.store-wizard-frame .sheet-head {
+	gap: 8px;
+	min-width: 0;
+}
+.sheet.store-wizard-frame .sheet-head > .round-btn {
+	flex: 0 0 var(--ctrl-header);
+}
+.sheet.store-wizard-frame .sheet-head > .app-icon {
+	flex: 1 1 72px;
+	width: auto;
+	max-width: 72px;
+	min-width: 0;
+	height: auto;
+	aspect-ratio: 1;
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	border-radius: inherit;
+	background: #000;
+	opacity: 0;
+	pointer-events: none;
+	z-index: 4;
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-1::after,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-2::after,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-2-1::after {
+	opacity: 0.12;
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2::after,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-bury::after,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-unbury::after {
+	opacity: 0.24;
+}
+.store-wizard-nav {
+	position: sticky;
+	bottom: 0;
+	z-index: 3;
+	margin-top: 12px;
+	padding-top: 12px;
+	background: var(--sheet);
+}
+/* Next: the current window shifts left, then down and away. The new window, the same square,
+   slides in from the right on top. Back runs that motion backward. */
+@media (prefers-reduced-motion: no-preference) {
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-enter,
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-exit {
+		z-index: 3;
+		animation: store-enter 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
+	}
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-exit {
+		animation-direction: reverse;
+	}
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-0-1,
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-0 {
+		z-index: 2;
+		animation: store-recede-0-1 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
+	}
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-0 {
+		animation-direction: reverse;
+	}
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-2,
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-2-1 {
+		z-index: 1;
+		animation: store-recede-1-2 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
+	}
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-2-1 {
+		animation-direction: reverse;
+	}
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-bury,
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-unbury {
+		z-index: 0;
+		animation: store-bury 760ms cubic-bezier(0.22, 1, 0.36, 1) both;
+	}
+	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-unbury {
+		animation-direction: reverse;
+	}
+	html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.stack-0-1,
+	html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-0 {
+		animation-name: store-recede-phone-0-1;
+	}
+	html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-2,
+	html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.stack-2-1 {
+		animation-name: store-recede-phone-1-2;
+	}
+}
+@keyframes store-enter {
+	0% {
+		transform: translate3d(112%, 0, 24px);
+	}
+	100% {
+		transform: translate3d(0, 0, 0);
+	}
+}
+@keyframes store-recede-0-1 {
+	0% {
+		transform: translate3d(0, 0, 0);
+	}
+	45% {
+		transform: translate3d(-20%, 0, 0);
+	}
+	100% {
+		transform: translate3d(-20%, 8%, -110px);
+	}
+}
+@keyframes store-recede-1-2 {
+	0% {
+		transform: translate3d(-20%, 8%, -110px);
+	}
+	45% {
+		transform: translate3d(-30%, 8%, -110px);
+	}
+	100% {
+		transform: translate3d(-30%, 14%, -220px);
+	}
+}
+@keyframes store-recede-phone-0-1 {
+	0% {
+		transform: translate3d(0, 0, 0);
+	}
+	45% {
+		transform: translate3d(max(-4cqw, -24px), 0, 0);
+	}
+	100% {
+		transform: translate3d(max(-4cqw, -24px), 8%, -110px);
+	}
+}
+@keyframes store-recede-phone-1-2 {
+	0% {
+		transform: translate3d(max(-4cqw, -24px), 8%, -110px);
+	}
+	45% {
+		transform: translate3d(max(-4cqw, -36px), 8%, -110px);
+	}
+	100% {
+		transform: translate3d(max(-4cqw, -36px), 14%, -220px);
+	}
+}
+@keyframes store-bury {
+	0% {
+		transform: translate3d(-30%, 14%, -220px);
+		opacity: 1;
+	}
+	100% {
+		transform: translate3d(-36%, 20%, -280px);
+		opacity: 0;
+	}
 }
 .store-trust {
 	display: flex;
