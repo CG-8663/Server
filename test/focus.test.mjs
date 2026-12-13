@@ -154,10 +154,11 @@ test('getInitialFocusTarget respects autoFocus already inside dialog and chooses
 	assert.equal(getInitialFocusTarget(plainDialog, outsideBtn, 'container'), plainDialog)
 })
 
-test('Sheet in ui.tsx delegates focus/Escape to useDialogFocus without onClose in lockPageScroll effect', () => {
+test('a parked Sheet does not take focus or lock the page', () => {
 	const ui = readFileSync(join(rootDir, 'web/src/ui.tsx'), 'utf8')
-	assert.match(ui, /useDialogFocus\(open, ref, onClose\)/)
-	assert.match(ui, /useEffect\(\(\) => \{\s*if \(!open\) return\s*return lockPageScroll\(\)\s*\}, \[open\]\)/)
+	assert.match(ui, /const live = open && !parked/)
+	assert.match(ui, /useDialogFocus\(live, ref, onClose\)/)
+	assert.match(ui, /useEffect\(\(\) => \{\s*if \(!live\) return\s*return lockPageScroll\(\)\s*\}, \[live\]\)/)
 })
 
 test('getTabTrapTarget wraps forward/backward at edges, lets middle controls pass, and pulls outside focus back', () => {

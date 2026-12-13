@@ -968,10 +968,10 @@ function AssistantPage({onBack}: {onBack?: () => void}) {
 									<ProviderEase open={open}>
 										<div className="mm-panel">
 											<div className="ap-order">
-												<button type="button" className="btn" disabled={index === 0 || save.isPending} aria-label={`Move ${k.name} up`} onClick={() => move(index, -1)}>
+												<button type="button" className="btn small" disabled={index === 0 || save.isPending} aria-label={`Move ${k.name} up`} onClick={() => move(index, -1)}>
 													Up
 												</button>
-												<button type="button" className="btn" disabled={index === mine.length - 1 || save.isPending} aria-label={`Move ${k.name} down`} onClick={() => move(index, 1)}>
+												<button type="button" className="btn small" disabled={index === mine.length - 1 || save.isPending} aria-label={`Move ${k.name} down`} onClick={() => move(index, 1)}>
 													Down
 												</button>
 											</div>
