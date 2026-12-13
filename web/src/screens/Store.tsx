@@ -10,7 +10,7 @@ import {isOwner} from '../isOwner'
 import {FilterBar} from '../FilterBar'
 import {configuredGuestCapacity, mergeCapacity, serverCapacity, storageFit, storageFitText, swarmCapacity} from '../fleet/installFit.ts'
 import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, keepStartedChoice, pickerInstallTargets, readyInstallCount, showInstallPicker, installsOf, machineCountLabel, type InstallTarget, type InstallTargetFilter} from '../fleet/installTargets'
-import {destinationCanContinue, installHasSettings, installListsSettled, installWizardDepth, installWizardMove, installWizardPages, installWizardSettle, keepSettingsStep, type InstallWizardPage} from '../fleet/installWizard.ts'
+import {destinationCanContinue, installHasSettings, installListsSettled, installWizardDepth, installWizardMove, installWizardPages, installWizardSettle, settingsAfterMachine, type InstallWizardPage} from '../fleet/installWizard.ts'
 import {reviewInstallInput, type ReviewInstallInput} from '../installReview.ts'
 import {useMachineAction} from '../machines/api'
 import {type StoreBinding} from '../fleet/openStore'
@@ -751,7 +751,7 @@ function StoreSheet({
 	const [startingId, setStartingId] = useState<string | null>(null)
 	const [choice, setChoice] = useState<ReviewInstallInput | null>(null)
 	const [settingsKept, setSettingsKept] = useState(false)
-	const settingsMachine = useRef<string | null>(null)
+	const [settingsFor, setSettingsFor] = useState('')
 	const motionOk = useRef(typeof matchMedia !== 'function' || !matchMedia('(prefers-reduced-motion: reduce)').matches)
 	const wizardRef = useRef<HTMLDivElement>(null)
 	// Get opens on the app write-up. Next is what moves to the destination.
@@ -819,13 +819,12 @@ function StoreSheet({
 	const liveUrl = live ? appUrl(live, boot.server!.host) : null
 	const preview = useInstallReview(chosenReady ? app.id : null, [], chosen?.id)
 	const machineKey = chosen?.id ?? ''
-	const machineChanged = settingsMachine.current !== machineKey
-	if (machineChanged) settingsMachine.current = machineKey
 	const reviewHasSettings = installHasSettings(preview.data)
-	const nextSettings = keepSettingsStep(settingsKept, machineChanged, preview.isSuccess, reviewHasSettings)
-	if (nextSettings !== settingsKept) setSettingsKept(nextSettings)
-	if (machineChanged && choice) setChoice(null)
-	const hasSettings = nextSettings
+	const settingsStep = settingsAfterMachine(settingsKept, settingsFor, machineKey, preview.isSuccess, reviewHasSettings)
+	if (settingsStep.machine !== settingsFor) setSettingsFor(settingsStep.machine)
+	if (settingsStep.kept !== settingsKept) setSettingsKept(settingsStep.kept)
+	if (settingsStep.clearChoice && choice) setChoice(null)
+	const hasSettings = settingsStep.kept
 	const pages = installWizardPages(hasSettings)
 	useEffect(() => {
 		const settled = installWizardSettle(pages, page)

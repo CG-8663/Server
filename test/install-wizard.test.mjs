@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
 import {configuredGuestCapacity, mergeCapacity, serverCapacity, storageFit, storageFitText, swarmCapacity} from '../web/src/fleet/installFit.ts'
-import {destinationCanContinue, installHasSettings, installListsSettled, installWizardDepth, installWizardMove, installWizardPages, installWizardSettle, keepSettingsStep} from '../web/src/fleet/installWizard.ts'
+import {destinationCanContinue, installHasSettings, installListsSettled, installWizardDepth, installWizardMove, installWizardPages, installWizardSettle, keepSettingsStep, settingsAfterMachine} from '../web/src/fleet/installWizard.ts'
 
 const GiB = 1024 * 1024 * 1024
 
@@ -86,6 +86,16 @@ test('a failed review poll keeps the settings step', () => {
 	assert.equal(keepSettingsStep(false, true, true, true), true)
 })
 
+test('another machine starts its settings over', () => {
+	const changed = settingsAfterMachine(true, 'vm-a', 'vm-b', false, true)
+	assert.deepEqual(changed, {machine: 'vm-b', kept: false, clearChoice: true})
+	// The next render stores that result. Remembering only the machine would look like a failed poll and keep the old step.
+	assert.deepEqual(settingsAfterMachine(changed.kept, changed.machine, 'vm-b', false, true), {machine: 'vm-b', kept: false, clearChoice: false})
+	assert.deepEqual(settingsAfterMachine(true, 'vm-b', 'vm-b', false, true), {machine: 'vm-b', kept: true, clearChoice: false})
+	assert.deepEqual(settingsAfterMachine(false, 'vm-b', 'vm-b', true, true), {machine: 'vm-b', kept: true, clearChoice: false})
+	assert.deepEqual(settingsAfterMachine(true, 'vm-a', 'vm-b', true, true), {machine: 'vm-b', kept: true, clearChoice: true})
+})
+
 test('each install step is its own square and earlier windows stay partly in view', async () => {
 	const store = await readFile(new URL('../web/src/screens/Store.tsx', import.meta.url), 'utf8')
 	const css = await readFile(new URL('../web/src/styles.css', import.meta.url), 'utf8')
@@ -117,7 +127,8 @@ test('each install step is its own square and earlier windows stay partly in vie
 	assert.match(css, /\.store-wizard-frame \.sheet-head > \.app-icon \{\n\tflex: 1 1 72px/)
 	assert.match(store, /installListsSettled\(/)
 	assert.doesNotMatch(store, /machines\.isSuccess && computers\.isSuccess/)
-	assert.match(store, /keepSettingsStep\(/)
+	assert.match(store, /settingsAfterMachine\(/)
+	assert.doesNotMatch(store, /settingsMachine/)
 	assert.match(store, /readyInstallCount\(/)
 	assert.doesNotMatch(store, /installAsksForMachine\(false, targets\.length\)/)
 	assert.match(store, /keepStartedChoice\(/)

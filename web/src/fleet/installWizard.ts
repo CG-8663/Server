@@ -50,6 +50,12 @@ export function keepSettingsStep(kept: boolean, machineChanged: boolean, reviewS
 	return kept
 }
 
+/** The machine and the settings step change together. Remembering the machine first would look like a failed poll and keep the previous step. */
+export function settingsAfterMachine(kept: boolean, rememberedMachine: string, machineKey: string, reviewSucceeded: boolean, reviewHasSettings: boolean): {machine: string; kept: boolean; clearChoice: boolean} {
+	if (rememberedMachine !== machineKey) return {machine: machineKey, kept: reviewSucceeded && reviewHasSettings, clearChoice: true}
+	return {machine: rememberedMachine, kept: keepSettingsStep(kept, false, reviewSucceeded, reviewHasSettings), clearChoice: false}
+}
+
 /** 0 is the front window. 1 and 2 stay partly in view behind it. Anything older is off the stack. */
 export function installWizardDepth(pages: readonly InstallWizardPage[], current: InstallWizardPage, id: InstallWizardPage): 0 | 1 | 2 | null {
 	const at = pages.indexOf(current)
