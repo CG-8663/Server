@@ -113,6 +113,8 @@ def open_screen(frames, encodings=(agent.ENC_ZRLE, agent.ENC_DESKTOP_SIZE), red_
 
     s = agent.RfbScreen(v.send, grab, pointer=lambda *a: got["pointer"].append(a), key=lambda *a: got["key"].append(a), min_gap=0.0, **kw)
     v.screen = s
+    assert v.pending() == 0, "nothing is said before the channel is listed"
+    s.start()
     assert v.take(12) == b"RFB 003.008\n"
     s.feed(b"RFB 003.008\n")
     assert v.take(2) == b"\x01\x01"
@@ -125,7 +127,6 @@ def open_screen(frames, encodings=(agent.ENC_ZRLE, agent.ENC_DESKTOP_SIZE), red_
     shifts = (0, 8, 16) if red_first else (16, 8, 0)
     s.feed(b"\x00\x00\x00\x00" + struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, *shifts))
     s.feed(struct.pack(">BxH", 2, len(encodings)) + b"".join(struct.pack(">i", e) for e in encodings))
-    s.start()
     return s, v, got, (w, h, name)
 
 
@@ -292,6 +293,8 @@ class WindowsScreen(unittest.TestCase):
 
         conn = Conn()
         ch = agent.WinBuiltinScreen(conn, 7, grab=Grab(), inputs=Inputs())
+        self.assertEqual(sent, [], "quiet until the connector lists the channel")
+        ch.begin()
         self.assertEqual(sent[0], struct.pack(">I", 7) + b"RFB 003.008\n")
         ch.write(b"RFB 003.008\n")
         ch.write(b"\x01\x01")
@@ -301,6 +304,122 @@ class WindowsScreen(unittest.TestCase):
         self.assertTrue(ch.closed)
         self.assertTrue(Grab.closed)
         self.assertEqual(conn.msgs[-1]["op"], "closed")
+
+    def test_a_mouse_or_key_windows_refuses_is_skipped_and_the_picture_stays(self):
+        v = Viewer()
+
+        def broken(*a):
+            raise ValueError("SendInput said no")
+
+        s = agent.RfbScreen(v.send, lambda: (4, 4, bytes(picture(4, 4))), pointer=broken, key=broken, min_gap=0.0)
+        s.start()
+        v.take(12)
+        s.feed(b"RFB 003.008\n\x01\x01")
+        v.take(2 + 4 + 24 + 7)
+        with mock.patch.object(agent, "log") as logged:
+            s.feed(struct.pack(">BBHH", 5, 1, 1, 1) * 3 + struct.pack(">BBxxI", 4, 1, 0x61))
+        self.assertFalse(s.closed)
+        self.assertEqual(len(logged.call_args_list), 2, "noted once for the mouse, once for the keyboard")
+        ask(s, incremental=False)
+        self.assertEqual(v.update()[0][:4], (0, 0, 4, 4), "pictures keep coming")
+        s.close()
+
+    def test_the_desktop_says_hello_only_after_the_connector_lists_it(self):
+        order = []
+
+        class Fake:
+            def __init__(self, conn, ch):
+                self.ch = ch
+
+            def begin(self):
+                order.append(("begin", 9 in conn.channels))
+
+            def close(self):
+                pass
+
+        conn = agent.Connection.__new__(agent.Connection)
+        conn.channels = {}
+        conn.send = lambda msg: order.append(msg)
+        done = threading.Event()
+        real = Fake.begin
+
+        def begin(self):
+            real(self)
+            done.set()
+
+        Fake.begin = begin
+        with mock.patch.object(agent, "IS_WINDOWS", True), mock.patch.object(agent, "open_windows_screen", lambda c, ch: Fake(c, ch)):
+            conn._open_vnc(9)
+            self.assertTrue(done.wait(2))
+        self.assertEqual(order, [("begin", True)])
+
+    def test_one_channels_fault_does_not_end_the_connection(self):
+        with open(os.path.join(HERE, "agent.py"), encoding="utf-8") as f:
+            src = f.read()
+        loop = src[src.index("                if op == 0x2:"):src.index("                self.handle(json.loads(data))")]
+        self.assertIn("except Exception as e:", loop)
+        self.assertIn("ch.ended(", loop)
+
+    def test_a_big_picture_goes_out_in_pieces_the_server_accepts(self):
+        # Noise doesn't compress: a 1200×1000 picture is about 3.6 MB even packed.
+        w, h = 1200, 1000
+        noise = bytearray(os.urandom(w * h * 4))
+        sent = []
+
+        class WS:
+            def send_binary(self, b):
+                sent.append(b)
+
+        class Conn:
+            ws = WS()
+
+            def send(self, msg):
+                pass
+
+        class Grab:
+            origin = (0, 0, w, h)
+
+            def grab(self):
+                return (w, h, bytes(noise))
+
+            def close(self):
+                pass
+
+        class Inputs:
+            origin = None
+
+            def pointer(self, *a):
+                pass
+
+            def key(self, *a):
+                pass
+
+        ch = agent.WinBuiltinScreen(Conn(), 3, grab=Grab(), inputs=Inputs())
+        ch.begin()
+        v = Viewer()
+        ch.write(b"RFB 003.008\n\x01\x01")
+        ch.write(b"\x00\x00\x00\x00" + struct.pack(">BBBBHHHBBB3x", 32, 24, 0, 1, 255, 255, 255, 0, 8, 16))
+        ch.write(struct.pack(">BxHi", 2, 1, agent.ENC_ZRLE))
+        ch.write(struct.pack(">BBHHHH", 3, 0, 0, 0, w, h))
+        end = time.monotonic() + 10
+        while sum(len(b) - 4 for b in sent) < 3_000_000 and time.monotonic() < end:
+            time.sleep(0.05)
+        time.sleep(0.3)
+        ch.close()
+        self.assertGreater(len(sent), 3)
+        for b in sent:
+            self.assertEqual(b[:4], struct.pack(">I", 3))
+            self.assertLessEqual(len(b) - 4, agent.SCREEN_CHUNK)
+        for b in sent:
+            v.send(b[4:])
+        v.take(12 + 2 + 4 + 24 + 7)
+        got = {}
+        for (x, y, rw, rh, enc, px) in v.update():
+            for i, c in enumerate(px):
+                got[(x + i % rw, y + i // rw)] = c
+        self.assertEqual(len(got), w * h, "the pieces join into the whole picture")
+        i = (7 * w + 5) * 4
+        self.assertEqual(got[(5, 7)], (noise[i + 2], noise[i + 1], noise[i]))
 
 
 if __name__ == "__main__":

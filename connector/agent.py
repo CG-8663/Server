@@ -3254,6 +3254,10 @@ ENC_ZRLE = 16
 ENC_DESKTOP_SIZE = -223
 # Fastest picture this sends: about twelve a second, and only when something changed.
 SCREEN_MIN_GAP = 0.08
+# The server ends a connector's whole connection for one message over 16 MB, and the first picture
+# of several large screens with a photo wallpaper can be bigger. The viewer reads one stream of
+# bytes, so a picture goes out in pieces of this size.
+SCREEN_CHUNK = 1 << 20
 
 
 def _cpixels(src, red_first):
@@ -3354,15 +3358,28 @@ class RfbScreen:
         self.size = None
         self.z = zlib.compressobj(6)
         self.lock = threading.Lock()
+        self.input_failed = set()
         first = grab()
         if not first:
             raise RuntimeError("This computer’s screen couldn’t be copied.")
         self.size = (first[0], first[1])
         self.first = first
-        send(b"RFB 003.008\n")
 
     def start(self):
+        """Say hello to the viewer and start sending pictures. Only once the connector has this
+        channel in its list: the viewer answers at once, and an answer to an unlisted channel is lost."""
+        self.send(b"RFB 003.008\n")
         threading.Thread(target=self.run, daemon=True).start()
+
+    def _act(self, what, fn, *args):
+        """Move the mouse or press a key. One that fails is skipped (and noted once), not the end
+        of the picture: a click Windows refuses shouldn't close the desktop."""
+        try:
+            fn(*args)
+        except Exception as e:  # noqa: BLE001
+            if what not in self.input_failed:
+                self.input_failed.add(what)
+                log("screen: the %s didn’t go through:" % what, repr(e)[:200])
 
     def feed(self, data):
         self.buf += data
@@ -3440,11 +3457,11 @@ class RfbScreen:
             self.wanted.set()
         elif kind == 4:
             if self.key:
-                self.key(bool(body[1]), struct.unpack(">I", body[4:8])[0])
+                self._act("keyboard", self.key, bool(body[1]), struct.unpack(">I", body[4:8])[0])
         elif kind == 5:
             if self.pointer:
                 x, y = struct.unpack(">HH", body[2:6])
-                self.pointer(body[1], x, y)
+                self._act("mouse", self.pointer, body[1], x, y)
         return True
 
     def run(self):
@@ -3460,14 +3477,18 @@ class RfbScreen:
             if frame is None:
                 try:
                     frame = self.grab()
-                except Exception:  # noqa: BLE001 - a picture that fails is skipped, the last one stays
+                except Exception as e:  # noqa: BLE001 - a picture that fails is skipped, the last one stays
+                    if "grab" not in self.input_failed:
+                        self.input_failed.add("grab")
+                        log("screen: a picture failed:", repr(e)[:200])
                     frame = None
             last = self.clock()
             if not frame:
                 continue
             try:
                 sent = self.update(frame)
-            except Exception:  # noqa: BLE001 - the viewer went away mid-send
+            except Exception as e:  # noqa: BLE001 - the viewer went away mid-send
+                log("screen: sending stopped:", repr(e)[:200])
                 break
             frame = None
             if not sent:
@@ -3789,7 +3810,16 @@ class WinBuiltinScreen(Channel):
             grab_fn = grab_and_track
         else:
             grab_fn = self.grabber.grab
-        self.screen = RfbScreen(self.out, grab_fn, pointer=self.inputs.pointer, key=self.inputs.key, name=b"Windows")
+        self.screen = RfbScreen(self.send_pieces, grab_fn, pointer=self.inputs.pointer, key=self.inputs.key, name=b"Windows")
+
+    def send_pieces(self, data):
+        for i in range(0, len(data), SCREEN_CHUNK):
+            if self.closed:
+                return
+            self.out(data[i:i + SCREEN_CHUNK])
+
+    def begin(self):
+        """Called once this channel is in the connector's list (see Connection._open_vnc)."""
         self.screen.start()
 
     def write(self, data):
@@ -3797,7 +3827,8 @@ class WinBuiltinScreen(Channel):
             return
         try:
             self.screen.feed(data)
-        except (RuntimeError, struct.error, OSError) as e:
+        except Exception as e:  # noqa: BLE001 - this desktop ends, saying why; the connector stays
+            log("screen:", repr(e)[:200])
             self.ended(str(e)[:200] or "The screen sharing ended")
 
     def close(self):
@@ -8588,6 +8619,14 @@ class Connection:
                     drop = False
             if drop:
                 obj.close()
+                return
+            # A screen that speaks first says hello only now, so the viewer's answer has a channel to reach.
+            begin = getattr(obj, "begin", None)
+            if begin:
+                try:
+                    begin()
+                except Exception as e:  # noqa: BLE001
+                    obj.ended(str(e)[:200] or "The screen sharing ended")
 
         threading.Thread(target=start, daemon=True).start()
 
@@ -8729,7 +8768,18 @@ class Connection:
                     if len(data) >= 4:
                         ch = self.channels.get(struct.unpack(">I", data[:4])[0])
                         if ch:
-                            ch.write(data[4:])
+                            # One channel's fault ends that channel, not the whole connection (and
+                            # every other terminal, desktop and transfer with it).
+                            try:
+                                ch.write(data[4:])
+                            except (ConnectionError, socket.timeout):
+                                raise
+                            except Exception as e:  # noqa: BLE001
+                                log("channel:", repr(e)[:200])
+                                try:
+                                    ch.ended(str(e)[:200] or "That stopped working", 1011)
+                                except Exception:  # noqa: BLE001
+                                    pass
                     continue
                 self.handle(json.loads(data))
         finally:
@@ -9954,6 +10004,302 @@ def start_local_control(path=None, host="127.0.0.1"):
     return server
 
 
+# ---- Windows: the tray icon -------------------------------------------------------------------
+# A connected Windows PC shows that it is: an icon by the clock, "Connected to My Own Data Center ·
+# <server>", a red dot and a notice while someone sees this screen or uses a terminal on it, and a
+# menu to open the server or pause the connection. Drawn by the connector itself, so it comes with
+# every connector update and needs nothing installed. Set "tray": false in the connector's
+# settings (config.json) to go without it. Anything wrong with the icon never touches the connection.
+
+def local_activity(conn=None):
+    """Who is using this computer from the server right now: screens shared, terminals open."""
+    if conn is None:
+        with _local_lock:
+            conn = _local["conn"]
+    out = {"screen": 0, "terminal": 0}
+    if conn is None:
+        return out
+    for ch in list(getattr(conn, "channels", {}).values()):
+        if getattr(ch, "closed", False):
+            continue
+        if isinstance(ch, (Screen, WinScreen, WinBuiltinScreen)):
+            out["screen"] += 1
+        elif isinstance(ch, (Shell, ShellChannel)):
+            out["terminal"] += 1
+    return out
+
+
+def tray_view(status, activity):
+    """What the tray shows: its colour, tooltip, red dot, and menu lines."""
+    host = status.get("serverHost") or "your server"
+    if status.get("paused"):
+        mood, line = "paused", "Paused · %s can’t reach this PC" % host
+    elif status.get("connected"):
+        mood, line = "connected", "Connected to My Own Data Center · %s" % host
+    else:
+        mood, line = "offline", "Not connected · trying %s" % host
+    using = []
+    if activity.get("screen"):
+        using.append("seeing this screen")
+    if activity.get("terminal"):
+        using.append("using a terminal here")
+    busy = " and ".join(using)
+    tip = line + ("\n%s is %s" % (host, busy) if busy else "")
+    return {
+        "mood": mood,
+        "dot": bool(busy),
+        "tip": tip[:127],
+        "line": line,
+        "busy": ("%s is %s" % (host, busy)) if busy else "",
+        "pause": "Resume connection" if status.get("paused") else "Pause connection",
+        "server": status.get("server") or "",
+    }
+
+
+def tray_notice(before, after, host):
+    """A notice for a change worth knowing about: a screen share or terminal starting or ending."""
+    if after.get("screen") and not before.get("screen"):
+        return ("Your screen is being shared", "%s is seeing this screen through My Own Data Center." % host)
+    if before.get("screen") and not after.get("screen"):
+        return ("Screen sharing ended", "%s is no longer seeing this screen." % host)
+    if after.get("terminal") and not before.get("terminal"):
+        return ("A terminal is open on this PC", "%s opened a terminal here through My Own Data Center." % host)
+    return None
+
+
+_TRAY_COLOURS = {"connected": (0x3D, 0xDC, 0x4A), "paused": (0x9A, 0x9A, 0xA0), "offline": (0xFF, 0x9F, 0x0A)}
+
+
+def tray_icon_pixels(mood, dot, size=32):
+    """The icon as BGRA rows (top row first): a dark rounded tile with three server bars in the
+    state's colour, and a red dot in the corner while someone is using this PC."""
+    r, g, b = _TRAY_COLOURS.get(mood, _TRAY_COLOURS["offline"])
+    px = bytearray(size * size * 4)
+    radius = size * 0.22
+    bar_left, bar_right = round(size * 0.22), round(size * 0.78)
+    bars = [(round(size * y0), round(size * y1)) for (y0, y1) in ((0.20, 0.34), (0.43, 0.57), (0.66, 0.80))]
+    dot_c, dot_r = (size * 0.80, size * 0.20), size * 0.19
+    for y in range(size):
+        for x in range(size):
+            # Inside the rounded tile (distance from the nearest corner centre)?
+            cx = min(max(x + 0.5, radius), size - radius)
+            cy = min(max(y + 0.5, radius), size - radius)
+            if (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 > radius * radius:
+                continue
+            colour = (0x1C, 0x1C, 0x1E)
+            if bar_left <= x < bar_right and any(y0 <= y < y1 for (y0, y1) in bars):
+                colour = (r, g, b)
+            if dot and (x + 0.5 - dot_c[0]) ** 2 + (y + 0.5 - dot_c[1]) ** 2 <= dot_r * dot_r:
+                colour = (0xFF, 0x45, 0x3A)
+            i = (y * size + x) * 4
+            px[i:i + 4] = bytes((colour[2], colour[1], colour[0], 0xFF))
+    return bytes(px)
+
+
+class WinTray:
+    """The icon itself: a hidden window, Shell_NotifyIcon, and a timer that keeps it current."""
+
+    WM_TRAY = 0x8000 + 1  # WM_APP + 1
+
+    def __init__(self, status=None, activity=None, set_paused=None, open_url=None):
+        self.status = status or local_status
+        self.activity = activity or local_activity
+        self.set_paused = set_paused or local_set_paused
+        self.open_url = open_url
+        self.view = None
+        self.icon = None
+        self.icons = {}
+        self.last_activity = {"screen": 0, "terminal": 0}
+
+    def run(self):
+        import ctypes.wintypes as wt
+
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        g = ctypes.WinDLL("gdi32", use_last_error=True)
+        sh = ctypes.WinDLL("shell32", use_last_error=True)
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.u, self.g, self.sh = u, g, sh
+        LRESULT = ctypes.c_ssize_t
+        WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+        class WNDCLASSEXW(ctypes.Structure):
+            _fields_ = [("cbSize", wt.UINT), ("style", wt.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+                        ("hInstance", wt.HINSTANCE), ("hIcon", wt.HICON), ("hCursor", wt.HICON), ("hbrBackground", wt.HBRUSH),
+                        ("lpszMenuName", wt.LPCWSTR), ("lpszClassName", wt.LPCWSTR), ("hIconSm", wt.HICON)]
+
+        class NOTIFYICONDATAW(ctypes.Structure):
+            _fields_ = [("cbSize", wt.DWORD), ("hWnd", wt.HWND), ("uID", wt.UINT), ("uFlags", wt.UINT), ("uCallbackMessage", wt.UINT),
+                        ("hIcon", wt.HICON), ("szTip", wt.WCHAR * 128), ("dwState", wt.DWORD), ("dwStateMask", wt.DWORD),
+                        ("szInfo", wt.WCHAR * 256), ("uVersion", wt.UINT), ("szInfoTitle", wt.WCHAR * 64), ("dwInfoFlags", wt.DWORD),
+                        ("guidItem", ctypes.c_ubyte * 16), ("hBalloonIcon", wt.HICON)]
+
+        class ICONINFO(ctypes.Structure):
+            _fields_ = [("fIcon", wt.BOOL), ("xHotspot", wt.DWORD), ("yHotspot", wt.DWORD), ("hbmMask", wt.HBITMAP), ("hbmColor", wt.HBITMAP)]
+
+        self.NOTIFYICONDATAW, self.ICONINFO = NOTIFYICONDATAW, ICONINFO
+        u.DefWindowProcW.argtypes = (wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+        u.DefWindowProcW.restype = LRESULT
+        u.CreateWindowExW.argtypes = (wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID)
+        u.CreateWindowExW.restype = wt.HWND
+        u.RegisterClassExW.argtypes = (ctypes.POINTER(WNDCLASSEXW),)
+        u.RegisterWindowMessageW.argtypes = (wt.LPCWSTR,)
+        u.RegisterWindowMessageW.restype = wt.UINT
+        u.SetTimer.argtypes = (wt.HWND, ctypes.c_size_t, wt.UINT, ctypes.c_void_p)
+        u.CreatePopupMenu.restype = wt.HMENU
+        u.AppendMenuW.argtypes = (wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR)
+        u.TrackPopupMenu.argtypes = (wt.HMENU, wt.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, ctypes.c_void_p)
+        u.DestroyMenu.argtypes = (wt.HMENU,)
+        u.SetForegroundWindow.argtypes = (wt.HWND,)
+        u.PostMessageW.argtypes = (wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+        u.GetCursorPos.argtypes = (ctypes.POINTER(wt.POINT),)
+        u.CreateIconIndirect.argtypes = (ctypes.POINTER(ICONINFO),)
+        u.CreateIconIndirect.restype = wt.HICON
+        u.DestroyIcon.argtypes = (wt.HICON,)
+        u.GetMessageW.argtypes = (ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT)
+        u.TranslateMessage.argtypes = (ctypes.POINTER(wt.MSG),)
+        u.DispatchMessageW.argtypes = (ctypes.POINTER(wt.MSG),)
+        u.DispatchMessageW.restype = LRESULT
+        g.CreateBitmap.argtypes = (ctypes.c_int, ctypes.c_int, wt.UINT, wt.UINT, ctypes.c_void_p)
+        g.CreateBitmap.restype = wt.HBITMAP
+        g.CreateDIBSection.argtypes = (wt.HDC, ctypes.c_void_p, wt.UINT, ctypes.POINTER(ctypes.c_void_p), wt.HANDLE, wt.DWORD)
+        g.CreateDIBSection.restype = wt.HBITMAP
+        g.DeleteObject.argtypes = (wt.HGDIOBJ,)
+        sh.Shell_NotifyIconW.argtypes = (wt.DWORD, ctypes.POINTER(NOTIFYICONDATAW))
+        sh.ShellExecuteW.argtypes = (wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, ctypes.c_int)
+        sh.ShellExecuteW.restype = wt.HINSTANCE
+        k.GetModuleHandleW.argtypes = (wt.LPCWSTR,)
+        k.GetModuleHandleW.restype = wt.HMODULE
+
+        taskbar_created = u.RegisterWindowMessageW("TaskbarCreated")
+
+        def proc(hwnd, msg, wparam, lparam):
+            try:
+                if msg == self.WM_TRAY:
+                    if lparam in (0x0205, 0x0202, 0x007B):  # right or left button up, context menu
+                        self.menu()
+                    return 0
+                if msg == 0x0113:  # WM_TIMER
+                    self.refresh()
+                    return 0
+                if msg == taskbar_created:  # Explorer restarted: put the icon back
+                    self.shown = False
+                    self.refresh(force=True)
+                    return 0
+            except Exception as e:  # noqa: BLE001 - the icon, never the connection
+                log("tray:", repr(e)[:200])
+            return u.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+        self._proc = WNDPROC(proc)  # kept, so it isn't collected while Windows still calls it
+        inst = k.GetModuleHandleW(None)
+        wc = WNDCLASSEXW(cbSize=ctypes.sizeof(WNDCLASSEXW), lpfnWndProc=self._proc, hInstance=inst, lpszClassName="MODCConnectorTray")
+        u.RegisterClassExW(ctypes.byref(wc))
+        self.hwnd = u.CreateWindowExW(0, "MODCConnectorTray", "My Own Data Center", 0, 0, 0, 0, 0, None, None, inst, None)
+        if not self.hwnd:
+            raise OSError("no window for the tray icon")
+        self.shown = False
+        self.refresh(force=True)
+        u.SetTimer(self.hwnd, 1, 2000, None)
+        msg = wt.MSG()
+        while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            u.TranslateMessage(ctypes.byref(msg))
+            u.DispatchMessageW(ctypes.byref(msg))
+
+    def _hicon(self, mood, dot):
+        key = (mood, dot)
+        if key in self.icons:
+            return self.icons[key]
+        import ctypes.wintypes as wt
+
+        size = 32
+        header = struct.pack("<IiiHHIIiiII", 40, size, -size, 1, 32, 0, 0, 0, 0, 0, 0)
+        info = ctypes.create_string_buffer(header + b"\x00" * 4)
+        bits = ctypes.c_void_p()
+        colour = self.g.CreateDIBSection(None, info, 0, ctypes.byref(bits), None, 0)
+        pixels = tray_icon_pixels(mood, dot, size)
+        ctypes.memmove(bits, pixels, len(pixels))
+        mask = self.g.CreateBitmap(size, size, 1, 1, None)
+        ii = self.ICONINFO(fIcon=True, hbmMask=mask, hbmColor=colour)
+        icon = self.u.CreateIconIndirect(ctypes.byref(ii))
+        self.g.DeleteObject(colour)
+        self.g.DeleteObject(mask)
+        self.icons[key] = icon
+        return icon
+
+    def _notify(self, op, flags, title="", text=""):
+        nid = self.NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(self.NOTIFYICONDATAW)
+        nid.hWnd = self.hwnd
+        nid.uID = 1
+        nid.uFlags = flags
+        nid.uCallbackMessage = self.WM_TRAY
+        nid.hIcon = self.icon
+        nid.szTip = self.view["tip"]
+        if title or text:
+            nid.uFlags |= 0x10  # NIF_INFO
+            nid.szInfoTitle = title[:63]
+            nid.szInfo = text[:255]
+            nid.dwInfoFlags = 0x1  # NIIF_INFO
+        return self.sh.Shell_NotifyIconW(op, ctypes.byref(nid))
+
+    def refresh(self, force=False):
+        status = self.status()
+        activity = self.activity()
+        view = tray_view(status, activity)
+        notice = tray_notice(self.last_activity, activity, status.get("serverHost") or "Your server")
+        self.last_activity = activity
+        if not force and view == self.view and not notice:
+            return
+        self.view = view
+        self.icon = self._hicon(view["mood"], view["dot"])
+        flags = 0x1 | 0x2 | 0x4  # NIF_MESSAGE | NIF_ICON | NIF_TIP
+        if not self.shown:
+            self.shown = bool(self._notify(0, flags))  # NIM_ADD
+        else:
+            self._notify(1, flags)  # NIM_MODIFY
+        if notice and self.shown:
+            self._notify(1, flags, *notice)
+
+    def menu(self):
+        import ctypes.wintypes as wt
+
+        self.refresh()
+        v = self.view
+        m = self.u.CreatePopupMenu()
+        self.u.AppendMenuW(m, 0x1, 0, v["line"])  # MF_GRAYED: a line to read
+        if v["busy"]:
+            self.u.AppendMenuW(m, 0x1, 0, v["busy"])
+        self.u.AppendMenuW(m, 0x800, 0, None)  # separator
+        self.u.AppendMenuW(m, 0x0 if v["server"] else 0x1, 1, "Open My Own Data Center")
+        self.u.AppendMenuW(m, 0x0, 2, v["pause"])
+        pt = wt.POINT()
+        self.u.GetCursorPos(ctypes.byref(pt))
+        self.u.SetForegroundWindow(self.hwnd)
+        cmd = self.u.TrackPopupMenu(m, 0x0100 | 0x0002, pt.x, pt.y, 0, self.hwnd, None)  # TPM_RETURNCMD | TPM_RIGHTBUTTON
+        self.u.PostMessageW(self.hwnd, 0, 0, 0)
+        self.u.DestroyMenu(m)
+        if cmd == 1 and v["server"]:
+            (self.open_url or (lambda url: self.sh.ShellExecuteW(None, "open", url, None, None, 1)))(v["server"])
+        elif cmd == 2:
+            self.set_paused(v["pause"] == "Pause connection")
+            self.refresh(force=True)
+
+
+def start_windows_tray(cfg):
+    """The tray icon on a Windows PC, in its own thread. Off with "tray": false."""
+    if not IS_WINDOWS or cfg.get("tray") is False:
+        return None
+
+    def run():
+        try:
+            WinTray().run()
+        except Exception as e:  # noqa: BLE001 - the icon is a courtesy; the connector carries on
+            log("tray:", repr(e)[:200])
+
+    t = threading.Thread(target=run, name="tray", daemon=True)
+    t.start()
+    return t
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if args in (["-h"], ["--help"], ["help"], ["help", "enroll"], ["help", "info"]):
@@ -10011,6 +10357,10 @@ def main(argv=None):
         start_local_control()
     except Exception as e:  # noqa: BLE001 - the tray app is optional; connecting isn't
         log("local control:", e)
+    try:
+        start_windows_tray(cfg)
+    except Exception as e:  # noqa: BLE001 - the icon is optional; connecting isn't
+        log("tray:", e)
     delay = 2
     while True:
         # Paused from the MODC app: stay off the server until it's resumed there.
