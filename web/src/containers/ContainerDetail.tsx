@@ -649,6 +649,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 				kind="container"
 				name={c.name}
 				pageKey={containerKey}
+				lookId={containerFleetId(c)}
 				hostName={hostName}
 				status={pill}
 				caps={containerCaps}

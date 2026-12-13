@@ -6,6 +6,7 @@ import {ImportDiskImage} from './ImportDiskImage'
 import {MachineStepper} from './MachineStepper'
 import {query, type MachineCapabilities, type MemoryUsage, type OsImage} from './api'
 import {useAction, useCpu, useMachines, useMemory, useUser} from './data'
+import {LookPicker, saveChosenLook, type Look} from './fleet/looks'
 import {isOwner} from './isOwner'
 import {defaultCores, defaultMemoryGb, diskRange, hostMaxMemoryGb, machineUsernameHint, machineUsernameOk, nextDiskGb} from './machineForm'
 import {Icon} from './icons'
@@ -271,6 +272,8 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 	const [error, setError] = useState('')
 	const [nixosConfig, setNixosConfig] = useState('')
 	const [installConnector, setInstallConnector] = useState(true)
+	const [chosenLook, setChosenLook] = useState<Look>({})
+	const qc = useQueryClient()
 
 	const nixosImage = os.familyId === 'nixos' || !!os.nixos
 	const connectorOs = linuxConnectorOs(os.id)
@@ -290,7 +293,7 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 		setError('')
 		haptic(12)
 		try {
-			await action.mutateAsync({
+			const made = (await action.mutateAsync({
 				path: 'machines.create',
 				input: {
 					name: name.trim(),
@@ -306,7 +309,8 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					connector: wantsConnector,
 				},
 				done: `${name.trim()} is being created`,
-			})
+			})) as {id?: string} | null
+			if (made?.id) await saveChosenLook('guest', made.id, chosenLook, qc)
 			onDone()
 		} catch (e) {
 			setError((e as Error).message)
@@ -346,6 +350,7 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					maxLength={64}
 					error={nameTaken ? 'You already have a machine with this name.' : undefined}
 				/>
+				<LookPicker value={chosenLook} onChange={setChosenLook} icon="vm" bg={look.bg} />
 				<div className="glass group" style={{borderRadius: 18, marginBottom: 16, '--inset': '16px'} as React.CSSProperties}>
 					<MachineStepper label="CPU cores" value={cores} unit={cores === 1 ? 'core' : 'cores'} min={Math.min(profile.minCores, threads)} max={threads} onChange={setCores} />
 					<MachineStepper label="Memory" value={memoryGb} unit="GB" min={Math.min(profile.minMemoryGb, maxMemoryGb)} max={Math.max(maxMemoryGb, 1)} onChange={setMemoryGb} />

@@ -178,6 +178,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack
 					kind="vm"
 					name={m.name}
 					pageKey={m.id}
+					lookId={m.id}
 					hostName={hostName}
 					status={status}
 					caps={caps}
