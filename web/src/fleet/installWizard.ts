@@ -15,10 +15,27 @@ export function installWizardPages(hasSettings: boolean): InstallWizardPage[] {
 	return hasSettings ? ['about', 'destination', 'settings', 'install'] : ['about', 'destination', 'install']
 }
 
+/** A step that dropped out of the wizard (settings, once the review no longer needs it) lands on the step before it. */
+export function installWizardSettle(pages: readonly InstallWizardPage[], page: InstallWizardPage): InstallWizardPage {
+	if (pages.includes(page)) return page
+	if (page === 'install' || page === 'settings') return pages.includes('destination') ? 'destination' : (pages[0] ?? 'about')
+	return pages[0] ?? 'about'
+}
+
 export function installWizardMove(pages: readonly InstallWizardPage[], page: InstallWizardPage, dir: 1 | -1): InstallWizardPage {
 	const index = pages.indexOf(page)
-	if (index < 0) return page
+	if (index < 0) {
+		const settled = installWizardSettle(pages, page)
+		if (dir < 0) return settled
+		const at = pages.indexOf(settled)
+		return pages[at + 1] ?? settled
+	}
 	return pages[index + dir] ?? page
+}
+
+/** Next on the destination step waits for a successful review. An error stays on this step so it can be tried again. */
+export function destinationCanContinue(chosenReady: boolean, review: 'pending' | 'success' | 'error'): boolean {
+	return chosenReady && review === 'success'
 }
 
 /** 0 is the front window. 1 and 2 stay partly in view behind it. Anything older is off the stack. */

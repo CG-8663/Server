@@ -9,8 +9,8 @@ import {appUrl, useAction, useApps, useBootstrap, useCpu, useDisk, useInstallRev
 import {isOwner} from '../isOwner'
 import {FilterBar} from '../FilterBar'
 import {configuredGuestCapacity, mergeCapacity, serverCapacity, storageFit, storageFitText, swarmCapacity} from '../fleet/installFit.ts'
-import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, pickerInstallTargets, installsOf, machineCountLabel, type InstallTarget, type InstallTargetFilter} from '../fleet/installTargets'
-import {installHasSettings, installWizardDepth, installWizardMove, installWizardPages, type InstallWizardPage} from '../fleet/installWizard.ts'
+import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, keepStartedChoice, pickerInstallTargets, readyInstallCount, showInstallPicker, installsOf, machineCountLabel, type InstallTarget, type InstallTargetFilter} from '../fleet/installTargets'
+import {destinationCanContinue, installHasSettings, installWizardDepth, installWizardMove, installWizardPages, installWizardSettle, type InstallWizardPage} from '../fleet/installWizard.ts'
 import {reviewInstallInput, type ReviewInstallInput} from '../installReview.ts'
 import {useMachineAction} from '../machines/api'
 import {type StoreBinding} from '../fleet/openStore'
@@ -755,18 +755,17 @@ function StoreSheet({
 	// Get opens on the app write-up. Next is what moves to the destination.
 	void startInstall
 	useEffect(() => {
-		if (!startingId) return
-		const target = targets.find((row) => row.id === startingId)
-		if (target?.ability !== 'ready') return
-		setStartingId(null)
-		setChosenId(target.id)
-	}, [startingId, targets])
+		const next = keepStartedChoice(startingId, chosenId, targets.find((row) => row.id === startingId)?.ability === 'ready')
+		if (next.startingId !== startingId) setStartingId(next.startingId)
+		if (next.chosenId !== chosenId) setChosenId(next.chosenId)
+	}, [startingId, chosenId, targets])
+	const readyCount = readyInstallCount(targets)
 	useEffect(() => {
-		// One listed machine is the destination. A choice that disappeared is not replaced with this server.
-		if (bound || chosenId || !listsSettled || installAsksForMachine(false, targets.length)) return
-		const only = targets[0]
+		// One ready machine is the destination. A choice that disappeared is not replaced with this server.
+		if (bound || chosenId || !listsSettled || installAsksForMachine(false, readyCount)) return
+		const only = targets.find((row) => row.ability === 'ready')
 		if (only) setChosenId(only.id)
-	}, [bound, chosenId, listsSettled, targets])
+	}, [bound, chosenId, listsSettled, readyCount, targets])
 	useEffect(() => {
 		if (!cover) return
 		const timer = window.setTimeout(() => setCover(null), 800)
@@ -774,6 +773,10 @@ function StoreSheet({
 	}, [cover, page])
 	useEffect(() => {
 		wizardRef.current?.querySelector('.store-wizard-frame.depth-0 .sheet-scroll, .store-wizard-frame.stack-enter .sheet-scroll')?.scrollTo({top: 0})
+		const frame = wizardRef.current?.querySelector<HTMLElement>('.store-wizard-frame.depth-0, .store-wizard-frame.stack-enter')
+		const next = frame?.querySelector<HTMLButtonElement>('.store-wizard-nav .btn:not([disabled])')
+		const back = frame?.querySelector<HTMLButtonElement>('.round-btn[aria-label="Back"]')
+		;(next ?? back)?.focus()
 	}, [page])
 	const [more, setMore] = useState(false)
 	const proseRef = useRef<HTMLDivElement>(null)
@@ -809,11 +812,16 @@ function StoreSheet({
 	const machineName = bound?.name || chosen?.name || ''
 	const named = machineName !== ''
 	const shownTargets = filterInstallTargets(targets, machineQuery, machineSlot)
-	const asks = !bound && installAsksForMachine(false, targets.length)
+	const asks = installAsksForMachine(Boolean(bound), readyCount)
+	const showList = showInstallPicker(Boolean(bound), asks, Boolean(chosenReady), chosenId != null)
 	const liveUrl = live ? appUrl(live, boot.server!.host) : null
 	const preview = useInstallReview(chosenReady ? app.id : null, [], chosen?.id)
 	const hasSettings = preview.isSuccess && installHasSettings(preview.data)
 	const pages = installWizardPages(hasSettings)
+	useEffect(() => {
+		const settled = installWizardSettle(pages, page)
+		if (settled !== page) setPage(settled)
+	}, [pages, page])
 	const downloadKnown = app.installSize != null && app.installSize > 0
 	const capacity = useMemo(() => {
 		if (!chosen) return null
@@ -881,7 +889,8 @@ function StoreSheet({
 		return to == null ? 'is-idle' : `depth-${to}`
 	}
 	const visible = (id: InstallWizardPage) => id === page || id === cover
-	const nextDisabled = page === 'destination' ? !(chosenReady && (preview.isSuccess || preview.isError)) : page === 'settings' ? choice == null : false
+	const reviewState = preview.isError ? 'error' : preview.isSuccess ? 'success' : 'pending'
+	const nextDisabled = page === 'destination' ? !destinationCanContinue(Boolean(chosenReady), reviewState) : page === 'settings' ? choice == null : false
 	const detailPerms = Array.isArray(detail.data?.permissions) ? detail.data!.permissions : app.permissions
 	const riskHints = storeRiskHints({oidc: app.oidc ?? detail.data?.oidc, caution: app.caution, permissions: detailPerms})
 	const sourceName = storeDisplayName(app.repo)
@@ -1100,7 +1109,7 @@ function StoreSheet({
 									)}
 								</div>
 							</div>
-						) : asks ? (
+						) : showList ? (
 							<>
 								<FilterBar
 									query={machineQuery}
@@ -1183,7 +1192,14 @@ function StoreSheet({
 						)}
 						{chosenReady && preview.isPending && <p className="footer-note" style={{textAlign: 'left'}}>Checking what it needs…</p>}
 						{chosen?.start && !chosenReady && <p className="footer-note" style={{textAlign: 'left'}}>Start it to continue.</p>}
-						{preview.isError && <p className="footer-note" style={{textAlign: 'left'}}>{(preview.error as Error).message}</p>}
+						{preview.isError && (
+							<p className="footer-note" style={{textAlign: 'left'}}>
+								{(preview.error as Error).message}{' '}
+								<button type="button" className="link-btn" onClick={() => preview.refetch()}>
+									Try again
+								</button>
+							</p>
+						)}
 					</div>
 					{frameAction('destination')}
 				</InstallFrame>

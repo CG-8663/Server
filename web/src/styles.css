@@ -11896,6 +11896,38 @@ html.desk-mode .sheet.store-wizard-stage .sheet.store-wizard-frame .grabber {
 	z-index: 1;
 	transform: translate3d(-30%, 14%, -220px);
 }
+/* A phone card is nearly as wide as the screen, so a 20% shift would leave the earlier
+   windows off the edge. Shift by the side margin, and no more than a short peek. */
+html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-1 {
+	transform: translate3d(max(-4cqw, -24px), 8%, -110px);
+}
+html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2 {
+	transform: translate3d(max(-4cqw, -36px), 14%, -220px);
+}
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-1,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.depth-2,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-exit,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-0-1,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-0,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-2,
+.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-2-1 {
+	pointer-events: auto;
+}
+.sheet.store-wizard-frame .sheet-head {
+	gap: 8px;
+	min-width: 0;
+}
+.sheet.store-wizard-frame .sheet-head > .round-btn {
+	flex: 0 0 var(--ctrl-header);
+}
+.sheet.store-wizard-frame .sheet-head > .app-icon {
+	flex: 1 1 72px;
+	width: auto;
+	max-width: 72px;
+	min-width: 0;
+	height: auto;
+	aspect-ratio: 1;
+}
 .sheet.store-wizard-stage .sheet.store-wizard-frame::after {
 	content: '';
 	position: absolute;
@@ -11959,6 +11991,14 @@ html.desk-mode .sheet.store-wizard-stage .sheet.store-wizard-frame .grabber {
 	.sheet.store-wizard-stage .sheet.store-wizard-frame.stack-unbury {
 		animation-direction: reverse;
 	}
+	html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.stack-0-1,
+	html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-0 {
+		animation-name: store-recede-phone-0-1;
+	}
+	html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.stack-1-2,
+	html:not(.desk-mode) .sheet.store-wizard-stage .sheet.store-wizard-frame.stack-2-1 {
+		animation-name: store-recede-phone-1-2;
+	}
 }
 @keyframes store-enter {
 	0% {
@@ -11988,6 +12028,28 @@ html.desk-mode .sheet.store-wizard-stage .sheet.store-wizard-frame .grabber {
 	}
 	100% {
 		transform: translate3d(-30%, 14%, -220px);
+	}
+}
+@keyframes store-recede-phone-0-1 {
+	0% {
+		transform: translate3d(0, 0, 0);
+	}
+	45% {
+		transform: translate3d(max(-4cqw, -24px), 0, 0);
+	}
+	100% {
+		transform: translate3d(max(-4cqw, -24px), 8%, -110px);
+	}
+}
+@keyframes store-recede-phone-1-2 {
+	0% {
+		transform: translate3d(max(-4cqw, -24px), 8%, -110px);
+	}
+	45% {
+		transform: translate3d(max(-4cqw, -36px), 8%, -110px);
+	}
+	100% {
+		transform: translate3d(max(-4cqw, -36px), 14%, -220px);
 	}
 }
 @keyframes store-bury {

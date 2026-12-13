@@ -91,9 +91,29 @@ export function pickerInstallTargets(input: {serverName: string; computers: read
 
 export type InstallTargetFilter = 'all' | 'physical' | 'virtual'
 
+/** How many listed machines can take an install right now. A stopped guest does not count. */
+export function readyInstallCount(targets: readonly {ability: InstallAbility}[]): number {
+	return targets.reduce((count, target) => count + (target.ability === 'ready' ? 1 : 0), 0)
+}
+
 /** The store asks only when it was not opened from a machine and more than one machine can take the install. */
 export function installAsksForMachine(bound: boolean, readyCount: number): boolean {
 	return !bound && readyCount > 1
+}
+
+/** Keep the list open when more than one machine can take it, or the chosen one no longer can. A bound store does not ask. */
+export function showInstallPicker(bound: boolean, asks: boolean, chosenReady: boolean, hasChoice: boolean): boolean {
+	if (bound) return false
+	if (asks) return true
+	return hasChoice && !chosenReady
+}
+
+/** A guest that was started stays selected only while it is still the choice. Becoming ready never replaces a later choice. */
+export function keepStartedChoice(startingId: string | null, chosenId: string | null, ready: boolean): {startingId: string | null; chosenId: string | null} {
+	if (!startingId) return {startingId, chosenId}
+	if (chosenId !== startingId) return {startingId: null, chosenId}
+	if (ready) return {startingId: null, chosenId}
+	return {startingId, chosenId}
 }
 
 /** Name search plus All, Physical, or Virtual. Physical is this server and computers. A blank search matches every name. */

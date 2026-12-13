@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
 import {configuredGuestCapacity, mergeCapacity, serverCapacity, storageFit, storageFitText, swarmCapacity} from '../web/src/fleet/installFit.ts'
-import {installHasSettings, installWizardDepth, installWizardMove, installWizardPages} from '../web/src/fleet/installWizard.ts'
+import {destinationCanContinue, installHasSettings, installWizardDepth, installWizardMove, installWizardPages, installWizardSettle} from '../web/src/fleet/installWizard.ts'
 
 const GiB = 1024 * 1024 * 1024
 
@@ -58,6 +58,20 @@ test('settings are a page only when the app asks for something, and back skips a
 	assert.equal(installHasSettings({requiredFolders: [{id: 'media', name: 'Media', note: null, defaultSourcePath: '/mnt', readOnly: true}], gpuAccess: false}), true)
 })
 
+test('back leaves a settings step that is no longer in the wizard', () => {
+	const pages = installWizardPages(false)
+	assert.equal(installWizardSettle(pages, 'settings'), 'destination')
+	assert.equal(installWizardMove(pages, 'settings', -1), 'destination')
+	assert.equal(installWizardDepth(pages, installWizardSettle(pages, 'settings'), 'destination'), 0)
+})
+
+test('next stays off until the install review succeeds', () => {
+	assert.equal(destinationCanContinue(true, 'success'), true)
+	assert.equal(destinationCanContinue(true, 'error'), false)
+	assert.equal(destinationCanContinue(true, 'pending'), false)
+	assert.equal(destinationCanContinue(false, 'success'), false)
+})
+
 test('each install step is its own square and earlier windows stay partly in view', async () => {
 	const store = await readFile(new URL('../web/src/screens/Store.tsx', import.meta.url), 'utf8')
 	const css = await readFile(new URL('../web/src/styles.css', import.meta.url), 'utf8')
@@ -83,6 +97,17 @@ test('each install step is its own square and earlier windows stay partly in vie
 	assert.match(css, /store-recede-0-1/)
 	assert.match(css, /translate3d\(-20%, 8%, -110px\)/)
 	assert.match(css, /translate3d\(-30%, 14%, -220px\)/)
+	assert.match(css, /max\(-4cqw, -24px\)/)
+	assert.match(css, /max\(-4cqw, -36px\)/)
+	assert.match(css, /\.depth-1,\n[\s\S]*?pointer-events: auto/)
+	assert.match(css, /\.store-wizard-frame \.sheet-head > \.app-icon \{\n\tflex: 1 1 72px/)
+	assert.match(store, /readyInstallCount\(/)
+	assert.doesNotMatch(store, /installAsksForMachine\(false, targets\.length\)/)
+	assert.match(store, /keepStartedChoice\(/)
+	assert.match(store, /showInstallPicker\(/)
+	assert.match(store, /installWizardSettle\(/)
+	assert.match(store, /preview\.refetch\(\)/)
+	assert.match(store, /store-wizard-nav \.btn:not\(\[disabled\]\)/)
 	assert.match(css, /animation-direction: reverse/)
 	assert.match(css, /760ms/)
 	assert.doesNotMatch(css, /store-slide-in/)

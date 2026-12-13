@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
 import {installTargetId} from '../omarchyd/install-target.mjs'
-import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, installTargets, installsOf, machineCountLabel, pickerInstallTargets, SERVER_INSTALL_ID} from '../web/src/fleet/installTargets.ts'
+import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, installTargets, installsOf, keepStartedChoice, machineCountLabel, pickerInstallTargets, readyInstallCount, SERVER_INSTALL_ID, showInstallPicker} from '../web/src/fleet/installTargets.ts'
 import {matchThemeName} from '../web/src/swarm/themePicker.ts'
 import {themeAction} from '../web/src/theme/themeAction.ts'
 
@@ -92,6 +92,31 @@ test('install asks for a machine only when the store is not already aimed and mo
 	assert.equal(installAsksForMachine(false, 1), false)
 	assert.equal(installAsksForMachine(false, 0), false)
 	assert.equal(installAsksForMachine(false, 2), true)
+})
+
+test('a stopped guest does not make the store ask which machine', () => {
+	const targets = pickerInstallTargets({
+		serverName: 'Den',
+		computers: [],
+		guests: [guestInstallInput({id: 'haos', name: 'HA OS', state: 'stopped', connector: true})],
+	})
+	assert.equal(readyInstallCount(targets), 1)
+	assert.equal(installAsksForMachine(false, readyInstallCount(targets)), false)
+})
+
+test('the machine list stays up when the chosen computer can no longer take the install', () => {
+	assert.equal(showInstallPicker(false, true, true, true), true)
+	assert.equal(showInstallPicker(true, true, false, true), false)
+	assert.equal(showInstallPicker(false, false, true, true), false)
+	assert.equal(showInstallPicker(false, false, false, true), true)
+	assert.equal(showInstallPicker(false, false, false, false), false)
+})
+
+test('a guest that finishes starting does not replace a machine chosen later', () => {
+	assert.deepEqual(keepStartedChoice('guest', 'other', true), {startingId: null, chosenId: 'other'})
+	assert.deepEqual(keepStartedChoice('guest', 'guest', false), {startingId: 'guest', chosenId: 'guest'})
+	assert.deepEqual(keepStartedChoice('guest', 'guest', true), {startingId: null, chosenId: 'guest'})
+	assert.deepEqual(keepStartedChoice(null, 'server', true), {startingId: null, chosenId: 'server'})
 })
 
 test('a machine filter matches the name and physical or virtual', async () => {
