@@ -13819,6 +13819,7 @@ input.temp-unit-box.fallback:checked {
 	font-weight: 600;
 	color: var(--accent);
 	text-decoration: none;
+}
 
 /* ---- Home widgets: weather, notes, clocks, links (home/HomeWidgets.tsx) ---- */
 .hw-grid {
