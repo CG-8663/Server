@@ -317,7 +317,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 			const c = containerRows.find((row) => containerFleetId(row) === frame.id)
 			if (!c) return null
 			return (
-				<ContainerDetail page headerBack={false} c={c} all={containerRows} onBack={leaveMember} onOpen={(name) => showMember('container', name, 'push')} />
+				<ContainerDetail page headerBack={false} c={c} all={containerRows} onBack={leaveMember} onOpen={(name) => showMember('container', containerFleetId({name, hostId: c.hostId}), 'push')} />
 			)
 		}
 		if (frame.kind === 'computer') {
