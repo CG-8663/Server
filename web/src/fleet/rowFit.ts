@@ -1,7 +1,7 @@
 // How many extra actions fit on a row once the name is capped and the buttons that always
 // stay on the row (copy, paste, more, open) have their space.
 export const NAME_CAP = 180
-export const ACTION_BUTTON = 34
+export const ACTION_BUTTON = 36
 
 export function extraActionCount(rowWidth: number, nameWidth: number, leading: number, reserved: number): number {
 	if (!Number.isFinite(rowWidth) || rowWidth <= 0) return 0

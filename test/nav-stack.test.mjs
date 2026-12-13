@@ -8,7 +8,9 @@ import {
 	memberStackFromHistory,
 	memberStackState,
 	openMember,
+	openShownMember,
 	popMember,
+	shownMembers,
 	popSettings,
 	pushMember,
 	pushSettings,
@@ -29,6 +31,12 @@ test('opening a machine pushes a drill and a list open starts clean', () => {
 	const kept = [guest]
 	assert.equal(openMember(kept, guest, 'replace'), kept)
 	assert.deepEqual(openMember([], guest, 'push'), [guest])
+	assert.deepEqual(shownMembers([], server), [server])
+	assert.deepEqual(shownMembers([server, guest], server), [server, guest])
+	assert.deepEqual(openShownMember([], guest, 'push', server), [server, guest])
+	assert.deepEqual(openShownMember([{kind: 'computer', id: 'a'}], guest, 'push', server), [{kind: 'computer', id: 'a'}, guest])
+	assert.deepEqual(openShownMember([], guest, 'replace', server), [guest])
+	assert.deepEqual(popMember(openShownMember([], guest, 'push', server)), [server])
 })
 
 test('history restores the stack that was pushed, and ignores a broken entry', () => {
@@ -59,9 +67,12 @@ test('settings back pops a nested page and leaves when that page was opened dire
 	assert.doesNotMatch(settings, /onClick=\{\(\) => openPage\('main'\)\}/)
 	const machines = readFileSync(new URL('../web/src/screens/Machines.tsx', import.meta.url), 'utf8')
 	const flat = machines.slice(machines.indexOf('{flat ? ('), machines.indexOf('/* end flat pages */'))
-	assert.match(flat, /headerBack=\{false\}/)
-	const computer = flat.slice(flat.indexOf('<ComputerMachinePage'), flat.indexOf('</DesktopShell>'))
-	const vm = flat.slice(flat.indexOf('<VmMachinePage'), flat.indexOf('</DesktopShell>', flat.indexOf('<VmMachinePage')))
+	assert.match(flat, /shownMembers\(stack/)
+	assert.match(flat, /className="member-keep"/)
+	const pages = machines.slice(machines.indexOf('const memberPage'), machines.indexOf('const openMachine'))
+	assert.match(pages, /headerBack=\{false\}/)
+	const computer = pages.slice(pages.indexOf('<ComputerMachinePage'), pages.indexOf('onClose={dropMember}', pages.indexOf('<ComputerMachinePage')))
+	const vm = pages.slice(pages.indexOf('<VmMachinePage'), pages.indexOf('/>', pages.indexOf('<VmMachinePage')))
 	assert.doesNotMatch(computer, /onBack=/)
 	assert.doesNotMatch(vm, /onBack=/)
 	assert.match(machines, /desk \? \[\] : \(memberStackFromHistory\(history\.state\) \?\? \[\]\)/)

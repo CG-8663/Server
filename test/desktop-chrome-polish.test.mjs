@@ -23,7 +23,7 @@ test('workspace pill hover does not override active .on pill and Locked chip sta
 	assert.ok(lock && /color:\s*inherit;/.test(lock) && !/--accent-text/.test(lock))
 })
 
-test('title-bar tooltips are unified with --tip-* and keyboard focus, and ghost buttons keep 30px width with 12px total group gap', () => {
+test('title-bar tooltips are unified with --tip-* and keyboard focus, and a ghost button keeps its gap before the round controls', () => {
 	assert.match(CSS, /\.win-btn\[data-tip\]::after \{[^}]*--tip-bg/)
 	assert.match(CSS, /\.win-btn\[data-tip\]:hover::after,\n\.win-btn\[data-tip\]:focus-visible::after \{/)
 	assert.match(CSS, /\.win-btn\.ghost \+ \.win-btn:not\(\.ghost\) \{[^}]*margin-left:\s*5px;/)
@@ -49,10 +49,11 @@ test('offline banner sits above dock and below top bar, context menu sits above 
 test('desktop-mode body sheets centre with compact desktop confirm row, Cancel-first at narrow widths, legible danger fill, and toasts clear the top bar', () => {
 	assert.match(CSS, /html\.desk-mode > body > \.sheet \{/)
 	assert.match(CSS, /html\.desk-mode > body > \.sheet \.confirm-actions \{[^}]*flex-direction:\s*row-reverse;/)
-	assert.match(CSS, /html\.desk-mode > body > \.sheet \.confirm-actions \.btn\.block \{[^}]*min-height:\s*40px;/)
+	assert.match(CSS, /html\.desk-mode > body > \.sheet \.confirm-actions \.btn\.block \{[^}]*min-width:\s*104px;/)
+	assert.doesNotMatch(CSS, /html\.desk-mode > body > \.sheet \.confirm-actions \.btn\.block \{[^}]*min-height:\s*40px;/)
 	assert.match(CSS, /@media \(max-width: 420px\) \{\n\thtml\.desk-mode > body > \.sheet \.confirm-actions \{[^}]*flex-direction:\s*column-reverse;/)
 	assert.match(CSS, /\.btn\.danger\.solid \{[^}]*color-mix\(in srgb, var\(--red\) 60%, #240004\)/)
-	assert.match(CSS, /html\.desk-mode \.toast \{[^}]*top:\s*calc\(var\(--top-h, 34px\) \+ 12px\);/)
+	assert.match(CSS, /html\.desk-mode \.toast \{[^}]*top:\s*calc\(var\(--top-h, 48px\) \+ 12px\);/)
 	assert.match(UI, /className="stack confirm-actions"/)
 	assert.match(UI, /if \(document\.documentElement\.classList\.contains\('desk-mode'\)\) return/)
 })
@@ -62,6 +63,6 @@ test('row hover targets actionable rows and preserves :active press state', () =
 })
 
 test('field textareas are styled and Clips buttons are spaced cleanly', () => {
-	assert.match(CSS, /\.field input,\n\.field textarea \{/)
+	assert.match(CSS, /\.field :is\(input, textarea, select\)/)
 	assert.match(CLIP_BOOK, /btn block danger/)
 })

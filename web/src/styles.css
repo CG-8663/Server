@@ -38,6 +38,13 @@
 	--line: rgba(255, 255, 255, 0.1);
 	--line-2: rgba(255, 255, 255, 0.16);
 	--sheet: rgba(24, 24, 30, 0.9);
+	/* Button sizes. Phone and a desktop window share them. See docs/style-guide.md. */
+	--ctrl-header: 44px;
+	--ctrl-content: 54px;
+	--ctrl-tile: 78px;
+	--ctrl-section: 44px;
+	--ctrl-row: 36px;
+	--ctrl-frame: 28px;
 	--dock: rgba(18, 18, 22, 0.62);
 	--green: #4ade80;
 	--yellow: #facc15;
@@ -140,7 +147,7 @@
 	--glass: rgba(255, 255, 255, 0.62);
 	--glass-2: rgba(255, 255, 255, 0.8);
 	--glass-press: rgba(226, 226, 220, 0.9);
-	--card: var(--glass);
+	--card: rgba(242, 242, 239, 0.94);
 	--line: rgba(76, 79, 105, 0.1);
 	--line-2: rgba(76, 79, 105, 0.16);
 	--sheet: rgba(242, 242, 239, 0.94);
@@ -170,7 +177,7 @@
 	--glass: rgba(255, 252, 246, 0.72);
 	--glass-2: rgba(255, 252, 246, 0.88);
 	--glass-press: rgba(236, 228, 214, 0.92);
-	--card: var(--glass);
+	--card: rgba(246, 241, 231, 0.94);
 	--line: rgba(74, 67, 56, 0.12);
 	--line-2: rgba(74, 67, 56, 0.18);
 	--sheet: rgba(246, 241, 231, 0.94);
@@ -201,7 +208,7 @@
 	--glass: rgba(255, 255, 255, 0.66);
 	--glass-2: rgba(255, 255, 255, 0.84);
 	--glass-press: rgba(196, 216, 238, 0.92);
-	--card: var(--glass);
+	--card: rgba(232, 240, 252, 0.94);
 	--line: rgba(44, 61, 82, 0.12);
 	--line-2: rgba(44, 61, 82, 0.18);
 	--sheet: rgba(213, 227, 246, 0.94);
@@ -438,7 +445,7 @@ img {
 	height: 34px;
 	padding: 0 13px 0 11px;
 	border-radius: 999px;
-	background: var(--glass);
+	background: var(--card);
 	border: 1px solid var(--line);
 	backdrop-filter: blur(20px) saturate(1.6);
 	-webkit-backdrop-filter: blur(20px) saturate(1.6);
@@ -480,12 +487,12 @@ img {
 }
 .round-btn {
 	position: relative;
-	width: 42px;
-	height: 42px;
+	width: var(--ctrl-header);
+	height: var(--ctrl-header);
 	flex: none;
 	border-radius: 50%;
 	border: 1px solid var(--line);
-	background: var(--glass);
+	background: var(--card);
 	backdrop-filter: blur(20px) saturate(1.6);
 	-webkit-backdrop-filter: blur(20px) saturate(1.6);
 	color: var(--fg);
@@ -513,8 +520,8 @@ img {
 	box-shadow: 0 0 0 2px var(--bg);
 }
 .avatar {
-	width: 42px;
-	height: 42px;
+	width: var(--ctrl-header);
+	height: var(--ctrl-header);
 	border-radius: 50%;
 	flex: none;
 	background: linear-gradient(140deg, var(--accent), color-mix(in srgb, var(--accent) 45%, #000));
@@ -614,7 +621,8 @@ h1.title {
 
 /* ---- Card --------------------------------------------------------------- */
 /* .glass is the content card. Its fill is --card, set by the theme.
-   --glass / --glass-2 / --glass-press stay the wash on controls (rest, raised, pressed).
+   A control that holds a word uses --card too, so the word is never on the picture.
+   --glass / --glass-2 / --glass-press are the wash for a hover on a surface that already has --card.
    The picture behind the page is not a card.
    A list that is the body of a screen also takes .screen-list: a card on the phone,
    flat in a desktop window. See docs/style-guide.md (Materials). */
@@ -1069,9 +1077,11 @@ ol.dash-order .row[data-dragging='true'] {
 	display: flex;
 	align-items: center;
 	gap: 10px;
-	height: 48px;
+	height: var(--ctrl-header);
 	padding: 0 14px;
-	border-radius: 16px;
+	border-radius: var(--r-lg);
+	border: 1px solid var(--line-2);
+	background: var(--card);
 	color: var(--muted);
 	margin-bottom: 12px;
 	transition:
@@ -1080,7 +1090,7 @@ ol.dash-order .row[data-dragging='true'] {
 }
 .search:focus-within {
 	border-color: var(--accent-text);
-	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent);
+	box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 .search input {
 	flex: 1;
@@ -1178,13 +1188,13 @@ ol.dash-order .row[data-dragging='true'] {
 	margin: 0 0 14px;
 }
 .category-chips-arrow {
-	width: 28px;
-	height: 28px;
+	width: var(--ctrl-header);
+	height: var(--ctrl-header);
 	flex: none;
 	padding: 0;
 	border-radius: 50%;
 	border: 1px solid var(--line);
-	background: var(--glass);
+	background: var(--card);
 	color: var(--fg);
 	display: grid;
 	place-items: center;
@@ -1259,11 +1269,11 @@ ol.dash-order .row[data-dragging='true'] {
 	display: inline-flex;
 	align-items: center;
 	gap: 7px;
-	height: 40px;
+	height: var(--ctrl-header);
 	padding: 0 15px 0 12px;
 	border-radius: 999px;
 	border: 1px solid var(--line);
-	background: var(--glass);
+	background: var(--card);
 	backdrop-filter: blur(20px) saturate(1.6);
 	-webkit-backdrop-filter: blur(20px) saturate(1.6);
 	font-size: 13.5px;
@@ -1347,8 +1357,8 @@ button.ap-open {
 	white-space: normal;
 }
 .ap-line .icon-btn {
-	width: 44px;
-	height: 44px;
+	width: var(--ctrl-row);
+	height: var(--ctrl-row);
 	align-self: center;
 }
 .ap-line .icon-btn.clip-delete {
@@ -1356,9 +1366,6 @@ button.ap-open {
 }
 .mm-list.screen-list > .mm-row:last-child:not(.is-open) {
 	border-bottom-color: transparent;
-}
-.ap-line .icon-btn::before {
-	inset: 0;
 }
 .ap-line .btn {
 	flex: none;
@@ -1779,8 +1786,8 @@ button.ap-open {
 	flex-wrap: wrap;
 }
 .icon-btn {
-	width: 36px;
-	height: 36px;
+	width: var(--ctrl-row);
+	height: var(--ctrl-row);
 	flex: none;
 	border-radius: 50%;
 	border: 0;
@@ -1807,11 +1814,11 @@ button.ap-open {
 	align-items: center;
 	justify-content: center;
 	gap: 7px;
-	min-height: 78px;
+	min-height: var(--ctrl-tile);
 	padding: 10px 4px;
 	border-radius: var(--r-md);
 	border: 1px solid var(--line);
-	background: var(--glass);
+	background: var(--card);
 	color: var(--fg);
 	font-size: 12.5px;
 	font-weight: 600;
@@ -1832,11 +1839,11 @@ button.ap-open {
 	align-items: center;
 	justify-content: center;
 	gap: 9px;
-	min-height: 54px;
+	min-height: var(--ctrl-content);
 	padding: 0 20px;
 	border-radius: var(--r-md);
 	border: 1px solid var(--line);
-	background: var(--glass);
+	background: var(--card);
 	color: var(--fg);
 	font-size: 16px;
 	font-weight: 620;
@@ -1872,19 +1879,19 @@ button.ap-open {
 	width: 100%;
 }
 .btn.ghost {
-	background: transparent;
+	background: var(--card);
 	border-color: transparent;
 	color: var(--fg-2);
 }
 .btn.small {
-	min-height: 34px;
+	min-height: var(--ctrl-section);
 	padding: 0 16px;
 	border-radius: 999px;
 	font-size: 14px;
 	font-weight: 700;
 }
 .btn.get {
-	min-height: 32px;
+	min-height: var(--ctrl-row);
 	min-width: 72px;
 	padding: 0 14px;
 	border-radius: 999px;
@@ -1898,7 +1905,7 @@ button.ap-open {
 .btn.get::before {
 	content: '';
 	position: absolute;
-	inset: -6px -2px;
+	inset: -4px 0;
 }
 /* Store Get: filled primary. Store Open: outline so both don’t share the same accent fill. */
 .btn.get.primary {
@@ -1929,7 +1936,7 @@ button.ap-open {
 }
 .primary-row .btn.small {
 	flex: none;
-	min-height: 54px;
+	min-height: var(--ctrl-content);
 }
 .primary-row-spacer {
 	flex: 1;
@@ -2062,13 +2069,15 @@ button.ap-open {
 	color: var(--fg-2);
 	padding-left: 4px;
 }
-.field input,
-.field textarea {
-	height: 56px;
+.field :is(input, textarea, select),
+:is(input, textarea, select).field,
+.netadd-field :is(input, select),
+.addpage-field input {
+	height: var(--ctrl-content);
 	padding: 0 18px;
 	border-radius: var(--r-md);
 	border: 1px solid var(--line-2);
-	background: var(--glass);
+	background: var(--card);
 	backdrop-filter: blur(24px) saturate(1.6);
 	-webkit-backdrop-filter: blur(24px) saturate(1.6);
 	color: var(--fg);
@@ -2079,7 +2088,8 @@ button.ap-open {
 		border-color 0.2s,
 		box-shadow 0.2s;
 }
-.field textarea {
+.field textarea,
+textarea.field {
 	height: auto;
 	min-height: 96px;
 	padding: 14px 18px;
@@ -2090,8 +2100,10 @@ button.ap-open {
 .field textarea::placeholder {
 	color: var(--muted);
 }
-.field input:focus,
-.field textarea:focus {
+.field :is(input, textarea, select):focus,
+:is(input, textarea, select).field:focus,
+.netadd-field :is(input, select):focus,
+.addpage-field input:focus {
 	border-color: var(--accent-text);
 	box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent);
 }
@@ -3324,7 +3336,7 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	gap: 8px;
 }
 .console-overlay .btn:not(.primary) {
-	background: rgba(255, 255, 255, 0.1);
+	background: rgba(12, 12, 16, 0.92);
 	border-color: rgba(255, 255, 255, 0.16);
 	color: #fff;
 }
@@ -3695,7 +3707,7 @@ html:not(.desk-mode) .shelf.screen-list.glass {
 	background: color-mix(in oklab, var(--red) 55%, transparent);
 }
 html.desk-mode .toast {
-	top: calc(var(--top-h, 34px) + 12px);
+	top: calc(var(--top-h, 48px) + 12px);
 }
 .toast-stack {
 	position: fixed;
@@ -3712,7 +3724,7 @@ html.desk-mode .toast {
 	pointer-events: none;
 }
 html.desk-mode .toast-stack {
-	top: calc(var(--top-h, 34px) + 12px);
+	top: calc(var(--top-h, 48px) + 12px);
 }
 .toast-stack .toast,
 html.desk-mode .toast-stack .toast {
@@ -4068,10 +4080,11 @@ html.desk-mode .toast-stack .toast {
 	width: 100%;
 	box-sizing: border-box;
 	resize: none;
-	border-radius: 12px;
-	border: 1px solid rgba(255, 255, 255, 0.12);
-	background: #0b0b0e;
-	color: #e6e6ea;
+	min-height: var(--ctrl-header);
+	border-radius: var(--r-md);
+	border: 1px solid var(--line-2);
+	background: var(--card);
+	color: var(--fg);
 	font-family: var(--mono);
 	font-size: 16px;
 	padding: 10px 12px;
@@ -4090,7 +4103,7 @@ html.desk-mode .toast-stack .toast {
 	margin-top: 10px;
 }
 .term-paste-actions .btn:not(.primary) {
-	background: rgba(255, 255, 255, 0.09);
+	background: rgba(12, 12, 16, 0.92);
 	border-color: rgba(255, 255, 255, 0.14);
 	color: #fff;
 }
@@ -4987,7 +5000,7 @@ html.desk-mode body {
 	overscroll-behavior: none;
 }
 .desk {
-	--top-h: 34px;
+	--top-h: 48px;
 	--dock-w: 74px;
 	position: fixed;
 	inset: 0;
@@ -5050,7 +5063,7 @@ html.desk-mode body {
 	background: transparent;
 	color: inherit;
 	font: inherit;
-	height: 26px;
+	height: var(--ctrl-header);
 	padding: 0 12px;
 	border-radius: 13px;
 	display: inline-flex;
@@ -5187,7 +5200,7 @@ html.desk-mode body {
 @media (max-width: 600px) {
 	.clock-pop {
 		grid-template-columns: 1fr;
-		max-height: calc(100dvh - var(--top-h, 34px) - 16px);
+		max-height: calc(100dvh - var(--top-h, 48px) - 16px);
 		overflow-y: auto;
 	}
 	.clock-pop .pop-notes {
@@ -5237,8 +5250,8 @@ html.desk-mode body {
 	flex: 1;
 }
 .pop-note .icon-btn {
-	width: 26px;
-	height: 26px;
+	width: var(--ctrl-row);
+	height: var(--ctrl-row);
 }
 .pop-cal {
 	padding: 16px;
@@ -5361,7 +5374,7 @@ html.desk-mode body {
 	align-items: center;
 	gap: 10px;
 	width: 100%;
-	height: 36px;
+	height: var(--ctrl-header);
 	padding: 0 12px;
 	border: 0;
 	border-radius: 8px;
@@ -5523,12 +5536,12 @@ html.desk-mode body {
 .win-tools {
 	display: flex;
 	align-items: center;
-	gap: 7px;
+	gap: 16px;
 }
 .win-btn {
 	position: relative;
-	width: 26px;
-	height: 26px;
+	width: var(--ctrl-frame);
+	height: var(--ctrl-frame);
 	border-radius: 50%;
 	border: 0;
 	padding: 0;
@@ -5538,6 +5551,11 @@ html.desk-mode body {
 	background: var(--glass-2);
 	cursor: default;
 	transition: background 0.15s;
+}
+.win-btn::before {
+	content: '';
+	position: absolute;
+	inset: -8px;
 }
 .win-btn:hover {
 	background: var(--glass-press);
@@ -5549,7 +5567,7 @@ html.desk-mode body {
 .win-btn.ghost {
 	background: transparent;
 	border-radius: 8px;
-	width: 30px;
+	width: 32px;
 }
 .win-btn.ghost:hover {
 	background: var(--glass);
@@ -5755,8 +5773,6 @@ html.desk-mode > body > .sheet .confirm-actions {
 html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	width: auto;
 	min-width: 104px;
-	min-height: 40px;
-	height: 40px;
 	padding: 0 18px;
 }
 @media (max-width: 420px) {
@@ -5847,15 +5863,15 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	z-index: 2;
 	margin-top: 26px;
 	width: min(440px, 80%);
-	height: 42px;
+	height: var(--ctrl-header);
 	display: flex;
 	align-items: center;
 	gap: 10px;
 	padding: 0 16px;
-	border-radius: 21px;
-	background: rgba(255, 255, 255, 0.14);
-	border: 1px solid rgba(255, 255, 255, 0.12);
-	color: #fff;
+	border-radius: var(--r-lg);
+	background: var(--card);
+	border: 1px solid var(--line-2);
+	color: var(--fg);
 	box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
 	transition:
 		border-color 0.18s,
@@ -5871,13 +5887,13 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	flex: 1;
 	border: 0;
 	background: transparent;
-	color: #fff;
+	color: var(--fg);
 	font: inherit;
-	font-size: 15px;
+	font-size: 16px;
 	outline: none;
 }
 .ov-search input::placeholder {
-	color: rgba(255, 255, 255, 0.55);
+	color: var(--muted);
 }
 .ov-grid {
 	flex: 1;
@@ -5963,14 +5979,10 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	margin: -2px 0 14px;
 }
 .files-actions .btn {
-	min-height: 40px;
-	padding: 0 16px;
-	border-radius: 20px;
-	font-size: 14.5px;
-	gap: 7px;
+	min-height: var(--ctrl-content);
 }
 .files-actions .btn:not(.primary) {
-	background: var(--glass);
+	background: var(--card);
 	border: 1px solid var(--line);
 	color: var(--fg);
 }
@@ -7094,14 +7106,10 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	margin-top: 12px;
 }
 .pz-actions .btn {
-	min-height: 38px;
-	padding: 0 14px;
-	border-radius: 19px;
-	font-size: 14px;
-	gap: 7px;
+	min-height: var(--ctrl-section);
 }
 .pz-actions .btn:not(.primary) {
-	background: var(--glass);
+	background: var(--card);
 	border: 1px solid var(--line);
 	color: var(--fg);
 }
@@ -7267,7 +7275,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	display: inline-flex;
 	align-items: center;
 	gap: 6px;
-	height: 32px;
+	height: var(--ctrl-section);
 	padding: 0 11px;
 	border: 0;
 	border-radius: 8px;
@@ -7279,7 +7287,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	white-space: nowrap;
 }
 .ct-btn.icon {
-	width: 34px;
+	width: var(--ctrl-section);
 	padding: 0;
 	justify-content: center;
 }
@@ -7396,13 +7404,13 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	font-size: 12px;
 }
 .ct-type-actions .btn {
-	min-height: 34px;
+	min-height: var(--ctrl-section);
 	padding: 0 14px;
 	border-radius: 9px;
 	font-size: 13.5px;
 }
 .ct-type-actions .btn:not(.primary) {
-	background: rgba(255, 255, 255, 0.08);
+	background: rgba(12, 12, 16, 0.92);
 	color: #fff;
 }
 /* Full screen: the picture edge to edge; the toolbar hides and drops down from the top edge. */
@@ -7460,7 +7468,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	font-size: 14px;
 }
 .app-gate .btn {
-	min-height: 42px;
+	min-height: var(--ctrl-content);
 	padding: 0 18px;
 	border-radius: 21px;
 	gap: 8px;
@@ -7471,7 +7479,7 @@ html.desk-mode > body > .sheet .confirm-actions .btn.block {
 	margin-top: 4px;
 }
 .app-gate-actions .btn:not(.primary) {
-	background: var(--glass);
+	background: var(--card);
 	border: 1px solid var(--line);
 	color: var(--fg);
 }
@@ -7531,6 +7539,7 @@ html:not(.desk-mode) .upload-panel {
 	--line-2: rgba(255, 255, 255, 0.2);
 	--glass: rgba(255, 255, 255, 0.08);
 	--glass-2: rgba(255, 255, 255, 0.14);
+	--card: rgba(12, 12, 16, 0.92);
 	color-scheme: dark;
 	color: var(--fg);
 }
@@ -7546,6 +7555,16 @@ html:not(.desk-mode) .upload-panel {
 	background: rgba(12, 12, 16, 0.6);
 	flex: none;
 	min-width: 0;
+}
+.fv-bar .icon-btn {
+	width: var(--ctrl-header);
+	height: var(--ctrl-header);
+	border: 1px solid var(--line);
+	background: var(--card);
+	color: var(--fg);
+}
+.fv-bar .icon-btn::before {
+	inset: 0;
 }
 .fv-title {
 	display: flex;
@@ -7597,7 +7616,7 @@ html:not(.desk-mode) .upload-panel {
 	gap: 8px;
 }
 .fv-action-row .btn {
-	min-height: 40px;
+	min-height: var(--ctrl-section);
 }
 .fv-clip {
 	position: relative;
@@ -9267,6 +9286,18 @@ html.page-locked .auth {
 	max-height: calc(100vh - 96px);
 	overflow: auto;
 }
+/* Each machine in the stack keeps its own scroll. The ones underneath stay mounted. */
+.machines-detail:has(.member-keep) {
+	overflow: hidden;
+	max-height: none;
+}
+.member-keep {
+	max-height: calc(100vh - 96px);
+	overflow: auto;
+}
+.member-keep[hidden] {
+	display: none !important;
+}
 @container machines (max-width: 760px) {
 	.machines-split {
 		grid-template-columns: minmax(0, 1fr);
@@ -10223,7 +10254,7 @@ html[data-shape='square'] :is(.win.active, .sheet, .temp-dialog) {
 	display: flex;
 	align-items: center;
 	gap: 10px;
-	min-height: 40px;
+	min-height: var(--ctrl-header);
 	flex: none;
 }
 .assistant-head b {
@@ -10381,8 +10412,9 @@ html[data-shape='square'] :is(.win.active, .sheet, .temp-dialog) {
 	flex: none;
 	padding: 6px 6px 6px 12px;
 	border-radius: 18px;
-	background: var(--glass-2);
+	background: var(--card);
 	border: 1px solid var(--line);
+	min-height: var(--ctrl-header);
 }
 .assistant .composer textarea {
 	flex: 1;
@@ -10470,7 +10502,7 @@ html[data-shape='square'] :is(.win.active, .sheet, .temp-dialog) {
 }
 .assistant-card .btn {
 	flex: 1;
-	min-height: 36px;
+	min-height: var(--ctrl-section);
 	padding: 0 12px;
 	border-radius: 999px;
 	font-size: 14px;
@@ -10887,11 +10919,6 @@ html:not(.desk-mode) body:has(.ac-widget) :is(.store-item .end, .row .trail, .mm
 /* ---- Settings › Backups ---- */
 .field select,
 select.field {
-	height: 44px;
-	padding: 0 12px;
-	border-radius: 12px;
-	border: 1px solid var(--line-2);
-	background: var(--glass);
 	color: inherit;
 	font: inherit;
 }
@@ -11378,7 +11405,7 @@ html[data-shape='square'] .lp-art-round .lp-dock { border-radius: 6px !important
 	align-items: center;
 	gap: 8px;
 	width: 100%;
-	min-height: 40px;
+	min-height: var(--ctrl-header);
 	padding: 6px 8px 6px calc(8px + var(--depth, 0) * 18px);
 	border: 0;
 	border-radius: 10px;
@@ -11410,7 +11437,7 @@ html[data-shape='square'] .lp-art-round .lp-dock { border-radius: 6px !important
 	display: flex;
 	align-items: center;
 	gap: 8px;
-	min-height: 40px;
+	min-height: var(--ctrl-header);
 	padding: 6px 8px;
 	border: 0;
 	background: transparent;
@@ -11446,16 +11473,22 @@ html[data-shape='square'] .lp-art-round .lp-dock { border-radius: 6px !important
 	font-size: 12.5px;
 }
 .ftree-go {
+	position: relative;
 	flex: none;
 	display: grid;
 	place-items: center;
-	width: 34px;
-	height: 34px;
+	width: var(--ctrl-row);
+	height: var(--ctrl-row);
 	border: 0;
 	border-radius: 9px;
 	background: transparent;
 	color: var(--muted);
 	cursor: pointer;
+}
+.ftree-go::before {
+	content: '';
+	position: absolute;
+	inset: -4px;
 }
 .ftree-go:hover,
 .ftree-go:focus-visible {
@@ -11476,7 +11509,7 @@ html[data-shape='square'] .lp-art-round .lp-dock { border-radius: 6px !important
 	gap: 2px;
 }
 .paste-fly button {
-	min-height: 36px;
+	min-height: var(--ctrl-header);
 	padding: 8px 10px;
 	border: 0;
 	border-radius: 8px;
@@ -11799,6 +11832,15 @@ button.file-tree-chev {
 	margin-left: auto;
 	flex: none;
 }
+/* A host's virtual machines or containers: the count and Add share one row, then the filter. */
+.guest-list .mm-top {
+	margin: 4px 4px 8px;
+}
+.guest-list .mm-top .subtitle {
+	margin: 0;
+	flex: 1;
+	min-width: 0;
+}
 .mm-tools {
 	display: flex;
 	flex-wrap: nowrap;
@@ -11824,14 +11866,7 @@ button.file-tree-chev {
 .filter-bar-search {
 	flex: 1 1 0;
 	min-width: 5.5rem;
-	height: 36px;
 	margin: 0;
-	padding: 0 8px;
-	gap: 6px;
-	border-radius: 12px;
-}
-.filter-bar-search input {
-	font-size: 14px;
 }
 .filter-bar-search .clear {
 	width: 20px;
@@ -11843,8 +11878,8 @@ button.file-tree-chev {
 	flex: none;
 }
 .mm-add-btn {
-	width: 40px;
-	height: 40px;
+	width: var(--ctrl-header);
+	height: var(--ctrl-header);
 	padding: 0;
 	display: grid;
 	place-items: center;
@@ -12230,7 +12265,7 @@ button.clip-job {
 .clip-select-actions .btn {
 	flex: 1 1 0;
 	min-width: 0;
-	min-height: 44px;
+	min-height: var(--ctrl-content);
 	padding-inline: 8px;
 }
 .mm-slot,
@@ -13126,20 +13161,26 @@ input.temp-unit-box.fallback:checked {
 .top-win-ctrls {
 	display: inline-flex;
 	align-items: center;
-	gap: 4px;
+	gap: 16px;
 	margin-left: 6px;
 }
 .top-win-btn {
+	position: relative;
 	display: inline-grid;
 	place-items: center;
-	width: 22px;
-	height: 22px;
+	width: var(--ctrl-frame);
+	height: var(--ctrl-frame);
 	border: 0;
 	border-radius: 99px;
 	background: rgba(255, 255, 255, 0.1);
 	color: rgba(255, 255, 255, 0.86);
 	cursor: pointer;
 	padding: 0;
+}
+.top-win-btn::before {
+	content: '';
+	position: absolute;
+	inset: -8px;
 }
 .top-win-btn:hover {
 	background: rgba(255, 255, 255, 0.22);
@@ -13443,7 +13484,7 @@ input.temp-unit-box.fallback:checked {
 	min-width: 0;
 }
 .term-select-bar .btn {
-	min-height: 44px;
+	min-height: var(--ctrl-section);
 }
 .nixos-apply {
 	min-height: 44px;
@@ -13475,13 +13516,8 @@ input.temp-unit-box.fallback:checked {
 .netadd-field input,
 .netadd-field select,
 .addpage-field input {
-	min-height: 40px;
-	padding: 0 12px;
-	border-radius: 10px;
-	border: 1px solid var(--line);
-	background: var(--glass);
-	color: inherit;
-	font: inherit;
+	width: 100%;
+	box-sizing: border-box;
 }
 .netadd-live {
 	display: flex;
@@ -13553,14 +13589,10 @@ input.temp-unit-box.fallback:checked {
 	margin: 8px 0 0;
 }
 
-/* A machine's page in a desktop window: desktop-sized, denser. The phone keeps touch-sized controls. */
+/* A machine page in a desktop window uses the same buttons as the phone. Gauges sit a little denser. */
 .win-body .machine-page .page-head {
 	margin: 0 0 10px !important;
 	gap: 10px;
-}
-.win-body .machine-page .page-head .round-btn {
-	width: 32px;
-	height: 32px;
 }
 .win-body .machine-page .machine-page-name .title {
 	font-size: 22px;
@@ -13572,18 +13604,6 @@ input.temp-unit-box.fallback:checked {
 .win-body .machine-page .primary-row {
 	gap: 8px;
 	margin-bottom: 12px;
-}
-.win-body .machine-page .primary-row .btn,
-.win-body .machine-page .primary-row .btn.small {
-	flex: none;
-	min-height: 34px;
-	padding: 0 14px;
-	font-size: 14px;
-	gap: 7px;
-	border-radius: 10px;
-}
-.win-body .machine-page .primary-row .btn.primary {
-	box-shadow: none;
 }
 .win-body .machine-page .gauges,
 .win-body .machine-page .gauges[data-n='4'] {
@@ -13613,12 +13633,6 @@ input.temp-unit-box.fallback:checked {
 .win-body .machine-page .machine-page-power {
 	grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
 	gap: 8px;
-}
-.win-body .machine-page .machine-page-power > .action {
-	min-height: 52px;
-	padding: 6px 4px;
-	gap: 4px;
-	font-size: 13px;
 }
 .win-body .machine-page .desk-help {
 	font-size: 13px;

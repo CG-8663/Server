@@ -15,8 +15,8 @@ export function usePhoneStack(): PhoneStackApi | null {
 	return useContext(PhoneStackContext)
 }
 
-/** Root is `children`. A pushed panel covers it until Back pops. At the root, Back calls `onBack`. */
-export function PhoneStack({children, onBack, label = 'Machine'}: {children: ReactNode; onBack: () => void; label?: string}) {
+/** Root is `children`. A pushed panel covers it until Back pops. At the root, Back calls `onBack`. `covered` keeps this page mounted under the one that opened from it. */
+export function PhoneStack({children, onBack, label = 'Machine', covered = false}: {children: ReactNode; onBack: () => void; label?: string; covered?: boolean}) {
 	const [stack, setStack] = useState<ReactNode[]>([])
 	const push = useCallback(function push(panel: ReactNode) {
 		setStack((prev) => [...prev, panel])
@@ -32,7 +32,7 @@ export function PhoneStack({children, onBack, label = 'Machine'}: {children: Rea
 	const top = stack.length > 0 ? stack[stack.length - 1] : children
 	return (
 		<PhoneStackContext.Provider value={{push, pop}}>
-			<Sheet open onClose={back} label={label} tall>
+			<Sheet open onClose={back} label={label} tall parked={covered}>
 				<div className="sheet-drag" style={{display: 'flex', alignItems: 'center', minHeight: 44}}>
 					<button type="button" className="round-btn" aria-label="Back" onClick={back}>
 						<Icon name="back" size={18} />

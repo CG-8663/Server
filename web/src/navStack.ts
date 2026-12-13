@@ -17,6 +17,23 @@ export function pushMember(stack: readonly MemberFrame[], frame: MemberFrame): r
 	return [...stack, frame]
 }
 
+/**
+ * The pages on screen. An empty stack can still be showing one page, such as this server
+ * in the flat list, and that page stays the first frame when a guest opens from it.
+ */
+export function shownMembers(stack: readonly MemberFrame[], whenEmpty: MemberFrame | null): readonly MemberFrame[] {
+	return stack.length > 0 ? stack : whenEmpty ? [whenEmpty] : []
+}
+
+/**
+ * Open a guest from the page already showing. A push onto an empty stack keeps `shownWhenEmpty`
+ * underneath, so Back returns to that same page. Replace still starts a new stack.
+ */
+export function openShownMember(stack: readonly MemberFrame[], frame: MemberFrame, mode: 'push' | 'replace', shownWhenEmpty: MemberFrame | null): readonly MemberFrame[] {
+	const seeded = mode === 'push' && stack.length === 0 && shownWhenEmpty && (frame.kind === 'guest' || frame.kind === 'container') ? [shownWhenEmpty] : stack
+	return openMember(seeded, frame, mode)
+}
+
 /** A list open starts a new stack. A drill keeps the page it was opened from. */
 export function openMember(stack: readonly MemberFrame[], frame: MemberFrame, mode: 'push' | 'replace'): readonly MemberFrame[] {
 	if (mode === 'replace') {

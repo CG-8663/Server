@@ -11,6 +11,7 @@ import {isOwner} from '../isOwner'
 import {ClipBook} from '../clips/ClipBook'
 import {computerHere} from '../clips/view'
 import {hostedVms} from '../fleet/hostedVms'
+import {VmSection} from '../fleet/GuestSection'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {errorText} from '../queryNotice'
 import {Icon, type IconName} from '../icons'
@@ -512,6 +513,7 @@ export function ComputerMachinePage({
 	vms = [],
 	onCreateVm,
 	onOpenVm,
+	onOpenContainer,
 	onOpenApp,
 	onBack,
 	selectedId,
@@ -523,6 +525,7 @@ export function ComputerMachinePage({
 	vms?: Machine[]
 	onCreateVm?: () => void
 	onOpenVm?: (id: string) => void
+	onOpenContainer?: (id: string) => void
 	onOpenApp?: (app: UserApp) => void
 	onBack?: () => void
 	selectedId?: string | null
@@ -660,22 +663,7 @@ export function ComputerMachinePage({
 					{
 						id: 'vms',
 						label: 'Virtual machines',
-						body: (
-							<>
-								{vms.length === 0 ? (
-									<p className="quiet">No virtual machines on {a.name}.</p>
-								) : (
-									vms.map((vm) => (
-										<Row key={vm.id} icon="machine" label={vm.name} sub="Virtual machine" onClick={onOpenVm ? () => (haptic(6), onOpenVm(vm.id)) : undefined} />
-									))
-								)}
-								{onCreateVm && may(a, 'vms') && a.libvirt && (
-									<button type="button" className="btn small" style={{margin: '8px 12px 12px'}} onClick={() => (haptic(6), onCreateVm())}>
-										<Icon name="plus" size={15} /> Create VM
-									</button>
-								)}
-							</>
-						),
+						body: <VmSection name={a.name} vms={vms} onOpen={onOpenVm} onCreate={onCreateVm && may(a, 'vms') && a.libvirt ? onCreateVm : undefined} />,
 					},
 				]
 			: []),
@@ -686,7 +674,7 @@ export function ComputerMachinePage({
 						label: 'LXC containers',
 						body: (
 							<Suspense fallback={<div className="skeleton" style={{height: 80, borderRadius: 16}} />}>
-								<HostContainers hostId={a.id} hostName={a.name} canCreate={may(a, 'containers') && a.online} />
+								<HostContainers hostId={a.id} hostName={a.name} canCreate={may(a, 'containers') && a.online} onOpen={onOpenContainer} />
 							</Suspense>
 						),
 					},
