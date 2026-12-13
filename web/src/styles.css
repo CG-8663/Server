@@ -11774,14 +11774,15 @@ html.desk-mode > body > .sheet.store-wizard-stage,
 	backdrop-filter: none;
 	-webkit-backdrop-filter: none;
 	display: flex;
-	align-items: flex-end;
+	align-items: center;
 	justify-content: center;
 	pointer-events: none;
 	container-type: size;
 	container-name: wizard;
 }
 html:not(.desk-mode) .sheet.store-wizard-stage {
-	padding-bottom: max(72px, var(--safe-b));
+	padding-top: var(--safe-t);
+	padding-bottom: var(--safe-b);
 }
 html.desk-mode > body > .sheet.store-wizard-stage {
 	align-items: center;
@@ -11795,9 +11796,20 @@ html.desk-mode > body > .sheet.store-wizard-stage {
 	pointer-events: none;
 	perspective: 1200px;
 	perspective-origin: 50% 40%;
-	transform: translateX(15%);
 }
-/* Each step is the same square. The previous window sits one step left, so about 20% of it
+/* Phone cards use the screen: tall in portrait, wide in landscape. The front window stays centered. */
+html:not(.desk-mode) .store-wizard {
+	width: min(92cqw, 560px);
+	height: min(78cqh, 760px);
+	aspect-ratio: auto;
+}
+@media (orientation: landscape) {
+	html:not(.desk-mode) .store-wizard {
+		width: min(88cqw, 840px);
+		height: min(82cqh, 480px);
+	}
+}
+/* Each step matches the front window. The previous one sits one step left, so about 20% of it
    stays in view, then down and back. The one before that shows about 10%. */
 .sheet.store-wizard-stage .sheet.store-wizard-frame {
 	position: absolute;
