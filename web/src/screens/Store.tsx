@@ -10,7 +10,7 @@ import {isOwner} from '../isOwner'
 import {FilterBar} from '../FilterBar'
 import {configuredGuestCapacity, mergeCapacity, serverCapacity, storageFit, storageFitText, swarmCapacity} from '../fleet/installFit.ts'
 import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, keepStartedChoice, pickerInstallTargets, readyInstallCount, showInstallPicker, installsOf, machineCountLabel, type InstallTarget, type InstallTargetFilter} from '../fleet/installTargets'
-import {destinationCanContinue, installHasSettings, installWizardDepth, installWizardMove, installWizardPages, installWizardSettle, type InstallWizardPage} from '../fleet/installWizard.ts'
+import {destinationCanContinue, installHasSettings, installListsSettled, installWizardDepth, installWizardMove, installWizardPages, installWizardSettle, keepSettingsStep, type InstallWizardPage} from '../fleet/installWizard.ts'
 import {reviewInstallInput, type ReviewInstallInput} from '../installReview.ts'
 import {useMachineAction} from '../machines/api'
 import {type StoreBinding} from '../fleet/openStore'
@@ -737,7 +737,7 @@ function StoreSheet({
 		[boot.server?.device, computers.data, machines.data],
 	)
 	const boundTarget = bound ? (targets.find((t) => t.id === bound.id && t.kind === bound.kind) ?? null) : null
-	const listsSettled = machines.isSuccess && computers.isSuccess
+	const listsSettled = installListsSettled(machines.isPending, computers.isPending)
 	const desk = useDesktop()
 	const openTerminal = desk ? (input: string) => openMachineTerminal(desk, {kind: 'server', input}) : onTerminal
 	const toast = useToast()
@@ -750,6 +750,8 @@ function StoreSheet({
 	const [machineSlot, setMachineSlot] = useState<InstallTargetFilter>('all')
 	const [startingId, setStartingId] = useState<string | null>(null)
 	const [choice, setChoice] = useState<ReviewInstallInput | null>(null)
+	const [settingsKept, setSettingsKept] = useState(false)
+	const settingsMachine = useRef<string | null>(null)
 	const motionOk = useRef(typeof matchMedia !== 'function' || !matchMedia('(prefers-reduced-motion: reduce)').matches)
 	const wizardRef = useRef<HTMLDivElement>(null)
 	// Get opens on the app write-up. Next is what moves to the destination.
@@ -816,7 +818,14 @@ function StoreSheet({
 	const showList = showInstallPicker(Boolean(bound), asks, Boolean(chosenReady), chosenId != null)
 	const liveUrl = live ? appUrl(live, boot.server!.host) : null
 	const preview = useInstallReview(chosenReady ? app.id : null, [], chosen?.id)
-	const hasSettings = preview.isSuccess && installHasSettings(preview.data)
+	const machineKey = chosen?.id ?? ''
+	const machineChanged = settingsMachine.current !== machineKey
+	if (machineChanged) settingsMachine.current = machineKey
+	const reviewHasSettings = installHasSettings(preview.data)
+	const nextSettings = keepSettingsStep(settingsKept, machineChanged, preview.isSuccess, reviewHasSettings)
+	if (nextSettings !== settingsKept) setSettingsKept(nextSettings)
+	if (machineChanged && choice) setChoice(null)
+	const hasSettings = nextSettings
 	const pages = installWizardPages(hasSettings)
 	useEffect(() => {
 		const settled = installWizardSettle(pages, page)
@@ -1190,6 +1199,7 @@ function StoreSheet({
 								</div>
 							</div>
 						)}
+						{listsSettled && (machines.isError || computers.isError) && <p className="footer-note" style={{textAlign: 'left'}}>Some machines couldn’t be listed. This server can still take the install.</p>}
 						{chosenReady && preview.isPending && <p className="footer-note" style={{textAlign: 'left'}}>Checking what it needs…</p>}
 						{chosen?.start && !chosenReady && <p className="footer-note" style={{textAlign: 'left'}}>Start it to continue.</p>}
 						{preview.isError && (

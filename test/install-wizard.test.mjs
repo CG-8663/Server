@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
 import {configuredGuestCapacity, mergeCapacity, serverCapacity, storageFit, storageFitText, swarmCapacity} from '../web/src/fleet/installFit.ts'
-import {destinationCanContinue, installHasSettings, installWizardDepth, installWizardMove, installWizardPages, installWizardSettle} from '../web/src/fleet/installWizard.ts'
+import {destinationCanContinue, installHasSettings, installListsSettled, installWizardDepth, installWizardMove, installWizardPages, installWizardSettle, keepSettingsStep} from '../web/src/fleet/installWizard.ts'
 
 const GiB = 1024 * 1024 * 1024
 
@@ -72,6 +72,20 @@ test('next stays off until the install review succeeds', () => {
 	assert.equal(destinationCanContinue(false, 'success'), false)
 })
 
+test('a failed machine list still lets this server take the install', () => {
+	assert.equal(installListsSettled(true, true), false)
+	assert.equal(installListsSettled(true, false), false)
+	assert.equal(installListsSettled(false, false), true)
+})
+
+test('a failed review poll keeps the settings step', () => {
+	assert.equal(keepSettingsStep(true, false, false, false), true)
+	assert.equal(keepSettingsStep(false, false, true, true), true)
+	assert.equal(keepSettingsStep(true, false, true, false), false)
+	assert.equal(keepSettingsStep(true, true, false, true), false)
+	assert.equal(keepSettingsStep(false, true, true, true), true)
+})
+
 test('each install step is its own square and earlier windows stay partly in view', async () => {
 	const store = await readFile(new URL('../web/src/screens/Store.tsx', import.meta.url), 'utf8')
 	const css = await readFile(new URL('../web/src/styles.css', import.meta.url), 'utf8')
@@ -101,6 +115,9 @@ test('each install step is its own square and earlier windows stay partly in vie
 	assert.match(css, /max\(-4cqw, -36px\)/)
 	assert.match(css, /\.depth-1,\n[\s\S]*?pointer-events: auto/)
 	assert.match(css, /\.store-wizard-frame \.sheet-head > \.app-icon \{\n\tflex: 1 1 72px/)
+	assert.match(store, /installListsSettled\(/)
+	assert.doesNotMatch(store, /machines\.isSuccess && computers\.isSuccess/)
+	assert.match(store, /keepSettingsStep\(/)
 	assert.match(store, /readyInstallCount\(/)
 	assert.doesNotMatch(store, /installAsksForMachine\(false, targets\.length\)/)
 	assert.match(store, /keepStartedChoice\(/)

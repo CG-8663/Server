@@ -38,6 +38,18 @@ export function destinationCanContinue(chosenReady: boolean, review: 'pending' |
 	return chosenReady && review === 'success'
 }
 
+/** The machine lists have answered, including a failure. This server can still take the install. */
+export function installListsSettled(machinesPending: boolean, computersPending: boolean): boolean {
+	return !machinesPending && !computersPending
+}
+
+/** A failed review poll keeps the settings step. A successful review can add it or remove it. Another machine starts over. */
+export function keepSettingsStep(kept: boolean, machineChanged: boolean, reviewSucceeded: boolean, reviewHasSettings: boolean): boolean {
+	if (machineChanged) return reviewSucceeded && reviewHasSettings
+	if (reviewSucceeded) return reviewHasSettings
+	return kept
+}
+
 /** 0 is the front window. 1 and 2 stay partly in view behind it. Anything older is off the stack. */
 export function installWizardDepth(pages: readonly InstallWizardPage[], current: InstallWizardPage, id: InstallWizardPage): 0 | 1 | 2 | null {
 	const at = pages.indexOf(current)
