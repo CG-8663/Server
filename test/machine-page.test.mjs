@@ -159,7 +159,7 @@ test('the kind sits beside the machine name, and a virtual machine names its hos
 	const src = readFileSync(new URL('../web/src/machines/page/MachinePage.tsx', import.meta.url), 'utf8')
 	const vm = readFileSync(new URL('../web/src/machines/page/VmMachinePage.tsx', import.meta.url), 'utf8')
 	const css = readFileSync(new URL('../web/src/styles.css', import.meta.url), 'utf8')
-	const nameAt = src.indexOf('<h1 className="title">{name}</h1>')
+	const nameAt = src.indexOf('<h1 className="title">{shownName}</h1>')
 	const kindAt = src.indexOf('machine-page-kind')
 	const pillAt = src.indexOf('className={`pill')
 	assert.ok(nameAt !== -1 && kindAt > nameAt && pillAt > kindAt, 'the kind is after the name and before the status')

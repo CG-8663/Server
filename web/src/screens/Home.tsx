@@ -52,6 +52,7 @@ import {GaugeCluster, type GaugeModel} from '../fleet/serverGauges'
 import type {TransferJob} from '../transfers/TransferJobs'
 import type {PortSample} from '../home/network'
 import {readingWhen} from '../spark'
+import {LookIcon, lookKey, useLooks} from '../fleet/looks'
 import {AppIcon, Ring, Row, Sheet, SheetHeader, Spark, type SparkHit, bytes, greeting, haptic, levelColor, pct, today} from '../ui'
 
 function percentSub(p: number, ready: boolean) {
@@ -210,9 +211,11 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 	)
 	const multi = samples.filter((s) => s.online).length >= 2
 	const rings = multi ? fleetRings(samples) : null
+	const looks = useLooks()
 	const members = useMemo(
 		() =>
 			fleetList({
+				looks: looks.data,
 				server: {name: serverName},
 				computers: (swarm.data ?? [])
 					.filter((a) => !isGuestAgent(a) && !isContainerAgent(a))
@@ -235,7 +238,7 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 					}),
 				),
 			}),
-		[serverName, swarm.data, machines.data, containerRows],
+		[serverName, swarm.data, machines.data, containerRows, looks.data],
 	)
 	const containersListed = containerStatus.isSuccess && containerStatus.data?.available === true && containersQ.isSuccess
 	const fleetReady = swarm.isSuccess && machines.isSuccess && containerStatus.isSuccess
@@ -523,6 +526,21 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 					? 'Everything is running smoothly.'
 					: 'Your server is ready for its first app.'
 
+	// "N apps need attention": one app opens it, more open Apps.
+	const openProblems = () => {
+		haptic(6)
+		if (problems.length === 1) onOpenApp(problems[0])
+		else go('apps')
+	}
+	// The update note: this server's page, where System update says what to check.
+	const openServerPage = () => {
+		if (desk) {
+			desk.open('machine', {machine: {kind: 'server', id: SERVER_FLEET_ID}, name: serverName})
+			return
+		}
+		openFleetMember({kind: 'server', id: SERVER_FLEET_ID})
+	}
+
 	const openPin = (pin: DashboardPin) => {
 		haptic(6)
 		if (pin.kind === 'app') {
@@ -552,12 +570,21 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 						<div className="section-head">
 							<h2>Pinned machines</h2>
 						</div>
-						<div className="glass group">
+						<div className="glass group" style={{'--inset': '62px'} as CSSProperties}>
 							{machinePins.map((pin) => {
 								const member = members.find((m) => m.id === pin.id)
 								const host = member?.hostId ? (members.find((m) => m.id === member.hostId)?.name ?? serverName) : ''
 								return (
 									<button key={pinKey(pin)} type="button" className="row" onClick={() => openPin(pin)}>
+										{member ? (
+											<LookIcon
+												look={looks.data?.[lookKey(member.kind, member.id)]}
+												icon={machineIcon(member)}
+												bg="linear-gradient(140deg,#3a3a3c,#1c1c1e)"
+												size={19}
+												className="row-ico"
+											/>
+										) : null}
 										<span className="main">
 											<b>{member?.name ?? pin.id}</b>
 											<span>{pin.kind === 'vm' ? `Pinned virtual machine${host ? ` · ${host}` : ''}${member ? ` · ${member.online ? 'Online' : 'Offline'}` : ''}` : 'Pinned machine'}</span>
@@ -602,10 +629,18 @@ export function Home({onOpenApp, go}: {onOpenApp: (app: UserApp) => void; go: (t
 					{greeting()}
 					{user.data?.name ? `, ${user.data.name.split(' ')[0]}` : ''}
 				</h1>
-				<p>{summary}</p>
+				<p>
+					{problems.length && apps.data ? (
+						<button type="button" className="home-attention" onClick={openProblems}>
+							{summary}
+						</button>
+					) : (
+						summary
+					)}
+				</p>
 			</header>
 
-			{isOwner(user.data) ? <UpdateReadyNote /> : null}
+			{isOwner(user.data) ? <UpdateReadyNote onOpen={openServerPage} /> : null}
 			<div className="home-meters">
 				<Dashboard now={now} overTime={overTime} activity={activity} places={placeCards} pins={pins} readings={readings} />
 			</div>
