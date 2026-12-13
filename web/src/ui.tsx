@@ -518,7 +518,7 @@ export function SheetHeader({icon, title, subtitle, onClose}: {icon?: ReactNode;
 				<h3>{title}</h3>
 				{subtitle && <p>{subtitle}</p>}
 			</div>
-			<button className="icon-btn" aria-label="Close" onClick={onClose}>
+			<button className="round-btn" aria-label="Close" onClick={onClose}>
 				<Icon name="close" size={18} stroke={2.2} />
 			</button>
 		</div>

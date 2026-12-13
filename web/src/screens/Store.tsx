@@ -890,8 +890,8 @@ function StoreSheet({
 			icon={
 				<>
 					{id !== 'about' && (
-						<button type="button" className="icon-btn" aria-label="Back" onClick={() => go(installWizardMove(pages, page, -1))}>
-							<Icon name="back" size={18} />
+						<button type="button" className="round-btn" aria-label="Back" onClick={() => go(installWizardMove(pages, page, -1))}>
+							<Icon name="back" size={18} stroke={2.2} />
 						</button>
 					)}
 					<AppIcon src={app.icon} name={app.name} size={72} />
