@@ -50,6 +50,10 @@ needs the web server running behind it:
 - The product names for the shell and the machine's screen are **Terminal** and **Desktop**. Do not
   call those features console. See the [vision](docs/vision.md) and the [style guide](docs/style-guide.md).
 
+## Themes
+
+Made an Omarchy theme? Send it in with the [theme form](https://github.com/MyOwnDataCenter/server/issues/new?template=theme.yml). It goes on every server's Themes page after a check by hand. The rules are in [docs/themes.md](docs/themes.md).
+
 ## Pull requests
 
 - Keep each one to one change, with tests for what it adds or fixes.

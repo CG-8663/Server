@@ -1,0 +1,80 @@
+name: Send in a theme
+description: Share an Omarchy theme you made, for everyone's Themes page in My Own Data Center
+title: "Theme: "
+labels: [theme]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for making something for everyone. Each theme is looked at by hand before it's listed, and people get exactly the version that was looked at (your release tag, pinned to its commit). The rules are in [docs/themes.md](https://github.com/MyOwnDataCenter/server/blob/main/docs/themes.md).
+  - type: input
+    id: name
+    attributes:
+      label: Theme name
+      placeholder: Cyan Sanctuary
+    validations:
+      required: true
+  - type: input
+    id: author
+    attributes:
+      label: Your name, as it should show under the theme
+      placeholder: Lee Shand
+    validations:
+      required: true
+  - type: input
+    id: repo
+    attributes:
+      label: GitHub repository
+      description: A public repository whose top level is the theme (colors.toml, backgrounds/, preview.png).
+      placeholder: https://github.com/you/omarchy-your-theme
+    validations:
+      required: true
+  - type: input
+    id: tag
+    attributes:
+      label: Release tag to list
+      description: The version people will get. A new version is a new tag; send its tag here again to update the listing.
+      placeholder: v1.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: license
+    attributes:
+      label: Licence
+      description: The theme and its pictures must be yours to share, under an open licence.
+      options:
+        - MIT
+        - Apache-2.0
+        - CC-BY-4.0
+        - CC0-1.0
+        - GPL-3.0
+        - Other (say which below)
+    validations:
+      required: true
+  - type: textarea
+    id: about
+    attributes:
+      label: One or two lines about it
+      placeholder: A dark theme with a cyan accent, from a picture of a spire above a dark landscape.
+    validations:
+      required: true
+  - type: textarea
+    id: pictures
+    attributes:
+      label: Where the wallpapers come from
+      description: Made by you, made by AI for you, or someone else's with a licence that allows sharing (link it).
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send it
+      options:
+        - label: It installs with `omarchy theme install <your repository>` and switches cleanly.
+          required: true
+        - label: It has a preview.png at the top, and colors.toml.
+          required: true
+        - label: It runs nothing. No scripts, and no `exec` lines in hyprland.conf or other config.
+          required: true
+        - label: I made it, or have the right to share everything in it.
+          required: true
