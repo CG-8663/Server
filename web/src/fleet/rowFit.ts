@@ -2,7 +2,7 @@
 // stay on the row (copy, to server, paste, open) have their space. The more button is not
 // one of those. It takes a slot only when an action would otherwise be left off the row.
 export const NAME_CAP = 180
-export const ACTION_BUTTON = 34
+export const ACTION_BUTTON = 36
 
 export function extraActionCount(rowWidth: number, nameWidth: number, leading: number, reserved: number): number {
 	if (!Number.isFinite(rowWidth) || rowWidth <= 0) return 0

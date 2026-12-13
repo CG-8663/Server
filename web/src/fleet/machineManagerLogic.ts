@@ -79,6 +79,35 @@ export function managerRows<T extends {kind: ManagerKind; name: string; offline?
 	return rows.filter((row) => passesFilter(row.kind, filter, row) && matchesName(row.name, query))
 }
 
+export type GuestListFilter = 'all' | 'running' | 'stopped'
+export type GuestReach = 'running' | 'stopped' | 'other'
+
+/** Running is powered on. Stopped is shut off. Paused, hibernated, and a busy word are neither. */
+export function guestReach(state: string): GuestReach {
+	if (state === 'running') return 'running'
+	if (state === 'stopped') return 'stopped'
+	return 'other'
+}
+
+/** A name search and All, Running, or Stopped. Stopped does not include paused or busy. */
+export function guestListed(reach: GuestReach, filter: GuestListFilter, name: string, query: string): boolean {
+	if (!matchesName(name, query)) return false
+	if (filter === 'all') return true
+	return reach === filter
+}
+
+/**
+ * The running count is the whole tab. The shown count appears only when a filter
+ * hides some and would not repeat that running count. An empty result keeps the running count alone.
+ */
+export function guestListStatus(input: {shown: number; total: number; running: number; filter: GuestListFilter}): {shown: string | null; running: string} {
+	const runningText = `${input.running} of ${input.total} running`
+	const whole = input.shown === input.total
+	const runningFilter = input.filter === 'running' && input.shown === input.running
+	if (input.shown === 0 || whole || runningFilter) return {shown: null, running: runningText}
+	return {shown: `${input.shown} of ${input.total} shown`, running: runningText}
+}
+
 /** The list count beside the fleet count. Hidden when it would repeat the fleet, or when nothing is listed. */
 export function fleetStatus(input: {shown: number; total: number; online: number; filter: ManagerFilter}): {shown: string | null; online: string} {
 	const onlineText = `${input.online} of ${input.total} online`

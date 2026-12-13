@@ -260,7 +260,7 @@ export function StatRegion({readings, choices = readings, temps = [], machineNam
 					<div className="temp-dialog-head">
 						<h1 id={titleId}>Stats</h1>
 						<form method="dialog">
-							<button className="icon-btn" aria-label="Close">
+							<button className="round-btn" aria-label="Close">
 								<Icon name="close" size={18} />
 							</button>
 						</form>
