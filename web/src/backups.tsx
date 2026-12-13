@@ -1,7 +1,7 @@
-// This server's backups: apps, settings, and folders, encrypted locally before upload to Google Drive or a NAS.
+// This server's backups: apps, settings, and folders, encrypted locally before upload to Cloudflare R2, Backblaze B2, Google Drive, or a NAS.
 // Opened from this server on the Machines page.
 import {useEffect, useMemo, useState, type CSSProperties, type FormEvent} from 'react'
-import {backupGapText, computerSheetChanged, computerSnapshotRows, folderListError, formatBackupHour, formatBackupStamp, formatBackupWhen, gdriveSignInFinished, historyRowTone, serverLastRun} from './backupHelpers'
+import {backupGapText, computerSheetChanged, computerSnapshotRows, folderListError, formatBackupHour, formatBackupStamp, formatBackupWhen, gdriveSignInFinished, historyRowTone, s3DerivedEndpoint, s3HistorySummary, s3ProviderLabel, serverLastRun, type S3Provider, type S3RunResult} from './backupHelpers'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from './api'
@@ -30,6 +30,21 @@ type GdriveStatus = {
 	hasClientSecret: boolean
 	scope: string
 }
+type S3TargetStatus = {
+	provider: S3Provider
+	label: string
+	connected: boolean
+	enabled: boolean
+	mode: 'direct' | 'mirror'
+	accountId: string
+	endpoint: string
+	region: string
+	bucket: string
+	prefix: string
+	packSizeMiB: number
+	hasAccessKeyId: boolean
+	hasSecretAccessKey: boolean
+}
 type Schedule = {frequency: 'off' | 'daily' | 'weekly'; hour: number; weekday: number}
 type Keep = {daily: number; weekly: number; monthly: number}
 type Include = {apps: boolean; settings: boolean; machineBackups: boolean}
@@ -47,11 +62,13 @@ type Run = {
 	added: number
 	nas: {ok: boolean; error?: string; uploaded?: number; uploadedBytes?: number} | null
 	gdrive?: {ok: boolean; mode?: string; quotaPaused?: boolean; error?: string; uploaded?: number; uploadedBytes?: number; removed?: number} | null
+	s3?: Partial<Record<S3Provider, S3RunResult>> | null
 }
 export type BackupStatus = {
 	configured: boolean
 	nas: Nas | null
 	gdrive?: GdriveStatus
+	s3?: {r2?: S3TargetStatus; backblaze?: S3TargetStatus}
 	repo: string
 	include: Include
 	customPaths?: string[]
@@ -115,6 +132,7 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 	const toast = useToast()
 	const [setup, setSetup] = useState<'new' | 'nas' | null>(null)
 	const [gdriveSheet, setGdriveSheet] = useState<'setup' | 'config' | null>(null)
+	const [s3Sheet, setS3Sheet] = useState<S3Provider | null>(null)
 	const [connect, setConnect] = useState(false)
 	const [key, setKey] = useState<string | null>(null)
 	const [restore, setRestore] = useState<string | null>(null)
@@ -190,12 +208,18 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 					<span className="big">
 						<Icon name="shield" size={30} />
 					</span>
-					<b>Encrypted backups to Google Drive or your NAS</b>
+					<b>Encrypted backups to S3, Google Drive, or your NAS</b>
 					<p className="muted" style={{margin: '0 0 6px', fontSize: 14.5, lineHeight: 1.45}}>
-						Every file is encrypted locally with AES-256 before it leaves this server. Stream up to 30 TB straight to Google Drive with zero duplicate local disk, or copy to a local NAS.
+						Every file is encrypted locally with AES-256 before it leaves this server. Stream straight to Cloudflare R2, Backblaze B2, or Google Drive with zero duplicate local disk, or copy to a local NAS.
 					</p>
 					<div className="bk-hero-actions">
-						<button className="btn primary" onClick={() => (haptic(6), setGdriveSheet('setup'))}>
+						<button className="btn primary" onClick={() => (haptic(6), setS3Sheet('r2'))}>
+							<Icon name="upload" size={17} /> Connect Cloudflare R2
+						</button>
+						<button className="btn" onClick={() => (haptic(6), setS3Sheet('backblaze'))}>
+							<Icon name="disk" size={17} /> Connect Backblaze B2
+						</button>
+						<button className="btn" onClick={() => (haptic(6), setGdriveSheet('setup'))}>
 							<Icon name="upload" size={17} /> Connect Google Drive
 						</button>
 						<button className="btn" onClick={() => (haptic(6), setSetup('new'))}>
@@ -222,6 +246,8 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 							<Icon name="chevron" size={18} className="chev" />
 						</button>
 					)}
+
+					<S3Group s={s} onConfigure={(provider) => setS3Sheet(provider)} />
 
 					<GdriveGroup
 						s={s}
@@ -390,6 +416,17 @@ export function BackupsPage({onBack}: {onBack?: () => void}) {
 					onClose={() => setGdriveSheet(null)}
 					onDone={(k) => {
 						setGdriveSheet(null)
+						if (k) setKey(k)
+					}}
+				/>
+			)}
+			{s3Sheet && s && (
+				<S3SetupSheet
+					provider={s3Sheet}
+					current={s}
+					onClose={() => setS3Sheet(null)}
+					onDone={(k) => {
+						setS3Sheet(null)
 						if (k) setKey(k)
 					}}
 				/>
@@ -576,12 +613,13 @@ function HistoryRow({r, timeZone}: {r: Run; timeZone?: string}) {
 		: r.gdrive?.quotaPaused
 			? ' · paused for Google 750 GB daily cap'
 			: ''
+	const s3Part = s3HistorySummary(r.s3, (n) => bytes(n, 1, 1024))
 	const sub = tone === 'running'
 		? 'Running'
 		: tone === 'warn'
 			? gap
 			: tone === 'ok'
-				? `${bytes(r.added, 1, 1024)} new${r.nas?.uploaded ? ` · ${r.nas.uploaded} file${r.nas.uploaded === 1 ? '' : 's'} to the NAS` : ''}${gdrivePart}`
+				? `${bytes(r.added, 1, 1024)} new${r.nas?.uploaded ? ` · ${r.nas.uploaded} file${r.nas.uploaded === 1 ? '' : 's'} to the NAS` : ''}${gdrivePart}${s3Part}`
 				: (r.error ?? 'Failed')
 	return (
 		<>
@@ -816,17 +854,19 @@ function RestoreSheet({name, list, timeZone, onClose, onRestore}: {appId: string
 	)
 }
 
-// A new or rebuilt server: open existing encrypted backups on Google Drive or a NAS with the recovery key.
+// A new or rebuilt server: open existing encrypted backups on R2, Backblaze B2, Google Drive, or a NAS with the recovery key.
 function ConnectSheet({current, onConnectGdrive, onClose}: {current?: BackupStatus; onConnectGdrive: () => void; onClose: () => void}) {
 	const qc = useQueryClient()
 	const toast = useToast()
-	const [source, setSource] = useState<'gdrive' | 'nas'>('gdrive')
+	const [source, setSource] = useState<'r2' | 'backblaze' | 'gdrive' | 'nas'>('r2')
 	const [gFolder, setGFolder] = useState(current?.gdrive?.folderName ?? 'My Own Data Center Backups')
 	const [gKey, setGKey] = useState('')
+	const [s3Form, setS3Form] = useState({accountId: '', endpoint: '', region: '', bucket: '', prefix: 'omarchy-server', accessKeyId: '', secretAccessKey: '', recoveryKey: ''})
 	const [f, setF] = useState({host: '', username: '', password: '', share: '', folder: 'Omarchy Server', recoveryKey: ''})
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<string | null>(null)
 	const put = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) => setF({...f, [k]: e.target.value})
+	const putS3 = (k: keyof typeof s3Form) => (e: React.ChangeEvent<HTMLInputElement>) => setS3Form({...s3Form, [k]: e.target.value})
 	const goNas = async (e: FormEvent) => {
 		e.preventDefault()
 		setBusy(true)
@@ -858,6 +898,32 @@ function ConnectSheet({current, onConnectGdrive, onClose}: {current?: BackupStat
 			setBusy(false)
 		}
 	}
+	const goS3 = async (e: FormEvent) => {
+		e.preventDefault()
+		if (source !== 'r2' && source !== 'backblaze') return
+		setBusy(true)
+		setError(null)
+		try {
+			await mutate('backups.s3.connectExisting', {
+				provider: source,
+				...(source === 'r2' && s3Form.accountId.trim() ? {accountId: s3Form.accountId.trim()} : {}),
+				...(s3Form.endpoint.trim() ? {endpoint: s3Form.endpoint.trim()} : {}),
+				...(s3Form.region.trim() ? {region: s3Form.region.trim()} : {}),
+				bucket: s3Form.bucket.trim(),
+				prefix: s3Form.prefix.trim(),
+				accessKeyId: s3Form.accessKeyId.trim(),
+				secretAccessKey: s3Form.secretAccessKey.trim(),
+				recoveryKey: s3Form.recoveryKey.trim(),
+			})
+			qc.invalidateQueries({queryKey: ['backups.status']})
+			toast(`${s3ProviderLabel(source)} backups connected`)
+			onClose()
+		} catch (err) {
+			setError((err as Error).message)
+		} finally {
+			setBusy(false)
+		}
+	}
 	return (
 		<Sheet open onClose={onClose} label="Restore from an existing backup" tall>
 			<SheetHeader title="Use an existing backup" subtitle="Open your encrypted backups on a new or rebuilt server using your recovery key." onClose={onClose} />
@@ -866,8 +932,10 @@ function ConnectSheet({current, onConnectGdrive, onClose}: {current?: BackupStat
 					label="Backup source"
 					value={source}
 					options={[
-						{id: 'gdrive', label: 'Google Drive'},
-						{id: 'nas', label: 'Local NAS'},
+						{id: 'r2', label: 'R2'},
+						{id: 'backblaze', label: 'Backblaze B2'},
+						{id: 'gdrive', label: 'Drive'},
+						{id: 'nas', label: 'NAS'},
 					]}
 					onChange={(v) => {
 						setError(null)
@@ -875,7 +943,39 @@ function ConnectSheet({current, onConnectGdrive, onClose}: {current?: BackupStat
 					}}
 				/>
 			</div>
-			{source === 'gdrive' ? (
+			{source === 'r2' || source === 'backblaze' ? (
+				<form onSubmit={goS3}>
+					{source === 'r2' ? (
+						<Field id="bkcs3-acct" label="Cloudflare Account ID" placeholder="32-char account ID (or enter endpoint below)" value={s3Form.accountId} onChange={putS3('accountId')} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+					) : null}
+					<Field
+						id="bkcs3-ep"
+						label={source === 'r2' ? 'R2 S3 Endpoint (optional if Account ID set)' : 'Backblaze B2 S3 Endpoint'}
+						placeholder={source === 'r2' ? s3DerivedEndpoint('r2', s3Form.accountId) || 'https://<account-id>.r2.cloudflarestorage.com' : 's3.us-west-004.backblazeb2.com'}
+						value={s3Form.endpoint}
+						onChange={putS3('endpoint')}
+						autoCapitalize="off"
+						autoCorrect="off"
+						spellCheck={false}
+						required={source === 'backblaze'}
+					/>
+					<Field id="bkcs3-bucket" label="Bucket name" value={s3Form.bucket} onChange={putS3('bucket')} autoCapitalize="off" autoCorrect="off" spellCheck={false} required />
+					<Field id="bkcs3-prefix" label="Folder prefix" value={s3Form.prefix} onChange={putS3('prefix')} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+					<Field id="bkcs3-keyid" label={source === 'backblaze' ? 'Application Key ID' : 'Access Key ID'} value={s3Form.accessKeyId} onChange={putS3('accessKeyId')} autoCapitalize="off" autoComplete="off" spellCheck={false} required />
+					<Field id="bkcs3-sec" label={source === 'backblaze' ? 'Application Key' : 'Secret Access Key'} type="password" value={s3Form.secretAccessKey} onChange={putS3('secretAccessKey')} autoComplete="new-password" required />
+					<Field id="bkcs3-rkey" label="Recovery key" placeholder="abcd-efgh-…" value={s3Form.recoveryKey} onChange={putS3('recoveryKey')} autoCapitalize="off" autoCorrect="off" spellCheck={false} required />
+					{error && (
+						<div className="error" role="alert">
+							<Icon name="alert" size={18} />
+							{error}
+						</div>
+					)}
+					<button className="btn block primary" disabled={busy || !s3Form.recoveryKey.trim()} style={{marginTop: 6}}>
+						{busy && <span className="spinner" />}
+						Unlock {s3ProviderLabel(source)} backup
+					</button>
+				</form>
+			) : source === 'gdrive' ? (
 				current?.gdrive?.connected ? (
 					<form onSubmit={goGdrive}>
 						<p className="muted" style={{fontSize: 13.5, marginTop: 0}}>
@@ -924,6 +1024,383 @@ function ConnectSheet({current, onConnectGdrive, onClose}: {current?: BackupStat
 					</button>
 				</form>
 			)}
+		</Sheet>
+	)
+}
+
+function S3Group({s, onConfigure}: {s: BackupStatus; onConfigure: (provider: S3Provider) => void}) {
+	const qc = useQueryClient()
+	const toast = useToast()
+	const confirm = useConfirm()
+	const [busy, setBusy] = useState<string | null>(null)
+
+	const runTest = async (provider: S3Provider) => {
+		setBusy(`test:${provider}`)
+		try {
+			await mutate('backups.s3.test', {provider})
+			toast(`${s3ProviderLabel(provider)} connection verified`)
+		} catch (e) {
+			toast((e as Error).message, true)
+		} finally {
+			setBusy(null)
+		}
+	}
+
+	const disconnect = async (provider: S3Provider) => {
+		const label = s3ProviderLabel(provider)
+		const ok = await confirm({
+			title: `Disconnect ${label}?`,
+			body: `This removes your ${label} keys from this server. Your encrypted backup files already in ${label} stay untouched.`,
+			confirm: 'Disconnect',
+			danger: true,
+			icon: 'trash',
+		})
+		if (!ok) return
+		setBusy(`disconnect:${provider}`)
+		try {
+			await mutate('backups.s3.disconnect', {provider})
+			qc.invalidateQueries({queryKey: ['backups.status']})
+			toast(`${label} disconnected`)
+		} catch (e) {
+			toast((e as Error).message, true)
+		} finally {
+			setBusy(null)
+		}
+	}
+
+	const activeCount = (s.nas ? 1 : 0) + (s.gdrive?.enabled ? 1 : 0) + (s.s3?.r2?.enabled ? 1 : 0) + (s.s3?.backblaze?.enabled ? 1 : 0)
+
+	return (
+		<Group
+			title="S3 Cloud Storage (Encrypted)"
+			footer="Encrypted locally with AES-256 before upload. Connect Cloudflare R2 (zero egress fees), Backblaze B2, or both together for 3-2-1 off-site redundancy."
+		>
+			{(['r2', 'backblaze'] as const).map((provider) => {
+				const t = s.s3?.[provider]
+				const label = s3ProviderLabel(provider)
+				const shortLabel = provider === 'r2' ? 'R2' : 'Backblaze B2'
+				if (t?.connected) {
+					const direct = t.mode === 'direct' && activeCount <= 1
+					return (
+						<div key={provider}>
+							<Row
+								icon="shield"
+								color={t.enabled ? 'var(--green)' : '#8e8e93'}
+								label={label}
+								sub={`${t.bucket}${t.prefix ? `/${t.prefix}` : ''} · ${direct ? `Direct to ${shortLabel} (0 local duplicate)` : '3-2-1 off-site mirror'} · ${t.packSizeMiB} MiB packs · AES-256`}
+								onClick={() => onConfigure(provider)}
+							/>
+							<div className="row static">
+								<div className="bk-gdrive-actions">
+									<button type="button" className="btn small" disabled={busy !== null} onClick={() => runTest(provider)}>
+										{busy === `test:${provider}` && <span className="spinner" />}
+										Test connection
+									</button>
+									<button type="button" className="btn small" disabled={busy !== null} onClick={() => onConfigure(provider)}>
+										Settings
+									</button>
+									<button type="button" className="btn ghost small" disabled={busy !== null} onClick={() => disconnect(provider)}>
+										Disconnect
+									</button>
+								</div>
+							</div>
+						</div>
+					)
+				}
+				return (
+					<Row
+						key={provider}
+						icon={provider === 'r2' ? 'upload' : 'disk'}
+						color={provider === 'r2' ? 'var(--orange, #f59e0b)' : 'var(--accent)'}
+						label={`Connect ${label}`}
+						sub={provider === 'r2' ? 'Zero egress fees · S3-compatible object storage' : 'Low-cost off-site B2 Cloud Storage (S3-compatible)'}
+						onClick={() => onConfigure(provider)}
+					/>
+				)
+			})}
+		</Group>
+	)
+}
+
+function S3SetupSheet({provider, current, onClose, onDone}: {provider: S3Provider; current: BackupStatus; onClose: () => void; onDone: (key?: string) => void}) {
+	const qc = useQueryClient()
+	const toast = useToast()
+	const label = s3ProviderLabel(provider)
+	const t = current.s3?.[provider]
+	const otherProvider: S3Provider = provider === 'r2' ? 'backblaze' : 'r2'
+	const hasOtherTarget = !!(current.nas || current.gdrive?.enabled || current.s3?.[otherProvider]?.enabled)
+
+	const [accountId, setAccountId] = useState(t?.accountId ?? '')
+	const [endpoint, setEndpoint] = useState(t?.endpoint ?? '')
+	const [region, setRegion] = useState(t?.region ?? (provider === 'r2' ? 'auto' : 'us-west-004'))
+	const [bucket, setBucket] = useState(t?.bucket ?? '')
+	const [prefix, setPrefix] = useState(t?.prefix ?? 'omarchy-server')
+	const [accessKeyId, setAccessKeyId] = useState('')
+	const [secretAccessKey, setSecretAccessKey] = useState('')
+	const [mode, setMode] = useState<'direct' | 'mirror'>(t?.mode ?? (hasOtherTarget ? 'mirror' : 'direct'))
+	const [packSizeMiB, setPackSizeMiB] = useState(t?.packSizeMiB ?? 64)
+	const [busy, setBusy] = useState<'test' | 'save' | null>(null)
+	const [error, setError] = useState<string | null>(null)
+
+	const buildPayload = () => ({
+		provider,
+		...(provider === 'r2' && accountId.trim() ? {accountId: accountId.trim()} : {}),
+		...(endpoint.trim() ? {endpoint: endpoint.trim()} : {}),
+		...(region.trim() ? {region: region.trim()} : {}),
+		bucket: bucket.trim(),
+		prefix: prefix.trim(),
+		...(accessKeyId.trim() ? {accessKeyId: accessKeyId.trim()} : {}),
+		...(secretAccessKey.trim() ? {secretAccessKey: secretAccessKey.trim()} : {}),
+		mode: hasOtherTarget ? 'mirror' : mode,
+		packSizeMiB,
+		enabled: true,
+	})
+
+	const testConnection = async () => {
+		setBusy('test')
+		setError(null)
+		try {
+			await mutate('backups.s3.test', buildPayload())
+			toast(`${label} connection verified`)
+		} catch (err) {
+			setError((err as Error).message)
+		} finally {
+			setBusy(null)
+		}
+	}
+
+	const saveConfig = async (e: FormEvent) => {
+		e.preventDefault()
+		setBusy('save')
+		setError(null)
+		try {
+			const r = await mutate<BackupStatus & {recoveryKey?: string}>('backups.s3.configure', buildPayload())
+			qc.invalidateQueries({queryKey: ['backups.status']})
+			toast(`Encrypted ${label} backups enabled`)
+			onDone(r.recoveryKey)
+		} catch (err) {
+			setError((err as Error).message)
+		} finally {
+			setBusy(null)
+		}
+	}
+
+	const r2HintEndpoint = s3DerivedEndpoint('r2', accountId) || 'https://<account-id>.r2.cloudflarestorage.com'
+
+	return (
+		<Sheet open onClose={onClose} label={`${label} encrypted backups`} tall>
+			<SheetHeader
+				title={t?.connected ? `${label} Backup Settings` : `Connect ${label}`}
+				subtitle={
+					provider === 'r2'
+						? 'Zero-knowledge AES-256 encrypted backups to Cloudflare R2 (zero egress fees when restoring).'
+						: 'Zero-knowledge AES-256 encrypted backups to Backblaze B2 S3-compatible Cloud Storage.'
+				}
+				onClose={onClose}
+			/>
+
+			<div className="glass group bk-oauth-steps wrap-sub" style={{marginBottom: 14}}>
+				{provider === 'r2' ? (
+					<>
+						<a className="row" href="https://dash.cloudflare.com/?to=/:account/r2/overview" target="_blank" rel="noopener noreferrer">
+							<span className="row-ico" style={{'--c': 'var(--orange, #f59e0b)'} as CSSProperties}>
+								<Icon name="open" size={16} />
+							</span>
+							<span className="main">
+								<b>1. Create an R2 bucket</b>
+								<span>Open Cloudflare R2, create a private bucket, and copy your Account ID</span>
+							</span>
+							<Icon name="arrow" size={16} className="chev" />
+						</a>
+						<a className="row" href="https://dash.cloudflare.com/?to=/:account/r2/api-tokens" target="_blank" rel="noopener noreferrer">
+							<span className="row-ico" style={{'--c': 'var(--green)'} as CSSProperties}>
+								<Icon name="key" size={16} />
+							</span>
+							<span className="main">
+								<b>2. Create an R2 API Token</b>
+								<span>Choose Object Read &amp; Write scoped to your backup bucket, then copy the Access Key ID and Secret Access Key</span>
+							</span>
+							<Icon name="arrow" size={16} className="chev" />
+						</a>
+					</>
+				) : (
+					<>
+						<a className="row" href="https://secure.backblaze.com/b2_buckets.htm" target="_blank" rel="noopener noreferrer">
+							<span className="row-ico" style={{'--c': 'var(--accent)'} as CSSProperties}>
+								<Icon name="open" size={16} />
+							</span>
+							<span className="main">
+								<b>1. Create a private B2 bucket</b>
+								<span>Note the bucket name and S3 Endpoint (e.g. s3.us-west-004.backblazeb2.com)</span>
+							</span>
+							<Icon name="arrow" size={16} className="chev" />
+						</a>
+						<a className="row" href="https://secure.backblaze.com/app_keys.htm" target="_blank" rel="noopener noreferrer">
+							<span className="row-ico" style={{'--c': 'var(--green)'} as CSSProperties}>
+								<Icon name="key" size={16} />
+							</span>
+							<span className="main">
+								<b>2. Create an Application Key</b>
+								<span>Scope it to your backup bucket with Read and Write access, then copy keyID and applicationKey</span>
+							</span>
+							<Icon name="arrow" size={16} className="chev" />
+						</a>
+					</>
+				)}
+			</div>
+
+			<form onSubmit={saveConfig}>
+				{provider === 'r2' ? (
+					<>
+						<Field
+							id="s3-r2-account"
+							label="Cloudflare Account ID"
+							placeholder="32-character account ID"
+							value={accountId}
+							onChange={(e) => setAccountId(e.target.value)}
+							autoCapitalize="off"
+							autoCorrect="off"
+							spellCheck={false}
+							required={!endpoint.trim()}
+						/>
+						<Field
+							id="s3-r2-endpoint"
+							label="S3 Endpoint (optional)"
+							hint="Leave empty for standard R2, or enter an EU / FedRAMP jurisdiction endpoint."
+							placeholder={r2HintEndpoint}
+							value={endpoint}
+							onChange={(e) => setEndpoint(e.target.value)}
+							autoCapitalize="off"
+							autoCorrect="off"
+							spellCheck={false}
+						/>
+					</>
+				) : (
+					<>
+						<Field
+							id="s3-b2-endpoint"
+							label="Backblaze B2 S3 Endpoint"
+							placeholder="s3.us-west-004.backblazeb2.com"
+							value={endpoint}
+							onChange={(e) => setEndpoint(e.target.value)}
+							autoCapitalize="off"
+							autoCorrect="off"
+							spellCheck={false}
+							required
+						/>
+						<Field
+							id="s3-b2-region"
+							label="Region (optional)"
+							hint="Auto-detected from the Backblaze S3 endpoint if left as shown."
+							placeholder="us-west-004"
+							value={region}
+							onChange={(e) => setRegion(e.target.value)}
+							autoCapitalize="off"
+							autoCorrect="off"
+							spellCheck={false}
+						/>
+					</>
+				)}
+
+				<Field
+					id="s3-bucket"
+					label="Bucket name"
+					placeholder="my-server-backups"
+					value={bucket}
+					onChange={(e) => setBucket(e.target.value)}
+					autoCapitalize="off"
+					autoCorrect="off"
+					spellCheck={false}
+					required
+				/>
+				<Field
+					id="s3-prefix"
+					label="Folder prefix"
+					hint="Keeps this server’s encrypted repository in its own folder inside the bucket."
+					value={prefix}
+					onChange={(e) => setPrefix(e.target.value)}
+					autoCapitalize="off"
+					autoCorrect="off"
+					spellCheck={false}
+				/>
+				<Field
+					id="s3-access-key"
+					label={provider === 'backblaze' ? 'Application Key ID (keyID)' : 'Access Key ID'}
+					placeholder={t?.hasAccessKeyId ? 'Saved (leave empty to keep it)' : ''}
+					value={accessKeyId}
+					onChange={(e) => setAccessKeyId(e.target.value)}
+					autoCapitalize="off"
+					autoComplete="off"
+					spellCheck={false}
+					required={!t?.hasAccessKeyId}
+				/>
+				<Field
+					id="s3-secret-key"
+					label={provider === 'backblaze' ? 'Application Key (applicationKey)' : 'Secret Access Key'}
+					type="password"
+					placeholder={t?.hasSecretAccessKey ? 'Saved (leave empty to keep it)' : ''}
+					value={secretAccessKey}
+					onChange={(e) => setSecretAccessKey(e.target.value)}
+					autoComplete="new-password"
+					required={!t?.hasSecretAccessKey}
+				/>
+
+				{!hasOtherTarget ? (
+					<div style={{marginBottom: 14}}>
+						<div className="section-head">
+							<h2>Storage mode</h2>
+						</div>
+						<Segmented
+							label="Storage mode"
+							value={mode}
+							options={[
+								{id: 'direct', label: `Direct to ${provider === 'r2' ? 'R2' : 'B2'} (0 local disk)`},
+								{id: 'mirror', label: `3-2-1 Local + ${provider === 'r2' ? 'R2' : 'B2'}`},
+							]}
+							onChange={setMode}
+						/>
+						<p className="muted" style={{fontSize: 13, lineHeight: 1.45, marginTop: 8}}>
+							{mode === 'direct'
+								? `Streams AES-256 encrypted restic packs straight into ${label} without duplicating multi-TB data on your local drives.`
+								: `Keeps a fast local encrypted repository on this server and mirrors it off-site to ${label}.`}
+						</p>
+					</div>
+				) : (
+					<p className="muted" style={{fontSize: 13, lineHeight: 1.45, marginTop: 4, marginBottom: 12}}>
+						Another backup target is active, so {label} runs in 3-2-1 off-site mirror mode from your local backup store.
+					</p>
+				)}
+
+				<div className="row static bk-pick" style={{padding: '4px 0 12px'}}>
+					<label>
+						<span>Encrypted pack size (larger is faster for multi-TB backups)</span>
+						<select className="field" value={packSizeMiB} onChange={(e) => setPackSizeMiB(Number(e.target.value))}>
+							<option value={16}>16 MiB (small backups)</option>
+							<option value={32}>32 MiB (balanced)</option>
+							<option value={64}>64 MiB (recommended)</option>
+							<option value={128}>128 MiB (maximum throughput)</option>
+						</select>
+					</label>
+				</div>
+
+				{error && (
+					<div className="error" role="alert">
+						<Icon name="alert" size={18} />
+						{error}
+					</div>
+				)}
+
+				<div style={{display: 'flex', gap: 8, marginTop: 6}}>
+					<button type="button" className="btn" disabled={busy !== null} onClick={testConnection}>
+						{busy === 'test' && <span className="spinner" />}
+						Test connection
+					</button>
+					<button className="btn primary" style={{flex: 1}} disabled={busy !== null}>
+						{busy === 'save' && <span className="spinner" />}
+						{t?.enabled ? `Save ${label} settings` : `Enable ${label} backups`}
+					</button>
+				</div>
+			</form>
 		</Sheet>
 	)
 }
@@ -1059,6 +1536,7 @@ function GdriveSetupSheet({current, onClose, onDone}: {current: BackupStatus; on
 	const qc = useQueryClient()
 	const toast = useToast()
 	const g = current.gdrive
+	const hasOtherTarget = !!(current.nas || current.s3?.r2?.enabled || current.s3?.backblaze?.enabled)
 	const [connected, setConnected] = useState(!!g?.connected)
 	const [email, setEmail] = useState(g?.email ?? '')
 	const [quota, setQuota] = useState<GdriveQuota | null>(g?.quota ?? null)
@@ -1073,7 +1551,7 @@ function GdriveSetupSheet({current, onClose, onDone}: {current: BackupStatus; on
 	const [authUrl, setAuthUrl] = useState<string | null>(null)
 	const [authState, setAuthState] = useState('')
 	const [codeInput, setCodeInput] = useState('')
-	const [mode, setMode] = useState<'direct' | 'mirror'>(g?.mode ?? (current.nas ? 'mirror' : 'direct'))
+	const [mode, setMode] = useState<'direct' | 'mirror'>(g?.mode ?? (hasOtherTarget ? 'mirror' : 'direct'))
 	const [packSizeMiB, setPackSizeMiB] = useState(g?.packSizeMiB ?? 64)
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<string | null>(null)
@@ -1158,7 +1636,7 @@ function GdriveSetupSheet({current, onClose, onDone}: {current: BackupStatus; on
 		try {
 			const r = await mutate<BackupStatus & {recoveryKey?: string}>('backups.gdrive.configure', {
 				enabled: true,
-				mode: current.nas ? 'mirror' : mode,
+				mode: hasOtherTarget ? 'mirror' : mode,
 				folderName: folderName.trim() || 'My Own Data Center Backups',
 				packSizeMiB,
 			})
@@ -1317,7 +1795,7 @@ function GdriveSetupSheet({current, onClose, onDone}: {current: BackupStatus; on
 				</>
 			) : (
 				<form onSubmit={saveConfig}>
-					{!current.nas && (
+					{!hasOtherTarget && (
 						<div style={{marginBottom: 14}}>
 							<div className="section-head">
 								<h2>Storage mode</h2>
