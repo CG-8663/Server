@@ -1,180 +1,64 @@
-// Home widgets: weather, notes, clocks and links, kept per account and checked the same way on the
-// page and the server. The weather comes through this server, never straight from the browser.
 import assert from 'node:assert/strict'
-import {mkdtemp, rm} from 'node:fs/promises'
-import {tmpdir} from 'node:os'
-import {join} from 'node:path'
-import {after, before, describe, test} from 'node:test'
+import {readFileSync} from 'node:fs'
+import {test} from 'node:test'
 
-import {cleanHomeWidgets, MAX_WIDGETS, readForecast, readPlaces, weatherWords} from '../omarchyd/homeWidgets.mjs'
-import {createApp} from '../server/app.mjs'
-import {createStore} from '../server/store.mjs'
 import {SYNCED_PREF_KEYS} from '../web/src/prefsSync.ts'
-import {degrees, toUnit, widgetSummary} from '../web/src/home/widgetText.ts'
-import {startFakeserverd} from './fake-omarchyd.mjs'
+import {cleanDashboardWidgets, dashboardShown, toggleDashboardWidget, DASHBOARD_WIDGETS, DASHBOARD_DEFAULT_ON} from '../web/src/home/widgets.ts'
 
-test('a widget list keeps each type’s own settings and drops the rest', () => {
-	const r = cleanHomeWidgets([
-		{id: 'a1', type: 'weather', wide: true, place: {name: 'Fort Walton Beach, Florida, United States', lat: 30.420591, lon: -86.6171}, text: 'dropped'},
-		{id: 'b2', type: 'notes', title: 'Groceries', text: 'eggs\nmilk', wide: false},
-		{id: 'c3', type: 'clock', zones: [{zone: 'Europe/Berlin', label: 'Munich'}, {zone: 'Asia/Tokyo'}]},
-		{id: 'd4', type: 'links', links: [{label: 'Plex', url: 'http://plex.lan'}, {url: 'https://example.com/a?b=c'}]},
-	])
-	assert.equal(r.ok, true)
-	assert.deepEqual(r.value, [
-		{id: 'a1', type: 'weather', wide: true, place: {name: 'Fort Walton Beach, Florida, United States', lat: 30.4206, lon: -86.6171}},
-		{id: 'b2', type: 'notes', title: 'Groceries', text: 'eggs\nmilk'},
-		{id: 'c3', type: 'clock', zones: [{zone: 'Europe/Berlin', label: 'Munich'}, {zone: 'Asia/Tokyo'}]},
-		{id: 'd4', type: 'links', links: [{label: 'Plex', url: 'http://plex.lan/'}, {url: 'https://example.com/a?b=c'}]},
-	])
-	assert.deepEqual(cleanHomeWidgets(null), {ok: true, value: null})
-	assert.deepEqual(cleanHomeWidgets([]), {ok: true, value: null})
-	assert.deepEqual(cleanHomeWidgets([{id: 'w', type: 'weather'}]), {ok: true, value: [{id: 'w', type: 'weather'}]}, 'weather with no place yet')
+const DEFAULT_ON = ['cpu', 'memory', 'storage', 'gpu', 'battery', 'power', 'machines', 'vms', 'containers', 'apps']
+const DEFAULT_OFF = ['network', 'people', 'requests', 'transfers', 'map']
+
+test('defaults', () => {
+	assert.deepEqual(DASHBOARD_WIDGETS.map((w) => w.id), ['cpu', 'memory', 'storage', 'network', 'gpu', 'battery', 'power', 'machines', 'vms', 'containers', 'apps', 'people', 'requests', 'transfers', 'map'])
+	assert.deepEqual(DASHBOARD_WIDGETS.map((w) => w.name), ['CPU', 'Memory', 'Storage', 'Network', 'GPU', 'Battery', 'Power', 'Machines', 'Virtual machines', 'Containers', 'Apps', 'People', 'Requests', 'Transfers', 'Map'])
+	assert.equal(dashboardShown('cpu', null), true)
+	assert.equal(dashboardShown('map', null), false)
+	assert.equal(DASHBOARD_DEFAULT_ON.has('gpu'), true)
+	assert.equal(DASHBOARD_DEFAULT_ON.has('network'), false)
+	for (const id of DEFAULT_ON) assert.equal(dashboardShown(id, null), true, id)
+	for (const id of DEFAULT_OFF) assert.equal(dashboardShown(id, null), false, id)
 })
 
-test('a bad widget makes the list unusable', () => {
-	const bad = [
-		'nope',
-		[{id: 'x', type: 'calendar'}],
-		[{id: 'X!', type: 'notes'}],
-		[{id: 'a', type: 'notes'}, {id: 'a', type: 'clock'}],
-		[{id: 'a', type: 'links', links: [{url: 'javascript:alert(1)'}]}],
-		[{id: 'a', type: 'links', links: [{url: 'file:///etc/passwd'}]}],
-		[{id: 'a', type: 'links', links: Array.from({length: 9}, () => ({url: 'https://a.b'}))}],
-		[{id: 'a', type: 'clock', zones: [{zone: '../../etc'}]}],
-		[{id: 'a', type: 'clock', zones: Array.from({length: 4}, () => ({zone: 'UTC'}))}],
-		[{id: 'a', type: 'weather', place: {name: 'Nowhere', lat: 91, lon: 0}}],
-		[{id: 'a', type: 'notes', text: 'x'.repeat(2001)}],
-		[{id: 'a', type: 'notes', title: 'bell\u0007'}],
-		Array.from({length: MAX_WIDGETS + 1}, (_, i) => ({id: `w${i}`, type: 'notes'})),
-	]
-	for (const value of bad) assert.deepEqual(cleanHomeWidgets(value), {ok: false}, JSON.stringify(value).slice(0, 80))
+test('an explicit off beats the default', () => {
+	const picks = toggleDashboardWidget(null, 'cpu', false)
+	assert.equal(dashboardShown('cpu', picks), false)
+	assert.equal(dashboardShown('memory', picks), true)
 })
 
-test('the forecast and place search are read into small, plain shapes', () => {
-	const f = readForecast({
-		timezone: 'America/Chicago',
-		current: {temperature_2m: 21.4, apparent_temperature: 22, weather_code: 3, is_day: 1, wind_speed_10m: 12.9, relative_humidity_2m: 70},
-		daily: {time: ['2026-12-12', '2026-12-13'], weather_code: [3, 61], temperature_2m_max: [24, 19], temperature_2m_min: [15, 12], precipitation_probability_max: [5, 80]},
-	})
-	assert.deepEqual(f, {
-		temp: 21.4,
-		feels: 22,
-		code: 3,
-		day: true,
-		wind: 12.9,
-		humidity: 70,
-		timezone: 'America/Chicago',
-		days: [
-			{date: '2026-12-12', code: 3, high: 24, low: 15, rain: 5},
-			{date: '2026-12-13', code: 61, high: 19, low: 12, rain: 80},
-		],
-	})
-	assert.equal(readForecast({error: true}), null)
-	assert.deepEqual(readPlaces({results: [{name: 'Destin', admin1: 'Florida', country: 'United States', latitude: 30.39353, longitude: -86.49578}, {name: 'bad', latitude: 'x'}]}), [{name: 'Destin, Florida, United States', lat: 30.3935, lon: -86.4958}])
-	assert.deepEqual(readPlaces(null), [])
-	assert.deepEqual(weatherWords(0, false), {text: 'Clear night', icon: 'moon'})
-	assert.deepEqual(weatherWords(95), {text: 'Thunderstorms', icon: 'cloud-storm'})
-	assert.deepEqual(weatherWords(73), {text: 'Snow', icon: 'cloud-snow'})
+test('an explicit on shows a default-off widget', () => {
+	const picks = toggleDashboardWidget(null, 'people', true)
+	assert.equal(dashboardShown('people', picks), true)
 })
 
-test('temperatures follow the account’s unit, and each widget has a summary', () => {
-	assert.equal(toUnit(21.4, 'c'), 21)
-	assert.equal(toUnit(21.4, 'f'), 71)
-	assert.equal(degrees(null, 'f'), '–')
-	assert.equal(degrees(-3, 'f'), '27°')
-	assert.equal(widgetSummary({id: 'a', type: 'weather'}), 'No place chosen')
-	assert.equal(widgetSummary({id: 'a', type: 'notes', text: 'first line\nsecond'}), 'first line')
-	assert.equal(widgetSummary({id: 'a', type: 'clock', zones: [{zone: 'America/New_York'}]}), 'Here, New York')
-	assert.equal(widgetSummary({id: 'a', type: 'links', links: [{url: 'https://a.b/'}]}), '1 link')
-	assert.ok(SYNCED_PREF_KEYS.includes('homeWidgets'))
+test('on wins over off, and an empty choice is forgotten', () => {
+	const picks = {on: ['map'], off: ['map', 'cpu']}
+	assert.equal(dashboardShown('map', picks), true)
+	assert.equal(dashboardShown('cpu', picks), false)
+	assert.equal(dashboardShown('network', picks), false)
+	assert.equal(toggleDashboardWidget(toggleDashboardWidget(null, 'cpu', false), 'cpu', true), null)
+	assert.equal(toggleDashboardWidget(toggleDashboardWidget(null, 'people', true), 'people', false), null)
+	assert.equal(toggleDashboardWidget(null, 'cpu', true), null)
+	assert.equal(toggleDashboardWidget(null, 'network', false), null)
 })
 
-describe('the server keeps the widgets per account and asks for the weather', () => {
-	let fake
-	let dir
-	let server
-	let base
-	let cookie = ''
-	const asked = []
-	let weatherDown = false
-	const req = async (method, path, body) => {
-		const res = await fetch(base + path, {
-			method,
-			headers: {...(body !== undefined ? {'content-type': 'application/json'} : {}), ...(method !== 'GET' ? {'x-omarchy-server': '1'} : {}), ...(cookie ? {cookie} : {})},
-			body: body !== undefined ? JSON.stringify(body) : undefined,
-		})
-		const set = res.headers.getSetCookie().find((c) => c.startsWith('omarchy_server_sid='))
-		if (set) cookie = set.split(';')[0]
-		return {status: res.status, body: await res.json().catch(() => null)}
-	}
-	before(async () => {
-		fake = await startFakeserverd({accessTtlMs: 60 * 60 * 1000})
-		dir = await mkdtemp(join(tmpdir(), 'touch-widgets-'))
-		const store = await createStore(dir)
-		await store.setConfig({backendUrl: fake.url})
-		// Open-Meteo stands in here; everything else goes to the omarchyd stand-in as usual.
-		const fetchImpl = async (url, init) => {
-			const u = String(url)
-			if (u.startsWith('https://api.open-meteo.com/') || u.startsWith('https://geocoding-api.open-meteo.com/')) {
-				asked.push(u)
-				if (weatherDown) return new Response('no', {status: 503})
-				if (u.includes('geocoding')) return Response.json({results: [{name: 'Destin', admin1: 'Florida', country: 'United States', latitude: 30.39, longitude: -86.5}]})
-				return Response.json({current: {temperature_2m: 20, weather_code: 0, is_day: 1}, daily: {time: ['2026-12-12'], weather_code: [0], temperature_2m_max: [23], temperature_2m_min: [14]}})
-			}
-			return fetch(url, init)
-		}
-		const app = createApp({store, fetchImpl, relayPortBase: 0, relayHost: '127.0.0.1'})
-		server = await new Promise((r) => {
-			const s = app.listen(0, '127.0.0.1', () => r(s))
-		})
-		base = `http://127.0.0.1:${server.address().port}`
-	})
-	after(async () => {
-		server.closeAllConnections?.()
-		await new Promise((r) => server.close(r))
-		await fake.close()
-		await rm(dir, {recursive: true, force: true})
-	})
+test('cleaning keeps strings, unique, at most 40, and drops an empty choice', () => {
+	const many = Array.from({length: 45}, (_, i) => `w${i}`)
+	const cleaned = cleanDashboardWidgets({on: ['cpu', 'cpu', 'not an id', ...many], off: ['cpu', 'map', 'map']})
+	assert.equal(cleaned.on.length, 40)
+	assert.equal(cleaned.on[0], 'cpu')
+	assert.equal(cleaned.on.includes('not an id'), false)
+	assert.deepEqual(cleaned.off, ['map'])
+	assert.equal(cleanDashboardWidgets({on: [], off: []}), null)
+	assert.equal(cleanDashboardWidgets(null), null)
+	assert.equal(cleanDashboardWidgets([]), null)
+	assert.deepEqual(cleanDashboardWidgets({on: ['cpu'], off: ['cpu']}), {on: ['cpu'], off: []})
+})
 
-	test('signed out, there is no weather', async () => {
-		assert.equal((await req('GET', '/api/weather?lat=30&lon=-86')).status, 401)
-		assert.equal((await req('GET', '/api/weather/places?q=Destin')).status, 401)
-		assert.equal(asked.length, 0)
-	})
-
-	test('widgets are saved, cleaned, refused when bad, and cleared with null', async () => {
-		assert.equal((await req('POST', '/api/auth/login', {username: 'Chris', password: 'correct horse'})).status, 200)
-		let r = await req('POST', '/api/prefs', {homeWidgets: [{id: 'n1', type: 'notes', text: 'hi', extra: 1}]})
-		assert.equal(r.status, 200)
-		assert.deepEqual(r.body.prefs.homeWidgets, [{id: 'n1', type: 'notes', text: 'hi'}])
-		r = await req('POST', '/api/prefs', {homeWidgets: [{id: 'l1', type: 'links', links: [{url: 'javascript:alert(1)'}]}]})
-		assert.equal(r.status, 400)
-		r = await req('GET', '/api/prefs')
-		assert.deepEqual(r.body.prefs.homeWidgets, [{id: 'n1', type: 'notes', text: 'hi'}], 'a refused list leaves the saved one')
-		r = await req('POST', '/api/prefs', {homeWidgets: null})
-		assert.equal(r.body.prefs.homeWidgets, null)
-	})
-
-	test('the weather comes through the server, once per place every ten minutes', async () => {
-		let r = await req('GET', '/api/weather?lat=30.4206&lon=-86.6171')
-		assert.equal(r.status, 200)
-		assert.equal(r.body.forecast.temp, 20)
-		assert.equal(r.body.forecast.days[0].high, 23)
-		assert.equal(asked.length, 1)
-		assert.match(asked[0], /latitude=30\.42&longitude=-86\.62/, 'the place is rounded before it leaves the server')
-		r = await req('GET', '/api/weather?lat=30.4211&lon=-86.6168')
-		assert.equal(r.status, 200)
-		assert.equal(asked.length, 1, 'a nearby ask uses the same answer')
-		assert.equal((await req('GET', '/api/weather?lat=91&lon=0')).status, 400)
-		assert.equal((await req('GET', '/api/weather?lat=abc&lon=0')).status, 400)
-		r = await req('GET', '/api/weather/places?q=Destin')
-		assert.deepEqual(r.body.places, [{name: 'Destin, Florida, United States', lat: 30.39, lon: -86.5}])
-		r = await req('GET', '/api/weather/places?q=D')
-		assert.deepEqual(r.body.places, [], 'too short to search')
-		weatherDown = true
-		r = await req('GET', '/api/weather?lat=10&lon=10')
-		assert.equal(r.status, 502)
-		assert.match(r.body.error.message, /weather service/)
-	})
+test('the account syncs dashboard widgets apart from machine stat picks', () => {
+	assert.ok(SYNCED_PREF_KEYS.includes('dashboardWidgets'))
+	assert.ok(SYNCED_PREF_KEYS.includes('statPicks'))
+	const ui = readFileSync(new URL('../web/src/ui.tsx', import.meta.url), 'utf8')
+	assert.match(ui, /dashboardWidgets\?: \{on: string\[\]; off: string\[\]\} \| null/)
+	assert.match(ui, /cleanDashboardWidgets\(p\?\.dashboardWidgets\)/)
+	assert.match(ui, /statPicks, dashboardWidgets/)
 })
