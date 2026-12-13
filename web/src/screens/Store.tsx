@@ -5,13 +5,17 @@ import {PluginBrowser} from './Plugins'
 import {mutate, query, type Registry, type RegistryApp, type UserApp} from '../api'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {plural} from '../plural'
-import {appUrl, useAction, useApps, useBootstrap, useMachines, useRegistry, useUser} from '../data'
+import {appUrl, useAction, useApps, useBootstrap, useCpu, useDisk, useInstallReview, useMachines, useMemory, useRegistry, useUser} from '../data'
 import {isOwner} from '../isOwner'
 import {FilterBar} from '../FilterBar'
+import {configuredGuestCapacity, mergeCapacity, serverCapacity, storageFit, storageFitText, swarmCapacity} from '../fleet/installFit.ts'
 import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, pickerInstallTargets, installsOf, machineCountLabel, type InstallTarget, type InstallTargetFilter} from '../fleet/installTargets'
+import {installHasSettings, installWizardMove, installWizardPages, type InstallWizardPage} from '../fleet/installWizard.ts'
+import {reviewInstallInput, type ReviewInstallInput} from '../installReview.ts'
 import {useMachineAction} from '../machines/api'
 import {type StoreBinding} from '../fleet/openStore'
-import {isContainerAgent} from '../swarm/guestLink'
+import {guestAgent, isContainerAgent} from '../swarm/guestLink'
+import {useSwarm} from '../swarm/Swarm'
 import {BeforeInstall} from '../beforeInstall'
 import {CategoryChips} from '../CategoryChips'
 import {useDesktop} from '../desktop/context'
@@ -703,7 +707,10 @@ function StoreSheet({
 }) {
 	const boot = useBootstrap()
 	const machines = useMachines()
-	const computers = useQuery({queryKey: ['swarm.list'], queryFn: () => query<{id: string; name: string; online: boolean; guestOf?: string; containerOf?: string; allowed?: {apps?: boolean}; on?: {apps?: boolean}}[]>('swarm.list')})
+	const computers = useSwarm()
+	const cpu = useCpu()
+	const memory = useMemory()
+	const disk = useDisk()
 	const targets = useMemo(
 		() =>
 			pickerInstallTargets({
@@ -715,82 +722,45 @@ function StoreSheet({
 		[boot.server?.device, computers.data, machines.data],
 	)
 	const boundTarget = bound ? (targets.find((t) => t.id === bound.id && t.kind === bound.kind) ?? null) : null
-	const boundReady = !bound || boundTarget?.ability === 'ready'
 	const listsSettled = machines.isSuccess && computers.isSuccess
 	const desk = useDesktop()
 	const openTerminal = desk ? (input: string) => openMachineTerminal(desk, {kind: 'server', input}) : onTerminal
 	const toast = useToast()
 	const action = useAction()
 	const power = useMachineAction()
-	const [choosing, setChoosing] = useState(false)
-	const [reviewing, setReviewing] = useState(false)
+	const [page, setPage] = useState<InstallWizardPage>('about')
+	const [cover, setCover] = useState<InstallWizardPage | null>(null)
+	const [dir, setDir] = useState<1 | -1>(1)
 	const [chosenId, setChosenId] = useState<string | null>(bound?.id ?? null)
 	const [machineQuery, setMachineQuery] = useState('')
 	const [machineSlot, setMachineSlot] = useState<InstallTargetFilter>('all')
 	const [startingId, setStartingId] = useState<string | null>(null)
-	const started = useRef(false)
-	const listRef = useRef<HTMLDivElement>(null)
-	const scrollList = useRef(false)
-	const openChooser = (scroll = false) => {
-		if (scroll && listRef.current) listRef.current.scrollIntoView({block: 'start', behavior: 'smooth'})
-		scrollList.current = scroll && !listRef.current
-		setMachineQuery('')
-		setMachineSlot('all')
-		setChosenId(null)
-		setReviewing(false)
-		setChoosing(true)
-	}
-	useEffect(() => {
-		if (!startInstall || started.current) return
-		if (bound) {
-			if (!listsSettled && !boundTarget) return
-			if (boundTarget?.ability !== 'ready') return
-			started.current = true
-			setChosenId(bound.id)
-			setReviewing(true)
-			return
-		}
-		if (!listsSettled) {
-			if (machines.isError || computers.isError) {
-				started.current = true
-				openChooser()
-			}
-			return
-		}
-		started.current = true
-		if (installAsksForMachine(false, targets.length)) {
-			openChooser()
-			return
-		}
-		const only = targets[0]
-		if (only?.ability !== 'ready') return
-		setChosenId(only.id)
-		setReviewing(true)
-	}, [startInstall, bound, boundTarget, listsSettled, targets, machines.isError, computers.isError])
-	useEffect(() => {
-		// A list that was still loading can turn out to be one machine. A choice that
-		// disappeared is left on the list so this server is never substituted for it.
-		if (!choosing || bound || chosenId || !listsSettled || installAsksForMachine(false, targets.length)) return
-		const only = targets[0]
-		if (only?.ability !== 'ready') return
-		setChosenId(only.id)
-		setChoosing(false)
-		setReviewing(true)
-	}, [choosing, bound, chosenId, listsSettled, targets])
-	useEffect(() => {
-		if (!choosing || !scrollList.current) return
-		scrollList.current = false
-		listRef.current?.scrollIntoView({block: 'start', behavior: 'smooth'})
-	}, [choosing])
+	const [choice, setChoice] = useState<ReviewInstallInput | null>(null)
+	const motionOk = useRef(typeof matchMedia !== 'function' || !matchMedia('(prefers-reduced-motion: reduce)').matches)
+	const wizardRef = useRef<HTMLDivElement>(null)
+	// Get opens on the app write-up. Next is what moves to the destination.
+	void startInstall
 	useEffect(() => {
 		if (!startingId) return
 		const target = targets.find((row) => row.id === startingId)
 		if (target?.ability !== 'ready') return
 		setStartingId(null)
 		setChosenId(target.id)
-		setChoosing(false)
-		setReviewing(true)
 	}, [startingId, targets])
+	useEffect(() => {
+		// One listed machine is the destination. A choice that disappeared is not replaced with this server.
+		if (bound || chosenId || !listsSettled || installAsksForMachine(false, targets.length)) return
+		const only = targets[0]
+		if (only) setChosenId(only.id)
+	}, [bound, chosenId, listsSettled, targets])
+	useEffect(() => {
+		if (!cover) return
+		const timer = window.setTimeout(() => setCover(null), 840)
+		return () => window.clearTimeout(timer)
+	}, [cover, page])
+	useEffect(() => {
+		wizardRef.current?.closest('.sheet-scroll')?.scrollTo({top: 0})
+	}, [page])
 	const [more, setMore] = useState(false)
 	const proseRef = useRef<HTMLDivElement>(null)
 	const [clipped, setClipped] = useState(false)
@@ -806,13 +776,13 @@ function StoreSheet({
 	// "More" shows when the text really is cut off, so a short list of lines gets it too.
 	useLayoutEffect(() => {
 		const el = proseRef.current
-		if (!el || more) return
+		if (!el || more || page !== 'about') return
 		const measure = () => setClipped(isClamped(el))
 		measure()
 		const watch = new ResizeObserver(measure)
 		watch.observe(el)
 		return () => watch.disconnect()
-	}, [view.description, more])
+	}, [view.description, more, page])
 
 	const live = installed.get(app.id)
 	// What it needs that isn't installed yet (an installed app can stand in, e.g. Bitcoin Knots).
@@ -820,42 +790,46 @@ function StoreSheet({
 	const missingDeps = (app.needs ?? app.dependencies ?? []).filter((d) => !covered(d))
 	const incompatible = app.compatible === false || !!app.unsupported
 	const canInstall = !live && !incompatible
-	const chosen = targets.find((t) => t.id === chosenId) ?? null
+	const chosen = targets.find((t) => t.id === chosenId) ?? (bound ? boundTarget : null)
 	const chosenReady = chosen?.ability === 'ready'
 	const machineName = bound?.name || chosen?.name || ''
+	const named = machineName !== ''
 	const shownTargets = filterInstallTargets(targets, machineQuery, machineSlot)
-	const targetGone = reviewing && canInstall && !chosenReady
-	const showList = canInstall && !bound && (choosing || targetGone)
-	// The confirmation, and its install button, stay hidden until a machine is chosen.
-	const showReview = reviewing && canInstall && chosenReady && machineName !== '' && (!bound || boundTarget?.ability === 'ready')
-	const blockedReason = bound && !boundReady ? (boundTarget?.reason || (machines.isLoading || computers.isLoading ? '' : `${bound.name} isn’t available for an install.`)) : ''
+	const asks = !bound && installAsksForMachine(false, targets.length)
 	const liveUrl = live ? appUrl(live, boot.server!.host) : null
-	const detailPerms = Array.isArray(detail.data?.permissions) ? detail.data!.permissions : app.permissions
-	const riskHints = storeRiskHints({oidc: app.oidc ?? detail.data?.oidc, caution: app.caution, permissions: detailPerms})
-	const sourceName = storeDisplayName(app.repo)
-	const beginInstall = () => {
-		if (bound) {
-			if (boundTarget?.ability === 'ready') {
-				setChosenId(bound.id)
-				setReviewing(true)
-			}
+	const preview = useInstallReview(chosenReady ? app.id : null, [], chosen?.id)
+	const hasSettings = preview.isSuccess && installHasSettings(preview.data)
+	const pages = installWizardPages(hasSettings)
+	const downloadKnown = app.installSize != null && app.installSize > 0
+	const capacity = useMemo(() => {
+		if (!chosen) return null
+		if (chosen.kind === 'server') return serverCapacity({threads: cpu.data?.threads, memoryBytes: memory.data?.size, freeBytes: disk.data?.available})
+		if (chosen.kind === 'computer') return swarmCapacity((computers.data ?? []).find((agent) => agent.id === chosen.id)?.metrics)
+		const guest = (machines.data ?? []).find((row) => row.id === chosen.id)
+		return mergeCapacity(swarmCapacity(guestAgent(computers.data ?? [], chosen.id)?.metrics), configuredGuestCapacity(guest))
+	}, [chosen, cpu.data, memory.data, disk.data, computers.data, machines.data])
+	const installInput = !chosenReady || !named ? null : hasSettings ? choice : preview.isSuccess && preview.data ? reviewInstallInput(preview.data, true, {}, false) : null
+	const go = (next: InstallWizardPage, direction: 1 | -1) => {
+		if (next === page) return
+		if (motionOk.current) setCover(page)
+		setDir(direction)
+		setPage(next)
+	}
+	const forward = () => {
+		if (page === 'about') {
+			go('destination', 1)
 			return
 		}
-		if (!listsSettled || installAsksForMachine(false, targets.length)) {
-			openChooser(true)
+		if (page === 'destination') {
+			go(installWizardMove(pages, 'destination', 1), 1)
 			return
 		}
-		const only = targets[0]
-		if (only?.ability !== 'ready') {
-			openChooser(true)
-			return
-		}
-		setChosenId(only.id)
-		setReviewing(true)
+		if (page === 'settings') go('install', 1)
 	}
 	const startGuest = (target: InstallTarget) => {
 		if (!target.start) return
 		haptic(8)
+		setChosenId(target.id)
 		setStartingId(target.id)
 		power.mutate({
 			path: target.start === 'resume' ? 'machines.resume' : 'machines.start',
@@ -863,44 +837,55 @@ function StoreSheet({
 			done: target.start === 'resume' ? `${target.name} resumed` : `${target.name} is starting`,
 		})
 	}
+	const runInstall = () => {
+		const target = confirmInstallTarget(chosen)
+		if (!target || !installInput) {
+			if (!target) go('destination', -1)
+			return
+		}
+		action.mutate(
+			{
+				path: 'apps.install',
+				input: {appId: app.id, ...installInput, target},
+				...(target === 'server'
+					? {adding: [...missingDeps.map((d) => all.find((a) => a.id === d)).filter((a): a is StoreApp => !!a), app].map((a) => ({id: a.id, name: a.name, icon: a.icon}))}
+					: {}),
+				done: `Installing ${app.name}…`,
+			},
+			{onSuccess: () => setPage('about')},
+		)
+	}
+	const frame = (id: InstallWizardPage) => {
+		const on = id === page
+		const under = id === cover
+		const wiping = on && cover != null && motionOk.current
+		return `store-wizard-page${wiping ? (dir > 0 ? ' wipe-forward' : ' wipe-back') : ''}${under ? ' is-under' : on ? '' : ' is-idle'}`
+	}
+	const visible = (id: InstallWizardPage) => id === page || id === cover
+	const nextDisabled = page === 'destination' ? !(chosenReady && (preview.isSuccess || preview.isError)) : page === 'settings' ? choice == null : false
+	const detailPerms = Array.isArray(detail.data?.permissions) ? detail.data!.permissions : app.permissions
+	const riskHints = storeRiskHints({oidc: app.oidc ?? detail.data?.oidc, caution: app.caution, permissions: detailPerms})
+	const sourceName = storeDisplayName(app.repo)
 
 	return (
 		<Sheet open onClose={onClose} label={app.name}>
-			<SheetHeader icon={<AppIcon src={app.icon} name={app.name} size={72} />} title={app.name} subtitle={app.developer ?? sourceName} onClose={onClose} />
-
-			{showReview ? (
-				<BeforeInstall
-					appId={app.id}
-					appName={app.name}
-					machineName={machineName}
-					installSize={app.installSize}
-					pending={action.isPending}
-					cancelLabel="Back"
-					openTerminal={openTerminal}
-					target={chosen?.id}
-					onInstall={(input) => {
-						const target = confirmInstallTarget(chosen)
-						if (!target) {
-							setChoosing(true)
-							setReviewing(false)
-							return
-						}
-						action.mutate(
-							{
-								path: 'apps.install',
-								input: {appId: app.id, ...input, target},
-								...(target === 'server'
-									? {adding: [...missingDeps.map((d) => all.find((a) => a.id === d)).filter((a): a is StoreApp => !!a), app].map((a) => ({id: a.id, name: a.name, icon: a.icon}))}
-									: {}),
-								done: `Installing ${app.name}…`,
-							},
-							{onSuccess: () => setReviewing(false)},
-						)
-					}}
-					onCancel={() => setReviewing(false)}
-				/>
-			) : (
-				<>
+			<SheetHeader
+				icon={
+					<>
+						{page !== 'about' && (
+							<button type="button" className="icon-btn" aria-label="Back" onClick={() => go(installWizardMove(pages, page, -1), -1)}>
+								<Icon name="back" size={18} />
+							</button>
+						)}
+						<AppIcon src={app.icon} name={app.name} size={72} />
+					</>
+				}
+				title={app.name}
+				subtitle={app.developer ?? sourceName}
+				onClose={onClose}
+			/>
+			<div className="store-wizard" ref={wizardRef}>
+				<div className={frame('about')} aria-hidden={page !== 'about'}>
 					{live ? (
 						<div className="primary-row">
 							{isAppBusy(live.state) ? (
@@ -945,50 +930,33 @@ function StoreSheet({
 								</>
 							)}
 						</div>
-					) : incompatible ? (
-						<div className="error" role="alert">
-							<Icon name="alert" size={18} />
-							{app.unsupported ?? 'This app needs a newer version of My Own Data Center.'}
-						</div>
 					) : (
-						<>
-							{bound && boundTarget?.start && !boundReady ? (
-								<div className="primary-row">
-									<button className="btn primary" onClick={() => startGuest(boundTarget)} disabled={power.isPending}>
-										<Icon name="play" size={20} />
-										{boundTarget.start === 'resume' ? 'Resume' : 'Start'} {bound.name}
+						incompatible && (
+							<div className="error" role="alert">
+								<Icon name="alert" size={18} />
+								{app.unsupported ?? 'This app needs a newer version of My Own Data Center.'}
+							</div>
+						)
+					)}
+					{canInstall && missingDeps.length > 0 && (
+						<div className="glass" style={{marginBottom: 16, borderRadius: 18, overflow: 'hidden'}}>
+							<div style={{padding: '14px 16px 4px', fontSize: 13, fontWeight: 650, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '.05em'}}>
+								Needs {missingDeps.length > 1 ? 'these apps' : 'this app'} · installed with it
+							</div>
+							{missingDeps.map((d) => {
+								const dep = all.find((a) => a.id === d)
+								return (
+									<button key={d} className="row" style={{minHeight: 60}} onClick={() => dep && onSelect(dep)} disabled={!dep}>
+										<AppIcon src={dep?.icon} name={dep?.name ?? d} size={38} />
+										<span className="main">
+											<b>{dep?.name ?? d}</b>
+											{dep?.tagline && <span>{dep.tagline}</span>}
+										</span>
+										<Icon name="chevron" size={18} className="chev" />
 									</button>
-								</div>
-							) : (
-								<div className="primary-row">
-									<button className="btn primary" onClick={beginInstall} disabled={action.isPending || !!blockedReason}>
-										<Icon name="download" size={20} />
-										Install{bound?.name ? ` on ${bound.name}` : ''}
-									</button>
-								</div>
-							)}
-							{blockedReason && !boundTarget?.start && <p className="footer-note" style={{textAlign: 'left'}}>{blockedReason}</p>}
-							{missingDeps.length > 0 && (
-								<div className="glass" style={{marginBottom: 16, borderRadius: 18, overflow: 'hidden'}}>
-									<div style={{padding: '14px 16px 4px', fontSize: 13, fontWeight: 650, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '.05em'}}>
-										Needs {missingDeps.length > 1 ? 'these apps' : 'this app'} · installed with it
-									</div>
-									{missingDeps.map((d) => {
-										const dep = all.find((a) => a.id === d)
-										return (
-											<button key={d} className="row" style={{minHeight: 60}} onClick={() => dep && onSelect(dep)} disabled={!dep}>
-												<AppIcon src={dep?.icon} name={dep?.name ?? d} size={38} />
-												<span className="main">
-													<b>{dep?.name ?? d}</b>
-													{dep?.tagline && <span>{dep.tagline}</span>}
-												</span>
-												<Icon name="chevron" size={18} className="chev" />
-											</button>
-										)
-									})}
-								</div>
-							)}
-						</>
+								)
+							})}
+						</div>
 					)}
 					{(app.repo || riskHints.length > 0) && !live && (
 						<div className="store-trust detail" style={{marginBottom: 14}}>
@@ -1019,7 +987,6 @@ function StoreSheet({
 							</span>
 						</div>
 					)}
-
 					<div className="store-stats">
 						<div>
 							<small>Version</small>
@@ -1037,7 +1004,6 @@ function StoreSheet({
 							<b>{app.installSize ? bytes(app.installSize, 0) : '–'}</b>
 						</div>
 					</div>
-
 					{app.tagline && <p style={{margin: '0 0 16px', fontSize: 17, fontWeight: 600, letterSpacing: '-0.01em'}}>{app.tagline}</p>}
 					{(view.gallery?.length ?? 0) > 0 && (
 						<div className="gallery">
@@ -1066,56 +1032,176 @@ function StoreSheet({
 						</p>
 					)}
 					{app.repo && <p className="footer-note" style={{textAlign: 'left', marginTop: 18}}>From {sourceName}</p>}
-					{showList && (
-						<div className="store-machine-pick" ref={listRef}>
-							<div className="section-head" style={{margin: '18px 0 8px'}}>
-								<h2>Install on</h2>
+				</div>
+				<div className={frame('destination')} aria-hidden={page !== 'destination'}>
+					<div className="store-machine-pick">
+						<div className="section-head" style={{margin: '0 0 8px'}}>
+							<h2>Install on</h2>
+						</div>
+						{!listsSettled ? (
+							<div className="glass card" style={{display: 'flex', gap: 12, alignItems: 'center', borderRadius: 18}}>
+								<span className="spinner" /> Checking machines…
 							</div>
-							{targetGone && (
-								<p className="footer-note" style={{textAlign: 'left'}}>
-									{chosen?.reason || 'That computer isn’t available for an install.'}
-								</p>
-							)}
-							<FilterBar
-								query={machineQuery}
-								onQuery={setMachineQuery}
-								queryLabel="Find a machine"
-								placeholder="Name"
-								slotsLabel="Which machines"
-								slots={MACHINE_SLOTS.map((slot) => ({id: slot.id, label: slot.label, pressed: machineSlot === slot.id}))}
-								onSlot={setMachineSlot}
-							/>
-							{shownTargets.length === 0 ? (
-								<p className="quiet">No machines match.</p>
-							) : (
-								<div className="glass group store-machine-list">
-									{shownTargets.map((t) =>
-										t.ability === 'ready' ? (
-											<button key={`${t.kind}:${t.id}`} type="button" className="row" onClick={() => (setChosenId(t.id), setChoosing(false), setReviewing(true))}>
-												<span className="main">
-													<b>{t.name}</b>
-													<span>{installKindLabel(t.kind)}</span>
-												</span>
-											</button>
-										) : (
-											<div key={`${t.kind}:${t.id}`} className="row static">
-												<span className="main">
-													<b>{t.name}</b>
-													<span>{t.reason}</span>
-												</span>
-												{t.start && (
-													<button type="button" className="btn small" disabled={power.isPending && startingId === t.id} onClick={() => startGuest(t)}>
-														{power.isPending && startingId === t.id ? <span className="spinner" /> : t.start === 'resume' ? 'Resume' : 'Start'}
-													</button>
-												)}
-											</div>
-										),
+						) : bound ? (
+							<div className="glass group">
+								<div className="row static">
+									<span className="main">
+										<b>{bound.name}</b>
+										<span>{boundTarget?.reason || (boundTarget ? installKindLabel(boundTarget.kind) : `${bound.name} isn’t available for an install.`)}</span>
+									</span>
+									{boundTarget?.start && (
+										<button type="button" className="btn small" disabled={power.isPending && startingId === boundTarget.id} onClick={() => startGuest(boundTarget)}>
+											{power.isPending && startingId === boundTarget.id ? <span className="spinner" /> : boundTarget.start === 'resume' ? 'Resume' : 'Start'}
+										</button>
 									)}
 								</div>
-							)}
+							</div>
+						) : asks ? (
+							<>
+								<FilterBar
+									query={machineQuery}
+									onQuery={setMachineQuery}
+									queryLabel="Find a machine"
+									placeholder="Name"
+									slotsLabel="Which machines"
+									slots={MACHINE_SLOTS.map((slot) => ({id: slot.id, label: slot.label, pressed: machineSlot === slot.id}))}
+									onSlot={setMachineSlot}
+								/>
+								{shownTargets.length === 0 ? (
+									<p className="quiet">No machines match.</p>
+								) : (
+									<div className="glass group store-machine-list">
+										{shownTargets.map((t) =>
+											t.ability === 'ready' ? (
+												<button key={`${t.kind}:${t.id}`} type="button" className="row" aria-pressed={chosenId === t.id} onClick={() => setChosenId(t.id)}>
+													<span className="main">
+														<b>{t.name}</b>
+														<span>{installKindLabel(t.kind)}</span>
+													</span>
+												</button>
+											) : (
+												<div key={`${t.kind}:${t.id}`} className="row static" aria-pressed={chosenId === t.id} onClick={() => setChosenId(t.id)}>
+													<span className="main">
+														<b>{t.name}</b>
+														<span>{t.reason}</span>
+													</span>
+													{t.start && (
+														<button type="button" className="btn small" disabled={power.isPending && startingId === t.id} onClick={(e) => (e.stopPropagation(), startGuest(t))}>
+															{power.isPending && startingId === t.id ? <span className="spinner" /> : t.start === 'resume' ? 'Resume' : 'Start'}
+														</button>
+													)}
+												</div>
+											),
+										)}
+									</div>
+								)}
+							</>
+						) : chosen ? (
+							<div className="glass group">
+								<div className="row static">
+									<span className="main">
+										<b>{chosen.name}</b>
+										<span>{chosen.reason || installKindLabel(chosen.kind)}</span>
+									</span>
+									{chosen.start && (
+										<button type="button" className="btn small" disabled={power.isPending && startingId === chosen.id} onClick={() => startGuest(chosen)}>
+											{power.isPending && startingId === chosen.id ? <span className="spinner" /> : chosen.start === 'resume' ? 'Resume' : 'Start'}
+										</button>
+									)}
+								</div>
+							</div>
+						) : (
+							<p className="quiet">{chosenId ? 'That computer isn’t available for an install.' : 'No machine is available.'}</p>
+						)}
+						{capacity && (
+							<div className="glass group" style={{marginTop: 16}}>
+								<div className="row static">
+									<span className="main">
+										<b>CPU</b>
+										<span>{capacity.cores == null ? 'Not known' : plural(capacity.cores, 'core')}</span>
+									</span>
+								</div>
+								<div className="row static">
+									<span className="main">
+										<b>Memory</b>
+										<span>{capacity.memoryBytes == null ? 'Not known' : bytes(capacity.memoryBytes, 1, 1024)}</span>
+									</span>
+								</div>
+								<div className="row static">
+									<span className="main">
+										<b>Storage</b>
+										<span>
+											{capacity.freeBytes == null ? storageFitText(storageFit(null, app.installSize), downloadKnown) : `${bytes(capacity.freeBytes, 0)} free. ${storageFitText(storageFit(capacity.freeBytes, app.installSize), downloadKnown)}`}
+										</span>
+									</span>
+								</div>
+							</div>
+						)}
+						{chosenReady && preview.isPending && <p className="footer-note" style={{textAlign: 'left'}}>Checking what it needs…</p>}
+						{chosen?.start && !chosenReady && <p className="footer-note" style={{textAlign: 'left'}}>Start it to continue.</p>}
+						{preview.isError && <p className="footer-note" style={{textAlign: 'left'}}>{(preview.error as Error).message}</p>}
+					</div>
+				</div>
+				{(hasSettings || visible('settings')) && (
+					<div className={frame('settings')} aria-hidden={page !== 'settings'}>
+						<BeforeInstall
+							appId={app.id}
+							appName={app.name}
+							machineName={machineName}
+							installSize={app.installSize}
+							pending={action.isPending}
+							cancelLabel="Back"
+							openTerminal={openTerminal}
+							target={chosen?.id}
+							heading="Settings"
+							hideActions
+							onChoice={setChoice}
+							onInstall={() => {}}
+							onCancel={() => go('destination', -1)}
+						/>
+					</div>
+				)}
+				<div className={frame('install')} aria-hidden={page !== 'install'}>
+					<h3 style={{margin: '0 0 6px', fontSize: 18, fontWeight: 680}}>Install now</h3>
+					<p className="prose" style={{margin: '0 0 16px'}}>
+						{app.name} will be installed on {machineName || 'this machine'}
+						{downloadKnown ? ` (${bytes(app.installSize, 0)} download)` : ''}.
+					</p>
+					{!hasSettings && (preview.data?.alsoInstalls?.length ?? 0) > 0 && (
+						<div className="glass" style={{marginBottom: 16, borderRadius: 18, overflow: 'hidden'}}>
+							<div style={{padding: '14px 16px 4px', fontSize: 13, fontWeight: 650, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '.05em'}}>Also installs</div>
+							{preview.data!.alsoInstalls!.map((dep) => (
+								<div className="perm" key={dep.id}>
+									<AppIcon src={dep.icon} name={dep.name} size={34} />
+									<span className="main">
+										<b>{dep.name}</b>
+										<span>installed first</span>
+									</span>
+								</div>
+							))}
 						</div>
 					)}
-				</>
+					{preview.isError && (
+						<div className="error" role="alert">
+							<Icon name="alert" size={18} />
+							{(preview.error as Error).message}
+						</div>
+					)}
+				</div>
+			</div>
+			{canInstall && (
+				<div className="store-wizard-nav">
+					{page === 'install' ? (
+						<button type="button" className="btn primary block" disabled={!installInput || action.isPending} onClick={runInstall}>
+							{action.isPending ? <span className="spinner" /> : <Icon name="download" size={20} />}
+							Install Now
+						</button>
+					) : (
+						<button type="button" className="btn primary block" disabled={nextDisabled} onClick={forward}>
+							Next
+						</button>
+					)}
+				</div>
 			)}
 		</Sheet>
 	)

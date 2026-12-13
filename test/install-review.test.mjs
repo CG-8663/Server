@@ -278,6 +278,6 @@ test('extra access stays checked only for the same permissions and typed paths',
 
 test('store install review stays open until the install request succeeds', async () => {
 	const store = await readFile(new URL('../web/src/screens/Store.tsx', import.meta.url), 'utf8')
-	const block = store.match(/<BeforeInstall[\s\S]*?\/>/)?.[0] ?? ''
-	assert.match(block, /onSuccess:\s*\(\)\s*=>\s*setReviewing\(false\)/)
+	assert.match(store, /onSuccess:\s*\(\)\s*=>\s*setPage\('about'\)/)
+	assert.doesNotMatch(store, /onSuccess:\s*\(\)\s*=>\s*onClose\(\)/)
 })
