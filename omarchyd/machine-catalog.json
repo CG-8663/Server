@@ -244,7 +244,7 @@
       "arch": "amd64",
       "kind": "iso",
       "install": "manual",
-      "url": "https://mirror.csclub.uwaterloo.ca/linuxmint/stable/22.3/linuxmint-22.3-cinnamon-64bit.iso",
+      "url": "https://mirrors.kernel.org/linuxmint/stable/22.3/linuxmint-22.3-cinnamon-64bit.iso",
       "sha256": "a081ab202cfda17f6924128dbd2de8b63518ac0531bcfe3f1a1b88097c459bd4",
       "sizeMb": 3092
     },
