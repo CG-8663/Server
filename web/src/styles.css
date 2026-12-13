@@ -11732,8 +11732,7 @@ button.file-tree-chev {
 .store-picker {
 	margin-bottom: 10px;
 }
-.store-picker .store-count,
-.store-target-picker .store-count {
+.store-picker .store-count {
 	margin-left: 2px;
 	padding: 0 7px;
 	border-radius: 999px;
@@ -11741,22 +11740,9 @@ button.file-tree-chev {
 	font-weight: 700;
 	background: color-mix(in srgb, currentColor 14%, transparent);
 }
-/* Which machine receives Get / Install — visible before tapping Get. */
-.store-install-on {
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-	margin: 0 0 12px;
-}
-.store-install-label {
-	font-size: 12.5px;
-	font-weight: 650;
-	color: var(--muted);
-	letter-spacing: 0.02em;
-	padding-inline: 4px;
-}
-.store-target-picker {
-	margin-bottom: 0;
+.store-machine-list {
+	max-height: min(52vh, 440px);
+	overflow: auto;
 }
 .store-trust {
 	display: flex;

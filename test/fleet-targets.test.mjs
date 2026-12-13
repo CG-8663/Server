@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 
 import {installTargetId} from '../omarchyd/install-target.mjs'
-import {computerInstallInput, confirmInstallTarget, guestInstallInput, installKindLabel, installTargets, installsOf, machineCountLabel, SERVER_INSTALL_ID} from '../web/src/fleet/installTargets.ts'
+import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, installTargets, installsOf, machineCountLabel, SERVER_INSTALL_ID} from '../web/src/fleet/installTargets.ts'
 import {matchThemeName} from '../web/src/swarm/themePicker.ts'
 import {themeAction} from '../web/src/theme/themeAction.ts'
 
@@ -56,6 +56,29 @@ test('a guest without an online connector is never an install target', () => {
 		targets.map((t) => t.id),
 		[SERVER_INSTALL_ID],
 	)
+})
+
+test('install asks for a machine only when the store is not already aimed and more than one can take it', () => {
+	assert.equal(installAsksForMachine(true, 4), false)
+	assert.equal(installAsksForMachine(false, 1), false)
+	assert.equal(installAsksForMachine(false, 0), false)
+	assert.equal(installAsksForMachine(false, 2), true)
+})
+
+test('a machine filter matches the name and the kind', () => {
+	const targets = installTargets({
+		serverName: 'Den',
+		computers: [
+			computerInstallInput({id: 'kitchen', name: 'Kitchen', online: true}),
+			computerInstallInput({id: 'loft', name: 'Loft', online: true}),
+		],
+		guests: [guestInstallInput({id: 'ubuntu', name: 'Ubuntu lab', state: 'running', connector: true})],
+	})
+	assert.deepEqual(filterInstallTargets(targets, '', 'all').map((t) => t.id), ['server', 'kitchen', 'loft', 'ubuntu'])
+	assert.deepEqual(filterInstallTargets(targets, '  kit ', 'all').map((t) => t.id), ['kitchen'])
+	assert.deepEqual(filterInstallTargets(targets, 'lab', 'computer').map((t) => t.id), [])
+	assert.deepEqual(filterInstallTargets(targets, '', 'guest').map((t) => t.id), ['ubuntu'])
+	assert.deepEqual(filterInstallTargets(targets, 'den', 'server').map((t) => t.id), ['server'])
 })
 
 test('an app count is shown only when it is on more than one machine', () => {

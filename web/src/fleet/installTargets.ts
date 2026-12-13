@@ -65,6 +65,22 @@ export function installTargets(input: {serverName: string; computers: readonly C
 	return [server, ...computers, ...guests]
 }
 
+export type InstallTargetFilter = 'all' | InstallKind
+
+/** The store asks only when it was not opened from a machine and more than one machine can take the install. */
+export function installAsksForMachine(bound: boolean, readyCount: number): boolean {
+	return !bound && readyCount > 1
+}
+
+/** Name search plus a kind chip. A blank search matches every name. */
+export function filterInstallTargets(targets: readonly InstallTarget[], query: string, slot: InstallTargetFilter): InstallTarget[] {
+	const needle = query.trim().toLowerCase()
+	return targets.filter((target) => {
+		if (slot !== 'all' && target.kind !== slot) return false
+		return needle === '' || target.name.toLowerCase().includes(needle)
+	})
+}
+
 export function installKindLabel(kind: InstallKind): string {
 	if (kind === 'server') return 'This server'
 	if (kind === 'computer') return 'Computer'

@@ -7,7 +7,8 @@ import {queryProblem, useBrowserOnline} from '../connection'
 import {plural} from '../plural'
 import {appUrl, useAction, useApps, useBootstrap, useMachines, useRegistry, useUser} from '../data'
 import {isOwner} from '../isOwner'
-import {computerInstallInput, confirmInstallTarget, guestInstallInput, installKindLabel, installTargets, installsOf, machineCountLabel, SERVER_INSTALL_ID, type InstallTarget} from '../fleet/installTargets'
+import {FilterBar} from '../FilterBar'
+import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, installTargets, installsOf, machineCountLabel, type InstallTargetFilter} from '../fleet/installTargets'
 import {type StoreBinding} from '../fleet/openStore'
 import {isContainerAgent} from '../swarm/guestLink'
 import {BeforeInstall} from '../beforeInstall'
@@ -94,25 +95,6 @@ export function Store({onOpenInstalled, onBack, onTerminal, bound = null}: {onOp
 		}
 		return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name))
 	}, [registry.data, storeKey])
-	const boot = useBootstrap()
-	const machines = useMachines()
-	const computers = useQuery({queryKey: ['swarm.list'], queryFn: () => query<{id: string; name: string; online: boolean; guestOf?: string; containerOf?: string}[]>('swarm.list')})
-	const targets = useMemo(
-		() =>
-			installTargets({
-				serverName: boot.server?.device || 'This server',
-				// System containers are not App Store targets (no Podman on stock LXC images).
-				computers: (computers.data ?? []).filter((a) => !a.guestOf && !isContainerAgent(a)).map(computerInstallInput),
-				guests: (machines.data ?? []).map((m) => guestInstallInput({id: m.id, name: m.name, state: m.state, connector: (computers.data ?? []).some((a) => a.guestOf === m.id && a.online)})),
-			}),
-		[boot.server?.device, computers.data, machines.data],
-	)
-	const [browseTargetId, setBrowseTargetId] = useState<string>(SERVER_INSTALL_ID)
-	useEffect(() => {
-		if (bound) return
-		if (!targets.some((t) => t.id === browseTargetId)) setBrowseTargetId(targets[0]?.id ?? SERVER_INSTALL_ID)
-	}, [bound, targets, browseTargetId])
-	const browseTarget = bound ? null : (targets.find((t) => t.id === browseTargetId) ?? targets[0] ?? null)
 	// A store that's gone (removed) falls back to all of them.
 	useEffect(() => {
 		if (storeKey !== 'all' && registry.data && !storeList.some((st) => st.key === storeKey)) setStoreKey('all')
@@ -183,30 +165,6 @@ export function Store({onOpenInstalled, onBack, onTerminal, bound = null}: {onOp
 							{st.count != null && <span className="store-count">{st.count}</span>}
 						</button>
 					))}
-				</div>
-			)}
-			{!bound && targets.length > 0 && (
-				<div className="store-install-on" role="group" aria-label="Install on">
-					<span className="store-install-label">Install on</span>
-					<div className="chips store-target-picker" role="listbox" aria-label="Machine for installs" onKeyDown={(e) => rovingKeyDown(e, TAB_SELECTOR, 'horizontal')}>
-						{targets.map((t) => (
-							<button
-								key={`${t.kind}:${t.id}`}
-								type="button"
-								role="option"
-								aria-selected={browseTarget?.id === t.id}
-								tabIndex={browseTarget?.id === t.id ? 0 : -1}
-								className={`chip${browseTarget?.id === t.id ? ' on' : ''}`}
-								onClick={() => {
-									haptic(5)
-									setBrowseTargetId(t.id)
-								}}
-							>
-								{t.name}
-								<span className="store-count">{installKindLabel(t.kind)}</span>
-							</button>
-						))}
-					</div>
 				</div>
 			)}
 			<SearchField value={q} onChange={setQ} placeholder={oneStore ? `Search ${oneStore.name}` : 'Search apps'} />
@@ -333,13 +291,12 @@ export function Store({onOpenInstalled, onBack, onTerminal, bound = null}: {onOp
 
 			{selected && (
 				<StoreSheet
-					key={`${selected.app.id}:${bound?.kind ?? 'any'}:${bound?.id ?? ''}:${browseTarget?.id ?? ''}`}
+					key={`${selected.app.id}:${bound?.kind ?? 'any'}:${bound?.id ?? ''}`}
 					app={selected.app}
 					startInstall={selected.install}
 					all={all}
 					installed={installed}
 					bound={bound}
-					preferredTarget={browseTarget}
 					onSelect={(a) => setSelected({app: a})}
 					onClose={() => setSelected(null)}
 					onTerminal={onTerminal}
@@ -716,13 +673,19 @@ function FeaturedCard({app, onPick}: {app: StoreApp; onPick: () => void}) {
 	)
 }
 
+const MACHINE_SLOTS: {id: InstallTargetFilter; label: string}[] = [
+	{id: 'all', label: 'All'},
+	{id: 'server', label: 'This server'},
+	{id: 'computer', label: 'Computers'},
+	{id: 'guest', label: 'Virtual machines'},
+]
+
 function StoreSheet({
 	app,
 	startInstall,
 	all,
 	installed,
 	bound,
-	preferredTarget,
 	onSelect,
 	onClose,
 	onTerminal,
@@ -732,7 +695,6 @@ function StoreSheet({
 	all: StoreApp[]
 	installed: Map<string, UserApp>
 	bound: StoreBinding | null
-	preferredTarget: InstallTarget | null
 	onSelect: (a: StoreApp) => void
 	onClose: () => void
 	onOpenApp?: (app: UserApp) => void
@@ -745,31 +707,69 @@ function StoreSheet({
 		() =>
 			installTargets({
 				serverName: boot.server?.device || 'This server',
+				// System containers are not App Store targets (no Podman on stock LXC images).
 				computers: (computers.data ?? []).filter((a) => !a.guestOf && !isContainerAgent(a)).map(computerInstallInput),
 				guests: (machines.data ?? []).map((m) => guestInstallInput({id: m.id, name: m.name, state: m.state, connector: (computers.data ?? []).some((a) => a.guestOf === m.id && a.online)})),
 			}),
 		[boot.server?.device, computers.data, machines.data],
 	)
 	const boundTarget = bound ? (targets.find((t) => t.id === bound.id && t.kind === bound.kind) ?? null) : null
-	const preferredReady = preferredTarget && targets.some((t) => t.id === preferredTarget.id && t.ability === 'ready')
 	const boundReady = !bound || boundTarget?.ability === 'ready'
+	const listsSettled = machines.isSuccess && computers.isSuccess
 	const desk = useDesktop()
 	const openTerminal = desk ? (input: string) => openMachineTerminal(desk, {kind: 'server', input}) : onTerminal
 	const toast = useToast()
 	const action = useAction()
-	const presetId = bound?.id ?? (preferredReady ? preferredTarget!.id : null)
-	const [choosing, setChoosing] = useState(!!startInstall && !presetId)
+	const [choosing, setChoosing] = useState(false)
 	const [reviewing, setReviewing] = useState(false)
-	const [chosenId, setChosenId] = useState<string | null>(presetId)
+	const [chosenId, setChosenId] = useState<string | null>(bound?.id ?? null)
+	const [machineQuery, setMachineQuery] = useState('')
+	const [machineSlot, setMachineSlot] = useState<InstallTargetFilter>('all')
 	const started = useRef(false)
+	const openChooser = () => {
+		setMachineQuery('')
+		setMachineSlot('all')
+		setChosenId(null)
+		setReviewing(false)
+		setChoosing(true)
+	}
 	useEffect(() => {
-		if (!startInstall || !presetId || started.current) return
-		const ready = bound ? boundTarget?.ability === 'ready' : preferredReady
-		if (!ready) return
+		if (!startInstall || started.current) return
+		if (bound) {
+			if (!listsSettled && !boundTarget) return
+			if (boundTarget?.ability !== 'ready') return
+			started.current = true
+			setChosenId(bound.id)
+			setReviewing(true)
+			return
+		}
+		if (!listsSettled) {
+			if (machines.isError || computers.isError) {
+				started.current = true
+				openChooser()
+			}
+			return
+		}
 		started.current = true
-		setChosenId(presetId)
+		if (installAsksForMachine(false, targets.length)) {
+			openChooser()
+			return
+		}
+		const only = targets[0]
+		if (!only) return
+		setChosenId(only.id)
 		setReviewing(true)
-	}, [startInstall, presetId, bound, boundTarget, preferredReady])
+	}, [startInstall, bound, boundTarget, listsSettled, targets, machines.isError, computers.isError])
+	useEffect(() => {
+		// A list that was still loading can turn out to be one machine. A choice that
+		// disappeared is left on the list so this server is never substituted for it.
+		if (!choosing || bound || chosenId || !listsSettled || installAsksForMachine(false, targets.length)) return
+		const only = targets[0]
+		if (!only) return
+		setChosenId(only.id)
+		setChoosing(false)
+		setReviewing(true)
+	}, [choosing, bound, chosenId, listsSettled, targets])
 	const [more, setMore] = useState(false)
 	const proseRef = useRef<HTMLDivElement>(null)
 	const [clipped, setClipped] = useState(false)
@@ -801,7 +801,8 @@ function StoreSheet({
 	const canInstall = !live && !incompatible
 	const chosen = targets.find((t) => t.id === chosenId) ?? null
 	const chosenReady = chosen?.ability === 'ready'
-	const machineName = bound?.name || chosen?.name || preferredTarget?.name || ''
+	const machineName = bound?.name || chosen?.name || ''
+	const shownTargets = filterInstallTargets(targets, machineQuery, machineSlot)
 	const targetGone = reviewing && canInstall && !chosenReady
 	const showChooser = canInstall && (choosing || (targetGone && !bound))
 	// The confirmation, and its install button, stay hidden until a machine is chosen.
@@ -813,19 +814,20 @@ function StoreSheet({
 	const sourceName = storeDisplayName(app.repo)
 	const beginInstall = () => {
 		if (bound) {
-			if (boundTarget?.ability === 'ready') setReviewing(true)
+			if (boundTarget?.ability === 'ready') {
+				setChosenId(bound.id)
+				setReviewing(true)
+			}
 			return
 		}
-		if (chosenReady && chosenId) {
-			setReviewing(true)
+		if (!listsSettled || installAsksForMachine(false, targets.length)) {
+			openChooser()
 			return
 		}
-		if (preferredReady && preferredTarget) {
-			setChosenId(preferredTarget.id)
-			setReviewing(true)
-			return
-		}
-		setChoosing(true)
+		const only = targets[0]
+		if (!only) return
+		setChosenId(only.id)
+		setReviewing(true)
 	}
 
 	return (
@@ -845,16 +847,29 @@ function StoreSheet({
 							{chosen?.reason || 'That computer isn’t available for an install.'}
 						</p>
 					)}
-					<div className="glass group">
-						{targets.map((t) => (
-							<button key={`${t.kind}:${t.id}`} type="button" className="row" disabled={t.ability !== 'ready'} onClick={() => (setChosenId(t.id), setChoosing(false), setReviewing(true))}>
-								<span className="main">
-									<b>{t.name}</b>
-									<span>{t.ability === 'ready' ? installKindLabel(t.kind) : t.reason}</span>
-								</span>
-							</button>
-						))}
-					</div>
+					<FilterBar
+						query={machineQuery}
+						onQuery={setMachineQuery}
+						queryLabel="Find a machine"
+						placeholder="Name"
+						slotsLabel="Which machines"
+						slots={MACHINE_SLOTS.map((slot) => ({id: slot.id, label: slot.label, pressed: machineSlot === slot.id}))}
+						onSlot={setMachineSlot}
+					/>
+					{shownTargets.length === 0 ? (
+						<p className="quiet">No machines match.</p>
+					) : (
+						<div className="glass group store-machine-list">
+							{shownTargets.map((t) => (
+								<button key={`${t.kind}:${t.id}`} type="button" className="row" disabled={t.ability !== 'ready'} onClick={() => (setChosenId(t.id), setChoosing(false), setReviewing(true))}>
+									<span className="main">
+										<b>{t.name}</b>
+										<span>{t.ability === 'ready' ? installKindLabel(t.kind) : t.reason}</span>
+									</span>
+								</button>
+							))}
+						</div>
+					)}
 				</>
 			) : showReview ? (
 				<BeforeInstall
@@ -943,14 +958,9 @@ function StoreSheet({
 							<div className="primary-row">
 								<button className="btn primary" onClick={beginInstall} disabled={action.isPending || !!blockedReason}>
 									<Icon name="download" size={20} />
-									Install{machineName ? ` on ${machineName}` : ''}
+									Install{bound?.name ? ` on ${bound.name}` : ''}
 								</button>
 							</div>
-							{!bound && preferredTarget && !blockedReason && (
-								<p className="footer-note" style={{textAlign: 'left'}}>
-									Installs on {preferredTarget.name}. Change the target at the top of the App Store.
-								</p>
-							)}
 							{blockedReason && <p className="footer-note" style={{textAlign: 'left'}}>{blockedReason}</p>}
 							{missingDeps.length > 0 && (
 								<div className="glass" style={{marginBottom: 16, borderRadius: 18, overflow: 'hidden'}}>
