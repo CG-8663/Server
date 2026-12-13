@@ -4,6 +4,18 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.156',
+		date: '2026-12-13',
+		title: 'Windows stays connected, and shows it',
+		added: [
+			'A connected Windows PC shows an icon by the clock: green when connected, a red dot while its screen is seen or a terminal is open, and a menu to open your server or pause.',
+		],
+		fixed: [
+			'Opening the desktop of a Windows PC no longer drops its connection over and over.',
+			'A Windows desktop that sometimes stayed blank now opens every time.',
+		],
+	},
+	{
 		version: '0.9.155',
 		date: '2026-12-13',
 		title: 'Choose a machine, and back up off this server',
