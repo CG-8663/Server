@@ -16,6 +16,7 @@ import {wallpaperBlocked} from './desktop/wallpaperGate'
 import {backgroundFitClass, backgroundFitOf, tileBackgroundSize, type BackgroundFit} from './backgroundFit'
 import {resolvePrefsUpdate} from './photoPrefs'
 import {cleanPins, loadPins, PINS_KEY, pinsAfterWait, pinsToUpload, queuePinEdit, type DashboardPin} from './fleet/pins'
+import {cleanHomeWidgets, type HomeWidget} from '../../omarchyd/homeWidgets.mjs'
 import {createPrefsSync, SYNCED_PREF_KEYS} from './prefsSync'
 import {cleanTutorials, type TutorialId} from './tutorials'
 import {darkenForTextOn, darkenHslForWhite, hslToRgb, legibleMuted, parseRgbColor, pickOnAccent, resolveCssColor} from './theme/contrast'
@@ -794,6 +795,8 @@ export type Prefs = {
 	dashboardWidgets?: {on: string[]; off: string[]} | null
 	/** Order of Home's sections. Null means Performance now, Performance over time, Activity, Places, Pins. */
 	dashboardSections?: DashboardSectionId[] | null
+	/** Weather, notes, clocks and links on Home. Null means none. */
+	homeWidgets?: HomeWidget[] | null
 	/** Machines, guests, and apps pinned on Home. Null means this account has not saved pins yet. */
 	pins?: DashboardPin[] | null
 	/** Which temperature sensors this account shows. Null means each sensor's own default. */
@@ -840,11 +843,13 @@ function clean(p: Partial<Prefs> | null | undefined): Prefs {
 	const statPicks = cleanStatPicks(p?.statPicks)
 	const dashboardWidgets = cleanDashboardWidgets(p?.dashboardWidgets)
 	const dashboardSections = cleanDashboardSections(p?.dashboardSections)
+	const widgetList = cleanHomeWidgets(p?.homeWidgets)
+	const homeWidgets = widgetList.ok ? widgetList.value : null
 	const pins = cleanPins(p?.pins)
 	const tempPicks = cleanTempPicks(p?.tempPicks)
 	const tempUnit = p?.tempUnit === 'f' ? 'f' : null
 	const dismissedTutorials = cleanTutorials(p?.dismissedTutorials)
-	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, ...cleanOmarchyApp(p), solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, pins, tempPicks, tempUnit, dismissedTutorials}
+	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, ...cleanOmarchyApp(p), solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, homeWidgets, pins, tempPicks, tempUnit, dismissedTutorials}
 }
 export function readPrefs(): Prefs {
 	try {

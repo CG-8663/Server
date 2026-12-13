@@ -13789,3 +13789,185 @@ input.temp-unit-box.fallback:checked {
 	padding-left: 0;
 	padding-right: 0;
 }
+
+/* ---- Home widgets: weather, notes, clocks, links (home/HomeWidgets.tsx) ---- */
+.hw-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+	gap: 10px;
+}
+.hw-grid > .hw-card {
+	margin: 0;
+}
+.hw-card {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	min-width: 0;
+	min-height: 132px;
+	padding: 12px 14px;
+	border-radius: 20px;
+	text-align: left;
+	font: inherit;
+	color: var(--fg);
+}
+button.hw-card {
+	cursor: pointer;
+}
+.hw-card.is-wide {
+	grid-column: 1 / -1;
+}
+.hw-head {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	font-size: 13px;
+	font-weight: 600;
+	color: var(--fg-2);
+	min-width: 0;
+}
+.hw-ellipsis {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	min-width: 0;
+}
+.hw-empty {
+	margin: auto 0;
+	color: var(--fg-2);
+	font-size: 14px;
+}
+.hw-weather-now {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin-top: 4px;
+}
+.hw-temp {
+	font-size: 34px;
+	font-weight: 600;
+	line-height: 1.05;
+	font-variant-numeric: tabular-nums;
+	letter-spacing: -0.02em;
+}
+.hw-time {
+	margin-top: 6px;
+	font-size: 28px;
+	white-space: nowrap;
+}
+.hw-line {
+	font-size: 14px;
+	font-weight: 550;
+}
+.hw-sub,
+.hw-dim {
+	font-size: 13px;
+	color: var(--fg-2);
+	font-variant-numeric: tabular-nums;
+}
+.hw-days {
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	gap: 6px;
+	margin-top: 8px;
+	padding-top: 8px;
+	border-top: 1px solid var(--line-2);
+}
+.hw-day {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 3px;
+	font-size: 13px;
+	font-variant-numeric: tabular-nums;
+}
+.hw-note {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	font-size: 14px;
+	line-height: 1.4;
+	display: -webkit-box;
+	-webkit-line-clamp: 6;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+.hw-zones,
+.hw-links {
+	display: grid;
+	gap: 4px;
+	margin-top: auto;
+}
+.hw-zone {
+	display: flex;
+	justify-content: space-between;
+	gap: 8px;
+	font-size: 13px;
+	color: var(--fg-2);
+	font-variant-numeric: tabular-nums;
+}
+.hw-zone b {
+	color: var(--fg);
+	font-weight: 600;
+}
+.hw-link {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	min-height: 30px;
+	padding: 4px 8px;
+	border-radius: 10px;
+	background: var(--glass);
+	color: var(--fg);
+	text-decoration: none;
+	font-size: 14px;
+}
+.hw-settings {
+	display: grid;
+	gap: 12px;
+	padding: 4px 16px 24px;
+}
+.hw-settings textarea {
+	width: 100%;
+	resize: vertical;
+	font: inherit;
+}
+.hw-row-main {
+	all: unset;
+	cursor: pointer;
+	flex: 1;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+}
+.hw-row-main > span {
+	color: var(--fg-2);
+	font-size: 13px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.hw-inline {
+	font: inherit;
+	color: var(--fg);
+	background: var(--glass);
+	border: 1px solid var(--line-2);
+	border-radius: 10px;
+	padding: 8px 10px;
+	min-width: 0;
+}
+.hw-grow {
+	flex: 1;
+}
+.hw-add-link {
+	display: grid;
+	gap: 8px;
+}
+.hw-edit {
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--accent);
+	background: none;
+	border: 0;
+	padding: 6px 4px;
+	cursor: pointer;
+}
