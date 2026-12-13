@@ -171,7 +171,7 @@ function extraButtons(name: string, shown: MoreItem[], onPick: (id: string) => v
 	))
 }
 
-/** One file: icon, name, size, then Copy, the actions that fit, More, and Open last so the Open buttons line up. */
+/** One file: icon, name, size, then Copy, the actions that fit, More when one does not, and Open last so the Open buttons line up. */
 export function TreeFile({source, path, name, size, depth, entry, actions}: {source: TreeSource; path: string; name: string; size?: number; depth: number; entry?: FileEntry; actions: TreeActions}) {
 	const node = {path, name, entry, dir: false}
 	const extras: MoreItem[] = []
@@ -182,8 +182,8 @@ export function TreeFile({source, path, name, size, depth, entry, actions}: {sou
 	if (actions.onFavorite && source.kind !== 'container') extras.push({id: 'favorite', label: 'Favorite'})
 	const toServer = (source.kind === 'computer' || source.kind === 'container') && !!actions.onToServer
 	const canCopy = !!actions.onCopy
-	const reserved = (canCopy ? 1 : 0) + (toServer ? 1 : 0) + 2
-	const {rowRef, nameRef, extra} = useExtraActions(reserved)
+	const pinned = (canCopy ? 1 : 0) + (toServer ? 1 : 0) + 1
+	const {rowRef, nameRef, extra} = useExtraActions(pinned, extras.length)
 	const pick = (id: string) => {
 		if (id === 'cut') actions.onCut?.(source, node)
 		else if (id === 'trash') actions.onDelete?.(source, node)
@@ -202,7 +202,7 @@ export function TreeFile({source, path, name, size, depth, entry, actions}: {sou
 					{toServer && <Act label={`To Server ${name}`} title="To Server" icon="server" onClick={() => actions.onToServer?.(source, node)} />}
 					{canCopy && <Act label={`Copy ${name}`} title="Copy" icon="copy" onClick={() => actions.onCopy?.(source, node)} />}
 					{extraButtons(name, extras.slice(0, extra), pick)}
-					<MoreMenu name={name} items={extras.slice(extra)} onPick={pick} />
+					{extra < extras.length && <MoreMenu name={name} items={extras.slice(extra)} onPick={pick} />}
 					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFile(source, {...node, size})} />
 				</span>
 			</div>
@@ -229,8 +229,8 @@ export function TreeFolder({source, path, name, depth, entry, actions, icon = 'f
 	const toServer = (source.kind === 'computer' || source.kind === 'container') && !!actions.onToServer
 	const canCopy = !!actions.onCopy
 	const canPaste = !!actions.paste
-	const reserved = (canCopy ? 1 : 0) + (toServer ? 1 : 0) + (canPaste ? 1 : 0) + 2
-	const {rowRef, nameRef, extra} = useExtraActions(reserved)
+	const pinned = (canCopy ? 1 : 0) + (toServer ? 1 : 0) + (canPaste ? 1 : 0) + 1
+	const {rowRef, nameRef, extra} = useExtraActions(pinned, extras.length)
 	const pick = (id: string) => {
 		if (id === 'new-folder') actions.onNewFolder?.(source, node)
 		else if (id === 'trash') actions.onDelete?.(source, node)
@@ -261,7 +261,7 @@ export function TreeFolder({source, path, name, depth, entry, actions, icon = 'f
 							onClipBook={() => actions.paste?.onClipBook(source, path)}
 						/>
 					)}
-					<MoreMenu name={name} items={extras.slice(extra)} onPick={pick} />
+					{extra < extras.length && <MoreMenu name={name} items={extras.slice(extra)} onPick={pick} />}
 					<Act label={`Open ${name}`} title="Open" icon="open" onClick={() => actions.onOpenFolder(source, path)} />
 				</span>
 			</div>

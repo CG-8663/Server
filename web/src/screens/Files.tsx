@@ -2418,8 +2418,8 @@ const FileRow = memo(function FileRow({
   const showCopy = !selecting && !inTrash && !f.path.startsWith("/Trash/") && !!onCopy && (isDir(f) || canAct("copy"));
   const showToServer = !selecting && !inTrash && !f.path.startsWith("/Trash/") && !!onToServer && offeredToServer(f.path);
   const showPaste = !selecting && !inTrash && !f.path.startsWith("/Trash/") && isDir(f) && !!onPasteBook;
-  const reserved = (showCopy ? 1 : 0) + (showToServer ? 1 : 0) + (showPaste ? 1 : 0) + (selecting ? 0 : 2);
-  const {rowRef, nameRef, extra} = useExtraActions(reserved);
+  const pinned = (showCopy ? 1 : 0) + (showToServer ? 1 : 0) + (showPaste ? 1 : 0) + (selecting ? 0 : 1);
+  const {rowRef, nameRef, extra} = useExtraActions(pinned, moreItems.length);
   const shown = moreItems.slice(0, extra);
   const rest = moreItems.slice(extra);
   return (
@@ -2518,7 +2518,7 @@ const FileRow = memo(function FileRow({
               onClipBook={() => onPasteBook(f)}
             />
           )}
-          <MoreMenu name={f.name} items={rest} onPick={(id) => onMoreItem(id, f)} />
+          {rest.length > 0 && <MoreMenu name={f.name} items={rest} onPick={(id) => onMoreItem(id, f)} />}
           <button
             type="button"
             className="ftree-go"
