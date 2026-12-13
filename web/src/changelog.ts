@@ -4,6 +4,16 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.154',
+		date: '2026-12-13',
+		title: 'Widgets, Windows desktop, and community themes',
+		added: [
+			'Home widgets: weather, notes, clocks and links. Add them from the pencil on Home → Widgets. They follow your account to every screen.',
+			'Remote desktop on a Windows computer works without TightVNC: the connector shares the screen, mouse and keyboard itself. Update its connector to get it.',
+			'Themes from the community, checked by hand, with who made them. The first is Cyan Sanctuary by Lee Shand. Made one? Send it in from the Themes page.',
+		],
+	},
+	{
 		version: '0.9.153',
 		date: '2026-12-13',
 		title: 'Newer machines, and the list you left',
