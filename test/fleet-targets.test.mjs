@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
 import {installTargetId} from '../omarchyd/install-target.mjs'
@@ -93,7 +94,7 @@ test('install asks for a machine only when the store is not already aimed and mo
 	assert.equal(installAsksForMachine(false, 2), true)
 })
 
-test('a machine filter matches the name and the kind', () => {
+test('a machine filter matches the name and physical or virtual', async () => {
 	const targets = installTargets({
 		serverName: 'Den',
 		computers: [
@@ -104,9 +105,16 @@ test('a machine filter matches the name and the kind', () => {
 	})
 	assert.deepEqual(filterInstallTargets(targets, '', 'all').map((t) => t.id), ['server', 'kitchen', 'loft', 'ubuntu'])
 	assert.deepEqual(filterInstallTargets(targets, '  kit ', 'all').map((t) => t.id), ['kitchen'])
-	assert.deepEqual(filterInstallTargets(targets, 'lab', 'computer').map((t) => t.id), [])
-	assert.deepEqual(filterInstallTargets(targets, '', 'guest').map((t) => t.id), ['ubuntu'])
-	assert.deepEqual(filterInstallTargets(targets, 'den', 'server').map((t) => t.id), ['server'])
+	assert.deepEqual(filterInstallTargets(targets, '', 'physical').map((t) => t.id), ['server', 'kitchen', 'loft'])
+	assert.deepEqual(filterInstallTargets(targets, 'lab', 'physical').map((t) => t.id), [])
+	assert.deepEqual(filterInstallTargets(targets, '', 'virtual').map((t) => t.id), ['ubuntu'])
+	assert.deepEqual(filterInstallTargets(targets, 'den', 'physical').map((t) => t.id), ['server'])
+	const store = await readFile(new URL('../web/src/screens/Store.tsx', import.meta.url), 'utf8')
+	assert.match(store, /id: 'all', label: 'All'/)
+	assert.match(store, /id: 'physical', label: 'Physical'/)
+	assert.match(store, /id: 'virtual', label: 'Virtual'/)
+	assert.doesNotMatch(store, /label: 'Computers'/)
+	assert.doesNotMatch(store, /label: 'Virtual machines'/)
 })
 
 test('an app count is shown only when it is on more than one machine', () => {

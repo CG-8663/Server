@@ -89,18 +89,19 @@ export function pickerInstallTargets(input: {serverName: string; computers: read
 	return [...ready, ...guests]
 }
 
-export type InstallTargetFilter = 'all' | InstallKind
+export type InstallTargetFilter = 'all' | 'physical' | 'virtual'
 
 /** The store asks only when it was not opened from a machine and more than one machine can take the install. */
 export function installAsksForMachine(bound: boolean, readyCount: number): boolean {
 	return !bound && readyCount > 1
 }
 
-/** Name search plus a kind chip. A blank search matches every name. */
+/** Name search plus All, Physical, or Virtual. Physical is this server and computers. A blank search matches every name. */
 export function filterInstallTargets(targets: readonly InstallTarget[], query: string, slot: InstallTargetFilter): InstallTarget[] {
 	const needle = query.trim().toLowerCase()
 	return targets.filter((target) => {
-		if (slot !== 'all' && target.kind !== slot) return false
+		if (slot === 'physical' && target.kind === 'guest') return false
+		if (slot === 'virtual' && target.kind !== 'guest') return false
 		return needle === '' || target.name.toLowerCase().includes(needle)
 	})
 }

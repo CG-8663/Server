@@ -680,9 +680,8 @@ function FeaturedCard({app, onPick}: {app: StoreApp; onPick: () => void}) {
 
 const MACHINE_SLOTS: {id: InstallTargetFilter; label: string}[] = [
 	{id: 'all', label: 'All'},
-	{id: 'server', label: 'This server'},
-	{id: 'computer', label: 'Computers'},
-	{id: 'guest', label: 'Virtual machines'},
+	{id: 'physical', label: 'Physical'},
+	{id: 'virtual', label: 'Virtual'},
 ]
 
 function InstallFrame({className, hidden, children}: {className: string; hidden: boolean; children: ReactNode}) {
