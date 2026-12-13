@@ -3,7 +3,8 @@
 # minutes so it's back on its own after a crash, sleep or lost network. It stays on until you turn it
 # off on this PC (Start menu: "My Own Data Center connector - Turn off"). No Administrator prompt.
 # What it can do on Windows: the terminal, files (read, move, delete), power, and remote desktop
-# (through TightVNC, which this offers to install, set to accept connections from this PC only).
+# (the connector shares the screen itself; TightVNC, which this offers as an extra, set to accept
+# connections from this PC only, also shows the sign-in screen and administrator prompts).
 # Disks, backups and services need Linux.
 param(
     [string]$Server = "",
@@ -159,10 +160,12 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-# Remote desktop: Windows has nothing built in that the connector can share, so it uses TightVNC (free,
-# GPL). Installed once with the owner's OK (one Windows permission prompt), set to accept connections
-# from this PC only, with a random password the connector reads from TightVNC's settings and never sends
-# anywhere. A TightVNC that is already installed is left exactly as it is.
+# Remote desktop: the connector shares the screen and types itself, as you, with nothing else installed.
+# TightVNC (free, GPL) is an extra: it runs as a Windows service, so it can also show the sign-in screen
+# and administrator prompts, which an ordinary program can't. Installed only with the owner's yes (one
+# Windows permission prompt), set to accept connections from this PC only, with a random password the
+# connector reads from TightVNC's settings and never sends anywhere. A TightVNC that is already
+# installed is left exactly as it is.
 $WantsDesktop = (-not $Allow) -or (($Allow -split ",") -contains "desktop")
 # TightVNC 2.8 (its MSI from tightvnc.com, signed by GlavSoft). Not winget: winget now installs TightVNC
 # 4, which keeps its settings and passwords elsewhere and signs in differently, so the connector can't
@@ -181,13 +184,14 @@ $Tvnc = if ($WantsDesktop) { Get-TightVnc } else { $null }
 $TvncNewer = $Tvnc -and ($Tvnc.Version -match "^([3-9]|\d\d)\.")
 if ($WantsDesktop -and ($TvncNewer -or -not (Test-Path "HKLM:\SOFTWARE\TightVNC\Server"))) {
     Write-Host ""
-    Write-Host "Remote desktop on Windows uses TightVNC 2.8, a free screen sharing program."
-    Write-Host "It will accept connections from this PC only; the connector signs in to it and shows your screen in My Own Data Center."
+    Write-Host "Remote desktop works without anything else: the connector shares this screen itself."
+    Write-Host "Optional: TightVNC 2.8, a free screen sharing program, also shows the Windows sign-in screen and administrator prompts."
+    Write-Host "It would accept connections from this PC only; the connector signs in to it."
     if ($TvncNewer) {
-        Write-Host "TightVNC $($Tvnc.Version) is on this PC. The connector can't use TightVNC 3 or later, so setup replaces it with TightVNC 2.8." -ForegroundColor Yellow
+        Write-Host "TightVNC $($Tvnc.Version) is on this PC. The connector can't use TightVNC 3 or later, so this would replace it with TightVNC 2.8." -ForegroundColor Yellow
     }
-    $answer = Read-Host "Install TightVNC 2.8 for remote desktop? Windows asks for permission once [Y/n]"
-    if ($answer -notmatch "^(n|no)$") {
+    $answer = Read-Host "Install TightVNC 2.8 for remote desktop as well? Windows asks for permission once [y/N]"
+    if ($answer -match "^(y|yes)$") {
         $Bits = if ([Environment]::Is64BitOperatingSystem) { "64bit" } else { "32bit" }
         $Msi = Join-Path $InstallDir "tightvnc-setup.msi"
         $TvncFetch = "import sys,urllib.request as u; open(sys.argv[2],'wb').write(u.urlopen(sys.argv[1],timeout=120).read())"
