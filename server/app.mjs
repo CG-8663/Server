@@ -19,6 +19,7 @@ import express from 'express'
 import WebSocket, {WebSocketServer} from 'ws'
 
 import {connectorScriptName} from '../omarchyd/connector.mjs'
+import {cleanHomeWidgets, forecastUrl, placesUrl, readForecast, readPlaces} from '../omarchyd/homeWidgets.mjs'
 import {virtualInterface} from '../omarchyd/system.mjs'
 import {dualProtocolServer, fromLocalProxy, wantsUpgrade} from '../omarchyd/tls.mjs'
 import {linkProxy} from '../omarchyd/proxy-link.mjs'
@@ -1733,8 +1734,10 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const cleanTempPicks = (value) => cleanPicks(value, TEMP_ID)
 	const cleanStatPicks = (value) => cleanPicks(value, STAT_ID)
 	const cleanDashboardWidgets = (value) => cleanPicks(value, STAT_ID)
-	// Home section order. The same ids as web/src/home/sections.ts. An older list of three is still accepted.
-	const DASHBOARD_SECTION_IDS = ['now', 'over-time', 'activity', 'places', 'pins']
+	// Home section order. The same ids as web/src/home/sections.ts. An older list of three, or of five
+	// (before Widgets), is still accepted; Widgets goes first in it.
+	const DASHBOARD_SECTION_IDS = ['widgets', 'now', 'over-time', 'activity', 'places', 'pins']
+	const BEFORE_WIDGETS_IDS = DASHBOARD_SECTION_IDS.filter((id) => id !== 'widgets')
 	const LEGACY_SECTION_IDS = ['performance', 'activity', 'places']
 	const cleanDashboardSections = (value) => {
 		if (!Array.isArray(value)) return {ok: false}
@@ -1745,8 +1748,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 		let order = null
 		if (ids.length === DASHBOARD_SECTION_IDS.length && ids.every((id) => DASHBOARD_SECTION_IDS.includes(id))) order = ids
+		else if (ids.length === BEFORE_WIDGETS_IDS.length && ids.every((id) => BEFORE_WIDGETS_IDS.includes(id))) order = ['widgets', ...ids]
 		else if (ids.length === LEGACY_SECTION_IDS.length && ids.every((id) => LEGACY_SECTION_IDS.includes(id))) {
-			order = []
+			order = ['widgets']
 			for (const id of ids) {
 				if (id === 'performance') order.push('now', 'over-time')
 				else order.push(id)
@@ -1838,7 +1842,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	api.post('/prefs', catchSave(async (req, res) => {
 		const session = requireSession(req, res)
 		if (!session) return
-		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, pins, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
+		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, homeWidgets, pins, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
 		const patch = {}
 		// How the assistant looks for this account (character, name, motion). Appearance only: it never
 		// reaches the assistant itself. Checked field by field; anything else is dropped.
@@ -1948,6 +1952,12 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				patch.dashboardSections = order.value
 			}
 		}
+		// Home widgets (weather, notes, clocks, links) for this account. Null is none.
+		if (homeWidgets !== undefined) {
+			const list = cleanHomeWidgets(homeWidgets)
+			if (!list.ok) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad widgets'}})
+			patch.homeWidgets = list.value
+		}
 		// Home pins. The same list on every phone and desktop signed in to this account.
 		// pinsMerge is a first copy from a browser that has never read a saved list. It adds to
 		// the list already stored. A later edit sends pins alone and replaces the list.
@@ -1970,6 +1980,47 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 		res.json({prefs: await savePrefs(session.accountId, patch)})
 	}))
+
+	// Weather for the Home widget, from Open-Meteo. The server asks, so the browser never talks to
+	// another site, and a place asked by several people or screens is asked once every ten minutes.
+	const weatherCache = new Map()
+	const weatherAsk = async (key, url, read) => {
+		const hit = weatherCache.get(key)
+		if (hit && Date.now() - hit.at < 10 * 60_000) return hit.value
+		const r = await fetchImpl(url, {signal: AbortSignal.timeout(8000), headers: {accept: 'application/json'}})
+		if (!r.ok) throw new Error(`weather ${r.status}`)
+		const value = read(await r.json())
+		if (weatherCache.size > 200) weatherCache.delete(weatherCache.keys().next().value)
+		weatherCache.set(key, {at: Date.now(), value})
+		return value
+	}
+	api.get('/weather', async (req, res) => {
+		const session = requireSession(req, res)
+		if (!session) return
+		const lat = Number(req.query.lat)
+		const lon = Number(req.query.lon)
+		if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad place'}})
+		const la = Math.round(lat * 100) / 100
+		const lo = Math.round(lon * 100) / 100
+		try {
+			const forecast = await weatherAsk(`f:${la},${lo}`, forecastUrl(la, lo), readForecast)
+			if (!forecast) return res.status(502).json({error: {code: 'UPSTREAM', message: 'The weather service sent something unexpected.'}})
+			res.set('Cache-Control', 'no-store').json({forecast})
+		} catch {
+			res.status(502).json({error: {code: 'UPSTREAM', message: 'Couldn’t reach the weather service from this server.'}})
+		}
+	})
+	api.get('/weather/places', async (req, res) => {
+		const session = requireSession(req, res)
+		if (!session) return
+		const q = String(req.query.q ?? '').replace(/\s+/g, ' ').trim()
+		if (q.length < 2 || q.length > 80) return res.json({places: []})
+		try {
+			res.set('Cache-Control', 'no-store').json({places: await weatherAsk(`p:${q.toLowerCase()}`, placesUrl(q), readPlaces)})
+		} catch {
+			res.status(502).json({error: {code: 'UPSTREAM', message: 'Couldn’t reach the weather service from this server.'}})
+		}
+	})
 
 	// The desktop's own layout and look (wallpaper, style, dock, icons), per account, so every
 	// browser you sign in on shows the same desktop. The browser checks the contents when it reads them.
