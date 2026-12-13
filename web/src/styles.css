@@ -13803,3 +13803,20 @@ input.temp-unit-box.fallback:checked {
 	padding-left: 0;
 	padding-right: 0;
 }
+/* Community themes: who made it, and how to send one in (OmarchyThemes.tsx) */
+.omt-by {
+	padding: 0 10px;
+	font-size: 12px;
+	opacity: 0.75;
+	text-align: left;
+}
+.omt-submit {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	margin: 12px 2px 4px;
+	font-size: 14px;
+	font-weight: 600;
+	color: var(--accent);
+	text-decoration: none;
+}
