@@ -4,6 +4,22 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.153',
+		date: '2026-12-13',
+		title: 'Newer machines, and the list you left',
+		added: [
+			'Create Ubuntu 26.10 desktop or server, Fedora 45 desktop or server, or Alpine Linux 3.25.',
+			'On a machine, Back returns to the same tab, filter, and place in the list. Opening one in a desktop window leaves that list where it was.',
+			'Buttons, fields, and tiles keep one size on the phone and in a window.',
+			'This server’s built-in list also adds the CachyOS 261123 installer beside 261122.',
+		],
+		fixed: [
+			'Files hides More when every action already fits on the row.',
+			'Copying a container on a joined computer opens that computer’s copy.',
+			'Linux Mint’s installer downloads from a mirror whose certificate is still valid.',
+		],
+	},
+	{
 		version: '0.9.152',
 		date: '2026-12-12',
 		title: 'Your own names and icons',

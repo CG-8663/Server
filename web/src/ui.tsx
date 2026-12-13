@@ -427,19 +427,21 @@ export function useScreenLock(ref: RefObject<HTMLElement>, guardTouch = true, en
 }
 
 // ---- bottom sheet -----------------------------------------------------------
-export function Sheet({open, onClose, label, children, tall, bare = false}: {open: boolean; onClose: () => void; label: string; children: ReactNode; tall?: boolean; bare?: boolean}) {
+export function Sheet({open, onClose, label, children, tall, parked = false, bare = false}: {open: boolean; onClose: () => void; label: string; children: ReactNode; tall?: boolean; parked?: boolean; bare?: boolean}) {
 	const ref = useRef<HTMLDivElement>(null)
 	const scrollRef = useRef<HTMLDivElement>(null)
 	const portalRoot = usePortalRoot()
 	const start = useRef<{y: number; t: number} | null>(null)
 	const [drag, setDrag] = useState(0)
-	useDialogFocus(open, ref, onClose)
+	// A parked sheet stays mounted under the page that covered it, so Back reveals the same scroll and tab.
+	const live = open && !parked
+	useDialogFocus(live, ref, onClose)
 	useEffect(() => {
-		if (!open) return
+		if (!live) return
 		return lockPageScroll()
-	}, [open])
+	}, [live])
 	useEffect(() => {
-		if (!open) return
+		if (!live) return
 		const root = document.documentElement
 		root.dataset.sheets = String(Number(root.dataset.sheets || 0) + 1)
 		return () => {
@@ -447,7 +449,7 @@ export function Sheet({open, onClose, label, children, tall, bare = false}: {ope
 			if (left <= 0) delete root.dataset.sheets
 			else root.dataset.sheets = String(left)
 		}
-	}, [open])
+	}, [live])
 	if (!open) return null
 	// Drag the handle or the header down to dismiss, and only when the page is already at the top.
 	// A drag that starts on the page itself scrolls that page. The close button is the accessible path.
@@ -477,8 +479,9 @@ export function Sheet({open, onClose, label, children, tall, bare = false}: {ope
 		setDrag(0)
 	}
 	// Portalled to <body> so a transformed/animated ancestor can't re-anchor position: fixed.
+	// The wrapper stays put when the sheet is parked, so the scroll inside it is the same scroll.
 	return createPortal(
-		<>
+		<div hidden={parked} style={parked ? {display: 'none'} : undefined}>
 			<button className="scrim" aria-label="Close" onClick={onClose} tabIndex={-1} style={drag > 0 ? {opacity: Math.max(0.2, 1 - drag / 400)} : undefined} />
 			<div
 				ref={ref}
@@ -505,7 +508,7 @@ export function Sheet({open, onClose, label, children, tall, bare = false}: {ope
 					</>
 				)}
 			</div>
-		</>,
+		</div>,
 		portalRoot,
 	)
 }

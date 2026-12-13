@@ -27,7 +27,7 @@ export function Cheatsheet({onClose}: {onClose: () => void}) {
 			<div className="hypr-sheet" role="dialog" aria-label="Keybindings" onClick={(e) => e.stopPropagation()}>
 				<header>
 					<h2>Keybindings</h2>
-					<button className="icon-btn" aria-label="Close" onClick={onClose}>
+					<button className="round-btn" aria-label="Close" onClick={onClose}>
 						×
 					</button>
 				</header>
