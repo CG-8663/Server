@@ -33,13 +33,14 @@ export const S3_PROVIDER_INFO = {
 	},
 }
 
+const DNS_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
 const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 const BUCKET_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{1,61}[a-zA-Z0-9]$/
-const ACCOUNT_ID_RE = /^[a-zA-Z0-9-]{6,64}$/
-const REGION_RE = /^[a-z0-9-]{1,64}$/
+const ACCOUNT_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]{4,61}[a-zA-Z0-9]$/
+const REGION_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
 const PREFIX_SEG_RE = /^[^\\:*?"<>|\x00-\x1f]{1,100}$/
-const R2_ENDPOINT_RE = /^https:\/\/([a-zA-Z0-9-]+)(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com$/i
-const B2_ENDPOINT_RE = /^https?:\/\/s3\.([a-z0-9-]+)\.backblazeb2\.com$/i
+const R2_ENDPOINT_RE = new RegExp(`^https:\\/\\/(${DNS_LABEL})(?:\\.${DNS_LABEL})*\\.r2\\.cloudflarestorage\\.com$`, 'i')
+const B2_ENDPOINT_RE = new RegExp(`^https:\\/\\/s3\\.(${DNS_LABEL})\\.backblazeb2\\.com$`, 'i')
 
 const clampInt = (v, lo, hi, d) => (Number.isInteger(v) && v >= lo && v <= hi ? v : d)
 const sha256Hex = (buf) => createHash('sha256').update(buf).digest('hex')
@@ -72,6 +73,51 @@ export function cleanS3Prefix(raw, fallback = 'omarchy-server') {
 	return parts.join('/')
 }
 
+export function cleanS3Endpoint(provider, rawEndpoint, {allowInsecureEndpoint = false} = {}) {
+	const p = cleanS3Provider(provider)
+	const label = S3_PROVIDER_INFO[p].label
+	let raw = String(rawEndpoint ?? '').trim().replace(/\/+$/, '')
+	if (!raw) throw new RpcError('BAD_REQUEST', `Enter a valid ${label} endpoint URL`)
+	if (!/^https?:\/\//i.test(raw)) raw = `https://${raw}`
+	if (/[\s\x00-\x1f]/.test(raw)) {
+		throw new RpcError('BAD_REQUEST', `Enter a valid ${label} endpoint URL`)
+	}
+
+	let u
+	try {
+		u = new URL(raw)
+	} catch {
+		throw new RpcError('BAD_REQUEST', `Enter a valid ${label} endpoint URL`)
+	}
+
+	const isLocalHttp = allowInsecureEndpoint && u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')
+	if (u.protocol !== 'https:' && !isLocalHttp) {
+		throw new RpcError('BAD_REQUEST', `The ${label} endpoint must use HTTPS`)
+	}
+	if (u.username || u.password || u.search || u.hash || (u.pathname && u.pathname !== '/')) {
+		throw new RpcError('BAD_REQUEST', `Enter just the ${label} endpoint host (without a path or query string)`)
+	}
+	const endpoint = `${u.protocol}//${u.host}`
+	if (isLocalHttp) return {endpoint, accountId: '', region: ''}
+	if (u.port) {
+		throw new RpcError('BAD_REQUEST', p === 'r2' ? 'Use a Cloudflare R2 endpoint ending in .r2.cloudflarestorage.com' : 'Use a Backblaze B2 S3 endpoint like s3.us-west-004.backblazeb2.com')
+	}
+
+	if (p === 'r2') {
+		const m = R2_ENDPOINT_RE.exec(endpoint)
+		if (!m) {
+			throw new RpcError('BAD_REQUEST', 'Use a Cloudflare R2 endpoint ending in .r2.cloudflarestorage.com')
+		}
+		return {endpoint, accountId: m[1], region: ''}
+	}
+
+	const m = B2_ENDPOINT_RE.exec(endpoint)
+	if (!m) {
+		throw new RpcError('BAD_REQUEST', 'Use a Backblaze B2 S3 endpoint like s3.us-west-004.backblazeb2.com')
+	}
+	return {endpoint, accountId: '', region: m[1].toLowerCase()}
+}
+
 export function cleanS3Config(input = {}, {allowInsecureEndpoint = false} = {}) {
 	const provider = cleanS3Provider(input.provider)
 	const info = S3_PROVIDER_INFO[provider]
@@ -93,43 +139,15 @@ export function cleanS3Config(input = {}, {allowInsecureEndpoint = false} = {}) 
 			if (!REGION_RE.test(r)) throw new RpcError('BAD_REQUEST', 'Enter a valid Backblaze B2 region')
 			rawEndpoint = `https://s3.${r}.backblazeb2.com`
 		}
-	} else if (!/^https?:\/\//i.test(rawEndpoint)) {
-		rawEndpoint = `https://${rawEndpoint}`
 	}
 
-	if (/[\s\x00-\x1f]/.test(rawEndpoint)) {
-		throw new RpcError('BAD_REQUEST', `Enter a valid ${label} endpoint URL`)
-	}
-
-	let u
-	try {
-		u = new URL(rawEndpoint)
-	} catch {
-		throw new RpcError('BAD_REQUEST', `Enter a valid ${label} endpoint URL`)
-	}
-
-	const isLocalHttp = allowInsecureEndpoint && u.protocol === 'http:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')
-	if (u.protocol !== 'https:' && !isLocalHttp) {
-		throw new RpcError('BAD_REQUEST', `The ${label} endpoint must use HTTPS`)
-	}
-	if (u.username || u.password || u.search || u.hash || (u.pathname && u.pathname !== '/')) {
-		throw new RpcError('BAD_REQUEST', `Enter just the ${label} endpoint host (without a path or query string)`)
-	}
-	const endpoint = `${u.protocol}//${u.host}`
-
-	if (provider === 'r2' && !accountId) {
-		const m = R2_ENDPOINT_RE.exec(endpoint)
-		if (m) accountId = m[1]
-	}
+	const checked = cleanS3Endpoint(provider, rawEndpoint, {allowInsecureEndpoint})
+	const endpoint = checked.endpoint
+	if (provider === 'r2' && !accountId && checked.accountId) accountId = checked.accountId
 
 	let region = String(input.region ?? '').trim().toLowerCase()
 	if (!region) {
-		if (provider === 'backblaze') {
-			const m = B2_ENDPOINT_RE.exec(endpoint)
-			region = m ? m[1].toLowerCase() : info.defaultRegion
-		} else {
-			region = info.defaultRegion
-		}
+		region = provider === 'backblaze' && checked.region ? checked.region : info.defaultRegion
 	}
 	if (!REGION_RE.test(region)) {
 		throw new RpcError('BAD_REQUEST', `Enter a valid ${label} region`)
@@ -180,9 +198,10 @@ export function cleanS3Credentials(input = {}, fallback = {}, provider = 'r2') {
 	return {accessKeyId, secretAccessKey}
 }
 
-export function resticS3Repo(cfg, creds, subPrefix = 'server') {
+export function resticS3Repo(cfg, creds, subPrefix = 'server', {allowInsecureEndpoint = false} = {}) {
+	const {endpoint} = cleanS3Endpoint(cfg?.provider, cfg?.endpoint, {allowInsecureEndpoint})
 	const fullPrefix = [cfg.prefix, subPrefix].filter(Boolean).join('/')
-	const repoUrl = fullPrefix ? `s3:${cfg.endpoint}/${cfg.bucket}/${fullPrefix}` : `s3:${cfg.endpoint}/${cfg.bucket}`
+	const repoUrl = fullPrefix ? `s3:${endpoint}/${cfg.bucket}/${fullPrefix}` : `s3:${endpoint}/${cfg.bucket}`
 	const env = {
 		AWS_ACCESS_KEY_ID: creds.accessKeyId,
 		AWS_SECRET_ACCESS_KEY: creds.secretAccessKey,
@@ -371,8 +390,10 @@ export function createS3Client({
 	now = () => Date.now(),
 	multipartThreshold = 32 * 1024 * 1024,
 	partSize = 16 * 1024 * 1024,
+	allowInsecureEndpoint = false,
 } = {}) {
 	const provider = cleanS3Provider(config?.provider)
+	const {endpoint} = cleanS3Endpoint(provider, config?.endpoint, {allowInsecureEndpoint})
 	const label = s3ProviderLabel(provider)
 	const prefix = String(config?.prefix ?? '').replace(/^\/+|\/+$/g, '')
 
@@ -396,7 +417,7 @@ export function createS3Client({
 		for (let attempt = 1; attempt <= maxAttempts; attempt++) {
 			const signed = signS3Request({
 				method,
-				endpoint: config.endpoint,
+				endpoint,
 				bucket: config.bucket,
 				key,
 				query,
@@ -412,6 +433,7 @@ export function createS3Client({
 				res = await fetchImpl(signed.url, {
 					method: method.toUpperCase(),
 					headers: signed.headers,
+					redirect: 'manual',
 					...(signed.body !== null ? {body: signed.body} : {}),
 					signal: AbortSignal.timeout(timeoutMs),
 				})
@@ -420,7 +442,7 @@ export function createS3Client({
 					await sleep(Math.min(8000, 300 * 2 ** (attempt - 1)))
 					continue
 				}
-				throw new RpcError('PRECONDITION_FAILED', `Couldn’t reach ${label} (${config.endpoint}): ${err?.message || 'network error'}`)
+				throw new RpcError('PRECONDITION_FAILED', `Couldn’t reach ${label} (${endpoint}): ${err?.message || 'network error'}`)
 			}
 			if (expectStatus.includes(res.status)) return res
 			const text = await res.text().catch(() => '')

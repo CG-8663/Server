@@ -12,6 +12,7 @@ import {RpcError} from '../omarchyd/rpc.mjs'
 import {
 	cleanS3Config,
 	cleanS3Credentials,
+	cleanS3Endpoint,
 	createS3Client,
 	encodeS3Uri,
 	parseListObjectsV2,
@@ -322,17 +323,54 @@ test('S3 config, endpoint derivation, and credential validation for Cloudflare R
 	assert.equal(r2Eu.accountId, 'abc123def456')
 	assert.equal(r2Eu.prefix, '')
 
+	const r2Fedramp = cleanS3Config({provider: 'r2', endpoint: 'https://abc123def456.fedramp.r2.cloudflarestorage.com:443/', bucket: 'modc-fed'})
+	assert.equal(r2Fedramp.endpoint, 'https://abc123def456.fedramp.r2.cloudflarestorage.com')
+	assert.equal(r2Fedramp.accountId, 'abc123def456')
+
 	const b2 = cleanS3Config({provider: 'backblaze', endpoint: 's3.us-east-005.backblazeb2.com', bucket: 'b2-bucket', prefix: '/vault/node1/'})
 	assert.equal(b2.provider, 'backblaze')
 	assert.equal(b2.endpoint, 'https://s3.us-east-005.backblazeb2.com')
 	assert.equal(b2.region, 'us-east-005')
 	assert.equal(b2.prefix, 'vault/node1')
 
+	const b2Eu = cleanS3Config({provider: 'backblaze', endpoint: 'https://s3.eu-central-003.backblazeb2.com:443', bucket: 'b2-eu'})
+	assert.equal(b2Eu.endpoint, 'https://s3.eu-central-003.backblazeb2.com')
+	assert.equal(b2Eu.region, 'eu-central-003')
+
+	for (const badR2 of [
+		'https://evil.example.com',
+		'https://r2.cloudflarestorage.com',
+		'https://evilr2.cloudflarestorage.com',
+		'https://abc123def456.r2.cloudflarestorage.com.evil.com',
+		'https://s3.us-west-004.backblazeb2.com',
+		'https://abc123def456.r2.cloudflarestorage.com:8443',
+	]) {
+		assert.throws(() => cleanS3Config({provider: 'r2', endpoint: badR2, bucket: 'good-bucket'}), /\.r2\.cloudflarestorage\.com/)
+	}
+	assert.throws(() => cleanS3Config({provider: 'r2', endpoint: 'http://abc123def456.r2.cloudflarestorage.com', bucket: 'good-bucket'}), /HTTPS/)
+	assert.throws(() => cleanS3Config({provider: 'r2', endpoint: 'https://evil.example.com', bucket: 'good-bucket'}, {allowInsecureEndpoint: true}), /\.r2\.cloudflarestorage\.com/)
+
+	for (const badB2 of [
+		'https://evil.example.com',
+		'https://backblazeb2.com',
+		'https://s3.backblazeb2.com',
+		'https://other.us-west-004.backblazeb2.com',
+		'https://s3.a.b.backblazeb2.com',
+		'https://s3.us-west-004.backblazeb2.com.evil.com',
+		'https://abc123def456.r2.cloudflarestorage.com',
+		'https://s3.us-west-004.backblazeb2.com:8443',
+	]) {
+		assert.throws(() => cleanS3Config({provider: 'backblaze', endpoint: badB2, bucket: 'good-bucket'}), /backblazeb2\.com/)
+	}
+	assert.throws(() => cleanS3Config({provider: 'backblaze', endpoint: 'http://s3.us-west-004.backblazeb2.com', bucket: 'good-bucket'}), /HTTPS/)
+	assert.throws(() => cleanS3Config({provider: 'backblaze', endpoint: 'https://evil.example.com', bucket: 'good-bucket'}, {allowInsecureEndpoint: true}), /backblazeb2\.com/)
+
 	assert.throws(() => cleanS3Config({provider: 'unknown', bucket: 'b'}), /Cloudflare R2 or Backblaze B2/)
 	assert.throws(() => cleanS3Config({provider: 'r2', accountId: 'abc123def456', bucket: 'bad..bucket'}), /bucket/i)
 	assert.throws(() => cleanS3Config({provider: 'r2', endpoint: 'http://example.com', bucket: 'good-bucket'}), /HTTPS/)
 	assert.throws(() => cleanS3Config({provider: 'backblaze', endpoint: 'https://s3.us-west-004.backblazeb2.com/extra', bucket: 'good-bucket'}), /without a path/)
 	assert.throws(() => cleanS3Config({provider: 'r2', accountId: 'abc123def456', bucket: 'good-bucket', prefix: '../escape'}), /prefix/i)
+	assert.equal(cleanS3Endpoint('r2', 'abc123def456.r2.cloudflarestorage.com').endpoint, 'https://abc123def456.r2.cloudflarestorage.com')
 
 	assert.throws(() => cleanS3Credentials({accessKeyId: '', secretAccessKey: 'x'}, {}, 'r2'), /Access Key ID/)
 	assert.throws(() => cleanS3Credentials({accessKeyId: 'id', secretAccessKey: ''}, {}, 'backblaze'), /Application Key/)
@@ -376,6 +414,7 @@ test('SigV4 signing, XML parsing, multipart upload, probe, and mirror safety aga
 		credentials: {accessKeyId: 'test-key', secretAccessKey: 'test-secret'},
 		multipartThreshold: 64 * 1024,
 		partSize: 32 * 1024,
+		allowInsecureEndpoint: true,
 	})
 
 	// Probe writes, reads back, and deletes .modc-backup-check
@@ -394,12 +433,14 @@ test('SigV4 signing, XML parsing, multipart upload, probe, and mirror safety aga
 	const badCredsClient = createS3Client({
 		config: cfg,
 		credentials: {accessKeyId: 'wrong-key', secretAccessKey: 'test-secret'},
+		allowInsecureEndpoint: true,
 	})
 	await assert.rejects(() => badCredsClient.probe(), /Couldn’t sign in to Cloudflare R2/)
 
 	const missingBucketClient = createS3Client({
 		config: {...cfg, bucket: 'nope-bucket'},
 		credentials: {accessKeyId: 'test-key', secretAccessKey: 'test-secret'},
+		allowInsecureEndpoint: true,
 	})
 	await assert.rejects(() => missingBucketClient.probe(), /wasn’t found on Cloudflare R2/)
 
@@ -723,4 +764,103 @@ test('damaged config.json refuses backups.s3.configure without overwriting', asy
 		(e) => e instanceof RpcError && e.code === 'PRECONDITION_FAILED' && /config\.json/.test(e.message),
 	)
 	assert.equal(await readFile(join(dataDir, 'backups', 'config.json'), 'utf8'), '{')
+})
+
+test('defense-in-depth refuses non-R2/non-Backblaze saved or direct endpoints before signing or running restic', async (t) => {
+	let fetchCalls = 0
+	const countingFetch = async () => {
+		fetchCalls++
+		throw new Error('fetch should not be called')
+	}
+
+	assert.throws(
+		() =>
+			createS3Client({
+				config: {provider: 'r2', endpoint: 'https://evil.example.com', region: 'auto', bucket: 'b', prefix: 'p'},
+				credentials: {accessKeyId: 'k', secretAccessKey: 's'},
+				fetchImpl: countingFetch,
+			}),
+		/\.r2\.cloudflarestorage\.com/,
+	)
+	assert.throws(
+		() =>
+			createS3Client({
+				config: {provider: 'backblaze', endpoint: 'http://127.0.0.1:9999', region: 'us-west-004', bucket: 'b', prefix: 'p'},
+				credentials: {accessKeyId: 'k', secretAccessKey: 's'},
+				fetchImpl: countingFetch,
+			}),
+		/HTTPS/,
+	)
+	assert.throws(
+		() =>
+			resticS3Repo(
+				{provider: 'backblaze', endpoint: 'https://evil.example.com', region: 'us-west-004', bucket: 'b', prefix: 'p'},
+				{accessKeyId: 'k', secretAccessKey: 's'},
+				'server',
+			),
+		/backblazeb2\.com/,
+	)
+	assert.throws(
+		() =>
+			resticS3Repo(
+				{provider: 'r2', endpoint: 'http://127.0.0.1:9999', region: 'auto', bucket: 'b', prefix: 'p'},
+				{accessKeyId: 'k', secretAccessKey: 's'},
+				'server',
+			),
+		/HTTPS/,
+	)
+	assert.equal(fetchCalls, 0)
+
+	const root = await mkdtemp(join(os.tmpdir(), 'modc-s3-tamper-'))
+	t.after(() => rm(root, {recursive: true, force: true}))
+	const home = join(root, 'home')
+	const dataDir = join(root, 'data')
+	await mkdir(join(dataDir, 'backups'), {recursive: true})
+	await mkdir(home, {recursive: true})
+	await writeFile(join(dataDir, 'backups', 'recovery-key'), 'abcd-efgh-ijkl-mnop-qrst-uvwx-yz12-3456\n')
+	await writeFile(
+		join(dataDir, 'backups', 'config.json'),
+		JSON.stringify({
+			s3: {
+				r2: {
+					provider: 'r2',
+					enabled: true,
+					mode: 'direct',
+					endpoint: 'https://evil.example.com',
+					region: 'auto',
+					bucket: 'b',
+					prefix: 'omarchy-server',
+				},
+			},
+		}),
+	)
+	await writeFile(
+		join(dataDir, 'backups', 'secrets.json'),
+		JSON.stringify({
+			s3_r2_accessKeyId: 'k1',
+			s3_r2_secretAccessKey: 's1',
+		}),
+	)
+
+	let runCalls = 0
+	const b = createBackups({
+		dataDir,
+		home,
+		files: realFiles(home),
+		apps: {backupTargets: async () => []},
+		resticPath: '/bin/restic',
+		timers: false,
+		fetchImpl: countingFetch,
+		run: async () => {
+			runCalls++
+			throw new Error('restic should not run')
+		},
+	})
+	t.after(() => b.close())
+	await b.ready
+
+	await assert.rejects(() => b.procedures['backups.snapshots'].run(), /\.r2\.cloudflarestorage\.com/)
+	await assert.rejects(() => b.procedures['backups.s3.test'].run({provider: 'r2'}), /\.r2\.cloudflarestorage\.com/)
+	assert.equal(fetchCalls, 0)
+	assert.equal(runCalls, 0)
 })

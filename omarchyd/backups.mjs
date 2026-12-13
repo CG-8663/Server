@@ -276,9 +276,10 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		for (const p of activeS3Providers()) sizes.push(clampInt(s3Config(p)?.packSizeMiB, 16, 128, 64))
 		return sizes.length ? ['--pack-size', String(Math.max(...sizes))] : []
 	}
+	const allowInsecureS3 = s3Options.allowInsecureEndpoint === true
 	const makeS3Client = (provider, cfgOverride = null, credsOverride = null) =>
 		createS3Client({
-			config: cfgOverride ?? s3Config(provider),
+			config: {...(cfgOverride ?? s3Config(provider)), provider},
 			credentials: credsOverride ?? s3Creds(provider),
 			fetchImpl,
 			now,
@@ -292,7 +293,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			if (!cfg?.endpoint || !cfg?.bucket || !creds.accessKeyId || !creds.secretAccessKey) {
 				throw new RpcError('PRECONDITION_FAILED', `Connect ${s3ProviderLabel(s3Provider)} first`)
 			}
-			const {repoUrl, env} = resticS3Repo(cfg, creds, 'server')
+			const {repoUrl, env} = resticS3Repo({...cfg, provider: s3Provider}, creds, 'server', {allowInsecureEndpoint: allowInsecureS3})
 			return await fn(repoUrl, null, env)
 		}
 		if (forceDirect || isDirectDrive()) {
@@ -2191,7 +2192,6 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	}
 
 	// ---- S3-compatible targets (Cloudflare R2 & Backblaze B2) -----------------------------------
-	const allowInsecureS3 = s3Options.allowInsecureEndpoint === true
 
 	function mergeS3Input(provider, input, saved) {
 		const out = {
