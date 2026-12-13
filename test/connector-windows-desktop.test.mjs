@@ -78,10 +78,11 @@ print(json.dumps(results))`)
 	assert.match(r.wrong, /didn’t accept the connector’s password/)
 })
 
-test('the Windows installer adds TightVNC only with the owner’s yes, for this PC only, and leaves an existing one alone', () => {
+test('the Windows installer offers TightVNC as an extra, added only with the owner’s yes, for this PC only, and leaves an existing one alone', () => {
 	const ps = readFileSync(new URL('../connector/install.ps1', import.meta.url), 'utf8')
 	assert.match(ps, /\$TvncNewer -or -not \(Test-Path "HKLM:\\SOFTWARE\\TightVNC\\Server"\)/, 'only when TightVNC 2 isn’t set up')
-	assert.match(ps, /Read-Host "Install TightVNC 2\.8 for remote desktop\?/)
+	assert.match(ps, /Read-Host "Install TightVNC 2\.8 for remote desktop as well\? Windows asks for permission once \[y\/N\]"/)
+	assert.match(ps, /if \(\$answer -match "\^\(y\|yes\)\$"\)/, 'no is the default: remote desktop works without it')
 	assert.match(ps, /"LoopbackOnly"/)
 	assert.match(ps, /AcceptHttpConnections -Type DWord -Value 0/)
 	assert.match(ps, /0xe8, 0x4a, 0xd6, 0x60, 0xc4, 0x72, 0x1a, 0xe0/)
@@ -89,7 +90,7 @@ test('the Windows installer adds TightVNC only with the owner’s yes, for this 
 	assert.doesNotMatch(ps, /-ArgumentList[^\n]*Password/, 'no password on a command line')
 	assert.doesNotMatch(ps, /VALUE_OF_(CONTROL)?PASSWORD/, 'passwords are never installer options (they’d be in its log)')
 	const agent = readFileSync(AGENT, 'utf8')
-	assert.match(agent, /obj = \(WinScreen if IS_WINDOWS else Screen\)\(self, ch\)/)
+	assert.match(agent, /obj = open_windows_screen\(self, ch\) if IS_WINDOWS else Screen\(self, ch\)/)
 })
 
 test('TightVNC 2.8 comes from tightvnc.com, signed by GlavSoft, not winget (which now installs TightVNC 4)', () => {
