@@ -5,6 +5,7 @@ import {Icon} from '../icons'
 import {haptic, Sheet, SheetHeader, Switch} from '../ui'
 import {DASHBOARD_SECTIONS, isDashboardSection, moveDashboardSection, moveDashboardSectionTo, placeDashboardSection, sectionOrder, type DashboardSectionId} from './sections'
 import {DASHBOARD_WIDGETS, dashboardShown, toggleDashboardWidget, type DashboardWidgetId} from './widgets'
+import {WidgetsEditor, WidgetsSection} from './HomeWidgets'
 
 /** Sections follow the account's order. An empty meter section is left out. Pins always render. */
 export function Dashboard({
@@ -24,12 +25,13 @@ export function Dashboard({
 	readings?: Partial<Record<DashboardWidgetId, string | null>>
 	children?: ReactNode
 }) {
-	const {dashboardWidgets, setDashboardWidgets, dashboardSections, setDashboardSections} = useStatView()
+	const {dashboardWidgets, setDashboardWidgets, dashboardSections, setDashboardSections, homeWidgets} = useStatView()
 	const [open, setOpen] = useState(false)
+	const [widgetsOpen, setWidgetsOpen] = useState(false)
 	const allOff = DASHBOARD_WIDGETS.every((w) => !dashboardShown(w.id, dashboardWidgets ?? null))
 	const metersOff = allOff || (now == null && overTime == null && activity == null && places == null)
 	const order = sectionOrder(dashboardSections)
-	const firstMeter = order.find((id) => id !== 'pins')
+	const firstMeter = order.find((id) => id !== 'pins' && id !== 'widgets')
 	const sectionBody = (id: DashboardSectionId) => {
 		const section = DASHBOARD_SECTIONS.find((item) => item.id === id)
 		const body = id === 'now' ? now : id === 'over-time' ? overTime : id === 'activity' ? activity : id === 'places' ? places : null
@@ -51,6 +53,8 @@ export function Dashboard({
 				</button>
 			</div>
 			{order.map((id) => {
+				// Weather, notes, clocks and links: drawn whatever the meters show, and nothing when there are none.
+				if (id === 'widgets') return <WidgetsSection key="widgets" />
 				if (metersOff && id !== 'pins') {
 					if (id !== firstMeter) return null
 					return (
@@ -67,9 +71,22 @@ export function Dashboard({
 				)
 				return sectionBody(id)
 			})}
+			{widgetsOpen ? <WidgetsEditor onClose={() => setWidgetsOpen(false)} /> : null}
 			{open && (
 				<Sheet open onClose={() => setOpen(false)} label="Dashboard">
 					<SheetHeader title="Dashboard" onClose={() => setOpen(false)} />
+					<div className="glass group" style={{marginBottom: 12, '--inset': '58px'} as CSSProperties}>
+						<button type="button" className="row" onClick={() => (haptic(6), setOpen(false), setWidgetsOpen(true))}>
+							<span className="row-ico">
+								<Icon name="sun" size={18} />
+							</span>
+							<span className="main">
+								<b>Widgets</b>
+								<span>{homeWidgets.length ? `${homeWidgets.length} on Home` : 'Weather, notes, clocks and links'}</span>
+							</span>
+							<Icon name="chevron" size={18} className="chev" />
+						</button>
+					</div>
 					<SectionOrder saved={dashboardSections ?? null} onChange={setDashboardSections} />
 					<div className="glass group" style={{marginTop: 12, '--inset': '16px'} as CSSProperties}>
 						{DASHBOARD_WIDGETS.map((w) => {
