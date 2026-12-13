@@ -4,6 +4,17 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.155',
+		date: '2026-12-13',
+		title: 'Choose a machine, and back up off this server',
+		added: [
+			'Installing an app asks which machine when more than one can take it. Next walks through settings only when the app asks, then Install Now.',
+			'Each step is its own window, and the earlier steps stay partly in view.',
+			'A virtual machine that is off can be started from that list. Opening the store from a machine installs there.',
+			'Back up to Cloudflare R2 or Backblaze B2. Files are encrypted on this server before they leave.',
+		],
+	},
+	{
 		version: '0.9.154',
 		date: '2026-12-13',
 		title: 'Widgets, Windows desktop, and community themes',
