@@ -11751,29 +11751,62 @@ button.file-tree-chev {
 .store-machine-list .row[aria-pressed='true'] {
 	background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
+.sheet.store-wizard-stage {
+	background: transparent;
+	border: 0;
+	box-shadow: none;
+	padding: 0;
+	backdrop-filter: none;
+	-webkit-backdrop-filter: none;
+	justify-content: flex-end;
+	pointer-events: none;
+}
+html:not(.desk-mode) .sheet.store-wizard-stage {
+	height: 92dvh;
+}
 .store-wizard {
-	display: grid;
 	position: relative;
-	overflow: hidden;
+	width: 100%;
 }
-.store-wizard > .store-wizard-page {
-	grid-area: 1 / 1;
-	min-width: 0;
+.sheet.store-wizard-frame {
+	position: relative;
+	left: auto;
+	right: auto;
+	bottom: auto;
+	width: 100%;
+	max-height: 92dvh;
+	transform: none;
+	animation: none;
+	transition: none;
+	z-index: auto;
+	pointer-events: auto;
 }
-.store-wizard > .store-wizard-page.is-idle {
+html.desk-mode .sheet.store-wizard-frame {
+	border-radius: 22px;
+	border-bottom: 1px solid var(--line);
+	box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+}
+html.desk-mode .sheet.store-wizard-frame .grabber {
+	display: none;
+}
+.store-wizard > .store-wizard-frame.is-idle {
 	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
 	width: 100%;
 	height: 0;
 	overflow: hidden;
 	visibility: hidden;
 	pointer-events: none;
 }
-.store-wizard > .store-wizard-page.is-under {
+.store-wizard > .store-wizard-frame.is-under {
 	position: absolute;
-	inset: 0;
-	z-index: 0;
-	height: 100%;
-	overflow: hidden;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	width: 100%;
+	height: auto;
 	pointer-events: none;
 }
 .store-wizard-nav {
@@ -11786,35 +11819,35 @@ button.file-tree-chev {
 }
 /* Next: the new page eases in from the right. Both pages slide left until the new one covers about 80% and the old one is dark and faint, then the new page settles. Back plays the same motion backward. */
 @media (prefers-reduced-motion: no-preference) {
-	.store-wizard > .store-wizard-page.slide-in,
-	.store-wizard > .store-wizard-page.leave-back {
+	.sheet.store-wizard-stage .store-wizard-frame.slide-in,
+	.sheet.store-wizard-stage .store-wizard-frame.leave-back {
 		z-index: 2;
 		background: var(--sheet);
-		box-shadow: -28px 0 36px rgba(0, 0, 0, 0.28);
+		box-shadow: -32px 0 40px rgba(0, 0, 0, 0.35), 0 -24px 70px rgba(0, 0, 0, 0.5);
 		animation: store-slide-in 680ms cubic-bezier(0.22, 1, 0.36, 1) both;
 	}
-	.store-wizard > .store-wizard-page.leave-back {
+	.sheet.store-wizard-stage .store-wizard-frame.leave-back {
 		animation-direction: reverse;
 	}
-	.store-wizard > .store-wizard-page.leave-forward,
-	.store-wizard > .store-wizard-page.slide-back {
+	.sheet.store-wizard-stage .store-wizard-frame.leave-forward,
+	.sheet.store-wizard-stage .store-wizard-frame.slide-back {
 		animation: store-leave 680ms cubic-bezier(0.22, 1, 0.36, 1) both;
 	}
-	.store-wizard > .store-wizard-page.slide-back {
-		position: relative;
+	.sheet.store-wizard-stage .store-wizard-frame.slide-back {
 		z-index: 1;
 		animation-direction: reverse;
 	}
-	.store-wizard > .store-wizard-page.leave-forward::after,
-	.store-wizard > .store-wizard-page.slide-back::after {
+	.sheet.store-wizard-stage .store-wizard-frame.leave-forward::after,
+	.sheet.store-wizard-stage .store-wizard-frame.slide-back::after {
 		content: '';
 		position: absolute;
 		inset: 0;
+		border-radius: inherit;
 		background: #000;
 		pointer-events: none;
 		animation: store-dim 680ms cubic-bezier(0.22, 1, 0.36, 1) both;
 	}
-	.store-wizard > .store-wizard-page.slide-back::after {
+	.sheet.store-wizard-stage .store-wizard-frame.slide-back::after {
 		animation-direction: reverse;
 	}
 }

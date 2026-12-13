@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties} from 'react'
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {PluginBrowser} from './Plugins'
 
@@ -685,6 +685,17 @@ const MACHINE_SLOTS: {id: InstallTargetFilter; label: string}[] = [
 	{id: 'guest', label: 'Virtual machines'},
 ]
 
+function InstallFrame({className, hidden, children}: {className: string; hidden: boolean; children: ReactNode}) {
+	return (
+		<div className={`sheet store-wizard-frame ${className}`} aria-hidden={hidden}>
+			<div className="sheet-chrome">
+				<span className="grabber" />
+			</div>
+			<div className="sheet-scroll">{children}</div>
+		</div>
+	)
+}
+
 function StoreSheet({
 	app,
 	startInstall,
@@ -759,7 +770,7 @@ function StoreSheet({
 		return () => window.clearTimeout(timer)
 	}, [cover, page])
 	useEffect(() => {
-		wizardRef.current?.closest('.sheet-scroll')?.scrollTo({top: 0})
+		wizardRef.current?.querySelector('.store-wizard-frame:not(.is-under):not(.is-idle) .sheet-scroll')?.scrollTo({top: 0})
 	}, [page])
 	const [more, setMore] = useState(false)
 	const proseRef = useRef<HTMLDivElement>(null)
@@ -867,26 +878,49 @@ function StoreSheet({
 	const detailPerms = Array.isArray(detail.data?.permissions) ? detail.data!.permissions : app.permissions
 	const riskHints = storeRiskHints({oidc: app.oidc ?? detail.data?.oidc, caution: app.caution, permissions: detailPerms})
 	const sourceName = storeDisplayName(app.repo)
+	const frameHead = (id: InstallWizardPage) => (
+		<SheetHeader
+			icon={
+				<>
+					{id !== 'about' && (
+						<button type="button" className="icon-btn" aria-label="Back" onClick={() => go(installWizardMove(pages, page, -1), -1)}>
+							<Icon name="back" size={18} />
+						</button>
+					)}
+					<AppIcon src={app.icon} name={app.name} size={72} />
+				</>
+			}
+			title={app.name}
+			subtitle={app.developer ?? sourceName}
+			onClose={onClose}
+		/>
+	)
+	const frameAction = (id: InstallWizardPage) => {
+		if (!canInstall) return null
+		if (id === 'install') {
+			return (
+				<div className="store-wizard-nav">
+					<button type="button" className="btn primary block" disabled={id === page && (!installInput || action.isPending)} onClick={runInstall}>
+						{action.isPending && page === 'install' ? <span className="spinner" /> : <Icon name="download" size={20} />}
+						Install Now
+					</button>
+				</div>
+			)
+		}
+		return (
+			<div className="store-wizard-nav">
+				<button type="button" className="btn primary block" disabled={id === page && nextDisabled} onClick={forward}>
+					Next
+				</button>
+			</div>
+		)
+	}
 
 	return (
-		<Sheet open onClose={onClose} label={app.name}>
-			<SheetHeader
-				icon={
-					<>
-						{page !== 'about' && (
-							<button type="button" className="icon-btn" aria-label="Back" onClick={() => go(installWizardMove(pages, page, -1), -1)}>
-								<Icon name="back" size={18} />
-							</button>
-						)}
-						<AppIcon src={app.icon} name={app.name} size={72} />
-					</>
-				}
-				title={app.name}
-				subtitle={app.developer ?? sourceName}
-				onClose={onClose}
-			/>
+		<Sheet bare open onClose={onClose} label={app.name}>
 			<div className="store-wizard" ref={wizardRef}>
-				<div className={frame('about')} aria-hidden={page !== 'about'}>
+				<InstallFrame className={frame('about')} hidden={page !== 'about'}>
+					{frameHead('about')}
 					{live ? (
 						<div className="primary-row">
 							{isAppBusy(live.state) ? (
@@ -1033,8 +1067,10 @@ function StoreSheet({
 						</p>
 					)}
 					{app.repo && <p className="footer-note" style={{textAlign: 'left', marginTop: 18}}>From {sourceName}</p>}
-				</div>
-				<div className={frame('destination')} aria-hidden={page !== 'destination'}>
+					{frameAction('about')}
+				</InstallFrame>
+				<InstallFrame className={frame('destination')} hidden={page !== 'destination'}>
+					{frameHead('destination')}
 					<div className="store-machine-pick">
 						<div className="section-head" style={{margin: '0 0 8px'}}>
 							<h2>Install on</h2>
@@ -1142,9 +1178,11 @@ function StoreSheet({
 						{chosen?.start && !chosenReady && <p className="footer-note" style={{textAlign: 'left'}}>Start it to continue.</p>}
 						{preview.isError && <p className="footer-note" style={{textAlign: 'left'}}>{(preview.error as Error).message}</p>}
 					</div>
-				</div>
+					{frameAction('destination')}
+				</InstallFrame>
 				{(hasSettings || visible('settings')) && (
-					<div className={frame('settings')} aria-hidden={page !== 'settings'}>
+					<InstallFrame className={frame('settings')} hidden={page !== 'settings'}>
+						{frameHead('settings')}
 						<BeforeInstall
 							appId={app.id}
 							appName={app.name}
@@ -1160,9 +1198,11 @@ function StoreSheet({
 							onInstall={() => {}}
 							onCancel={() => go('destination', -1)}
 						/>
-					</div>
+						{frameAction('settings')}
+					</InstallFrame>
 				)}
-				<div className={frame('install')} aria-hidden={page !== 'install'}>
+				<InstallFrame className={frame('install')} hidden={page !== 'install'}>
+					{frameHead('install')}
 					<h3 style={{margin: '0 0 6px', fontSize: 18, fontWeight: 680}}>Install now</h3>
 					<p className="prose" style={{margin: '0 0 16px'}}>
 						{app.name} will be installed on {machineName || 'this machine'}
@@ -1188,22 +1228,9 @@ function StoreSheet({
 							{(preview.error as Error).message}
 						</div>
 					)}
-				</div>
+					{frameAction('install')}
+				</InstallFrame>
 			</div>
-			{canInstall && (
-				<div className="store-wizard-nav">
-					{page === 'install' ? (
-						<button type="button" className="btn primary block" disabled={!installInput || action.isPending} onClick={runInstall}>
-							{action.isPending ? <span className="spinner" /> : <Icon name="download" size={20} />}
-							Install Now
-						</button>
-					) : (
-						<button type="button" className="btn primary block" disabled={nextDisabled} onClick={forward}>
-							Next
-						</button>
-					)}
-				</div>
-			)}
 		</Sheet>
 	)
 }

@@ -58,6 +58,8 @@ test('the store sheet slides the next page in from the right and runs that slide
 	assert.match(store, /installWizardPages\(/)
 	assert.match(store, /Install Now/)
 	assert.match(store, /className="store-wizard"/)
+	assert.match(store, /store-wizard-frame/)
+	assert.match(store, /<Sheet bare/)
 	assert.match(store, /aria-label="Back"/)
 	assert.match(store, /slide-in/)
 	assert.match(store, /leave-back/)
