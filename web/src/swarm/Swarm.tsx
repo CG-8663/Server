@@ -517,6 +517,8 @@ export function ComputerMachinePage({
 	onOpenApp,
 	onBack,
 	selectedId,
+	onPhoneTerminal,
+	onPhoneDesktop,
 }: {
 	a: Agent
 	onClose: () => void
@@ -529,6 +531,8 @@ export function ComputerMachinePage({
 	onOpenApp?: (app: UserApp) => void
 	onBack?: () => void
 	selectedId?: string | null
+	onPhoneTerminal?: (input?: string) => void
+	onPhoneDesktop?: () => void
 }) {
 	const act = useSwarmAction()
 	const confirm = useConfirm()
@@ -582,25 +586,31 @@ export function ComputerMachinePage({
 	const offline = !a.online
 	const wake = wakeOffer(a)
 	const onTerminal = (input?: string) => {
-		openMachineTerminal(shell, {kind: 'computer', id: a.id, name: a.name, input}, () => setTerm({input}))
+		setScreenOn(false)
+		openMachineTerminal(shell, {kind: 'computer', id: a.id, name: a.name, input}, () => {
+			if (onPhoneTerminal) onPhoneTerminal(input)
+			else setTerm({input})
+		})
 	}
 	const onDesktop = () => {
-		openRemoteDesktop(shell, {kind: 'computer', id: a.id, name: a.name}, () => setScreenOn(true))
+		setTerm(null)
+		openRemoteDesktop(shell, {kind: 'computer', id: a.id, name: a.name}, () => {
+			if (onPhoneDesktop) onPhoneDesktop()
+			else setScreenOn(true)
+		})
 	}
 	const openServices = () => {
 		place('services', <AgentServices id={a.id} name={a.name} onClose={() => phone?.pop()} chrome="bare" />, () => setServices(true))
 	}
 	if (selectedId && selectedId !== a.id) return null
-	if (term) {
-		return (
-			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-				<TerminalTabs agent={{id: a.id, name: a.name}} input={term.input} onClose={() => setTerm(null)} />
-			</Suspense>
-		)
-	}
-	if (screenOn) {
-		return <MachineScreen machine={joinedComputerScreen(a.id, a.name)} onClose={() => setScreenOn(false)} fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />} />
-	}
+	const phoneTerminal = term ? (
+		<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
+			<TerminalTabs agent={{id: a.id, name: a.name}} input={term.input} overSheet onClose={() => setTerm(null)} />
+		</Suspense>
+	) : null
+	const phoneDesktop = screenOn ? (
+		<MachineScreen machine={joinedComputerScreen(a.id, a.name)} overSheet onClose={() => setScreenOn(false)} fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />} />
+	) : null
 	const tabs: MachineTab[] = [
 		...(may(a, 'files')
 			? [
@@ -733,6 +743,9 @@ export function ComputerMachinePage({
 	const hostOnly = (id: string) => tabs.find((item) => item.id === id)?.body
 	const reach = reachLabel('computer', a.online)
 	return (
+		<>
+		{phoneTerminal}
+		{phoneDesktop}
 		<MachinePage
 			kind="computer"
 			name={a.name}
@@ -824,6 +837,7 @@ export function ComputerMachinePage({
 				tabs.find((item) => item.id === current)?.body
 			)}
 		</MachinePage>
+		</>
 	)
 }
 

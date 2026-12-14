@@ -621,6 +621,9 @@ export function MachineManager({
 	onServerTerminal,
 	onServerDesktop,
 	onGuestDesktop,
+	onAgentTerminal,
+	onAgentDesktop,
+	onGuestTerminal,
 	onAddComputer,
 	onCreateVm,
 	lines = false,
@@ -648,6 +651,9 @@ export function MachineManager({
 	onServerTerminal: () => void
 	onServerDesktop: () => void
 	onGuestDesktop: (id: string) => void
+	onAgentTerminal?: (agent: {id: string; name: string}) => void
+	onAgentDesktop?: (agent: {id: string; name: string}) => void
+	onGuestTerminal?: (agent: {id: string; name: string}) => void
 	onAddComputer: () => void
 	onCreateVm: () => void
 	/** One line per machine, for the Flat split. */
@@ -925,8 +931,8 @@ export function MachineManager({
 									selected={selected}
 									onToggle={() => toggle(member.id)}
 									onManage={() => onManage('computer', member.id)}
-									onTerminal={() => openMachineTerminal(shell, {kind: 'computer', id: agent.id, name: agent.name}, () => setTerm({id: agent.id, name: agent.name}))}
-									onDesktop={() => openRemoteDesktop(shell, {kind: 'computer', id: agent.id, name: agent.name}, () => setScreen({id: agent.id, name: agent.name}))}
+									onTerminal={() => openMachineTerminal(shell, {kind: 'computer', id: agent.id, name: agent.name}, () => (onAgentTerminal ? onAgentTerminal(agent) : (setScreen(null), setTerm({id: agent.id, name: agent.name}))))}
+									onDesktop={() => openRemoteDesktop(shell, {kind: 'computer', id: agent.id, name: agent.name}, () => (onAgentDesktop ? onAgentDesktop(agent) : (setTerm(null), setScreen({id: agent.id, name: agent.name}))))}
 								/>
 							</MotionSlot>
 						)
@@ -946,7 +952,7 @@ export function MachineManager({
 									selected={selected}
 									onToggle={() => toggle(member.id)}
 									onManage={() => onManage('container', member.id)}
-									onTerminal={agent?.online && agentMay(agent, 'terminal') ? () => openMachineTerminal(shell, {kind: 'computer', id: agent.id, name: c.name}, () => setTerm({id: agent.id, name: c.name})) : undefined}
+									onTerminal={agent?.online && agentMay(agent, 'terminal') ? () => openMachineTerminal(shell, {kind: 'computer', id: agent.id, name: c.name}, () => (onAgentTerminal ? onAgentTerminal({id: agent.id, name: c.name}) : (setScreen(null), setTerm({id: agent.id, name: c.name})))) : undefined}
 								/>
 							</MotionSlot>
 						)
@@ -964,7 +970,7 @@ export function MachineManager({
 								selected={selected}
 								onToggle={() => toggle(member.id)}
 								onManage={() => onManage('guest', member.id)}
-								onTerminal={(agent) => openMachineTerminal(shell, {kind: 'guest', id: agent.id, name: machine.name}, () => setTerm({id: agent.id, name: machine.name}))}
+								onTerminal={(agent) => openMachineTerminal(shell, {kind: 'guest', id: agent.id, name: machine.name}, () => (onGuestTerminal ? onGuestTerminal({id: agent.id, name: machine.name}) : (setScreen(null), setTerm({id: agent.id, name: machine.name}))))}
 								onDesktop={() => onGuestDesktop(machine.id)}
 							/>
 						</MotionSlot>

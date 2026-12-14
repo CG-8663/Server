@@ -13727,6 +13727,7 @@ input.temp-unit-box.fallback:checked {
 }
 
 /* A terminal opened from a sheet (a container's page) goes above the sheet (51/52), not behind it. */
+.console.over-sheet,
 .console.terminal.over-sheet {
 	z-index: 53;
 }
