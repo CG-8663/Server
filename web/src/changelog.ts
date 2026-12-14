@@ -4,6 +4,15 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.159',
+		date: '2026-12-14',
+		title: 'The machine page stays put, and Up Linux',
+		added: [
+			'On a phone, Terminal and Desktop open over the machine page. Closing one brings you back to the same page, on the same tab.',
+			'Create an Up Linux machine. Its disk stays at 40 GB or larger.',
+		],
+	},
+	{
 		version: '0.9.158',
 		date: '2026-12-14',
 		title: 'Windows connectors clear out old copies',
