@@ -41,6 +41,7 @@ const SPECS: Record<string, Spec> = {
 	'linuxmint:Cinnamon': spec(2, 4, 40, 2, 2, 20),
 	android: spec(4, 8, 40, 2, 4, 25),
 	omarchy: spec(4, 8, 40, 2, 4, 25),
+	up: spec(4, 8, 40, 2, 4, 40),
 	'windows-11': spec(4, 8, 96, 2, 4, 64),
 	'windows-server': spec(4, 8, 80, 2, 4, 32),
 	'windows-7': spec(2, 2, 40, 1, 2, 20),

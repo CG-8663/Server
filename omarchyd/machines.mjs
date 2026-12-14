@@ -133,6 +133,15 @@ function catalogInstallKind(img) {
 	return 'cloud'
 }
 
+// A published disk that already fills its virtual size cannot be shrunk. The catalog sets minDiskGb.
+export function minDiskGb(kind, img) {
+	const catalogMin = Number(img?.minDiskGb)
+	if (Number.isInteger(catalogMin) && catalogMin >= 1 && catalogMin <= 4096) return catalogMin
+	if (kind === 'windows') return 64
+	if (kind === 'omarchy' || img?.kind === 'iso') return 20
+	return 4
+}
+
 export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
@@ -1062,7 +1071,7 @@ function domainXml(m, kvm, uuid = '') {
 			const cores = Number(input.cores)
 			const memoryGb = Number(input.memoryGb)
 			const diskSizeGb = Number(input.diskSizeGb)
-			const minDisk = kind === 'windows' ? 64 : kind === 'omarchy' || img.kind === 'iso' ? 20 : 4
+			const minDisk = minDiskGb(kind, img)
 			if (!Number.isInteger(cores) || cores < 1 || cores > threads) throw new RpcError('BAD_REQUEST', `Cores must be between 1 and ${threads}`)
 			if (!Number.isInteger(memoryGb) || memoryGb < 1 || memoryGb > totalGb) throw new RpcError('BAD_REQUEST', `Not enough memory on ${hostName} for that`)
 			if (!Number.isInteger(diskSizeGb) || diskSizeGb < minDisk || diskSizeGb > 4096) throw new RpcError('BAD_REQUEST', `Disk size must be between ${minDisk} and 4096 GB`)
@@ -1240,7 +1249,7 @@ function domainXml(m, kvm, uuid = '') {
 			const cores = Number(input.cores)
 			const memoryGb = Number(input.memoryGb)
 			const diskSizeGb = Number(input.diskSizeGb)
-			const minDisk = kind === 'windows' ? 64 : kind === 'omarchy' || (img && img.kind === 'iso') ? 20 : 4
+			const minDisk = minDiskGb(kind, img)
 			if (!Number.isInteger(cores) || cores < 1 || cores > threads) throw new RpcError('BAD_REQUEST', `Cores must be between 1 and ${threads}`)
 			if (!Number.isInteger(memoryGb) || memoryGb < 1 || memoryGb > Math.max(1, totalGb - 1)) throw new RpcError('BAD_REQUEST', 'Not enough memory on the server for that')
 			if (!Number.isInteger(diskSizeGb) || diskSizeGb < minDisk || diskSizeGb > 4096) throw new RpcError('BAD_REQUEST', `Disk size must be between ${minDisk} and 4096 GB`)

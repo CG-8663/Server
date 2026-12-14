@@ -186,6 +186,8 @@ test('connectorCloudInit adds qemu-guest-agent and python without dropping catal
 	assert.equal(debian.adminGroup, 'sudo')
 	const arch = connectorCloudInit({familyId: 'arch'})
 	assert.deepEqual(arch.packages, ['qemu-guest-agent', 'python'])
+	const up = connectorCloudInit({familyId: 'up'})
+	assert.deepEqual(up.packages, ['qemu-guest-agent', 'python'])
 	for (const familyId of ['opensuse', 'rocky', 'ubuntu', 'debian']) {
 		const seed = connectorCloudInit({familyId, username: 'chris', cloudInit: {adminGroup: familyId === 'ubuntu' || familyId === 'debian' ? 'sudo' : 'wheel'}})
 		assert.ok(seed.packages.includes('qemu-guest-agent'), familyId)
