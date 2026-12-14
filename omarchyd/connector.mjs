@@ -370,6 +370,16 @@ function serverAddresses() {
 	return out
 }
 
+/** End a connector connection that a newer one from the same computer replaced, saying why. */
+function endReplaced(ws) {
+	try {
+		ws.close(4000, 'Replaced: this computer connected again')
+	} catch {
+		// already closing
+	}
+	setTimeout(() => ws.terminate(), 1000).unref?.()
+}
+
 export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null}) {
 	const file = join(dataDir, 'swarm.json')
 	let state = {agents: []}
@@ -1174,7 +1184,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				for (const c of old.calls.values()) (clearTimeout(c.timer), c.reject(new RpcError('BAD_GATEWAY', 'The computer reconnected')))
 				old.channels.clear()
 				old.calls.clear()
-				old.ws.terminate()
+				// Said to the old connection, so a connector log shows why it was let go (two copies
+				// of the connector on one computer push each other off like this).
+				endReplaced(old.ws)
 			}
 			a.nicSession = (a.nicSession ?? 0) + 1
 			a.nicTick = now()
