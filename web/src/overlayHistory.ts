@@ -30,6 +30,10 @@ export function handOffToOverlay(): void {
 	handOffToken = token
 }
 
+export function historyIsOverlay(state: unknown): boolean {
+	return !!state && typeof state === 'object' && typeof (state as Record<string, unknown>)[OVERLAY_HISTORY_KEY] === 'string'
+}
+
 export function pushOverlayHistory(id: string): void {
 	const nav = globalThis.history
 	const here = globalThis.location?.href ?? ''
@@ -37,7 +41,9 @@ export function pushOverlayHistory(id: string): void {
 		handOffToken = null
 		return
 	}
-	const replace = handOffToken != null && nav.state?.[HANDOFF_KEY] === handOffToken
+	// The other window is already the top entry. Replace it so Back returns to the page.
+	// A second push would land on this stale entry, which has no page, and the page would close.
+	const replace = historyIsOverlay(nav.state) || (handOffToken != null && nav.state?.[HANDOFF_KEY] === handOffToken)
 	handOffToken = null
 	const state = {[OVERLAY_HISTORY_KEY]: id}
 	if (replace) nav.replaceState(state, '', here)

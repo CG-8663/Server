@@ -84,6 +84,8 @@ test('settings back pops a nested page and leaves when that page was opened dire
 	assert.doesNotMatch(drop, /history\.replaceState/)
 	assert.doesNotMatch(drop, /history\.back\(\)/)
 	assert.doesNotMatch(machines, /handOffToOverlay/)
+	assert.match(machines, /onClose=\{dismissPhoneOverlay\}/)
+	assert.match(machines, /if \(!historyIsOverlay\(history\.state\)\)/)
 	assert.match(machines, /openRemoteDesktop\(desk, \{kind: 'server'\}, showScreen\)/)
 	assert.match(machines, /openMachineTerminal\(desk, \{kind: 'server'\}, \(\) => showShell\(\{kind: 'server'\}\)\)/)
 	assert.doesNotMatch(machines.slice(machines.indexOf('const openDesktop'), machines.indexOf('const wide')), /dropMember\(\)/)

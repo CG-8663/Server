@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
-import {handOffToOverlay, overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from '../web/src/overlayHistory.ts'
+import {handOffToOverlay, historyIsOverlay, overlayBackUsesHistory, popstateClosesOverlay, pushOverlayHistory} from '../web/src/overlayHistory.ts'
 
 test('a popstate closes this overlay only when the revealed entry is not ours', () => {
 	assert.equal(popstateClosesOverlay(null, 'terminal'), true)
@@ -80,6 +80,42 @@ test('a machine hand-off replaces the open entry, and a later open pushes', () =
 		pushOverlayHistory('console')
 		assert.equal(log.at(-1), 'push')
 		assert.deepEqual(nav.state, {omarchyOverlay: 'console'})
+	} finally {
+		globalThis.history = prevHistory
+		globalThis.location = prevLocation
+	}
+})
+
+test('switching from a terminal to a desktop replaces that entry', () => {
+	const log = []
+	const nav = {
+		length: 3,
+		state: {omarchyOverlay: 'terminal'},
+		pushState(state) {
+			log.push('push')
+			nav.state = state
+			nav.length += 1
+		},
+		replaceState(state) {
+			log.push('replace')
+			nav.state = state
+		},
+	}
+	const prevHistory = globalThis.history
+	const prevLocation = globalThis.location
+	globalThis.history = nav
+	globalThis.location = {href: 'https://server/#/machines'}
+	try {
+		assert.equal(historyIsOverlay(nav.state), true)
+		assert.equal(historyIsOverlay({modcMembers: [{kind: 'server', id: 'this'}]}), false)
+		pushOverlayHistory('console')
+		assert.deepEqual(log, ['replace'])
+		assert.equal(nav.length, 3)
+		assert.deepEqual(nav.state, {omarchyOverlay: 'console'})
+		nav.state = {modcMembers: [{kind: 'computer', id: 'osh'}]}
+		pushOverlayHistory('terminal')
+		assert.equal(log.at(-1), 'push')
+		assert.equal(nav.length, 4)
 	} finally {
 		globalThis.history = prevHistory
 		globalThis.location = prevLocation

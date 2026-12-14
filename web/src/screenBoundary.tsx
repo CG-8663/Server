@@ -5,7 +5,7 @@ import {caughtScreenError, retryScreen, screenErrorView} from './screenError'
 
 type BoundaryState = {error: unknown; retry: number}
 
-export class ScreenErrorBoundary extends Component<{children: ReactNode}, BoundaryState> {
+export class ScreenErrorBoundary extends Component<{children: ReactNode; onClose?: () => void}, BoundaryState> {
 	state: BoundaryState = {error: null, retry: 0}
 
 	static getDerivedStateFromError(error: unknown): {error: unknown} {
@@ -23,6 +23,11 @@ export class ScreenErrorBoundary extends Component<{children: ReactNode}, Bounda
 						<button type="button" onClick={() => this.setState((s) => retryScreen(s))}>
 							{view.retryLabel}
 						</button>
+						{this.props.onClose ? (
+							<button type="button" onClick={this.props.onClose}>
+								Back
+							</button>
+						) : null}
 					</span>
 				</div>
 			)

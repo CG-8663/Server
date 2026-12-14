@@ -16,6 +16,7 @@ import {computerFleetInput, containerFleetId, containerFleetInput, fleetList, gu
 import type {ManagerFilter} from '../fleet/machineManagerLogic'
 import {machinesInSet} from '../fleet/machineLimit'
 import {OPEN_FLEET, takePendingFleet, type FleetOpen} from '../fleet/openMember'
+import {historyIsOverlay} from '../overlayHistory'
 import {historyHoldsMemberStack, memberStackFromHistory, memberStackState, openShownMember, popMember, shownMembers, type MemberFrame, type MemberKind} from '../navStack'
 
 import {ServerSheet} from '../fleet/ServerSheet'
@@ -241,6 +242,12 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 		}
 		const onPop = () => {
 			if (desk) return
+			// Back from a window reveals the page. Clear the window too, so a failure that
+			// already unmounted it cannot leave the page parked.
+			if (!historyIsOverlay(history.state)) {
+				setConsoleId(null)
+				setPhoneShell(null)
+			}
 			commitStack(memberStackFromHistory(history.state) ?? [])
 		}
 		window.addEventListener(OPEN_FLEET, onOpen)
@@ -262,6 +269,13 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	const showShell = (shell: PhoneShell) => {
 		setConsoleId(null)
 		setPhoneShell(shell)
+	}
+	// The window failed before its own Back could run. Leave the page, and drop the history
+	// entry when this window had already pushed one.
+	const dismissPhoneOverlay = () => {
+		setConsoleId(null)
+		setPhoneShell(null)
+		if (!desk && historyIsOverlay(history.state)) history.back()
 	}
 	const openDesktop = () => {
 		haptic(8)
@@ -495,7 +509,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				</Suspense>
 			)}
 			{consoleMachine && (
-				<ScreenErrorBoundary>
+				<ScreenErrorBoundary onClose={dismissPhoneOverlay}>
 					<MachineScreen
 						machine={consoleMachine}
 						onClose={() => setConsoleId(null)}
@@ -508,7 +522,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				</ScreenErrorBoundary>
 			)}
 			{phoneShell && (
-				<ScreenErrorBoundary>
+				<ScreenErrorBoundary onClose={dismissPhoneOverlay}>
 					<Suspense
 						fallback={
 							<main className="screen center">
