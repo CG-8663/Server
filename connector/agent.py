@@ -93,8 +93,35 @@ RESTIC_SHA256 = {
 VNC_SOCK = os.path.join(RUNTIME, "omarchy-connector", "vnc.sock")
 
 
+# On Windows the connector runs with no window (pythonw), so nothing it prints is seen. It keeps its
+# log in this file too, at most about 2 MB with the older half in connector.log.1, so the machine's
+# Logs → Connector page in My Own Data Center (and a person at the PC) can read it.
+LOG_FILE = os.path.join(CONFIG_DIR, "connector.log") if IS_WINDOWS else None
+LOG_FILE_MAX = 1024 * 1024
+_log_lock = threading.Lock()
+
+
 def log(*a):
-    print("[connector]", *a, file=sys.stderr, flush=True)
+    line = " ".join(str(x) for x in ("[connector]",) + a)
+    if sys.stderr is not None:
+        try:
+            print(line, file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
+    if LOG_FILE:
+        _log_to_file(line)
+
+
+def _log_to_file(line, path=None):
+    path = path or LOG_FILE
+    try:
+        with _log_lock:
+            if os.path.exists(path) and os.path.getsize(path) > LOG_FILE_MAX:
+                os.replace(path, path + ".1")
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+    except OSError:
+        pass
 
 
 # HTTP 401 on the handshake only. Not a PermissionError: a local EACCES is that class too, and must retry.
@@ -263,7 +290,9 @@ class WS:
             if op == 0xA:
                 continue
             if op == 0x8:
-                raise ConnectionError("Closed by the server")
+                code = struct.unpack(">H", data[:2])[0] if len(data) >= 2 else None
+                why = data[2:].decode("utf-8", "replace").strip() if len(data) > 2 else ""
+                raise ConnectionError("Closed by the server" + (f" ({code})" if code else "") + (f": {why}" if why else ""))
             if op in (0x1, 0x2):
                 first_op, message = op, data
             elif op == 0x0:
@@ -6164,12 +6193,47 @@ def suspend(_args):
 
 def _exit_for_restart():
     # systemd starts the connector again. Windows' scheduled task doesn't, so start the new one first.
+    # It waits for this one to be gone (see windows_single_copy) rather than leaving as a second copy.
     if IS_WINDOWS:
         try:
-            subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=CONFIG_DIR, creationflags=_WIN_NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0), close_fds=True)
+            env = dict(os.environ, MODC_CONNECTOR_AFTER=str(os.getpid()))
+            subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=CONFIG_DIR, env=env, creationflags=_WIN_NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0), close_fds=True)
         except OSError:
             pass
     os._exit(0)
+
+
+_single_copy = None
+
+
+def windows_single_copy(wait=None, kernel32=None):
+    """One connector per Windows sign-in. The scheduled task starts it at sign-in and every five
+    minutes, which Windows skips only while the task's own copy runs. After an update the running
+    copy is one the old one started, so the task started more, and each copy that connected pushed
+    the one before off the server: on, off, on. A named mutex settles it. A copy started by an
+    update waits for the old one to finish; any other copy finds one already running and leaves.
+    True to carry on, False to leave."""
+    global _single_copy
+    if wait is None:
+        wait = bool(os.environ.pop("MODC_CONNECTOR_AFTER", ""))
+    k = kernel32
+    if k is None:
+        from ctypes import wintypes as wt
+
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateMutexW.argtypes = (ctypes.c_void_p, wt.BOOL, wt.LPCWSTR)
+        k.CreateMutexW.restype = wt.HANDLE
+        k.WaitForSingleObject.argtypes = (wt.HANDLE, wt.DWORD)
+        k.WaitForSingleObject.restype = wt.DWORD
+    handle = k.CreateMutexW(None, False, "Local\\MyOwnDataCenterConnector")
+    if not handle:
+        return True  # no mutex to be had: better one connector too many than none
+    # 0: ours. 0x80: the last owner ended without letting go (os._exit): ours too. 0x102: timed out.
+    got = k.WaitForSingleObject(handle, 90_000 if wait else 0)
+    if got in (0, 0x80):
+        _single_copy = handle  # held until this process ends
+        return True
+    return False
 
 
 def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch=None, fetch_named=None, abilities=None, data_dir=None, helper_path=None, sudo_install=None):
@@ -6291,6 +6355,8 @@ def host_logs(args):
         lines = max(50, min(5000, int((args or {}).get("lines") or 1500)))
     except (TypeError, ValueError):
         lines = 1500
+    if IS_WINDOWS:
+        return windows_logs(kind, lines)
     if kind == "connector":
         cmd = ["journalctl", "--user", "-u", "omarchy-connector.service", "-n", str(lines), "--no-pager", "-o", "short-iso"]
     elif kind == "system":
@@ -6303,6 +6369,30 @@ def host_logs(args):
         raise RuntimeError(str(e) or "Couldn’t read the logs")
     text = r.stdout or r.stderr or "No log lines."
     return {"logs": text[-400_000:]}
+
+
+def windows_logs(kind, lines, log_file=None, run_cmd=None):
+    """Windows has no journal. The connector: its own log file. The system: Windows' System event log,
+    newest first."""
+    if kind == "connector":
+        path = log_file or LOG_FILE
+        text = ""
+        for p in (path + ".1", path):
+            try:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    text += f.read()
+            except OSError:
+                pass
+        rows = text.splitlines()[-lines:]
+        return {"logs": "\n".join(rows) if rows else "No log lines yet. The connector writes here from version 0.9.157 on."}
+    if kind == "system":
+        cmd = ["wevtutil", "qe", "System", "/c:%d" % max(20, min(500, lines // 5)), "/rd:true", "/f:text"]
+        try:
+            r = (run_cmd or subprocess.run)(cmd, capture_output=True, text=True, timeout=30, creationflags=_WIN_NO_WINDOW)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise RuntimeError(str(e) or "Couldn’t read Windows’ event log")
+        return {"logs": (r.stdout or r.stderr or "No log lines.")[-400_000:]}
+    raise RuntimeError("Unknown log")
 
 
 _SIGN_IN_SHOW = ["-p", "Name", "-p", "Type", "-p", "Class", "-p", "State"]
@@ -10349,6 +10439,14 @@ def main(argv=None):
             cfg = json.load(f)
     except (OSError, ValueError):
         sys.exit("Not joined to a server yet. Run the install command from Machines → Local swarm → Add a computer.")
+    if IS_WINDOWS:
+        try:
+            if not windows_single_copy():
+                log("another copy of the connector is already running for this user; this one is leaving")
+                return
+        except Exception as e:  # noqa: BLE001
+            log("single copy:", e)
+    log("starting, version", VERSION)
     _backup_password_dir(True)
     signal.signal(signal.SIGTERM, _on_connector_stop)
     with _local_lock:
