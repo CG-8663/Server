@@ -3145,10 +3145,18 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 							stopWatching()
 							upstream.on('message', (data, isBinary) => client.readyState === WebSocket.OPEN && client.send(data, {binary: isBinary}))
 							client.on('message', (data, isBinary) => upstream.readyState === WebSocket.OPEN && upstream.send(data, {binary: isBinary}))
-							upstream.on('close', (code) => {
+							upstream.on('close', (code, reason) => {
 								if (client.readyState !== WebSocket.OPEN) return
-								if (code === 1006) client.terminate()
-								else client.close(1000)
+								// Pass omarchyd's reason through, so the connector's log says why (replaced by
+								// another connection from that computer, …). One it can't pass on still says so.
+								const why = String(reason ?? '').slice(0, 120)
+								const sendable = (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999)
+								try {
+									if (sendable) client.close(code, why)
+									else client.close(4001, 'The server ended this connection without a reason')
+								} catch {
+									client.terminate()
+								}
 							})
 							client.on('close', () => upstream.readyState === WebSocket.OPEN && upstream.close(1000))
 							upstream.on('error', () => client.terminate())

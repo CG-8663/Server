@@ -6206,6 +6206,27 @@ def _exit_for_restart():
 _single_copy = None
 
 
+def windows_end_stray_copies(run_cmd=None):
+    """End other copies of this connector (same command, same user), started before the one-copy
+    rule existed. Only the copy holding the rule calls this. Returns the process ids it ended."""
+    me, parent = os.getpid(), os.getppid()
+    script = (
+        "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { "
+        "$_.ProcessId -ne %d -and $_.ProcessId -ne %d -and $_.CommandLine -and "
+        "$_.CommandLine -like '*omarchy-connector*agent.py*' } | ForEach-Object { "
+        "Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $_.ProcessId }" % (me, parent)
+    )
+    try:
+        r = (run_cmd or subprocess.run)(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, timeout=60, creationflags=_WIN_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as e:
+        log("stray copies:", e)
+        return []
+    ended = [int(x) for x in (r.stdout or "").split() if x.strip().isdigit() and int(x) not in (me, parent)]
+    if ended:
+        log("ended %d older cop%s of the connector that kept replacing this one (pid %s)" % (len(ended), "y" if len(ended) == 1 else "ies", ", ".join(map(str, ended))))
+    return ended
+
+
 def windows_single_copy(wait=None, kernel32=None):
     """One connector per Windows sign-in. The scheduled task starts it at sign-in and every five
     minutes, which Windows skips only while the task's own copy runs. After an update the running
@@ -8820,7 +8841,7 @@ class Connection:
             if _local["conn"] is self:
                 _local["connected_since"] = time.time()
                 _local["error"] = ""
-        log("connected to", self.cfg["server"])
+        log("connected to", self.cfg["server"], "(pid %d)" % os.getpid())
         self.send({"op": "hello", "info": info(self.allowed), "abilities": self.allowed})
         stop = threading.Event()
 
@@ -10442,11 +10463,15 @@ def main(argv=None):
     if IS_WINDOWS:
         try:
             if not windows_single_copy():
-                log("another copy of the connector is already running for this user; this one is leaving")
+                log("another copy of the connector is already running for this user; this one is leaving (pid %d)" % os.getpid())
                 return
         except Exception as e:  # noqa: BLE001
             log("single copy:", e)
-    log("starting, version", VERSION)
+    log("starting, version", VERSION, "(pid %d)" % os.getpid())
+    if IS_WINDOWS:
+        # Copies from before the one-copy rule (0.9.157) don't know it, and keep pushing this one off
+        # the server. This copy holds the rule now, so it ends them, as Turn off in the Start menu does.
+        threading.Thread(target=windows_end_stray_copies, name="strays", daemon=True).start()
     _backup_password_dir(True)
     signal.signal(signal.SIGTERM, _on_connector_stop)
     with _local_lock:
@@ -10478,6 +10503,10 @@ def main(argv=None):
                 forget()
             else:
                 log("connection:", e)
+                # Another connection with this computer's key pushed this one off: on Windows that's
+                # another copy of the connector. This copy holds the one-copy rule, so end it.
+                if IS_WINDOWS and _single_copy and "Replaced" in str(e):
+                    windows_end_stray_copies()
         finally:
             with _local_lock:
                 _local["conn"] = None

@@ -1200,7 +1200,10 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			})
 			const alive = setInterval(() => {
 				if (ws.readyState !== ws.OPEN) return
-				if (!ponged) return ws.terminate()
+				if (!ponged) {
+					console.error(`[omarchyd] connector ${a.name}: no answer to the last ping; ending its connection`)
+					return ws.terminate()
+				}
 				ponged = false
 				ws.ping()
 			}, pingInterval)
@@ -1304,8 +1307,17 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				a.lastSeen = now()
 				await save().catch(() => {})
 			}
-			ws.on('close', gone)
-			ws.on('error', gone)
+			ws.on('close', (code, reason) => {
+				// Why a computer went offline, in omarchyd's log: replaced by another connection from it,
+				// no answer to pings, or the connector closing.
+				if (live.get(a.id)?.ws === ws) console.error(`[omarchyd] connector ${a.name} disconnected (${code}${reason?.length ? ` ${String(reason).slice(0, 120)}` : ''})`)
+				else if (code === 4000) console.error(`[omarchyd] connector ${a.name}: an older connection was replaced by a newer one from the same computer`)
+				gone()
+			})
+			ws.on('error', (e) => {
+				console.error(`[omarchyd] connector ${a.name}: ${String(e?.message ?? e).slice(0, 160)}`)
+				gone()
+			})
 		})
 	}
 
