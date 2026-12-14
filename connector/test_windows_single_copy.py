@@ -69,6 +69,62 @@ class SingleCopy(unittest.TestCase):
                 agent._exit_for_restart()
         self.assertEqual(popen.call_args.kwargs["env"]["MODC_CONNECTOR_AFTER"], str(os.getpid()))
 
+    def test_older_copies_are_ended_but_never_this_one_or_its_launcher(self):
+        seen = {}
+
+        class R:
+            stdout = "4242\r\n%d\r\n5151\r\n" % os.getpid()
+
+        def run(cmd, **kw):
+            seen["cmd"] = cmd
+            return R()
+
+        with mock.patch.object(agent, "log") as logged:
+            self.assertEqual(agent.windows_end_stray_copies(run_cmd=run), [4242, 5151])
+        script = seen["cmd"][-1]
+        self.assertEqual(seen["cmd"][0], "powershell.exe")
+        self.assertIn("-ne %d" % os.getpid(), script)
+        self.assertIn("-ne %d" % os.getppid(), script)
+        self.assertIn("*omarchy-connector*agent.py*", script, "the same match Turn off uses")
+        self.assertIn("ended 2 older copies", logged.call_args[0][0])
+
+    def test_nothing_to_end_says_nothing_and_a_failure_is_noted(self):
+        class R:
+            stdout = ""
+
+        with mock.patch.object(agent, "log") as logged:
+            self.assertEqual(agent.windows_end_stray_copies(run_cmd=lambda *a, **k: R()), [])
+        logged.assert_not_called()
+
+        def broken(*a, **k):
+            raise OSError("no powershell")
+
+        with mock.patch.object(agent, "log") as logged:
+            self.assertEqual(agent.windows_end_stray_copies(run_cmd=broken), [])
+        self.assertIn("stray copies:", logged.call_args[0][0])
+
+    def test_main_starts_the_sweep_once_it_holds_the_rule(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = os.path.join(d, "config.json")
+            with open(cfg, "w") as f:
+                f.write('{"server": "https://192.168.25.80:7780", "id": "a", "key": "b"}')
+            started = []
+
+            class T:
+                def __init__(self, target=None, name=None, daemon=None):
+                    self.target, self.name = target, name
+
+                def start(self):
+                    started.append(self.name)
+                    if self.name == "strays":
+                        raise SystemExit("stop here")
+
+            with mock.patch.object(agent, "CONFIG", cfg), mock.patch.object(agent, "IS_WINDOWS", True), mock.patch.object(agent, "windows_single_copy", return_value=True), \
+                    mock.patch.object(agent.threading, "Thread", T), mock.patch.object(agent, "log"):
+                with self.assertRaises(SystemExit):
+                    agent.main([])
+            self.assertEqual(started, ["strays"])
+
 
 class Logs(unittest.TestCase):
     def test_the_log_file_rolls_over_and_the_logs_page_reads_both_halves(self):

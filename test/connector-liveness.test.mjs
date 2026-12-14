@@ -126,3 +126,24 @@ test('through gateway /connector/ws, silent connector goes offline and healthy c
 	const [online] = await c.procedures['swarm.list'].run()
 	assert.equal(online.online, true)
 })
+
+test('through gateway /connector/ws, a connection replaced by a newer one hears why', async (t) => {
+	const {directServer, dataDir, connect} = await setupDirect(t, {pingInterval: 5000})
+	const store = await createStore(join(dataDir, 'web'))
+	await store.setConfig({backendUrl: `http://127.0.0.1:${directServer.address().port}`})
+	const app = createApp({store, relayPortBase: 0, relayHost: '127.0.0.1'})
+	const webServer = http.createServer(app)
+	app.attachConsole(webServer)
+	await new Promise((r) => webServer.listen(0, '127.0.0.1', r))
+	t.after(async () => {
+		app.closeAll()
+		await new Promise((r) => webServer.close(r))
+	})
+	const gwUrl = `ws://127.0.0.1:${webServer.address().port}/connector/ws`
+	const first = await connect(gwUrl)
+	const closed = new Promise((resolve) => first.once('close', (code, reason) => resolve({code, reason: String(reason)})))
+	await connect(gwUrl)
+	// Two copies of a connector on one computer push each other off like this. The web server in
+	// between passes omarchyd's reason on, so the connector's log names it.
+	assert.deepEqual(await rejectAfter(closed, 3000), {code: 4000, reason: 'Replaced: this computer connected again'})
+})
