@@ -4,6 +4,17 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.157',
+		date: '2026-12-13',
+		title: 'Windows connectors stay connected',
+		added: [
+			'Logs on a Windows computer’s page work: Connector shows the connector’s own log, and System shows Windows’ system events.',
+		],
+		fixed: [
+			'A Windows computer no longer goes online and offline after its connector updates. Only one connector runs at a time; restart that PC once after updating to clear extra copies.',
+		],
+	},
+	{
 		version: '0.9.156',
 		date: '2026-12-13',
 		title: 'Windows stays connected, and shows it',
