@@ -178,8 +178,8 @@
       "kind": "cloud",
       "firmware": "efi",
       "url": "https://github.com/calledtoconstruct/up/releases/download/0.2.0-dev/up-0.2.0-dev-amd64.qcow2",
-      "sha256": "dcce4c3fbe61984a047f467a8d3cce9102b74fde0d7457e06624d9511c579b58",
-      "sizeMb": 1970,
+      "sha256": "28b68feba22588f2067be18c2939a0d91abbe6a198c7378b207c8ca0fba4240d",
+      "sizeMb": 1969,
       "adminGroup": "wheel",
       "minDiskGb": 40
     },
