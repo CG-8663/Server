@@ -19,6 +19,7 @@ import {omarchySyncOf, withAppOmarchyTheme, withOmarchySync} from '../omarchyApp
 import {UnraidPage} from '../unraid'
 import {OidcSheet} from './Oidc'
 import {ConnectPage} from './Connect'
+import {NetBootPage} from './NetBoot'
 import {WhatsNewSheet, allReleases} from '../WhatsNew'
 import {clearTotpSetupQuery} from './twoFactorQuery'
 import {ReinstallRow} from '../ReinstallCommand'
@@ -200,6 +201,7 @@ export function Settings({
 	}
 	if (page === 'unraid' && owner) return <UnraidPage onBack={nestedBack} />
 	if (page === 'connect' && owner) return <ConnectPage onBack={nestedBack} />
+	if (page === 'netboot' && owner) return <NetBootPage onBack={nestedBack} />
 	if (page === 'assistant') return <AssistantPage onBack={nestedBack} />
 	// Drives stay on this server’s machine page. A session already open on this page can still return.
 	if (page === 'storage' && owner) return <StoragePage onBack={nestedBack} target="host" />
