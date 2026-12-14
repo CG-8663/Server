@@ -4,6 +4,15 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.158',
+		date: '2026-12-14',
+		title: 'Windows connectors clear out old copies',
+		fixed: [
+			'A Windows computer that kept dropping and coming back settles down: its connector ends older copies of itself that kept pushing it off.',
+			'When a computer is disconnected, its connector’s log now says why.',
+		],
+	},
+	{
 		version: '0.9.157',
 		date: '2026-12-13',
 		title: 'Windows connectors stay connected',
