@@ -50,7 +50,7 @@ function vmPowerState(state: string): MachinePowerState {
 	return 'busy'
 }
 
-export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack, onOpenApp}: {machine: Machine; onClose: () => void; onDeleted?: () => void; onConsole: () => void; onBack?: () => void; onOpenApp?: (app: UserApp) => void; bare?: boolean}) {
+export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerminal, onBack, onOpenApp}: {machine: Machine; onClose: () => void; onDeleted?: () => void; onConsole: () => void; onTerminal?: (agent: {id: string; name: string}, input?: string) => void; onBack?: () => void; onOpenApp?: (app: UserApp) => void; bare?: boolean}) {
 	const status = machineStatus(m.state)
 	const details = useMachineDetails(m.id)
 	const d = details.data
@@ -79,8 +79,15 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack
 	const [picked, setPicked] = useState<FeatureId | null>(null)
 	const [guestTerm, setGuestTerm] = useState<{id: string; name: string; input?: string} | null>(null)
 	const shell = useDesktop()
-	const openScreen = () => openRemoteDesktop(shell, {kind: 'guest', id: m.id, name: m.name}, onConsole)
-	const openTerm = (id: string, name: string, input?: string) => openMachineTerminal(shell, {kind: 'guest', id, name, input}, () => setGuestTerm({id, name, input}))
+	const openScreen = () => {
+		setGuestTerm(null)
+		openRemoteDesktop(shell, {kind: 'guest', id: m.id, name: m.name}, onConsole)
+	}
+	const openTerm = (id: string, name: string, input?: string) =>
+		openMachineTerminal(shell, {kind: 'guest', id, name, input}, () => {
+			if (onTerminal) onTerminal({id, name}, input)
+			else setGuestTerm({id, name, input})
+		})
 	const busy = status.kind === 'busy' || power.pending
 	const caps: MachineCaps = {
 		files: !!(agent && agentMay(agent, 'files')),
@@ -110,13 +117,11 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack
 		else if (id === 'stop') void power.stop()
 		else if (id === 'hibernate') void power.hibernate()
 	}
-	if (guestTerm) {
-		return (
-			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-				<TerminalTabs agent={{id: guestTerm.id, name: guestTerm.name}} input={guestTerm.input} onClose={() => setGuestTerm(null)} />
-			</Suspense>
-		)
-	}
+	const phoneTerminal = guestTerm ? (
+		<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
+			<TerminalTabs agent={{id: guestTerm.id, name: guestTerm.name}} input={guestTerm.input} overSheet onClose={() => setGuestTerm(null)} />
+		</Suspense>
+	) : null
 	const panel = (id: FeatureId) => {
 		if (!d) {
 			if (id === 'summary') return <div className="skeleton" style={{height: 160, borderRadius: 20}} />
@@ -165,6 +170,8 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack
 		return null
 	}
 	return (
+		<>
+		{phoneTerminal}
 		<GuestLive
 			inlineLead
 			machine={m}
@@ -237,6 +244,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack
 				</MachinePage>
 			)}
 		/>
+		</>
 	)
 }
 
