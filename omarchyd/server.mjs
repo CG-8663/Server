@@ -34,7 +34,8 @@ import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createClips} from './clips.mjs'
 import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
-import {closeReason, connectorScriptName, createConnector, terminalUpgradePlan} from './connector.mjs'
+import {closeReason, connectorScriptName, createConnector, sendWolPacket, terminalUpgradePlan} from './connector.mjs'
+import {createNetboot} from './netboot.mjs'
 import {shapeFleetAddresses} from './fleet-addresses.mjs'
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
@@ -81,7 +82,7 @@ function explicitIssuerHosts(settings, security, extra) {
 	return names
 }
 
-export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
+export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
 	const sourceDir = localGitDir('OMARCHY_SERVER_SOURCE', process.env.OMARCHY_SERVER_SOURCE)
 	const storeDir = localGitDir('OMARCHY_SERVER_APP_STORE', process.env.OMARCHY_SERVER_APP_STORE)
 	const appDir = fileURLToPath(new URL('..', import.meta.url))
@@ -176,6 +177,14 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		pace,
 	})
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
+	// Network boot (omarchyd/netboot.mjs): off until the owner turns it on in Settings.
+	const netboot = createNetboot({
+		dataDir,
+		firewall: process.env.NODE_TEST_CONTEXT && netbootOptions.firewall == null ? null : storage.firewall,
+		sendWol: sendWolPacket,
+		serverName: () => os.hostname(),
+		...netbootOptions,
+	})
 	const updater = createUpdater({appDir, dataDir, currentVersion: OMARCHYD_VERSION, webPort, ...(sourceDir ? {sourceDir} : {}), ...(storeDir ? {appStoreDir: storeDir} : {}), ...updaterOptions})
 	// One certificate context for the app gateways and the Security settings. On a server this is
 	// the folder the web server uses too (omarchyd/cli.mjs passes it), so apps are served with the
@@ -361,6 +370,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	// here does not count as a read, so it never starts a graphics reading.
 	const dayHistory = createDayHistory({dataDir, home, live: () => sampler.history('1h')})
 	void dayHistory.start().catch(() => {})
+	void netboot.start().catch((e) => console.error('[omarchyd] network boot', e?.message ?? e))
 	sampler.setIntervals(pace.hardware('server'))
 	pace.subscribe(() => {
 		sampler.setIntervals(pace.hardware('server'))
@@ -596,6 +606,14 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 				}
 			},
 		},
+		// Network boot: computers on this network start from a menu of images (omarchyd/netboot.mjs).
+		'netboot.status': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see network boot'), netboot.status())},
+		'netboot.turnOn': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'turn on network boot'), netboot.turnOn({allowPorts: input?.allowPorts === true}))},
+		'netboot.turnOff': {kind: 'mutation', run: async (_input, {auth}) => (ownerOnly(auth, 'turn off network boot'), netboot.turnOff())},
+		'netboot.settings': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'change network boot'), netboot.settings(input ?? {}))},
+		'netboot.setMachine': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'change network boot'), netboot.setMachine(input ?? {}))},
+		'netboot.forgetMachine': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'change network boot'), netboot.forgetMachine(input ?? {}))},
+		'netboot.wake': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'wake a computer'), netboot.wake(input ?? {}))},
 		'branding.icon': {kind: 'query', run: async () => ({version: await looks.icon()})},
 		'branding.setIcon': {
 			kind: 'mutation',
@@ -2279,6 +2297,7 @@ WantedBy=graphical-session.target
 		updater.stop()
 		alertRelay.stop()
 		connector.close()
+		netboot.close()
 		revokeAllHyprStreams()
 		hyprland.close()
 		assistant.chatgpt.close()

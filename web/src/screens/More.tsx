@@ -7,6 +7,7 @@ import {SETTINGS_PAGE_STORAGE_KEY, openSettingsPage} from '../desktop/settingsPa
 import {safeSession} from '../safeStorage'
 import {PollPaceControl} from '../PollPaceControl'
 import {connectSummary, useConnectStatus} from './Connect'
+import {netbootSummary, useNetboot} from './NetBoot'
 import {useSave} from './formSheet'
 import {resetAssistantTurn} from '../assistantTurn'
 import {resetDeskConfig} from '../desktop/config'
@@ -119,6 +120,7 @@ export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setP
 	})
 	const connectShown = owner && prealpha.data?.on === true
 	const connect = useConnectStatus(connectShown)
+	const netboot = useNetboot(owner)
 	const bootStart = useQuery({
 		queryKey: ['system.bootStart'],
 		queryFn: () => query<{startsAtBoot: boolean | null; diskLock?: {encrypted: boolean; unlocksItself: boolean} | null}>('system.bootStart'),
@@ -201,6 +203,7 @@ export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setP
 						<Group title="This server’s work">
 							<Row icon="link" color="var(--accent)" label="MODC Cloud Connect" sub="Reach this server from anywhere, at your own address" value={connectShown ? connectSummary(connect.data) : 'Set up'} onClick={() => openSettingsPage('connect')} />
 							<Row icon="move" color="var(--orange, #f59e0b)" label="Move from Unraid" onClick={() => openSettingsPage('unraid')} />
+							<Row icon="network" color="var(--teal)" label="Network boot" sub="Start computers on your network from a menu of images" value={netbootSummary(netboot.data)} onClick={() => openSettingsPage('netboot')} />
 							<AlertsOut />
 							{diskWaits && (
 								<div className="row static update-error" role="alert">
