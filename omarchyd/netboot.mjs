@@ -17,6 +17,8 @@
 // Off until the owner turns it on. Only computers you allowed are answered unless you choose "any
 // computer". The start programs are downloaded once, from fixed addresses, and must match the
 // checksums below or they are not used. TFTP here only reads, and only the names in serveFile().
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
 import dgram from 'node:dgram'
 import {createHash} from 'node:crypto'
 import {mkdir, readFile} from 'node:fs/promises'
@@ -105,6 +107,50 @@ const macFileNames = (mac) => [`mac-${mac.replace(/:/g, '')}.ipxe`, `mac-${mac.r
 const ipToInt = (ip) => ip.split('.').reduce((n, part) => (n << 8) + Number(part), 0) >>> 0
 const sameSubnet = (a, b, mask) => (ipToInt(a) & ipToInt(mask)) === (ipToInt(b) & ipToInt(mask))
 const isIpv4 = (s) => typeof s === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(s) && s.split('.').every((p) => Number(p) <= 255)
+
+/** The account created on a computer the first time it starts one of your images. Not root. */
+export const USER_NAME = /^[a-z_][a-z0-9_-]{0,31}$/
+const CLIENT_MS = 2 * 60 * 60 * 1000
+const execP = promisify(execFile)
+
+export function cleanAccount(raw) {
+	if (!raw || typeof raw !== 'object') return null
+	const username = typeof raw.username === 'string' ? raw.username : ''
+	const hash = typeof raw.hash === 'string' ? raw.hash : ''
+	if (!USER_NAME.test(username) || username === 'root') return null
+	if (!hash.startsWith('$6$') || hash.length > 200 || /[\r\n]/.test(hash)) return null
+	return {username, hash}
+}
+
+/** Remember the address a card asked from. A later ask from a new address replaces it. 0.0.0.0 is not an address. */
+export function rememberClient(map, mac, ip, nowMs, ttl = CLIENT_MS) {
+	const clean = cleanMac(mac)
+	const addr = typeof ip === 'string' ? ip.replace(/^::ffff:/, '') : ''
+	if (!clean || !isIpv4(addr) || addr === '0.0.0.0') return null
+	map.set(clean, {ip: addr, at: nowMs})
+	for (const [k, v] of map) if (nowMs - v.at > ttl) map.delete(k)
+	return addr
+}
+
+/** The address last learned for this card, while it is still fresh. */
+export function clientAddress(map, mac, nowMs, ttl = CLIENT_MS) {
+	const clean = cleanMac(mac)
+	const v = clean ? map.get(clean) : null
+	if (!v || nowMs - v.at > ttl) return null
+	return v.ip
+}
+
+const macInImageScript = (name) => {
+	const m = /^modc\/(?:run|install)\/[0-9a-f]{10}\/([0-9a-f]{12})\.ipxe$/.exec(String(name ?? '').toLowerCase())
+	return m ? m[1].match(/../g).join(':') : null
+}
+
+async function defaultHashPassword(password) {
+	const {stdout} = await execP('openssl', ['passwd', '-6', '-stdin'], {input: password, encoding: 'utf8', timeout: 15_000})
+	const hash = String(stdout).trim()
+	if (!hash.startsWith('$6$')) throw new RpcError('BAD_REQUEST', 'The password couldn’t be saved.')
+	return hash
+}
 
 /** This server's own IPv4 addresses on real networks (not loopback, containers or VMs' bridges). */
 export function serverAddresses(ifaces = os.networkInterfaces()) {
@@ -584,7 +630,8 @@ function cleanState(raw) {
 			const mac = cleanMac(m?.mac)
 			if (!mac) return null
 			const next = m?.next && (PICKS.has(m.next.pick) || IMAGE_PICK.test(m.next.pick)) ? {pick: m.next.pick, once: m.next.once !== false} : null
-			return {mac, name: typeof m.name === 'string' && NAME.test(m.name) ? m.name : '', allowed: m.allowed !== false, next, ...(m.lastBoot ? {lastBoot: m.lastBoot} : {})}
+			const account = cleanAccount(m.account)
+			return {mac, name: typeof m.name === 'string' && NAME.test(m.name) ? m.name : '', allowed: m.allowed !== false, next, ...(account ? {account} : {}), ...(m.lastBoot ? {lastBoot: m.lastBoot} : {})}
 		})
 		.filter(Boolean)
 		.slice(0, MAX_MACHINES)
@@ -614,6 +661,7 @@ export function createNetboot({
 	log = (m) => console.error(m),
 	serverName = () => os.hostname(),
 	images = null, // your own images (omarchyd/netboot-images.mjs)
+	hashPassword = defaultHashPassword,
 }) {
 	const file = join(dataDir, 'netboot.json')
 	const dir = join(dataDir, 'netboot')
@@ -630,6 +678,9 @@ export function createNetboot({
 	let routeIface = null
 	let busy = null
 	let saveTimer = null
+	// The address each card asked from (the PXE packet's source). The image script is only sent back there.
+	const clients = new Map()
+	const noteClient = (mac, ip) => rememberClient(clients, mac, ip, now())
 
 	const save = () => writeAtomic(file, () => JSON.stringify(state))
 	const saveSoon = () => {
@@ -728,7 +779,7 @@ export function createNetboot({
 		const m = machine(mac)
 		if (m && !m.allowed) return null
 		if (!m && state.who !== 'everyone') return null
-		return {name: m?.name ?? ''}
+		return {name: m?.name ?? '', account: m?.account ?? null}
 	}
 	const ownImages = () => images?.menuImages?.() ?? []
 
@@ -738,7 +789,13 @@ export function createNetboot({
 		if (lower === 'local-vars.ipxe') return {data: Buffer.from(LOCAL_VARS)}
 		if (lower === 'menu.ipxe') return {data: Buffer.from(bootScript({...state, title: serverName(), images: ownImages()}))}
 		if (lower.startsWith('modc/') && images) {
-			const text = await images.script(lower, {serverIp: addressFor(from?.address ?? null), who})
+			// The name is the card's address. Answer only the address that card asked from, so knowing
+			// the name is not enough to read the image.
+			const mac = macInImageScript(lower)
+			const known = mac ? clientAddress(clients, mac, now()) : null
+			const clientIp = String(from?.address ?? '').replace(/^::ffff:/, '')
+			if (!mac || !known || clientIp !== known) return null
+			const text = await images.script(lower, {serverIp: addressFor(from?.address ?? null), who, clientIp, knownIp: known})
 			return text ? {data: Buffer.from(text)} : null
 		}
 		const m = state.machines.find((x) => x.next && macFileNames(x.mac).includes(lower))
@@ -794,9 +851,10 @@ export function createNetboot({
 	// A broadcast DISCOVER doesn't say which network it came in on. Unless one address was chosen,
 	// answer on every network this server is on, each with its own address: only the network the
 	// computer is on hears it. A relayed request is answered toward the relay.
-	function onDiscover(msg, sock) {
+	function onDiscover(msg, sock, from) {
 		const req = parseDhcp(msg)
 		if (!req || req.type !== DISCOVER) return
+		if (req.mac) noteClient(req.mac, from?.address)
 		const d = decide(req)
 		if (!d) return
 		const relayed = req.giaddr !== '0.0.0.0'
@@ -818,13 +876,13 @@ export function createNetboot({
 		routeIface = defaultRouteIface(await readRoute().catch(() => ''))
 		let port = ports.dhcp
 		try {
-			await bindUdp(ports.dhcp, (sock, msg) => onDiscover(msg, sock))
+			await bindUdp(ports.dhcp, (sock, msg, from) => onDiscover(msg, sock, from))
 			// One more socket per address of this server, to send from. A reply to 255.255.255.255
 			// leaves by the interface that owns the address it is sent from, so a server on two
 			// networks answers each on its own. Without one, the main socket sends (default route).
 			for (const a of addresses()) {
 				try {
-					senders.set(a.address, await bindUdp(ports.dhcp, (sock, msg) => onDiscover(msg, sock), a.address))
+					senders.set(a.address, await bindUdp(ports.dhcp, (sock, msg, from) => onDiscover(msg, sock, from), a.address))
 				} catch {
 					/* that address's port is taken: the main socket sends for it */
 				}
@@ -833,6 +891,7 @@ export function createNetboot({
 			await bindUdp(ports.pxe, (sock, msg, from) => {
 				const req = parseDhcp(msg)
 				if (!req || (req.type !== REQUEST && req.type !== INFORM)) return
+				if (req.mac) noteClient(req.mac, from.address)
 				const a = answer(req, from.address)
 				if (!a) return
 				sock.send(buildReply(req, {type: ACK, serverIp: a.serverIp, file: a.file}), from.port, from.address)
@@ -935,7 +994,7 @@ export function createNetboot({
 			timeoutSeconds: state.timeoutSeconds,
 			timeouts: TIMEOUTS,
 			who: state.who,
-			machines: state.machines.map((m) => ({mac: m.mac, name: m.name, allowed: m.allowed, next: m.next, lastBoot: m.lastBoot ?? null, lastAsked: m.lastAsked ?? null})),
+			machines: state.machines.map((m) => ({mac: m.mac, name: m.name, allowed: m.allowed, next: m.next, account: m.account?.username ?? null, lastBoot: m.lastBoot ?? null, lastAsked: m.lastAsked ?? null})),
 			seen: state.seen.filter((s) => !machine(s.mac)),
 			wake: Boolean(sendWol),
 		}
@@ -1004,6 +1063,13 @@ export function createNetboot({
 			m.name = name
 		}
 		if (input.allowed !== undefined) m.allowed = input.allowed === true
+		if (input.username !== undefined || input.password !== undefined) {
+			const username = String(input.username ?? '').trim()
+			const password = String(input.password ?? '')
+			if (!USER_NAME.test(username) || username === 'root') throw new RpcError('BAD_REQUEST', 'Choose a username of letters, numbers, _ or -, up to 32 characters, and not root.')
+			if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Choose a password of up to 256 characters.')
+			m.account = {username, hash: await hashPassword(password)}
+		}
 		if (input.next !== undefined) {
 			if (input.next === null) m.next = null
 			else if (!PICKS.has(input.next?.pick) && !(IMAGE_PICK.test(input.next?.pick) && images?.menuImages().some((i) => i.id === IMAGE_PICK.exec(input.next.pick)[2]))) throw new RpcError('BAD_REQUEST', 'Pick one of the images on the list')
@@ -1044,5 +1110,5 @@ export function createNetboot({
 		images?.stopServing().catch(() => {})
 	}
 
-	return {status, turnOn, turnOff, settings, setMachine, forgetMachine, wake, start, close, lookup, answer, ensureFiles}
+	return {status, turnOn, turnOff, settings, setMachine, forgetMachine, wake, start, close, lookup, answer, ensureFiles, noteClient}
 }

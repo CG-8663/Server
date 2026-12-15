@@ -625,6 +625,7 @@ export function MachineManager({
 	onAgentDesktop,
 	onGuestTerminal,
 	onAddComputer,
+	onNetboot,
 	onCreateVm,
 	lines = false,
 	toolbar,
@@ -655,6 +656,8 @@ export function MachineManager({
 	onAgentDesktop?: (agent: {id: string; name: string}) => void
 	onGuestTerminal?: (agent: {id: string; name: string}) => void
 	onAddComputer: () => void
+	/** Open the network-boot allow list, the same one Settings uses. */
+	onNetboot?: () => void
 	onCreateVm: () => void
 	/** One line per machine, for the Flat split. */
 	lines?: boolean
@@ -818,6 +821,18 @@ export function MachineManager({
 					>
 						Add a computer
 					</button>
+					{onNetboot && (
+						<button
+							type="button"
+							role="menuitem"
+							onClick={() => {
+								setAddOpen(false)
+								onNetboot()
+							}}
+						>
+							Boot from the network
+						</button>
+					)}
 					<button
 						type="button"
 						role="menuitem"

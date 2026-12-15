@@ -14,10 +14,11 @@
 // Publishing shuts the machine down if it runs, copies its disk, and starts it again.
 //
 // Served while network boot is on, to the home network only:
-// - NBD (qemu-storage-daemon, as this user, port 10809): one read-only export per published version
-//   for installs, one writable export per computer that runs an image. Each export's name is a
-//   random token that only that computer's start script carries.
-// - HTTP (port 8069): only the loader's kernel and start-up.
+// - NBD (qemu-storage-daemon, as this user, on localhost). The public port (10809) is a guard: it
+//   forwards a connection only when that address was given this export for this boot. The export
+//   name is a random token, and it is only written into the start script sent to that address.
+// - HTTP (port 8069): the loader's kernel and start-up, and a one-time account bundle for the
+//   address that fetched the start script.
 import {spawn, execFile} from 'node:child_process'
 import {createReadStream} from 'node:fs'
 import {createHash, randomBytes as rb} from 'node:crypto'
@@ -90,10 +91,12 @@ export const menuLabel = (name) =>
  * The iPXE script that starts the loader for one image on one computer. mode is 'run' (its own layer
  * on this server) or 'install' (the image, read-only). args are the image's own kernel arguments.
  */
-export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name, id, label, firmware = 'efi', args = [], console: consoleArgs = 'console=tty0'}) {
+export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name, id, label, firmware = 'efi', args = [], console: consoleArgs = 'console=tty0', join = ''}) {
 	const base = `http://${serverIp}:${httpPort}/loader`
 	const hex = Buffer.from(args.join(' ').slice(0, 600)).toString('hex')
 	const words = ['initrd=loader.img', consoleArgs, 'quiet', `modc.mode=${mode}`, `modc.nbd=${serverIp}:${nbdPort}:${exportName}`, `modc.name=${name}`, `modc.id=${id}`, `modc.label=${menuLabel(label).replace(/ /g, '_')}`, `modc.fw=${firmware === 'bios' ? 'bios' : 'efi'}`]
+	// The join id is a ticket. The username and password hash are fetched from this server, not put here.
+	if (/^[0-9a-f]{16,64}$/.test(join)) words.push(`modc.join=${join}`, `modc.http=${serverIp}:${httpPort}`)
 	if (hex) words.push(`modc.args=${hex}`)
 	words.push('BOOTIF=01-${netX/mac:hexhyp}')
 	return [
@@ -109,6 +112,284 @@ export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name
 		'exit 1',
 		'',
 	].join('\n')
+}
+
+const GRANT_MS = 2 * 60 * 60 * 1000
+
+function normalizeIp(ip) {
+	const s = String(ip ?? '').replace(/^::ffff:/, '')
+	if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(s) || s === '0.0.0.0') return ''
+	return s.split('.').some((p) => Number(p) > 255) ? '' : s
+}
+
+/** Which address may open which export, and until when. A different address does not take a live grant. */
+export function createShareGrants({ttl = GRANT_MS, now = () => Date.now()} = {}) {
+	const map = new Map()
+	return {
+		admit(name, ip) {
+			if (!name || !ip) return false
+			const cur = map.get(name)
+			const t = now()
+			if (cur && cur.ip !== ip && t - cur.at < ttl) return false
+			map.set(name, {ip, at: t})
+			return true
+		},
+		allows(name, ip) {
+			const cur = map.get(name)
+			if (!cur || cur.ip !== ip) return false
+			return now() - cur.at < ttl
+		},
+		clear() {
+			map.clear()
+		},
+	}
+}
+
+const IHAVEOPT = Buffer.from('IHAVEOPT')
+
+/**
+ * The export name in an NBD client's handshake, or null while the handshake is still arriving.
+ * '' means the bytes are not a handshake we will forward.
+ */
+export function nbdExportName(buf) {
+	if (!Buffer.isBuffer(buf) || buf.length < 4) return null
+	let i = 4
+	while (i + 16 <= buf.length) {
+		if (!buf.subarray(i, i + 8).equals(IHAVEOPT)) return ''
+		const opt = buf.readUInt32BE(i + 8)
+		const len = buf.readUInt32BE(i + 12)
+		if (len > 4096) return ''
+		if (buf.length < i + 16 + len) return null
+		const data = buf.subarray(i + 16, i + 16 + len)
+		if (opt === 1) return data.toString('utf8')
+		if (opt === 6 || opt === 7) {
+			if (data.length < 4) return ''
+			const nlen = data.readUInt32BE(0)
+			if (nlen > 256 || data.length < 4 + nlen) return ''
+			return data.subarray(4, 4 + nlen).toString('utf8')
+		}
+		i += 16 + len
+	}
+	return null
+}
+
+function byteReader(socket) {
+	let buf = Buffer.alloc(0)
+	let pending = null
+	const onData = (b) => {
+		buf = Buffer.concat([buf, b])
+		pending?.()
+	}
+	socket.on('data', onData)
+	return {
+		read(n) {
+			return new Promise((resolve, reject) => {
+				const onErr = (e) => done(() => reject(e))
+				const onClose = () => done(() => reject(new Error('closed')))
+				const done = (fn) => {
+					socket.off('error', onErr)
+					socket.off('close', onClose)
+					if (pending === take) pending = null
+					fn()
+				}
+				const take = () => {
+					if (buf.length < n) return
+					const out = Buffer.from(buf.subarray(0, n))
+					buf = Buffer.from(buf.subarray(n))
+					done(() => resolve(out))
+				}
+				socket.on('error', onErr)
+				socket.on('close', onClose)
+				pending = take
+				take()
+			})
+		},
+		rest() {
+			const out = buf
+			buf = Buffer.alloc(0)
+			return out
+		},
+		stop() {
+			socket.off('data', onData)
+		},
+	}
+}
+
+const exportNameOf = (opt, data) => {
+	if (opt === 1) return data.toString('utf8')
+	if (opt === 6 || opt === 7) {
+		if (data.length < 4) return ''
+		const nlen = data.readUInt32BE(0)
+		if (nlen > 256 || data.length < 4 + nlen) return ''
+		return data.subarray(4, 4 + nlen).toString('utf8')
+	}
+	return null
+}
+
+/** Public NBD port. Forwards only when `allows(export, source address)` says this boot may have it. */
+export function createNbdGuard({port, host = '0.0.0.0', upstreamPort, allows}) {
+	const server = net.createServer((socket) => {
+		const ip = normalizeIp(socket.remoteAddress)
+		const up = net.connect(upstreamPort, '127.0.0.1')
+		const kill = () => {
+			socket.destroy()
+			up.destroy()
+		}
+		up.on('error', kill)
+		socket.on('error', kill)
+		up.once('connect', async () => {
+			const client = byteReader(socket)
+			const upstream = byteReader(up)
+			try {
+				// The client negotiates options before it names the export, and waits for each reply.
+				// Those options are proxied. The option that names the export is forwarded only when this
+				// address was given that export.
+				socket.write(await upstream.read(18))
+				up.write(await client.read(4))
+				for (;;) {
+					const hdr = await client.read(16)
+					if (!hdr.subarray(0, 8).equals(IHAVEOPT)) return kill()
+					const opt = hdr.readUInt32BE(8)
+					const len = hdr.readUInt32BE(12)
+					if (len > 4096) return kill()
+					const data = len ? await client.read(len) : Buffer.alloc(0)
+					const name = exportNameOf(opt, data)
+					if (name != null) {
+						if (!name || !allows(name, ip)) return kill()
+						up.write(Buffer.concat([hdr, data]))
+						client.stop()
+						upstream.stop()
+						const extraClient = client.rest()
+						const extraUp = upstream.rest()
+						if (extraClient.length) up.write(extraClient)
+						if (extraUp.length) socket.write(extraUp)
+						socket.pipe(up)
+						up.pipe(socket)
+						return
+					}
+					up.write(Buffer.concat([hdr, data]))
+					// One option can be answered with several replies. The last is an ack or an error.
+					for (;;) {
+						const rep = await upstream.read(20)
+						const rlen = rep.readUInt32BE(16)
+						if (rlen > 1_048_576) return kill()
+						const rdata = rlen ? await upstream.read(rlen) : Buffer.alloc(0)
+						socket.write(Buffer.concat([rep, rdata]))
+						const kind = rep.readUInt32BE(12)
+						if (kind === 1 || kind >= 0x80000000) break
+					}
+				}
+			} catch {
+				kill()
+			}
+		})
+	})
+	return new Promise((resolve, reject) => {
+		server.once('error', reject)
+		server.listen(port, host, () => {
+			server.removeListener('error', reject)
+			resolve({
+				close: () =>
+					new Promise((done) => {
+						server.close(() => done())
+						server.closeAllConnections?.()
+					}),
+			})
+		})
+	})
+}
+
+export function shQuote(s) {
+	return `'${String(s).replace(/'/g, `'\\''`)}'`
+}
+
+/**
+ * A shell script the loader runs against the mounted disk: create the account, and leave a one-time
+ * join that runs as that user on the first boot of the real system. The password is already a hash.
+ */
+export function joinScript({username, hash, command = '', input = ''}) {
+	if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(username) || username === 'root') throw new Error('username')
+	if (!String(hash).startsWith('$6$') || /[\r\n']/.test(hash)) throw new Error('hash')
+	const home = `/home/${username}`
+	const lines = [
+		'#!/bin/sh',
+		'R="$1"',
+		'[ -d "$R" ] || exit 1',
+		`U=${shQuote(username)}`,
+		`H=${shQuote(hash)}`,
+		'mkdir -p "$R/etc" "$R/home/$U"',
+		'if [ ! -f "$R/etc/passwd" ] || ! grep -q "^$U:" "$R/etc/passwd"; then',
+		'  uid=1000',
+		'  while [ -f "$R/etc/passwd" ] && grep -q ":$uid:" "$R/etc/passwd"; do uid=$((uid + 1)); done',
+		'  echo "$U:x:$uid:$uid:$U:/home/$U:/bin/bash" >> "$R/etc/passwd"',
+		'  echo "$U:x:$uid:" >> "$R/etc/group"',
+		'fi',
+		`uid=$(awk -F: -v u="$U" '$1==u {print $3; exit}' "$R/etc/passwd")`,
+		'if [ -f "$R/etc/shadow" ] && grep -q "^$U:" "$R/etc/shadow"; then',
+		'  grep -v "^$U:" "$R/etc/shadow" > "$R/etc/shadow.new"',
+		'  echo "$U:$H:19000:0:99999:7:::" >> "$R/etc/shadow.new"',
+		'  cat "$R/etc/shadow.new" > "$R/etc/shadow"',
+		'  rm -f "$R/etc/shadow.new"',
+		'else',
+		'  echo "$U:$H:19000:0:99999:7:::" >> "$R/etc/shadow"',
+		'fi',
+		'chmod 640 "$R/etc/shadow" 2>/dev/null || true',
+		'for g in sudo wheel; do',
+		'  if [ -f "$R/etc/group" ] && grep -q "^$g:" "$R/etc/group"; then',
+		'    line=$(grep "^$g:" "$R/etc/group")',
+		'    case "$line" in',
+		`      *",$U"|*",$U,"*|*:$U|*:$U,*) ;;`,
+		'      *)',
+		'        rest=${line#*:}; rest=${rest#*:}; rest=${rest#*:}',
+		'        grep -v "^$g:" "$R/etc/group" > "$R/etc/group.new"',
+		'        if [ -n "$rest" ]; then echo "$line,$U" >> "$R/etc/group.new"; else echo "$line$U" >> "$R/etc/group.new"; fi',
+		'        cat "$R/etc/group.new" > "$R/etc/group"',
+		'        rm -f "$R/etc/group.new"',
+		'      ;;',
+		'    esac',
+		'  fi',
+		'done',
+	]
+	if (command) {
+		lines.push(
+			`mkdir -p "$R${home}/.config/modc-join" "$R/etc/systemd/system" "$R/etc/systemd/system/multi-user.target.wants"`,
+			`printf '%s\\n' ${shQuote(Buffer.from(command).toString('base64'))} > "$R${home}/.config/modc-join/cmd.b64"`,
+		)
+		if (input) lines.push(`printf '%s\\n' ${shQuote(Buffer.from(input).toString('base64'))} > "$R${home}/.config/modc-join/ca.b64"`)
+		lines.push(
+			`cat > "$R/etc/systemd/system/modc-join.service" << 'ENDUNIT'`,
+			'[Unit]',
+			'Description=Join My Own Data Center',
+			'After=network-online.target network.target',
+			'Wants=network-online.target',
+			`ConditionPathExists=${home}/.config/modc-join/cmd.b64`,
+			'',
+			'[Service]',
+			'Type=oneshot',
+			`User=${username}`,
+			`Group=${username}`,
+			`ExecStart=/bin/sh ${home}/.config/modc-join/run.sh`,
+			'',
+			'[Install]',
+			'WantedBy=multi-user.target',
+			'ENDUNIT',
+			`ln -sf ../modc-join.service "$R/etc/systemd/system/multi-user.target.wants/modc-join.service"`,
+			`cat > "$R${home}/.config/modc-join/run.sh" << 'ENDRUN'`,
+			'#!/bin/sh',
+			'set -eu',
+			'D="$HOME/.config/modc-join"',
+			'if [ -f "$D/ca.b64" ]; then',
+			'  base64 -d "$D/ca.b64" | sh -c "$(base64 -d "$D/cmd.b64")"',
+			'else',
+			'  sh -c "$(base64 -d "$D/cmd.b64")"',
+			'fi',
+			'rm -rf "$D"',
+			'ENDRUN',
+			`chmod 755 "$R${home}/.config/modc-join/run.sh"`,
+		)
+	}
+	lines.push(`chown -R "$uid:$uid" "$R/home/$U" 2>/dev/null || true`, '')
+	return lines.join('\n')
 }
 
 // ---- QMP: talking to qemu-storage-daemon -----------------------------------------------------
@@ -233,6 +514,7 @@ export function createNetbootImages({
 	fetchImpl = globalThis.fetch,
 	loader = LOADER,
 	console: consoleArgs = 'console=tty0',
+	enroll = null, // async ({mac, name, username, serverIp}) => ({command, input})
 }) {
 	const root = join(dataDir, 'netboot', 'images')
 	const disksDir = join(dataDir, 'netboot', 'disks')
@@ -246,7 +528,11 @@ export function createNetbootImages({
 	let httpServer = null
 	let serving = false
 	let stopping = false
+	let guard = null
+	let localPort = 0
 	const exported = new Set()
+	const grants = createShareGrants({now})
+	const tickets = new Map()
 	let job = null // {imageId?, machineId, name, phase, percent, error, done}
 
 	const load = () =>
@@ -262,10 +548,25 @@ export function createNetbootImages({
 
 	// ---- sharing ----
 
+	async function localNbdPort() {
+		if (localPort) return localPort
+		localPort = await new Promise((resolve, reject) => {
+			const s = net.createServer()
+			s.once('error', reject)
+			s.listen(0, '127.0.0.1', () => {
+				const p = s.address().port
+				s.close(() => resolve(p))
+			})
+		})
+		return localPort
+	}
+
 	async function startDaemon() {
 		await mkdir(join(dataDir, 'netboot'), {recursive: true, mode: 0o700})
 		await rm(qmpPath, {force: true})
-		const child = spawnImpl('qemu-storage-daemon', ['--nbd-server', `addr.type=inet,addr.host=0.0.0.0,addr.port=${ports.nbd},max-connections=128`, '--chardev', `socket,id=qmp,path=${qmpPath},server=on,wait=off`, '--monitor', 'chardev=qmp'], {stdio: ['ignore', 'ignore', 'pipe']})
+		const nbdPort = await localNbdPort()
+		// The daemon answers only on localhost. The public port is the guard in front of it.
+		const child = spawnImpl('qemu-storage-daemon', ['--nbd-server', `addr.type=inet,addr.host=127.0.0.1,addr.port=${nbdPort},max-connections=128`, '--chardev', `socket,id=qmp,path=${qmpPath},server=on,wait=off`, '--monitor', 'chardev=qmp'], {stdio: ['ignore', 'ignore', 'pipe']})
 		let errText = ''
 		child.stderr?.on('data', (d) => (errText = (errText + d.toString()).slice(-600)))
 		const exited = new Promise((resolve) => child.once('exit', resolve))
@@ -284,6 +585,14 @@ export function createNetbootImages({
 			throw new Error(errText.trim().split('\n').pop() || 'The disk sharing service didn’t start')
 		}
 		qmp = createQmp(qmpPath)
+		if (!guard) {
+			try {
+				guard = await createNbdGuard({port: ports.nbd, upstreamPort: nbdPort, allows: (name, ip) => grants.allows(name, ip)})
+			} catch (e) {
+				if (e?.code === 'EADDRINUSE') e.port = ports.nbd
+				throw e
+			}
+		}
 		exited.then(async () => {
 			qmp?.close()
 			qmp = null
@@ -332,7 +641,17 @@ export function createNetbootImages({
 	function startHttp() {
 		return new Promise((resolve, reject) => {
 			const server = http.createServer(async (req, res) => {
-				const m = /^\/loader\/(vmlinuz|loader\.img)$/.exec(req.url ?? '')
+				const url = (req.url ?? '').split('?')[0]
+				const joinPath = /^\/join\/([0-9a-f]{16,64})$/.exec(url)
+				if (joinPath && req.method === 'GET') {
+					const body = await redeem(joinPath[1], req.socket.remoteAddress).catch((e) => {
+						log(`[netboot] join: ${e?.message ?? e}`)
+						return null
+					})
+					if (!body) return void res.writeHead(404, {'content-type': 'text/plain', 'cache-control': 'no-store'}).end('Not found\n')
+					return void res.writeHead(200, {'content-type': 'text/plain', 'cache-control': 'no-store'}).end(body)
+				}
+				const m = /^\/loader\/(vmlinuz|loader\.img)$/.exec(url)
 				if (!m || (req.method !== 'GET' && req.method !== 'HEAD')) {
 					res.writeHead(404, {'content-type': 'text/plain'}).end('Not found\n')
 					return
@@ -382,6 +701,14 @@ export function createNetbootImages({
 			d.kill('SIGTERM')
 		}
 		exported.clear()
+		grants.clear()
+		tickets.clear()
+		if (guard) {
+			const g = guard
+			guard = null
+			localPort = 0
+			await g.close()
+		}
 		await new Promise((r) => (httpServer ? httpServer.close(() => r()) : r()))
 		httpServer?.closeAllConnections?.()
 		httpServer = null
@@ -393,12 +720,46 @@ export function createNetbootImages({
 	 * The start script for one computer: tftp name modc/run/<image>/<mac>.ipxe or
 	 * modc/install/<image>/<mac>.ipxe. `who` says whether that computer is answered and its name.
 	 */
-	async function script(name, {serverIp, who}) {
+	function deliver({exportName, mode, host, id, label, firmware, args, ip, allowed, serverIp, mac}) {
+		if (!grants.admit(exportName, ip)) return null
+		let join = ''
+		const account = allowed.account
+		if (account?.username && typeof account.hash === 'string' && account.hash.startsWith('$6$')) {
+			join = token()
+			if (tickets.size > 64) tickets.delete(tickets.keys().next().value)
+			tickets.set(join, {ip, username: account.username, hash: account.hash, name: allowed.name ?? '', serverIp, mac, at: now(), used: false})
+		}
+		return imageScript({serverIp, httpPort: ports.http, nbdPort: ports.nbd, exportName, mode, name: host, id, label, firmware, args, console: consoleArgs, join})
+	}
+
+	async function redeem(id, ip) {
+		const t = tickets.get(id)
+		const from = normalizeIp(ip)
+		if (!t || t.used || !from || from !== t.ip || now() - t.at > GRANT_MS) return null
+		t.used = true
+		let command = ''
+		let input = ''
+		if (typeof enroll === 'function') {
+			try {
+				const got = await enroll({mac: t.mac, name: t.name, username: t.username, serverIp: t.serverIp})
+				command = typeof got?.command === 'string' ? got.command : ''
+				input = typeof got?.input === 'string' ? got.input : ''
+			} catch (e) {
+				log(`[netboot] join: ${e?.message ?? e}`)
+			}
+		}
+		return joinScript({username: t.username, hash: t.hash, command, input})
+	}
+
+	async function script(name, {serverIp, who, clientIp, knownIp}) {
 		await load()
 		const m = /^modc\/(run|install)\/([0-9a-f]{10})\/([0-9a-f]{12})\.ipxe$/.exec(name)
 		if (!m || !serving || !serverIp) return null
 		const [, mode, imageId, machex] = m
 		const mac = machex.match(/../g).join(':')
+		const ip = normalizeIp(clientIp)
+		// The script carries the export name. Only the address this card asked from receives it.
+		if (!ip || ip !== normalizeIp(knownIp)) return null
 		const allowed = who(mac)
 		if (!allowed) return null
 		const img = image(imageId)
@@ -407,7 +768,7 @@ export function createNetbootImages({
 		if (mode === 'install') {
 			const v = latest(img)
 			await addExport(baseExport(v), join(versionDir(img.id, v.v), 'disk.qcow2'), false)
-			return imageScript({serverIp, httpPort: ports.http, nbdPort: ports.nbd, exportName: baseExport(v), mode, name: host, id: token().slice(0, 16), label: img.name, firmware: img.firmware, args: v.args, console: consoleArgs})
+			return deliver({exportName: baseExport(v), mode, host, id: token().slice(0, 16), label: img.name, firmware: img.firmware, args: v.args, ip, allowed, serverIp, mac})
 		}
 		let d = state.disks.find((x) => x.mac === machex && x.imageId === imageId)
 		if (!d) {
@@ -421,7 +782,7 @@ export function createNetbootImages({
 		}
 		const v = img.versions.find((x) => x.v === d.v) ?? latest(img)
 		await addExport(diskExport(d), diskFile(d), true)
-		return imageScript({serverIp, httpPort: ports.http, nbdPort: ports.nbd, exportName: diskExport(d), mode, name: host, id: d.token.slice(0, 16), label: img.name, firmware: img.firmware, args: v.args, console: consoleArgs})
+		return deliver({exportName: diskExport(d), mode, host, id: d.token.slice(0, 16), label: img.name, firmware: img.firmware, args: v.args, ip, allowed, serverIp, mac})
 	}
 
 	// ---- publishing ----

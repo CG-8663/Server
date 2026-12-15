@@ -377,6 +377,63 @@ test('only computers you allowed are answered, unless any computer may start fro
 	})
 })
 
+test('an image script is sent only to the address that computer asked from', async () => {
+	await withDir(async (dataDir) => {
+		const seen = []
+		const images = {
+			menuImages: () => [],
+			stopServing: async () => {},
+			script: async (name, opts) => {
+				seen.push({name, ...opts})
+				return '#!ipxe\n'
+			},
+		}
+		const nb = createNetboot({dataDir, interfaces: () => IFACES, readRoute: async () => ROUTE, log: () => {}, images})
+		await nb.setMachine({mac: 'aa:bb:cc:dd:ee:ff', name: 'Desk'})
+		const file = 'modc/run/0123456789/aabbccddeeff.ipxe'
+		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'no address has been learned for this card yet')
+		assert.equal(seen.length, 0)
+		nb.noteClient('aa:bb:cc:dd:ee:ff', '192.168.1.50')
+		assert.equal(await nb.lookup(file, {address: '192.168.1.9'}), null, 'a different address does not get the script')
+		assert.equal(seen.length, 0)
+		const good = await nb.lookup(file, {address: '192.168.1.50'})
+		assert.equal(good.data.toString(), '#!ipxe\n')
+		assert.equal(seen[0].clientIp, '192.168.1.50')
+		assert.equal(seen[0].knownIp, '192.168.1.50')
+		nb.close()
+	})
+})
+
+test('allowing a computer stores an account as a hash, never the password', async () => {
+	await withDir(async (dataDir) => {
+		const hashes = []
+		const nb = createNetboot({
+			dataDir,
+			interfaces: () => IFACES,
+			readRoute: async () => ROUTE,
+			log: () => {},
+			hashPassword: async (password) => {
+				hashes.push(password)
+				return '$6$rounds=1$salt$hashed'
+			},
+		})
+		await assert.rejects(nb.setMachine({mac: MAC, username: 'root', password: 'secret'}), /username/)
+		await assert.rejects(nb.setMachine({mac: MAC, username: 'Ada', password: 'secret'}), /username/)
+		await assert.rejects(nb.setMachine({mac: MAC, username: 'ada', password: 'bad\npassword'}), /password/)
+		const st = await nb.setMachine({mac: MAC, username: 'ada', password: 'secret'})
+		assert.equal(st.machines[0].account, 'ada')
+		assert.deepEqual(hashes, ['secret'])
+		assert.equal(JSON.stringify(st).includes('$6$'), false)
+		assert.equal(JSON.stringify(st).includes('secret'), false)
+		nb.close()
+		const again = createNetboot({dataDir, interfaces: () => IFACES, readRoute: async () => ROUTE, log: () => {}})
+		const kept = await again.status()
+		assert.equal(kept.machines[0].account, 'ada')
+		assert.equal(JSON.stringify(kept).includes('$6$'), false)
+		again.close()
+	})
+})
+
 test('a computer’s next start is its own script, used once, then it gets the menu again', async () => {
 	await withDir(async (dataDir) => {
 		const nb = createNetboot({dataDir, interfaces: () => IFACES, readRoute: async () => ROUTE, log: () => {}, serverName: () => 'jarvis'})

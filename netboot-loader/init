@@ -13,6 +13,7 @@
 # Kernel command line (from the server's start script):
 #   modc.mode=install|run  modc.nbd=HOST:PORT:EXPORT  modc.name=HOSTNAME  modc.id=ID
 #   modc.label=Image_name  modc.fw=efi|bios  modc.args=HEX (the image's kernel arguments, if known)
+#   modc.join=TICKET  modc.http=HOST:PORT  (account and connector, fetched once from this server)
 #   BOOTIF=01-aa-bb-cc-dd-ee-ff (the network card it started from)
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -26,7 +27,7 @@ echo 3 > /proc/sys/kernel/printk 2>/dev/null
 echo /usr/sbin/modprobe > /proc/sys/kernel/modprobe
 exec </dev/console >/dev/console 2>&1
 
-MODE=""; NBD=""; NAME=""; ID=""; LABEL="this image"; FW=""; ARGS_HEX=""; BOOTIF=""
+MODE=""; NBD=""; NAME=""; ID=""; LABEL="this image"; FW=""; ARGS_HEX=""; BOOTIF=""; JOIN=""; HTTP=""
 for x in $(cat /proc/cmdline); do
 	case "$x" in
 		modc.mode=*) MODE="${x#*=}" ;;
@@ -36,6 +37,8 @@ for x in $(cat /proc/cmdline); do
 		modc.label=*) LABEL="$(echo "${x#*=}" | tr '_' ' ')" ;;
 		modc.fw=*) FW="${x#*=}" ;;
 		modc.args=*) ARGS_HEX="${x#*=}" ;;
+		modc.join=*) JOIN="${x#*=}" ;;
+		modc.http=*) HTTP="${x#*=}" ;;
 		BOOTIF=*) BOOTIF="$(echo "${x#*=}" | cut -c4- | tr '-' ':' | tr 'A-F' 'a-f')" ;;
 	esac
 done
@@ -218,6 +221,16 @@ identity() {
 		fi
 	fi
 	mkdir -p "$R/var/lib/modc-netboot"
+	# The account and the connector come from this server, for this boot only. A bad value is ignored.
+	if echo "$JOIN" | grep -Eq '^[0-9a-f]{16,64}$' && echo "$HTTP" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$'; then
+		say "Creating the account..."
+		if wget -q -O /tmp/modc-join.sh "http://${HTTP}/join/${JOIN}"; then
+			sh /tmp/modc-join.sh "$R" || say "The account script didn’t finish."
+			rm -f /tmp/modc-join.sh
+		else
+			say "This server didn’t send the account."
+		fi
+	fi
 	printf '%s\n' "$1" > "$R/var/lib/modc-netboot/identity"
 	sync
 	mount -o remount,ro "$R" 2>/dev/null

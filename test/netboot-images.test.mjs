@@ -3,17 +3,19 @@
 // qemu-storage-daemon and qemu-img are installed.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {execFileSync} from 'node:child_process'
+import {execFile, execFileSync} from 'node:child_process'
+import {promisify} from 'node:util'
 import {copyFile, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import net from 'node:net'
 
-import {createNetbootImages, hostName, imageScript, menuLabel, parseSums, safeArgs} from '../omarchyd/netboot-images.mjs'
+import {createNetbootImages, createNbdGuard, createShareGrants, hostName, imageScript, joinScript, menuLabel, nbdExportName, parseSums, safeArgs} from '../omarchyd/netboot-images.mjs'
 import {bootScript} from '../omarchyd/netboot.mjs'
 import {createHash} from 'node:crypto'
 import {mkdir} from 'node:fs/promises'
 
+const exec = promisify(execFile)
 const has = (cmd) => {
 	try {
 		execFileSync(cmd, ['--version'], {stdio: 'ignore'})
@@ -211,28 +213,42 @@ test('sharing: each computer gets its own disk on this server, the image is read
 		await writeFile(join(dataDir, 'netboot', 'loader', 'loader.img'), 'img')
 		await writeFile(join(dataDir, 'netboot', 'loader', 'SHA256SUMS'), `${sha(kernel)}  vmlinuz\n${sha(Buffer.from('img'))}  loader.img\n`)
 		const loader = {files: ['vmlinuz', 'loader.img'], base: null, sha256: null, maxBytes: 1e6}
-		const images = createNetbootImages({dataDir, machineSource: async () => m.src, ports, run, loader, log: () => {}, waitMs: {shutdown: 1000, poll: 1}})
+		const images = createNetbootImages({
+			dataDir,
+			machineSource: async () => m.src,
+			ports,
+			run,
+			loader,
+			log: () => {},
+			waitMs: {shutdown: 1000, poll: 1},
+			enroll: async () => ({command: 'echo joined-ok', input: '-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----\n'}),
+		})
 		try {
 			await images.publish({machineId: 'vm1', name: 'Lab desktop'})
 			const {images: list} = await waitJob(images)
 			const id = list[0].id
 			await images.startServing()
-			const allowed = (mac) => (mac === 'aa:bb:cc:00:11:22' ? {name: 'Desk One'} : null)
-			assert.equal(await images.script(`modc/run/${id}/112233445566.ipxe`, {serverIp: '127.0.0.1', who: allowed}), null, 'not an allowed computer')
-			const runText = await images.script(`modc/run/${id}/aabbcc001122.ipxe`, {serverIp: '127.0.0.1', who: allowed})
+			const allowed = (mac) => (mac === 'aa:bb:cc:00:11:22' ? {name: 'Desk One', account: {username: 'ada', hash: '$6$rounds=1$salt$hashed'}} : null)
+			const fromHere = {serverIp: '127.0.0.1', who: allowed, clientIp: '127.0.0.1', knownIp: '127.0.0.1'}
+			assert.equal(await images.script(`modc/run/${id}/112233445566.ipxe`, fromHere), null, 'not an allowed computer')
+			assert.equal(await images.script(`modc/run/${id}/aabbcc001122.ipxe`, {...fromHere, clientIp: '10.0.0.9', knownIp: '192.168.1.50'}), null, 'a different address does not get the script')
+			const runText = await images.script(`modc/run/${id}/aabbcc001122.ipxe`, fromHere)
 			const exportName = /modc\.nbd=127\.0\.0\.1:\d+:(run-[0-9a-f]{32})/.exec(runText)[1]
 			assert.match(runText, /modc\.name=desk-one/)
-			const again = await images.script(`modc/run/${id}/aabbcc001122.ipxe`, {serverIp: '127.0.0.1', who: allowed})
+			assert.equal(runText.includes('$6$'), false, 'the password hash is not in the start script')
+			assert.equal(await images.script(`modc/run/${id}/aabbcc001122.ipxe`, {...fromHere, clientIp: '10.0.0.9', knownIp: '10.0.0.9'}), null, 'another address does not take the disk')
+			const again = await images.script(`modc/run/${id}/aabbcc001122.ipxe`, fromHere)
 			assert.ok(again.includes(exportName), 'the same disk next time')
-			const info = JSON.parse(execFileSync('qemu-img', ['info', '--output=json', `nbd://127.0.0.1:${ports.nbd}/${exportName}`]).toString())
+			// The guard runs on this process's event loop, so the client has to be asynchronous.
+			const info = JSON.parse((await exec('qemu-img', ['info', '--output=json', `nbd://127.0.0.1:${ports.nbd}/${exportName}`], {timeout: 15_000})).stdout.toString())
 			assert.equal(info['virtual-size'], 64 * 1024 * 1024)
 			// The image itself is shared read-only for installs.
-			const inst = await images.script(`modc/install/${id}/aabbcc001122.ipxe`, {serverIp: '127.0.0.1', who: allowed})
+			const inst = await images.script(`modc/install/${id}/aabbcc001122.ipxe`, fromHere)
 			const base = /modc\.nbd=127\.0\.0\.1:\d+:(img-[0-9a-f]{32})/.exec(inst)[1]
 			if (has('qemu-io')) {
 				let refused = ''
 				try {
-					execFileSync('qemu-io', ['-f', 'raw', '-c', 'write 0 512', `nbd://127.0.0.1:${ports.nbd}/${base}`], {stdio: 'pipe'})
+					await exec('qemu-io', ['-f', 'raw', '-c', 'write 0 512', `nbd://127.0.0.1:${ports.nbd}/${base}`], {timeout: 15_000})
 				} catch (e) {
 					refused = String(e.stderr ?? e.message)
 				}
@@ -253,6 +269,14 @@ test('sharing: each computer gets its own disk on this server, the image is read
 			assert.deepEqual(await get('/loader/SHA256SUMS'), [404, 0])
 			assert.deepEqual(await get(`/i/${id}/v1/disk.qcow2`), [404, 0])
 			assert.deepEqual(await get('/loader/../images.json'), [404, 0])
+			const joinId = /modc\.join=([0-9a-f]+)/.exec(runText)[1]
+			const joined = await fetch(`http://127.0.0.1:${ports.http}/join/${joinId}`)
+			assert.equal(joined.status, 200)
+			const bundle = await joined.text()
+			assert.match(bundle, /ada/)
+			assert.ok(bundle.includes(Buffer.from('echo joined-ok').toString('base64')))
+			assert.equal(bundle.includes('plaintext'), false)
+			assert.equal((await fetch(`http://127.0.0.1:${ports.http}/join/${joinId}`)).status, 404, 'the account bundle is one use')
 			// A new version keeps the old one while a computer's disk builds on it; starting fresh lets it go.
 			await images.publish({machineId: 'vm1', imageId: id})
 			await waitJob(images)
@@ -278,6 +302,165 @@ test('the loader’s scripts are plain sh, and installing asks for the disk and 
 	assert.ok(install.indexOf('pick_disk') < install.indexOf('wipefs'), 'nothing is erased before the disk is picked')
 	assert.match(init, /\[ "\$ok" = ERASE \] && return 0/)
 	assert.match(init, /Cancelled\. Nothing was changed\./)
+	assert.match(init, /http:\/\/\$\{HTTP\}\/join\/\$\{JOIN\}/)
 	const build = await readFile(new URL('../scripts/build-netboot-loader.sh', import.meta.url), 'utf8')
 	execFileSync('sh', ['-n'], {input: build})
+})
+
+test('a disk grant stays with the address that fetched the script', () => {
+	let t = 1_000
+	const grants = createShareGrants({now: () => t, ttl: 1_000})
+	assert.equal(grants.admit('run-abc', '192.168.1.10'), true)
+	assert.equal(grants.allows('run-abc', '192.168.1.10'), true)
+	assert.equal(grants.allows('run-abc', '192.168.1.11'), false)
+	assert.equal(grants.admit('run-abc', '192.168.1.11'), false, 'a different address does not take a live grant')
+	assert.equal(grants.admit('run-abc', '192.168.1.10'), true, 'the same address refreshes it')
+	t = 3_000
+	assert.equal(grants.allows('run-abc', '192.168.1.10'), false)
+	assert.equal(grants.admit('run-abc', '192.168.1.11'), true)
+})
+
+test('the NBD handshake yields the export name', () => {
+	const flags = Buffer.alloc(4)
+	const opt = (option, payload) => {
+		const body = Buffer.from(payload)
+		const buf = Buffer.alloc(16 + body.length)
+		buf.write('IHAVEOPT', 0)
+		buf.writeUInt32BE(option, 8)
+		buf.writeUInt32BE(body.length, 12)
+		body.copy(buf, 16)
+		return buf
+	}
+	const name = Buffer.from('run-abc')
+	assert.equal(nbdExportName(Buffer.concat([flags, opt(1, name)])), 'run-abc')
+	const go = Buffer.alloc(4 + name.length)
+	go.writeUInt32BE(name.length, 0)
+	name.copy(go, 4)
+	const goOpt = opt(7, go)
+	assert.equal(nbdExportName(Buffer.concat([flags, goOpt])), 'run-abc')
+	assert.equal(nbdExportName(Buffer.concat([flags, goOpt]).subarray(0, 12)), null, 'an unfinished handshake waits')
+	assert.equal(nbdExportName(Buffer.concat([Buffer.alloc(4), Buffer.from('NOTAMAGICHEADER!!')])), '')
+})
+
+test('the disk guard forwards only a granted export from the granted address', async () => {
+	const seen = []
+	const upstream = net.createServer((socket) => {
+		const chunks = []
+		seen.push(chunks)
+		socket.write(Buffer.concat([Buffer.from('NBDMAGICIHAVEOPT'), Buffer.from([0, 1])]))
+		socket.on('data', (b) => {
+			chunks.push(b)
+			const all = Buffer.concat(chunks)
+			// Option 11 is answered before the client names the export. A real server does this too.
+			if (!socket.replied && all.includes(Buffer.from([0x00, 0x00, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x00]))) {
+				socket.replied = true
+				const meta = Buffer.alloc(24)
+				meta.writeBigUInt64BE(0x0003e889045565a9n, 0)
+				meta.writeUInt32BE(11, 8)
+				meta.writeUInt32BE(4, 12)
+				meta.writeUInt32BE(4, 16)
+				meta.write('meta', 20)
+				const ack = Buffer.alloc(20)
+				ack.writeBigUInt64BE(0x0003e889045565a9n, 0)
+				ack.writeUInt32BE(11, 8)
+				ack.writeUInt32BE(1, 12)
+				socket.write(Buffer.concat([meta, ack]))
+			}
+		})
+	})
+	await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+	const grants = createShareGrants()
+	grants.admit('run-ok', '127.0.0.1')
+	const port = await freePort()
+	const guard = await createNbdGuard({port, host: '127.0.0.1', upstreamPort: upstream.address().port, allows: (name, ip) => grants.allows(name, ip)})
+	const handshake = (exportName) => {
+		const body = Buffer.from(exportName)
+		const opt = Buffer.alloc(16 + body.length)
+		opt.write('IHAVEOPT', 0)
+		opt.writeUInt32BE(1, 8)
+		opt.writeUInt32BE(body.length, 12)
+		body.copy(opt, 16)
+		return Buffer.concat([Buffer.alloc(4), opt])
+	}
+	try {
+		const denied = net.connect(port, '127.0.0.1')
+		await new Promise((resolve, reject) => {
+			denied.once('data', () => denied.write(handshake('nope')))
+			denied.once('close', resolve)
+			denied.once('error', reject)
+			setTimeout(() => reject(new Error('the refused connection stayed open')), 2000)
+		})
+		await new Promise((r) => setTimeout(r, 30))
+		assert.equal(Buffer.concat(seen[0] ?? []).includes('nope'), false, 'a refused export is not forwarded')
+		const ok = net.connect(port, '127.0.0.1')
+		const early = Buffer.alloc(16)
+		early.write('IHAVEOPT', 0)
+		early.writeUInt32BE(11, 8)
+		await new Promise((resolve, reject) => {
+			let stage = 0
+			let got = 0
+			ok.on('data', (b) => {
+				got += b.length
+				if (stage === 0 && got >= 18) {
+					stage = 1
+					ok.write(Buffer.concat([Buffer.alloc(4), early]))
+					return
+				}
+				// Greeting plus both replies. The export name is sent only after the ack.
+				if (stage === 1 && got >= 18 + 44) {
+					stage = 2
+					ok.write(handshake('run-ok').subarray(4))
+				}
+			})
+			const check = setInterval(() => {
+				if (Buffer.concat(seen.at(-1) ?? []).includes('run-ok')) {
+					clearInterval(check)
+					ok.end()
+					resolve()
+				}
+			}, 20)
+			ok.once('error', (e) => {
+				clearInterval(check)
+				reject(e)
+			})
+			setTimeout(() => {
+				clearInterval(check)
+				reject(new Error('the granted export was not forwarded'))
+			}, 2000)
+		})
+	} finally {
+		await guard.close()
+		await new Promise((resolve) => upstream.close(resolve))
+	}
+})
+
+test('the join script creates the account and a one-time connector join', async () => {
+	await withDir(async (dir) => {
+		const hash = '$6$rounds=1$salt$hashed'
+		const script = joinScript({username: 'ada', hash, command: 'echo joined-ok', input: '-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----\n'})
+		assert.equal(script.includes('secret-password'), false)
+		const root = join(dir, 'root')
+		await mkdir(join(root, 'etc'), {recursive: true})
+		await writeFile(join(root, 'etc', 'group'), 'sudo:x:27:\nwheel:x:10:bob\n')
+		const file = join(dir, 'join.sh')
+		await writeFile(file, script, {mode: 0o755})
+		execFileSync('sh', [file, root])
+		execFileSync('sh', [file, root])
+		const passwd = await readFile(join(root, 'etc', 'passwd'), 'utf8')
+		assert.equal(passwd.split('\n').filter((l) => l.startsWith('ada:')).length, 1)
+		assert.match(passwd, /^ada:x:1000:1000:ada:\/home\/ada:\/bin\/bash$/m)
+		const shadow = await readFile(join(root, 'etc', 'shadow'), 'utf8')
+		assert.ok(shadow.includes(`ada:${hash}:`))
+		assert.equal(shadow.split('\n').filter((l) => l.startsWith('ada:')).length, 1)
+		const group = await readFile(join(root, 'etc', 'group'), 'utf8')
+		assert.match(group, /^sudo:x:27:ada$/m)
+		assert.match(group, /^wheel:x:10:bob,ada$/m)
+		const unit = await readFile(join(root, 'etc', 'systemd', 'system', 'modc-join.service'), 'utf8')
+		assert.match(unit, /^User=ada$/m)
+		const cmd = Buffer.from((await readFile(join(root, 'home', 'ada', '.config', 'modc-join', 'cmd.b64'), 'utf8')).trim(), 'base64').toString()
+		assert.equal(cmd, 'echo joined-ok')
+		const ca = Buffer.from((await readFile(join(root, 'home', 'ada', '.config', 'modc-join', 'ca.b64'), 'utf8')).trim(), 'base64').toString()
+		assert.match(ca, /BEGIN CERTIFICATE/)
+		execFileSync('sh', ['-n', file])
+	})
 })

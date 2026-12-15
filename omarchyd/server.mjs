@@ -37,6 +37,7 @@ import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, sendWolPacket, terminalUpgradePlan} from './connector.mjs'
 import {createNetboot} from './netboot.mjs'
 import {createNetbootImages} from './netboot-images.mjs'
+import {connectorInstallCommand} from './guest-install.mjs'
 import {shapeFleetAddresses} from './fleet-addresses.mjs'
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
@@ -180,7 +181,33 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
 	// Network boot (omarchyd/netboot.mjs): off until the owner turns it on in Settings.
 	// Your own images for network boot, published from machines here (omarchyd/netboot-images.mjs).
-	const netbootImages = createNetbootImages({dataDir, machineSource: (id) => machines.netbootSource(id), ...netbootOptions.images})
+	const netbootImages = createNetbootImages({
+		dataDir,
+		machineSource: (id) => machines.netbootSource(id),
+		// First boot of a published image creates the account and enrolls the connector. The pairing
+		// lasts long enough for the computer to reboot onto that disk.
+		enroll: async (info) => {
+			const pairing = await connector.procedures['swarm.pair'].run({
+				terminal: true,
+				desktop: true,
+				manage: true,
+				files: true,
+				backup: true,
+				name: String(info.name || info.username || '').slice(0, 60),
+				ttl: 30 * 60_000,
+			})
+			const server = `https://${info.serverIp}:${pairing.port}`
+			return connectorInstallCommand({
+				source: pairing.source,
+				server,
+				ca: pairing.ca,
+				token: pairing.token,
+				allow: 'terminal,desktop,manage,files,backup',
+				caPem: await connector.caCertificate(),
+			})
+		},
+		...netbootOptions.images,
+	})
 	const netboot = createNetboot({
 		dataDir,
 		firewall: process.env.NODE_TEST_CONTEXT && netbootOptions.firewall == null ? null : storage.firewall,
