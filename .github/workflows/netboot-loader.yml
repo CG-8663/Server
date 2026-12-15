@@ -50,4 +50,4 @@ jobs:
           gh release create "$RELEASE" out/vmlinuz out/loader.img out/SHA256SUMS \
             --title "Network boot loader ($RELEASE)" \
             --notes "The loader computers start when they boot one of your own images over the network. Built by .github/workflows/netboot-loader.yml from $GITHUB_SHA." \
-            --target "$GITHUB_SHA" --latest=false
+            --target "$GITHUB_SHA" --latest=false --prerelease

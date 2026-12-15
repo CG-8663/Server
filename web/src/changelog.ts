@@ -4,6 +4,17 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.160',
+		date: '2026-12-15',
+		title: 'Network boot, and a steady Windows connector',
+		added: [
+			'Network boot: computers on your network can start from a menu of images on this server instead of a USB stick. Install Linux, try one live, or run a disk tool. Your router keeps handing out addresses. Off until you turn it on in Settings, and only for computers you allow.',
+			'Your own images: build a machine here the way you want it, then publish it. A computer on your network can install that exact system on its own disk (any operating system) or run it from this server (Linux), with its changes kept here.',
+			'Pick what a computer starts next, and wake it from Network boot.',
+		],
+		fixed: ['A Windows computer no longer drops its connection every few seconds while you watch its screen.'],
+	},
+	{
 		version: '0.9.159',
 		date: '2026-12-14',
 		title: 'The machine page stays put, and Up Linux',
