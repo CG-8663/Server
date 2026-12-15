@@ -404,6 +404,35 @@ test('an image script is sent only to the address that computer asked from', asy
 	})
 })
 
+test('a request records the address, and one offered computer is learned from its first boot file', async () => {
+	await withDir(async (dataDir) => {
+		const images = {
+			menuImages: () => [],
+			stopServing: async () => {},
+			script: async () => '#!ipxe\n',
+		}
+		const nb = createNetboot({dataDir, interfaces: () => IFACES, readRoute: async () => ROUTE, log: () => {}, images})
+		await nb.setMachine({mac: 'aa:bb:cc:dd:ee:ff', name: 'Desk'})
+		await nb.setMachine({mac: 'aa:bb:cc:dd:ee:00', name: 'Other'})
+		const file = 'modc/run/0123456789/aabbccddeeff.ipxe'
+		const other = 'modc/run/0123456789/aabbccddee00.ipxe'
+		nb.noteDhcp(dhcpPacket({type: 1, mac: 'aa:bb:cc:dd:ee:ff'}), {address: '0.0.0.0'})
+		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'a discover from nowhere is not an address')
+		assert.ok(nb.answer(parseDhcp(dhcpPacket({mac: 'aa:bb:cc:dd:ee:ff'})), '0.0.0.0'))
+		assert.ok(nb.answer(parseDhcp(dhcpPacket({mac: 'aa:bb:cc:dd:ee:00'})), '0.0.0.0'))
+		await nb.lookup('menu.ipxe', {address: '192.168.1.50'})
+		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'two computers booting at once are not crossed')
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:ff', ciaddr: '192.168.1.50'}), {address: '0.0.0.0'})
+		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'a request on port 67 carries the address')
+		assert.equal(await nb.lookup(file, {address: '192.168.1.9'}), null)
+		assert.equal(await nb.lookup(other, {address: '192.168.1.60'}), null, 'fetching the image script does not teach the address')
+		await nb.lookup('x86_64/ipxe.efi', {address: '192.168.1.60'})
+		assert.equal((await nb.lookup(other, {address: '192.168.1.60'})).data.toString(), '#!ipxe\n', 'the one computer still waiting is learned from its boot file')
+		assert.equal(await nb.lookup(other, {address: '192.168.1.61'}), null)
+		nb.close()
+	})
+})
+
 test('allowing a computer stores an account as a hash, never the password', async () => {
 	await withDir(async (dataDir) => {
 		const hashes = []

@@ -13,7 +13,8 @@
 # Kernel command line (from the server's start script):
 #   modc.mode=install|run  modc.nbd=HOST:PORT:EXPORT  modc.name=HOSTNAME  modc.id=ID
 #   modc.label=Image_name  modc.fw=efi|bios  modc.args=HEX (the image's kernel arguments, if known)
-#   modc.join=TICKET  modc.http=HOST:PORT  (account and connector, fetched once from this server)
+#   modc.http=HOST:PORT  (claim this computer's address, then fetch the account)
+#   modc.join=TICKET     (account and connector, fetched once from this server)
 #   BOOTIF=01-aa-bb-cc-dd-ee-ff (the network card it started from)
 
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -105,6 +106,10 @@ say "Network: $IFACE ($(ip -4 -o addr show "$IFACE" | awk '{print $4}'))"
 # ---- the image ------------------------------------------------------------------------------------
 
 [ -n "$NBD_HOST" ] && [ -n "$NBD_EXPORT" ] || die "The server didn't say where the image is."
+# The address that fetched the script may not be the one this computer has now.
+if echo "$HTTP" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$' && echo "$NBD_EXPORT" | grep -Eq '^(run|img)-[0-9a-f]{32}$'; then
+	wget -q -O /dev/null "http://${HTTP}/claim/${NBD_EXPORT}" || true
+fi
 say "Connecting to $LABEL on $NBD_HOST..."
 nbd-client "$NBD_HOST" "$NBD_PORT" /dev/nbd0 -N "$NBD_EXPORT" -persist -systemd-mark >/dev/null 2>&1 || die "Couldn't reach the image on $NBD_HOST. Check that network boot is on."
 blockdev --rereadpt /dev/nbd0 2>/dev/null
@@ -222,13 +227,23 @@ identity() {
 	fi
 	mkdir -p "$R/var/lib/modc-netboot"
 	# The account and the connector come from this server, for this boot only. A bad value is ignored.
+	# A failed fetch is not stamped, so the next start tries again.
 	if echo "$JOIN" | grep -Eq '^[0-9a-f]{16,64}$' && echo "$HTTP" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$'; then
 		say "Creating the account..."
+		joined=0
 		if wget -q -O /tmp/modc-join.sh "http://${HTTP}/join/${JOIN}"; then
-			sh /tmp/modc-join.sh "$R" || say "The account script didn’t finish."
+			if sh /tmp/modc-join.sh "$R"; then
+				joined=1
+			else
+				say "The account script didn’t finish."
+			fi
 			rm -f /tmp/modc-join.sh
 		else
 			say "This server didn’t send the account."
+		fi
+		if [ "$joined" != 1 ]; then
+			mount -o remount,ro "$R" 2>/dev/null
+			return 0
 		fi
 	fi
 	printf '%s\n' "$1" > "$R/var/lib/modc-netboot/identity"
@@ -471,6 +486,7 @@ do_run() {
 	CONF="NBD_HOST=$NBD_HOST
 NBD_PORT=$NBD_PORT
 NBD_EXPORT=$NBD_EXPORT
+HTTP=$HTTP
 MAC=$MAC
 ROOT_DEV=$ROOT_SPEC
 ROOT_FS=$ROOT_FS

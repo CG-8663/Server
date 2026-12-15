@@ -94,10 +94,12 @@ test('the start script boots the loader with where the image is, and the imageâ€
 	const kernel = run.split('\n').find((l) => l.startsWith('kernel '))
 	assert.equal(
 		kernel,
-		`kernel http://192.168.25.80:8069/loader/vmlinuz initrd=loader.img console=tty0 quiet modc.mode=run modc.nbd=192.168.25.80:10809:run-aa modc.name=desk-one modc.id=f00d modc.label=Lab_x_desktop modc.fw=efi modc.args=${Buffer.from('quiet nvidia-drm.modeset=1').toString('hex')} BOOTIF=01-\${netX/mac:hexhyp} || goto failed`,
+		`kernel http://192.168.25.80:8069/loader/vmlinuz initrd=loader.img console=tty0 quiet modc.mode=run modc.nbd=192.168.25.80:10809:run-aa modc.name=desk-one modc.id=f00d modc.label=Lab_x_desktop modc.fw=efi modc.http=192.168.25.80:8069 modc.args=${Buffer.from('quiet nvidia-drm.modeset=1').toString('hex')} BOOTIF=01-\${netX/mac:hexhyp} || goto failed`,
 	)
 	assert.match(run, /^initrd http:\/\/192\.168\.25\.80:8069\/loader\/loader\.img \|\| goto failed$/m)
-	assert.match(imageScript({...common, mode: 'install', exportName: 'img-bb', firmware: 'bios', args: []}), /modc\.mode=install modc\.nbd=192\.168\.25\.80:10809:img-bb .*modc\.fw=bios BOOTIF/)
+	assert.match(imageScript({...common, mode: 'install', exportName: 'img-bb', firmware: 'bios', args: []}), /modc\.mode=install modc\.nbd=192\.168\.25\.80:10809:img-bb .*modc\.fw=bios modc\.http=192\.168\.25\.80:8069 BOOTIF/)
+	assert.doesNotMatch(run, /modc\.join=/)
+	assert.match(imageScript({...common, mode: 'run', exportName: 'run-aa', join: 'ab'.repeat(16)}), /modc\.http=192\.168\.25\.80:8069 modc\.join=abababababababababababababababab /)
 	// On the menu: run on any 64-bit PC, install only where the firmware matches.
 	const menu = bootScript({images: [{id: '0123456789', name: 'Lab desktop', firmware: 'bios'}]})
 	assert.match(menu, /^iseq \$\{arch\} x86_64 && item modc_run_0123456789 \$\{space\} Lab desktop: run from this server \|\|$/m)
@@ -228,7 +230,11 @@ test('sharing: each computer gets its own disk on this server, the image is read
 			const {images: list} = await waitJob(images)
 			const id = list[0].id
 			await images.startServing()
-			const allowed = (mac) => (mac === 'aa:bb:cc:00:11:22' ? {name: 'Desk One', account: {username: 'ada', hash: '$6$rounds=1$salt$hashed'}} : null)
+			const allowed = (mac) => {
+				if (mac === 'aa:bb:cc:00:11:22') return {name: 'Desk One', account: {username: 'ada', hash: '$6$rounds=1$salt$hashed'}}
+				if (mac === 'aa:bb:cc:00:11:33') return {name: 'Desk Two'}
+				return null
+			}
 			const fromHere = {serverIp: '127.0.0.1', who: allowed, clientIp: '127.0.0.1', knownIp: '127.0.0.1'}
 			assert.equal(await images.script(`modc/run/${id}/112233445566.ipxe`, fromHere), null, 'not an allowed computer')
 			assert.equal(await images.script(`modc/run/${id}/aabbcc001122.ipxe`, {...fromHere, clientIp: '10.0.0.9', knownIp: '192.168.1.50'}), null, 'a different address does not get the script')
@@ -240,11 +246,15 @@ test('sharing: each computer gets its own disk on this server, the image is read
 			const again = await images.script(`modc/run/${id}/aabbcc001122.ipxe`, fromHere)
 			assert.ok(again.includes(exportName), 'the same disk next time')
 			// The guard runs on this process's event loop, so the client has to be asynchronous.
+			assert.equal((await fetch(`http://127.0.0.1:${ports.http}/claim/${exportName}`)).status, 204, 'the computer that has the export name claims its address')
+			assert.equal((await fetch(`http://127.0.0.1:${ports.http}/claim/run-${'ab'.repeat(16)}`)).status, 404)
 			const info = JSON.parse((await exec('qemu-img', ['info', '--output=json', `nbd://127.0.0.1:${ports.nbd}/${exportName}`], {timeout: 15_000})).stdout.toString())
 			assert.equal(info['virtual-size'], 64 * 1024 * 1024)
 			// The image itself is shared read-only for installs.
 			const inst = await images.script(`modc/install/${id}/aabbcc001122.ipxe`, fromHere)
 			const base = /modc\.nbd=127\.0\.0\.1:\d+:(img-[0-9a-f]{32})/.exec(inst)[1]
+			const inst2 = await images.script(`modc/install/${id}/aabbcc001133.ipxe`, {...fromHere, clientIp: '10.0.0.8', knownIp: '10.0.0.8'})
+			assert.ok(inst2?.includes(base), 'a second computer can install the same image while the first still has it')
 			if (has('qemu-io')) {
 				let refused = ''
 				try {
@@ -303,21 +313,36 @@ test('the loaderâ€™s scripts are plain sh, and installing asks for the disk and 
 	assert.match(init, /\[ "\$ok" = ERASE \] && return 0/)
 	assert.match(init, /Cancelled\. Nothing was changed\./)
 	assert.match(init, /http:\/\/\$\{HTTP\}\/join\/\$\{JOIN\}/)
+	assert.ok(init.indexOf('/claim/${NBD_EXPORT}') < init.indexOf('nbd-client'), 'the address is claimed before the disk is opened')
+	const ident = init.slice(init.indexOf('identity() {'), init.indexOf('pick_disk() {'))
+	assert.ok(ident.includes('"$joined" != 1') && ident.indexOf('"$joined" != 1') < ident.lastIndexOf('modc-netboot/identity'), 'a failed account is not stamped, so the next start tries again')
+	const stage2 = await readFile(new URL('../netboot-loader/stage2-init', import.meta.url), 'utf8')
+	assert.ok(stage2.indexOf('/claim/${NBD_EXPORT}') < stage2.indexOf('nbd-client'))
 	const build = await readFile(new URL('../scripts/build-netboot-loader.sh', import.meta.url), 'utf8')
 	execFileSync('sh', ['-n'], {input: build})
 })
 
-test('a disk grant stays with the address that fetched the script', () => {
+test('a disk stays with the address using it, and a shared image can be installed by more than one', () => {
 	let t = 1_000
 	const grants = createShareGrants({now: () => t, ttl: 1_000})
 	assert.equal(grants.admit('run-abc', '192.168.1.10'), true)
 	assert.equal(grants.allows('run-abc', '192.168.1.10'), true)
 	assert.equal(grants.allows('run-abc', '192.168.1.11'), false)
 	assert.equal(grants.admit('run-abc', '192.168.1.11'), false, 'a different address does not take a live grant')
-	assert.equal(grants.admit('run-abc', '192.168.1.10'), true, 'the same address refreshes it')
 	t = 3_000
-	assert.equal(grants.allows('run-abc', '192.168.1.10'), false)
-	assert.equal(grants.admit('run-abc', '192.168.1.11'), true)
+	assert.equal(grants.allows('run-abc', '192.168.1.10'), true, 'the same address keeps the disk after the first grant would have expired')
+	assert.equal(grants.admit('run-abc', '192.168.1.11'), false, 'using the disk refreshes it')
+	t = 5_000
+	assert.equal(grants.admit('run-abc', '192.168.1.11'), true, 'once the disk has been quiet, another address can have it')
+	assert.equal(grants.claim('run-abc', '192.168.1.12'), true)
+	assert.equal(grants.allows('run-abc', '192.168.1.12'), true)
+	assert.equal(grants.allows('run-abc', '192.168.1.11'), false)
+	assert.equal(grants.claim('run-missing', '192.168.1.12'), false)
+	assert.equal(grants.admit('img-aaa', '192.168.1.10', {shared: true}), true)
+	assert.equal(grants.admit('img-aaa', '192.168.1.11', {shared: true}), true)
+	assert.equal(grants.allows('img-aaa', '192.168.1.10'), true)
+	assert.equal(grants.allows('img-aaa', '192.168.1.11'), true)
+	assert.equal(grants.allows('img-aaa', '192.168.1.12'), false)
 })
 
 test('the NBD handshake yields the export name', () => {
@@ -456,7 +481,15 @@ test('the join script creates the account and a one-time connector join', async 
 		assert.match(group, /^sudo:x:27:ada$/m)
 		assert.match(group, /^wheel:x:10:bob,ada$/m)
 		const unit = await readFile(join(root, 'etc', 'systemd', 'system', 'modc-join.service'), 'utf8')
-		assert.match(unit, /^User=ada$/m)
+		assert.match(unit, /^ExecStart=\/bin\/sh \/home\/ada\/\.config\/modc-join\/run\.sh$/m)
+		assert.doesNotMatch(unit, /^User=/m, 'the join starts as root so it can open a session, then runs the installer as the user')
+		await stat(join(root, 'var', 'lib', 'systemd', 'linger', 'ada'))
+		const sudoers = await readFile(join(root, 'etc', 'sudoers.d', 'modc-join'), 'utf8')
+		assert.match(sudoers, /^ada ALL=\(root\) NOPASSWD: \/usr\/bin\/loginctl, \/bin\/loginctl\n$/)
+		const run = await readFile(join(root, 'home', 'ada', '.config', 'modc-join', 'run.sh'), 'utf8')
+		assert.match(run, /systemctl start "user@\$\{uid\}\.service"/)
+		assert.match(run, /su -s \/bin\/sh "\$U"/)
+		execFileSync('sh', ['-n', join(root, 'home', 'ada', '.config', 'modc-join', 'run.sh')])
 		const cmd = Buffer.from((await readFile(join(root, 'home', 'ada', '.config', 'modc-join', 'cmd.b64'), 'utf8')).trim(), 'base64').toString()
 		assert.equal(cmd, 'echo joined-ok')
 		const ca = Buffer.from((await readFile(join(root, 'home', 'ada', '.config', 'modc-join', 'ca.b64'), 'utf8')).trim(), 'base64').toString()
