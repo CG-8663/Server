@@ -3160,7 +3160,12 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 							})
 							client.on('close', () => upstream.readyState === WebSocket.OPEN && upstream.close(1000))
 							upstream.on('error', () => client.terminate())
-							client.on('error', () => upstream.terminate())
+							// A frame from the connector that can't be read ends its connection without a close
+							// frame (the connector logs only "Connection closed"): say why here.
+							client.on('error', (e) => {
+								console.error(`[server] connector connection: ${String(e?.message ?? e).slice(0, 160)}`)
+								upstream.terminate()
+							})
 							// Keep it open through idle stretches (pings and pongs pass between omarchyd and the connector).
 							upstream.on('ping', (d) => client.readyState === WebSocket.OPEN && client.ping(d))
 							client.on('pong', (d) => upstream.readyState === WebSocket.OPEN && upstream.pong(d))
