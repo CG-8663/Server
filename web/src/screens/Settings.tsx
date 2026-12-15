@@ -289,6 +289,23 @@ export function Settings({
 					}}
 				/>
 				<Row icon="info" color="var(--blue)" label="Restore tutorials" sub="Show the notes you have dismissed" onClick={() => setPrefs({...prefs, dismissedTutorials: []})} />
+				<div className="row static" style={{justifyContent: 'space-between', gap: 12}}>
+					<span className="main">
+						<b style={{fontWeight: 550}}>Temperature</b>
+						<span>Weather and computer temperatures</span>
+					</span>
+					<span style={{minWidth: 130}}>
+						<Segmented
+							label="Temperature unit"
+							value={prefs.tempUnit === 'f' ? 'f' : 'c'}
+							options={[
+								{id: 'c', label: '°C'},
+								{id: 'f', label: '°F'},
+							]}
+							onChange={(u) => setPrefs({...prefs, tempUnit: u === 'f' ? 'f' : null})}
+						/>
+					</span>
+				</div>
 			</Group>
 
 			<Group title="Assistant">
