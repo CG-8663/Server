@@ -37,6 +37,27 @@ export function createQemuAgent({run, domain}) {
 			const reply = await agentCommand({execute: 'guest-exec', arguments: ga})
 			return {pid: reply.return.pid}
 		},
+		/** Read a file inside the guest in pieces, handing each to onChunk. Returns the byte count. */
+		async readFile(path, onChunk, {chunk = 3 * 1024 * 1024, maxBytes = 1024 * 1024 * 1024} = {}) {
+			const opened = await agentCommand({execute: 'guest-file-open', arguments: {path, mode: 'r'}})
+			const handle = opened.return
+			if (!Number.isInteger(handle)) throw new Error(`Couldn’t open ${path} in the guest`)
+			let total = 0
+			try {
+				for (;;) {
+					const reply = await agentCommand({execute: 'guest-file-read', arguments: {handle, count: chunk}})
+					const r = reply.return ?? {}
+					const buf = Buffer.from(r['buf-b64'] ?? '', 'base64')
+					total += buf.length
+					if (total > maxBytes) throw new Error(`${path} is bigger than expected`)
+					if (buf.length) await onChunk(buf)
+					if (r.eof || !buf.length) break
+				}
+			} finally {
+				await agentCommand({execute: 'guest-file-close', arguments: {handle}}).catch(() => {})
+			}
+			return total
+		},
 		async status(pid) {
 			const reply = await agentCommand({execute: 'guest-exec-status', arguments: {pid}})
 			const result = reply.return ?? {}
