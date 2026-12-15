@@ -4148,6 +4148,31 @@ function domainXml(m, kvm, uuid = '') {
 			return {ids: new Set(machines.map((row) => row.id)), names: new Set(machines.map((row) => row.name).filter(Boolean))}
 		},
 		usage,
+		// For network boot (omarchyd/netboot-images.mjs): one machine on this server, to publish.
+		async netbootSource(id) {
+			await ready
+			const m = machines.find((x) => x.id === id)
+			if (!m) throw new RpcError('NOT_FOUND', 'That machine is gone')
+			if (hostOf(m) !== 'server') throw new RpcError('PRECONDITION_FAILED', 'Only machines on this server can be published')
+			const layout = m.layout ?? layoutFor('cloud', join(vmsDir, m.id))
+			const disk = layout.disks.find((d) => d.device === 'disk' && d.role !== 'seed')
+			if (!disk?.file) throw new RpcError('PRECONDITION_FAILED', `${m.name} has no disk to publish`)
+			const state = async () => {
+				const b = busy.get(m.id)?.state
+				if (b) return b
+				const states = await domainStates()
+				return STATE[states.get(domain(m.id))] ?? 'stopped'
+			}
+			return {
+				name: m.name,
+				firmware: layout.firmware === 'bios' ? 'bios' : 'efi',
+				disk: {file: disk.file, format: disk.format ?? 'qcow2'},
+				agent: qemuAgentFor(m),
+				state,
+				shutdown: () => virsh('shutdown', domain(m.id)),
+				start: () => virsh('start', domain(m.id)),
+			}
+		},
 		uninstallAll,
 		importVm,
 		importedVm(name) {

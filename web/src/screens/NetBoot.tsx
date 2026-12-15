@@ -5,14 +5,16 @@ import {useState, type CSSProperties} from 'react'
 import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
+import {useMachines} from '../data'
 import {Icon} from '../icons'
-import {Field, Group, Row, Segmented, StatusPill, Switch, haptic, useConfirm, useToast, type StatusKind} from '../ui'
+import {Field, Group, Row, Segmented, Sheet, SheetHeader, StatusPill, Switch, haptic, useConfirm, useToast, type StatusKind} from '../ui'
 
 export type NetbootMachine = {mac: string; name: string; allowed: boolean; next: {pick: string; once: boolean} | null; lastBoot: {pick: string; at: number} | null; lastAsked: number | null}
 export type NetbootStatus = {
 	on: boolean
 	running: boolean
 	problem: null | {kind: 'ports' | 'busy' | 'download' | 'error'; message: string}
+	imagesProblem: string | null
 	addresses: string[]
 	address: string | null
 	chosenAddress: string | null
@@ -27,7 +29,16 @@ export type NetbootStatus = {
 	wake: boolean
 }
 
+export type NetbootImages = {
+	images: {id: string; name: string; machineId: string | null; os: string; firmware: 'efi' | 'bios'; version: number; publishedAt: number; bytes: number}[]
+	disks: {mac: string; imageId: string; version: number; behind: boolean; at: number; bytes: number}[]
+	job: null | {machineId: string; imageId: string | null; name: string; phase: string; message?: string; done: boolean; error: string | null}
+	serving: boolean
+}
+
 const KEY = ['netboot.status']
+const IMAGES_KEY = ['netboot.images']
+const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`)
 const ARCH: Record<string, string> = {bios: 'Older PC (BIOS)', uefi: 'PC (UEFI)', arm64: 'ARM computer', other: 'Not supported here'}
 const wait = (s: number) => (s === 0 ? 'Wait for a choice' : s < 60 ? `${s} seconds` : `${s / 60} minute${s === 60 ? '' : 's'}`)
 
@@ -58,6 +69,11 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 	const confirm = useConfirm()
 	const status = useNetboot()
 	const s = status.data
+	const imgs = useQuery({queryKey: IMAGES_KEY, queryFn: () => query<NetbootImages>('netboot.images'), refetchInterval: (q) => (q.state.data?.job && !q.state.data.job.done ? 2_000 : 15_000)})
+	const vms = useMachines()
+	const [publishing, setPublishing] = useState<{imageId?: string} | null>(null)
+	const [pubVm, setPubVm] = useState('')
+	const [pubName, setPubName] = useState('')
 	const [mac, setMac] = useState('')
 	const [editing, setEditing] = useState<string | null>(null)
 	const [name, setName] = useState('')
@@ -104,7 +120,63 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 		return run('netboot.setMachine', {mac: m.mac, next: {pick, once: true}}, 'Set for its next start')
 	}
 	const wake = (m: NetbootMachine) => run('netboot.wake', {mac: m.mac}, 'Wake packet sent')
-	const imageName = (id: string) => (id === 'local' ? 'Its own disk' : id === 'everything' ? 'Everything on netboot.xyz' : (s?.catalog.find((c) => c.id === id)?.name ?? id))
+	const imagesAct = useMutation({
+		mutationFn: (a: {path: string; input?: unknown; done?: string}) => mutate<NetbootImages>(a.path, a.input),
+		onSuccess: (data, a) => {
+			qc.setQueryData(IMAGES_KEY, data)
+			qc.invalidateQueries({queryKey: KEY})
+			if (a.done) toast(a.done)
+		},
+		onError: (e: Error) => toast(e.message, true),
+	})
+	const runImages = (path: string, input?: unknown, done?: string) => imagesAct.mutateAsync({path, input, done}).catch(() => null)
+	const job = imgs.data?.job
+	const jobRunning = Boolean(job && !job.done)
+	const ownVms = (vms.data ?? []).filter((v) => !v.hostId || v.hostId === 'server')
+	const openPublish = (imageId?: string) => {
+		const img = imgs.data?.images.find((i) => i.id === imageId)
+		setPubVm(img?.machineId ?? ownVms.find((v) => v.state === 'running')?.id ?? '')
+		setPubName(img?.name ?? '')
+		setPublishing({imageId})
+	}
+	const publish = async () => {
+		const vm = ownVms.find((v) => v.id === pubVm)
+		if (!vm) return
+		const ok = await confirm({
+			title: `Publish ${vm.name}?`,
+			body: vm.state === 'running' ? `${vm.name} shuts down while its disk is copied, then starts again. Nothing inside it changes.` : `Its disk is copied as it is. Nothing inside it changes.`,
+			confirm: 'Publish',
+			icon: 'network',
+		})
+		if (!ok) return
+		const r = await runImages('netboot.publish', {machineId: vm.id, imageId: publishing?.imageId, name: pubName.trim()})
+		if (r) setPublishing(null)
+	}
+	const removeImage = async (img: NetbootImages['images'][number]) => {
+		const users = (imgs.data?.disks ?? []).filter((d) => d.imageId === img.id).length
+		const ok = await confirm({
+			title: `Delete ${img.name}?`,
+			body: users ? `${users} computer${users === 1 ? '' : 's'} run${users === 1 ? 's' : ''} it from this server. Their disks on this server, with everything changed on them, are deleted too. Computers it was installed on keep working.` : 'Computers it was installed on keep working. The machine it came from isn’t touched.',
+			confirm: 'Delete',
+			danger: true,
+		})
+		if (ok) runImages('netboot.removeImage', {imageId: img.id}, 'Image deleted')
+	}
+	const resetDisk = async (d: NetbootImages['disks'][number], label: string) => {
+		const ok = await confirm({
+			title: 'Start fresh?',
+			body: `${label}’s disk on this server is deleted, with everything changed on it. Its next start from the server begins from the newest version of the image.`,
+			confirm: 'Start fresh',
+			danger: true,
+		})
+		if (ok) runImages('netboot.resetDisk', {mac: d.mac, imageId: d.imageId}, 'It starts fresh next time')
+	}
+	const ownPick = (pick: string) => {
+		const m = /^(run|install):(.+)$/.exec(pick)
+		const img = m && imgs.data?.images.find((i) => i.id === m[2])
+		return img ? `${img.name} (${m[1] === 'run' ? 'from this server' : 'install'})` : null
+	}
+	const imageName = (id: string) => (id === 'local' ? 'Its own disk' : id === 'everything' ? 'Everything on netboot.xyz' : (ownPick(id) ?? s?.catalog.find((c) => c.id === id)?.name ?? id))
 
 	const pill: {kind: StatusKind; label: string} | null = !s ? null : !s.on ? {kind: 'stopped', label: 'Off'} : s.problem ? {kind: 'error', label: 'Needs attention'} : s.running ? {kind: 'running', label: 'On'} : {kind: 'busy', label: 'Starting'}
 	const groups = s ? [...new Set(s.catalog.map((c) => c.group))] : []
@@ -175,6 +247,61 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 								</select>
 							</div>
 						)}
+					</Group>
+
+					<Group
+						title="Your images"
+						footer={
+							s.imagesProblem ??
+							'Build a machine here the way you want it, then publish it. A computer on your network can install that exact system on its own disk (any operating system), or run it from this server (Linux: its changes are kept here, its own disk isn’t touched). Secure Boot has to be off on that computer.'
+						}
+					>
+						{(imgs.data?.images ?? []).map((img) => {
+							const users = (imgs.data?.disks ?? []).filter((d) => d.imageId === img.id)
+							return (
+								<div key={img.id} className="row static" style={{flexWrap: 'wrap', gap: 10, minHeight: 60}}>
+									<span className="row-ico" style={{'--c': 'var(--accent)'} as CSSProperties}>
+										<Icon name="disk" size={19} />
+									</span>
+									<span className="main" style={{minWidth: 150}}>
+										<b style={{fontWeight: 550}}>{img.name}</b>
+										<span>
+											{img.os ? `${img.os} · ` : ''}version {img.version} · {gb(img.bytes)} · {img.firmware === 'bios' ? 'BIOS' : 'UEFI'}
+										</span>
+										{users.length > 0 && (
+											<span>
+												Runs on {users.length} computer{users.length === 1 ? '' : 's'} from this server
+											</span>
+										)}
+									</span>
+									<button className="btn small" disabled={jobRunning || imagesAct.isPending} onClick={() => openPublish(img.id)}>
+										Update
+									</button>
+									<button className="round-btn" aria-label={`Delete ${img.name}`} disabled={jobRunning || imagesAct.isPending} onClick={() => removeImage(img)}>
+										<Icon name="trash" size={16} />
+									</button>
+								</div>
+							)
+						})}
+						{job && (
+							<div className={`row static${job.error ? ' update-error' : ''}`} role={job.error ? 'alert' : 'status'}>
+								<span className="row-ico" style={{'--c': job.error ? 'var(--red)' : 'var(--accent)'} as CSSProperties}>
+									{jobRunning ? <span className="spinner" /> : <Icon name={job.error ? 'alert' : 'check'} size={18} />}
+								</span>
+								<span className="main">
+									<b style={{fontWeight: 550}}>{job.error ? `${job.name} wasn’t published` : jobRunning ? `Publishing ${job.name}` : `${job.name} is published`}</b>
+									<span>{job.error ?? job.message}</span>
+								</span>
+							</div>
+						)}
+						<button type="button" className="row" disabled={jobRunning} onClick={() => openPublish()}>
+							<span className="row-ico" style={{'--c': 'var(--accent)'} as CSSProperties}>
+								<Icon name="plus" size={18} />
+							</span>
+							<span className="main">
+								<b style={{fontWeight: 550}}>Publish a machine</b>
+							</span>
+						</button>
 					</Group>
 
 					{groups.map((g) => (
@@ -285,6 +412,14 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 											</option>
 										))}
 									<option value="everything">Everything on netboot.xyz</option>
+									{(imgs.data?.images ?? []).flatMap((img) => [
+										<option key={`run:${img.id}`} value={`run:${img.id}`}>
+											{img.name}: run from this server
+										</option>,
+										<option key={`install:${img.id}`} value={`install:${img.id}`}>
+											{img.name}: install
+										</option>,
+									])}
 								</select>
 								{s.wake && (
 									<button className="btn small" disabled={busy} onClick={() => wake(m)} title="Send a wake packet. It has to be set to wake from the network.">
@@ -295,6 +430,19 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 								<button className="round-btn" aria-label={`Remove ${m.name || m.mac}`} disabled={busy} onClick={() => forget(m)}>
 									<Icon name="trash" size={16} />
 								</button>
+								{(imgs.data?.disks ?? [])
+									.filter((d) => d.mac === m.mac)
+									.map((d) => (
+										<div key={d.imageId} className="muted" style={{flexBasis: '100%', display: 'flex', gap: 10, alignItems: 'center', paddingLeft: 44, fontSize: 13}}>
+											<span style={{flex: 1}}>
+												Disk on this server for {imgs.data?.images.find((i) => i.id === d.imageId)?.name ?? 'an image'}: {gb(d.bytes)}
+												{d.behind ? ' · a newer version is published' : ''}
+											</span>
+											<button className="btn small" disabled={imagesAct.isPending} onClick={() => resetDisk(d, m.name || m.mac)}>
+												Start fresh
+											</button>
+										</div>
+									))}
 							</div>
 						))}
 						<div className="row static" style={{gap: 10}}>
@@ -335,6 +483,43 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 					</Group>
 				</>
 			)}
+
+			<Sheet open={publishing !== null} onClose={() => setPublishing(null)} label="Publish a machine">
+				<SheetHeader title={publishing?.imageId ? 'Update the image' : 'Publish a machine'} subtitle="Computers on your network can run it or install it" onClose={() => setPublishing(null)} />
+				<form
+					onSubmit={(e) => {
+						e.preventDefault()
+						publish()
+					}}
+				>
+					<Field
+						id="netboot-publish-vm"
+						label="Machine"
+						control={
+							<select id="netboot-publish-vm" className="field" value={pubVm} onChange={(e) => setPubVm(e.target.value)}>
+								<option value="">Choose a machine</option>
+								{ownVms.map((v) => (
+									<option key={v.id} value={v.id}>
+										{v.name}
+										{v.state === 'running' ? '' : ' (not running)'}
+									</option>
+								))}
+							</select>
+						}
+					/>
+					{!publishing?.imageId && <Field id="netboot-image-name" label="Image name" value={pubName} maxLength={40} onChange={(e) => setPubName(e.target.value)} placeholder="Lab desktop" />}
+					<p className="muted" style={{margin: '4px 2px 14px'}}>
+						If it’s running, it shuts down while its disk is copied, then starts again. Nothing inside it is changed.
+						{publishing?.imageId ? ' Computers running the image from this server keep their own changes on the old version until you start them fresh.' : ''}
+					</p>
+					<div className="stack">
+						<button className="btn primary block" disabled={imagesAct.isPending || !pubVm || (!publishing?.imageId && !pubName.trim())}>
+							{imagesAct.isPending && <span className="spinner" />}
+							{publishing?.imageId ? 'Publish a new version' : 'Publish'}
+						</button>
+					</div>
+				</form>
+			</Sheet>
 		</div>
 	)
 }

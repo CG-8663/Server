@@ -36,6 +36,7 @@ import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, sendWolPacket, terminalUpgradePlan} from './connector.mjs'
 import {createNetboot} from './netboot.mjs'
+import {createNetbootImages} from './netboot-images.mjs'
 import {shapeFleetAddresses} from './fleet-addresses.mjs'
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
@@ -178,11 +179,14 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	})
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
 	// Network boot (omarchyd/netboot.mjs): off until the owner turns it on in Settings.
+	// Your own images for network boot, published from machines here (omarchyd/netboot-images.mjs).
+	const netbootImages = createNetbootImages({dataDir, machineSource: (id) => machines.netbootSource(id), ...netbootOptions.images})
 	const netboot = createNetboot({
 		dataDir,
 		firewall: process.env.NODE_TEST_CONTEXT && netbootOptions.firewall == null ? null : storage.firewall,
 		sendWol: sendWolPacket,
 		serverName: () => os.hostname(),
+		images: netbootImages,
 		...netbootOptions,
 	})
 	const updater = createUpdater({appDir, dataDir, currentVersion: OMARCHYD_VERSION, webPort, ...(sourceDir ? {sourceDir} : {}), ...(storeDir ? {appStoreDir: storeDir} : {}), ...updaterOptions})
@@ -370,6 +374,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	// here does not count as a read, so it never starts a graphics reading.
 	const dayHistory = createDayHistory({dataDir, home, live: () => sampler.history('1h')})
 	void dayHistory.start().catch(() => {})
+	void netbootImages.sweep().catch(() => {})
 	void netboot.start().catch((e) => console.error('[omarchyd] network boot', e?.message ?? e))
 	sampler.setIntervals(pace.hardware('server'))
 	pace.subscribe(() => {
@@ -614,6 +619,11 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'netboot.setMachine': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'change network boot'), netboot.setMachine(input ?? {}))},
 		'netboot.forgetMachine': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'change network boot'), netboot.forgetMachine(input ?? {}))},
 		'netboot.wake': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'wake a computer'), netboot.wake(input ?? {}))},
+		'netboot.images': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see network boot images'), netbootImages.status())},
+		'netboot.publish': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'publish an image'), netbootImages.publish(input ?? {}))},
+		'netboot.renameImage': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'rename an image'), netbootImages.rename(input ?? {}))},
+		'netboot.removeImage': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'delete an image'), netbootImages.remove(input ?? {}))},
+		'netboot.resetDisk': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'reset a computer’s disk'), netbootImages.resetDisk(input ?? {}))},
 		'branding.icon': {kind: 'query', run: async () => ({version: await looks.icon()})},
 		'branding.setIcon': {
 			kind: 'mutation',

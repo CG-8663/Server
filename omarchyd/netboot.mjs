@@ -56,6 +56,8 @@ const CATALOG_IDS = new Set(CATALOG.map((c) => c.id))
 export const LOCAL = 'local'
 export const EVERYTHING = 'everything'
 const PICKS = new Set([...CATALOG_IDS, LOCAL, EVERYTHING])
+/** A pick that starts one of your own images: run:<id> (from this server) or install:<id>. */
+export const IMAGE_PICK = /^(run|install):([0-9a-f]{10})$/
 export const DEFAULT_CHOSEN = ['live-omarchy', 'live-ubuntu', 'ubuntu', 'debian', 'proxmox', 'clonezilla', 'tools']
 const TIMEOUTS = [0, 5, 10, 30, 60, 300]
 const NBX = 'https://boot.netboot.xyz'
@@ -269,8 +271,23 @@ function itemLine(c) {
  * The menu, or (with `pick`) one computer's start that goes straight to that entry. Plain ASCII:
  * a computer's text screen may not show anything else.
  */
-export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeoutSeconds = 10, pick = null, title = 'My Own Data Center'} = {}) {
+export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeoutSeconds = 10, pick = null, title = 'My Own Data Center', images = []} = {}) {
 	const items = CATALOG.filter((c) => chosen.includes(c.id))
+	// Your own images: run from this server (any 64-bit PC), or install (the same firmware as the
+	// machine it was made on). Ids are checked hex; names come cleaned (netboot-images menuLabel).
+	const own = images
+		.filter((i) => /^[0-9a-f]{10}$/.test(i.id))
+		.map((i) => ({...i, name: String(i.name ?? '').replace(/[^\x20-\x7e]|[${}\\]/g, '').trim().slice(0, 40) || 'Image'}))
+	const ownItems = own.flatMap((i) => [
+		`iseq \${arch} x86_64 && item modc_run_${i.id} \${space} ${i.name}: run from this server ||`,
+		`iseq \${arch} x86_64 && iseq \${platform} ${i.firmware === 'bios' ? 'pcbios' : 'efi'} && item modc_install_${i.id} \${space} ${i.name}: install on this computer ||`,
+	])
+	const ownGo = own.flatMap((i) => [`iseq \${modc_pick} modc_run_${i.id} && goto modc_run_${i.id} ||`, `iseq \${modc_pick} modc_install_${i.id} && goto modc_install_${i.id} ||`])
+	const ownLabels = own.flatMap((i) =>
+		['run', 'install'].flatMap((mode) => [`:modc_${mode}_${i.id}`, `chain modc/${mode}/${i.id}/\${netX/mac:hexraw}.ipxe || goto modc_failed`, 'goto modc_menu']),
+	)
+	const imagePick = IMAGE_PICK.exec(pick ?? '')
+	if (imagePick) pick = `modc_${imagePick[1]}_${imagePick[2]}`
 	const fallback = items.find((c) => c.id === defaultEntry)
 	const safeTitle = String(title).replace(/[^\x20-\x7e]/g, '').replace(/[${}]/g, '').trim().slice(0, 40) || 'My Own Data Center'
 	const lines = [
@@ -282,12 +299,14 @@ export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeo
 		...ARCH_LINES,
 	]
 	if (pick === LOCAL) lines.push('goto modc_local')
+	if (imagePick) lines.push(`set modc_pick ${pick}`, 'goto modc_go')
 	lines.push('echo Loading the netboot.xyz settings...', 'chain --autofree ${modc_nbx}/boot.cfg || echo Could not reach netboot.xyz. This computer needs internet access for the images.')
-	if (pick) lines.push(`set modc_pick ${pick}`, 'goto modc_go')
+	if (pick && !imagePick) lines.push(`set modc_pick ${pick}`, 'goto modc_go')
 	lines.push(
 		':modc_menu',
 		'clear menu',
 		`menu ${safeTitle} - network boot`,
+		...(ownItems.length ? ['item --gap Your images', ...ownItems] : []),
 		...(items.length ? ['item --gap Images', ...items.map(itemLine)] : []),
 		'item --gap More',
 		`item ${EVERYTHING} \${space} Everything on netboot.xyz`,
@@ -298,6 +317,7 @@ export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeo
 		':modc_go',
 		`iseq \${modc_pick} ${LOCAL} && goto modc_local ||`,
 		`iseq \${modc_pick} ${EVERYTHING} && goto modc_everything ||`,
+		...ownGo,
 		'iseq ${modc_pick} tools && iseq ${arch} arm64 && set modc_pick utils-arm ||',
 		'iseq ${modc_pick} tools && iseq ${platform} efi && set modc_pick utils-efi ||',
 		'iseq ${modc_pick} tools && set modc_pick utils-pcbios-64 ||',
@@ -310,9 +330,10 @@ export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeo
 		'set version 3.x',
 		'chain ${modc_nbx}/menu.ipxe || goto modc_failed',
 		'goto modc_menu',
+		...ownLabels,
 		':modc_failed',
 		'echo',
-		'echo That did not load. The images download from the internet, so check that this computer can reach it.',
+		'echo That did not load. netboot.xyz images download from the internet; your own images come from this server.',
 		'prompt --timeout 10000 Press any key to go back to the menu ||',
 		'goto modc_menu',
 		':modc_local',
@@ -379,7 +400,7 @@ export function createTftpServer({lookup, log = () => {}, resendMs = 1000, tries
 		return new Promise((resolve, reject) => {
 			sock = bind({type: 'udp4', reuseAddr: true})
 			sock.once('error', reject)
-			sock.on('message', (msg, from) => {
+			sock.on('message', async (msg, from) => {
 				let req
 				try {
 					req = parseTftpRequest(msg)
@@ -393,10 +414,11 @@ export function createTftpServer({lookup, log = () => {}, resendMs = 1000, tries
 				const name = tftpName(req.name)
 				let hit = null
 				try {
-					hit = lookup(name, from)
+					hit = await lookup(name, from)
 				} catch (e) {
 					log(`[netboot] ${name}: ${e?.message ?? e}`)
 				}
+				if (!sock) return
 				if (!hit) return void sock.send(tftpError(1, 'File not found'), from.port, from.address)
 				send(hit, req, from)
 			})
@@ -561,7 +583,7 @@ function cleanState(raw) {
 		.map((m) => {
 			const mac = cleanMac(m?.mac)
 			if (!mac) return null
-			const next = m?.next && PICKS.has(m.next.pick) ? {pick: m.next.pick, once: m.next.once !== false} : null
+			const next = m?.next && (PICKS.has(m.next.pick) || IMAGE_PICK.test(m.next.pick)) ? {pick: m.next.pick, once: m.next.once !== false} : null
 			return {mac, name: typeof m.name === 'string' && NAME.test(m.name) ? m.name : '', allowed: m.allowed !== false, next, ...(m.lastBoot ? {lastBoot: m.lastBoot} : {})}
 		})
 		.filter(Boolean)
@@ -591,6 +613,7 @@ export function createNetboot({
 	bind = dgram.createSocket,
 	log = (m) => console.error(m),
 	serverName = () => os.hostname(),
+	images = null, // your own images (omarchyd/netboot-images.mjs)
 }) {
 	const file = join(dataDir, 'netboot.json')
 	const dir = join(dataDir, 'netboot')
@@ -603,6 +626,7 @@ export function createNetboot({
 	let tftp = null
 	let running = false
 	let problem = null // {kind, message}
+	let imagesProblem = null
 	let routeIface = null
 	let busy = null
 	let saveTimer = null
@@ -699,16 +723,29 @@ export function createNetboot({
 		return file ? {serverIp, file} : null
 	}
 
-	function lookup(name) {
+	// Who may start one of your own images, and the name it gets: null when not answered.
+	function who(mac) {
+		const m = machine(mac)
+		if (m && !m.allowed) return null
+		if (!m && state.who !== 'everyone') return null
+		return {name: m?.name ?? ''}
+	}
+	const ownImages = () => images?.menuImages?.() ?? []
+
+	async function lookup(name, from) {
 		const lower = name.toLowerCase()
 		for (const n of bootFiles) if (n.toLowerCase() === lower && files.has(n)) return {data: files.get(n)}
 		if (lower === 'local-vars.ipxe') return {data: Buffer.from(LOCAL_VARS)}
-		if (lower === 'menu.ipxe') return {data: Buffer.from(bootScript({...state, title: serverName()}))}
+		if (lower === 'menu.ipxe') return {data: Buffer.from(bootScript({...state, title: serverName(), images: ownImages()}))}
+		if (lower.startsWith('modc/') && images) {
+			const text = await images.script(lower, {serverIp: addressFor(from?.address ?? null), who})
+			return text ? {data: Buffer.from(text)} : null
+		}
 		const m = state.machines.find((x) => x.next && macFileNames(x.mac).includes(lower))
 		if (m) {
 			const pick = m.next.pick
 			return {
-				data: Buffer.from(bootScript({...state, pick, title: serverName()})),
+				data: Buffer.from(bootScript({...state, pick, title: serverName(), images: ownImages()})),
 				done: () => {
 					m.lastBoot = {pick, at: now()}
 					if (m.next?.once) m.next = null
@@ -833,6 +870,10 @@ export function createNetboot({
 		await firewall.open(ports.dhcp)
 		await firewall.open(ports.tftp, 'local')
 		await firewall.open(ports.pxe, 'local')
+		if (images) {
+			await firewall.open(images.ports.http, 'local')
+			await firewall.open(images.ports.nbd, 'local')
+		}
 	}
 
 	// Turn on (or start again at startup). Downloads and checks the start programs first.
@@ -857,6 +898,15 @@ export function createNetboot({
 			}
 		}
 		if (running) await openFirewall().catch((e) => log(`[netboot] firewall: ${e.message}`))
+		imagesProblem = null
+		if (running && images) {
+			try {
+				await images.startServing()
+			} catch (e) {
+				imagesProblem = `Your own images aren’t being shared: ${e?.message ?? e}`
+				log(`[netboot] ${imagesProblem}`)
+			}
+		}
 	}
 
 	const one = (fn) => async (...a) => {
@@ -875,6 +925,7 @@ export function createNetboot({
 			on: state.on,
 			running,
 			problem,
+			imagesProblem,
 			addresses: addresses().map((a) => a.address),
 			address: running ? addressFor(null) : null,
 			chosenAddress: state.address,
@@ -902,7 +953,9 @@ export function createNetboot({
 		await load()
 		state.on = false
 		stopListening()
+		await images?.stopServing()
 		problem = null
+		imagesProblem = null
 		await save()
 		return status()
 	})
@@ -953,7 +1006,7 @@ export function createNetboot({
 		if (input.allowed !== undefined) m.allowed = input.allowed === true
 		if (input.next !== undefined) {
 			if (input.next === null) m.next = null
-			else if (!PICKS.has(input.next?.pick)) throw new RpcError('BAD_REQUEST', 'Pick one of the images on the list')
+			else if (!PICKS.has(input.next?.pick) && !(IMAGE_PICK.test(input.next?.pick) && images?.menuImages().some((i) => i.id === IMAGE_PICK.exec(input.next.pick)[2]))) throw new RpcError('BAD_REQUEST', 'Pick one of the images on the list')
 			else m.next = {pick: input.next.pick, once: input.next.once !== false}
 		}
 		await save()
@@ -988,6 +1041,7 @@ export function createNetboot({
 		clearTimeout(saveTimer)
 		saveTimer = null
 		stopListening()
+		images?.stopServing().catch(() => {})
 	}
 
 	return {status, turnOn, turnOff, settings, setMachine, forgetMachine, wake, start, close, lookup, answer, ensureFiles}
