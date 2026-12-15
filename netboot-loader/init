@@ -251,6 +251,8 @@ identity() {
 				cat > "$R/var/lib/modc-netboot/retry-join.sh" << ENDRETRY
 #!/bin/sh
 set -eu
+# The installed system may have a different address than the one that copied the disk.
+wget -q -O /dev/null "http://${HTTP}/claim/${NBD_EXPORT}/${JOIN}" || true
 wget -q -O /tmp/modc-join.sh "http://${HTTP}/join/${JOIN}" || exit 1
 sh /tmp/modc-join.sh / || { rm -f /tmp/modc-join.sh; exit 1; }
 rm -f /tmp/modc-join.sh

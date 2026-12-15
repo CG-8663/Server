@@ -122,21 +122,24 @@ export function cleanAccount(raw) {
 	return {username, hash}
 }
 
-/** Remember the address a card asked from. A later ask from a new address replaces it. 0.0.0.0 is not an address. */
-export function rememberClient(map, mac, ip, nowMs, ttl = CLIENT_MS) {
+/** Remember the address a card asked from. A later ask from a new address replaces it. 0.0.0.0 is not an address. `asked` means the card only named this address in its request; it is not yet sending from it. */
+export function rememberClient(map, mac, ip, nowMs, ttl = CLIENT_MS, asked = false) {
 	const clean = cleanMac(mac)
 	const addr = typeof ip === 'string' ? ip.replace(/^::ffff:/, '') : ''
 	if (!clean || !isIpv4(addr) || addr === '0.0.0.0') return null
-	map.set(clean, {ip: addr, at: nowMs})
+	map.set(clean, {ip: addr, at: nowMs, asked: Boolean(asked)})
 	for (const [k, v] of map) if (nowMs - v.at > ttl) map.delete(k)
 	return addr
 }
 
-/** The address last learned for this card, while it is still fresh. */
+/** The address last learned for this card, while it is still fresh. An address the card only requested is used when no other card requested it too. */
 export function clientAddress(map, mac, nowMs, ttl = CLIENT_MS) {
 	const clean = cleanMac(mac)
 	const v = clean ? map.get(clean) : null
 	if (!v || nowMs - v.at > ttl) return null
+	if (v.asked) {
+		for (const other of map.values()) if (other !== v && other.ip === v.ip && nowMs - other.at <= ttl) return null
+	}
 	return v.ip
 }
 
@@ -681,17 +684,29 @@ export function createNetboot({
 	// The address each card asked from. The image script is only sent back there.
 	// A boot-file download is not that ask: anyone can fetch the shim. Only a DHCP packet counts.
 	const clients = new Map()
-	const noteClient = (mac, ip) => {
-		const addr = rememberClient(clients, mac, ip, now())
+	const noteClient = (mac, ip, asked = false) => {
+		const addr = rememberClient(clients, mac, ip, now(), CLIENT_MS, asked)
 		if (!addr) return null
-		const clean = cleanMac(mac)
-		for (const [k, v] of clients) if (k !== clean && v.ip === addr) clients.delete(k)
+		// A packet actually sent from an address settles it. A request that only names an address does not take it from a card already there.
+		if (!asked) {
+			const clean = cleanMac(mac)
+			for (const [k, v] of clients) if (k !== clean && v.ip === addr) clients.delete(k)
+		}
 		return addr
 	}
-	// A discover often comes from 0.0.0.0. A later request on port 67 carries the address the router gave.
+	// A discover often comes from 0.0.0.0, and the offer tells iPXE to skip the later proxy request.
+	// The first request still names the address it asked the router for (option 50). That is the address it uses next.
 	function noteFromDhcp(req, from) {
 		if (!req?.mac) return
-		if (!noteClient(req.mac, from?.address)) noteClient(req.mac, req.ciaddr)
+		if (noteClient(req.mac, from?.address)) return
+		if (noteClient(req.mac, req.ciaddr)) return
+		const raw = req.options?.get(50)
+		if (raw?.length !== 4) return
+		const ip = [...raw].join('.')
+		const clean = cleanMac(req.mac)
+		const cur = clean ? clients.get(clean) : null
+		if (cur && !cur.asked && cur.ip === ip && now() - cur.at <= CLIENT_MS) return
+		noteClient(req.mac, ip, true)
 	}
 	function noteDhcp(msg, from) {
 		noteFromDhcp(parseDhcp(msg), from)

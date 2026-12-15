@@ -33,7 +33,7 @@ const sha = (b) => createHash('sha256').update(b).digest('hex')
 const MAC = 'aa:bb:cc:00:11:22'
 
 /** A DHCP packet from a client, the way PXE firmware or iPXE sends one. */
-function dhcpPacket({type = 1, mac = MAC, arch = 7, vendor = `PXEClient:Arch:0000${arch}:UNDI:003016`, ipxe = false, https = false, xid = 0x1234abcd, ciaddr = '0.0.0.0', guid = true} = {}) {
+function dhcpPacket({type = 1, mac = MAC, arch = 7, vendor = `PXEClient:Arch:0000${arch}:UNDI:003016`, ipxe = false, https = false, xid = 0x1234abcd, ciaddr = '0.0.0.0', guid = true, requested = ''} = {}) {
 	const head = Buffer.alloc(240)
 	head[0] = 1
 	head[1] = 1
@@ -46,6 +46,7 @@ function dhcpPacket({type = 1, mac = MAC, arch = 7, vendor = `PXEClient:Arch:000
 	const opt = (code, value) => Buffer.concat([Buffer.from([code, value.length]), value])
 	const parts = [opt(53, Buffer.from([type])), opt(60, Buffer.from(vendor)), opt(93, Buffer.from([0, arch]))]
 	if (guid) parts.push(opt(97, Buffer.from([0, ...Array(16).fill(7)])))
+	if (requested) parts.push(opt(50, Buffer.from(requested.split('.').map(Number))))
 	if (ipxe) {
 		parts.push(opt(77, Buffer.from('iPXE')))
 		const eb = [0x10, 1, 1] // PXE extension feature
@@ -422,6 +423,15 @@ test('a request records the address, and a boot file does not', async () => {
 		assert.ok(nb.answer(parseDhcp(dhcpPacket({mac: 'aa:bb:cc:dd:ee:00'})), '0.0.0.0'))
 		await nb.lookup('menu.ipxe', {address: '192.168.1.50'})
 		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'two computers booting at once are not crossed')
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:ff', requested: '192.168.1.50'}), {address: '0.0.0.0'})
+		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'the address it asked the router for is the one it boots with')
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:00', requested: '192.168.1.50'}), {address: '0.0.0.0'})
+		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'two cards asking for one address are not crossed')
+		assert.equal(await nb.lookup(other, {address: '192.168.1.50'}), null)
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:ff'}), {address: '192.168.1.50'})
+		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'a packet from that address settles which card it is')
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:00', requested: '192.168.1.50'}), {address: '0.0.0.0'})
+		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'asking for an address someone is using does not take it')
 		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:ff', ciaddr: '192.168.1.50'}), {address: '0.0.0.0'})
 		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'a request on port 67 carries the address')
 		assert.equal(await nb.lookup(file, {address: '192.168.1.9'}), null)

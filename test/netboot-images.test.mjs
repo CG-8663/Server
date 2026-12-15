@@ -322,6 +322,8 @@ test('the loader’s scripts are plain sh, and installing asks for the disk and 
 	assert.match(init, /Cancelled\. Nothing was changed\./)
 	assert.match(init, /http:\/\/\$\{HTTP\}\/join\/\$\{JOIN\}/)
 	assert.match(init, /retry-join\.sh/)
+	const retry = init.slice(init.indexOf('retry-join.sh'))
+	assert.ok(retry.indexOf('/claim/${NBD_EXPORT}/${JOIN}') < retry.indexOf('/join/${JOIN}'), 'the installed system claims its new address before it asks for the account')
 	assert.ok(init.indexOf('/claim/${NBD_EXPORT}') < init.indexOf('nbd-client'), 'the address is claimed before the disk is opened')
 	const ident = init.slice(init.indexOf('identity() {'), init.indexOf('pick_disk() {'))
 	assert.ok(ident.includes('"$joined" != 1') && ident.indexOf('"$joined" != 1') < ident.lastIndexOf('modc-netboot/identity'), 'a failed account is not stamped, so the next start tries again')
