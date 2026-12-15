@@ -111,6 +111,7 @@ const isIpv4 = (s) => typeof s === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(s)
 /** The account created on a computer the first time it starts one of your images. Not root. */
 export const USER_NAME = /^[a-z_][a-z0-9_-]{0,31}$/
 const CLIENT_MS = 2 * 60 * 60 * 1000
+const RACE_MS = 2 * 60 * 1000
 const execP = promisify(execFile)
 
 export function cleanAccount(raw) {
@@ -687,11 +688,10 @@ export function createNetboot({
 	const noteClient = (mac, ip, asked = false) => {
 		const addr = rememberClient(clients, mac, ip, now(), CLIENT_MS, asked)
 		if (!addr) return null
-		// A packet actually sent from an address settles it. A request that only names an address does not take it from a card already there.
-		if (!asked) {
-			const clean = cleanMac(mac)
-			for (const [k, v] of clients) if (k !== clean && v.ip === addr) clients.delete(k)
-		}
+		// A packet sent from an address settles it. A request takes a quiet address: the new lease's own packet often never arrives here.
+		const clean = cleanMac(mac)
+		const t = now()
+		for (const [k, v] of clients) if (k !== clean && v.ip === addr && (!asked || t - v.at > RACE_MS)) clients.delete(k)
 		return addr
 	}
 	// A discover often comes from 0.0.0.0, and the offer tells iPXE to skip the later proxy request.

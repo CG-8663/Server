@@ -412,7 +412,8 @@ test('a request records the address, and a boot file does not', async () => {
 			stopServing: async () => {},
 			script: async () => '#!ipxe\n',
 		}
-		const nb = createNetboot({dataDir, interfaces: () => IFACES, readRoute: async () => ROUTE, log: () => {}, images})
+		let nowMs = 1_700_000_000_000
+		const nb = createNetboot({dataDir, interfaces: () => IFACES, readRoute: async () => ROUTE, log: () => {}, images, now: () => nowMs})
 		await nb.setMachine({mac: 'aa:bb:cc:dd:ee:ff', name: 'Desk'})
 		await nb.setMachine({mac: 'aa:bb:cc:dd:ee:00', name: 'Other'})
 		const file = 'modc/run/0123456789/aabbccddeeff.ipxe'
@@ -432,6 +433,10 @@ test('a request records the address, and a boot file does not', async () => {
 		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'a packet from that address settles which card it is')
 		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:00', requested: '192.168.1.50'}), {address: '0.0.0.0'})
 		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'asking for an address someone is using does not take it')
+		nowMs += 2 * 60 * 1000 + 1000
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:00', requested: '192.168.1.50'}), {address: '0.0.0.0'})
+		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'a quiet address passes to the computer that asks for it')
+		assert.equal((await nb.lookup(other, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n')
 		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:ff', ciaddr: '192.168.1.50'}), {address: '0.0.0.0'})
 		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'a request on port 67 carries the address')
 		assert.equal(await nb.lookup(file, {address: '192.168.1.9'}), null)
