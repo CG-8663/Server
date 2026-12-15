@@ -144,7 +144,7 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 		if (!vm) return
 		const ok = await confirm({
 			title: `Publish ${vm.name}?`,
-			body: `${vm.name} gets nbd-client and a few start-up scripts through its guest agent, so computers can run it from this server or install it. Then it shuts down while its disk is copied, and starts again. Nothing else in it changes. It has to be running, with internet access, and Debian or Ubuntu.`,
+			body: vm.state === 'running' ? `${vm.name} shuts down while its disk is copied, then starts again. Nothing inside it changes.` : `Its disk is copied as it is. Nothing inside it changes.`,
 			confirm: 'Publish',
 			icon: 'network',
 		})
@@ -253,7 +253,7 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 						title="Your images"
 						footer={
 							s.imagesProblem ??
-							'Set a machine up here, then publish it. A computer can run it from this server (its changes are kept here, its own disk isn’t touched) or install it on its own disk. Debian and Ubuntu machines with the guest agent, for now.'
+							'Build a machine here the way you want it, then publish it. A computer on your network can install that exact system on its own disk (any operating system), or run it from this server (Linux: its changes are kept here, its own disk isn’t touched). Secure Boot has to be off on that computer.'
 						}
 					>
 						{(imgs.data?.images ?? []).map((img) => {
@@ -266,7 +266,7 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 									<span className="main" style={{minWidth: 150}}>
 										<b style={{fontWeight: 550}}>{img.name}</b>
 										<span>
-											{img.os} · version {img.version} · {gb(img.bytes)} · {img.firmware === 'bios' ? 'BIOS' : 'UEFI'}
+											{img.os ? `${img.os} · ` : ''}version {img.version} · {gb(img.bytes)} · {img.firmware === 'bios' ? 'BIOS' : 'UEFI'}
 										</span>
 										{users.length > 0 && (
 											<span>
@@ -509,7 +509,7 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 					/>
 					{!publishing?.imageId && <Field id="netboot-image-name" label="Image name" value={pubName} maxLength={40} onChange={(e) => setPubName(e.target.value)} placeholder="Lab desktop" />}
 					<p className="muted" style={{margin: '4px 2px 14px'}}>
-						The machine has to be running. It shuts down for a few minutes while its disk is copied, then starts again.
+						If it’s running, it shuts down while its disk is copied, then starts again. Nothing inside it is changed.
 						{publishing?.imageId ? ' Computers running the image from this server keep their own changes on the old version until you start them fresh.' : ''}
 					</p>
 					<div className="stack">

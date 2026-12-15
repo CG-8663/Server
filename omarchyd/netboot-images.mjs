@@ -1,35 +1,67 @@
 // Your own images for network boot: a virtual machine on this server, published, then started on
-// real computers over the network. Each published image can:
-// - run from the server ("diskless"): the computer's disk is a small layer on this server that
-//   keeps only its own changes, on top of the image (qcow2 backing file), shared over NBD;
-// - install onto the computer's own disk: an installer step in the image's start-up copies it,
-//   after the person at that computer names the disk and types ERASE.
+// real computers over the network. Any operating system, any distribution, custom ones too: nothing
+// inside the machine is changed or needs to be prepared.
 //
-// Publishing (with the owner's go-ahead) prepares the machine through its guest agent
-// (omarchyd/netboot-prepare.sh), copies its kernel and initrd out, shuts it down, copies its disk,
-// and starts it again. The machine itself is otherwise left as it was.
+// A computer that picks an image starts MODC's loader first (netboot-loader/, built by
+// scripts/build-netboot-loader.sh and downloaded from this project's GitHub releases). The loader
+// reaches the image over NBD and then either:
+// - installs it: copies it onto the disk the person at that computer names and confirms, fits it to
+//   the disk and adds a boot entry (any OS); a Linux copy also gets its own name, id and SSH keys;
+// - runs it from this server (Linux): with the image's own kernel when it has one, else the
+//   loader's. The computer's disk is its own small qcow2 layer here on top of the image, so its
+//   changes are kept.
+//
+// Publishing shuts the machine down if it runs, copies its disk, and starts it again.
 //
 // Served while network boot is on, to the home network only:
 // - NBD (qemu-storage-daemon, as this user, port 10809): one read-only export per published version
 //   for installs, one writable export per computer that runs an image. Each export's name is a
 //   random token that only that computer's start script carries.
-// - HTTP (port 8069): only the published kernels and initrds, by image and version.
+// - HTTP (port 8069): only the loader's kernel and start-up.
 import {spawn, execFile} from 'node:child_process'
-import {randomBytes} from 'node:crypto'
-import {createReadStream, createWriteStream} from 'node:fs'
-import {mkdir, readdir, rename, rm, stat} from 'node:fs/promises'
+import {createReadStream} from 'node:fs'
+import {createHash, randomBytes as rb} from 'node:crypto'
+import {mkdir, readFile, readdir, rename, rm, stat} from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
 import {join} from 'node:path'
 
 import {readJsonState, writeAtomic} from './atomic.mjs'
-import {PREPARE_SCRIPT, parsePrepare} from './netboot-guest.mjs'
 import {RpcError} from './rpc.mjs'
 
 export const IMAGE_ID = /^[0-9a-f]{10}$/
 const TOKEN = /^[0-9a-f]{32}$/
-const token = () => randomBytes(16).toString('hex')
+const token = () => rb(16).toString('hex')
 const NAME = /^[\p{L}\p{N} ._'()+&-]{1,40}$/u
+
+/**
+ * MODC's network boot loader, from this project's GitHub releases. Its files are checked against
+ * SHA256SUMS from the same release (and against `sha256` here once a release is pinned).
+ */
+export const LOADER = {
+	release: 'netboot-loader-1',
+	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-1',
+	files: ['vmlinuz', 'loader.img'],
+	sha256: null,
+	maxBytes: 400 * 1024 * 1024,
+}
+const sha256 = (buf) => createHash('sha256').update(buf).digest('hex')
+/** SHA256SUMS text → {file: sum}. */
+export function parseSums(text) {
+	const out = {}
+	for (const line of String(text ?? '').split('\n')) {
+		const m = /^([0-9a-f]{64})\s+\*?([\w.-]+)$/.exec(line.trim())
+		if (m) out[m[2]] = m[1]
+	}
+	return out
+}
+/** Kernel arguments safe to pass on: plain words, nothing about where the system is. */
+export function safeArgs(text) {
+	return String(text ?? '')
+		.split(/\s+/)
+		.filter((a) => a && a.length <= 200 && /^[A-Za-z0-9._,:=/@+%-]+$/.test(a) && !/^(root|rootflags|rootfstype|initrd|BOOT_IMAGE|nbdroot|ip|BOOTIF|modc\.[a-z]+)=/.test(a))
+		.slice(0, 40)
+}
 
 /** A computer name from a person's label: letters, digits and dashes, as a hostname allows. */
 export function hostName(label, mac) {
@@ -55,22 +87,24 @@ export const menuLabel = (name) =>
 		.slice(0, 40) || 'Image'
 
 /**
- * The iPXE script that starts an image: its kernel and initrd over HTTP from this server, its disk
- * over NBD. mode is 'run' (the computer's own layer) or 'install' (the image, read-only).
+ * The iPXE script that starts the loader for one image on one computer. mode is 'run' (its own layer
+ * on this server) or 'install' (the image, read-only). args are the image's own kernel arguments.
  */
-export function imageScript({serverIp, httpPort, nbdPort, imageId, version, exportName, root, args = [], mode, name, id, label}) {
-	const base = `http://${serverIp}:${httpPort}/i/${imageId}/${version}`
-	const words = ['initrd=initrd.img', `root=${root}`, 'ro', ...args, 'ip=dhcp', `nbdroot=${serverIp}:${nbdPort}/${exportName}`, 'nbddev=/dev/nbd0', 'nbd.max_part=16', `modc.mode=${mode}`, `modc.id=${id}`, `modc.name=${name}`]
-	if (mode === 'install') words.push(`modc.label=${menuLabel(label).replace(/ /g, '_')}`, 'plymouth.enable=0')
+export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name, id, label, firmware = 'efi', args = [], console: consoleArgs = 'console=tty0'}) {
+	const base = `http://${serverIp}:${httpPort}/loader`
+	const hex = Buffer.from(args.join(' ').slice(0, 600)).toString('hex')
+	const words = ['initrd=loader.img', consoleArgs, 'quiet', `modc.mode=${mode}`, `modc.nbd=${serverIp}:${nbdPort}:${exportName}`, `modc.name=${name}`, `modc.id=${id}`, `modc.label=${menuLabel(label).replace(/ /g, '_')}`, `modc.fw=${firmware === 'bios' ? 'bios' : 'efi'}`]
+	if (hex) words.push(`modc.args=${hex}`)
+	words.push('BOOTIF=01-${netX/mac:hexhyp}')
 	return [
 		'#!ipxe',
 		`# Made by My Own Data Center: ${mode === 'run' ? 'run an image from this server' : 'install an image on this computer'}.`,
 		`echo Loading ${menuLabel(label)} from ${serverIp}...`,
 		`kernel ${base}/vmlinuz ${words.join(' ')} || goto failed`,
-		`initrd ${base}/initrd.img || goto failed`,
+		`initrd ${base}/loader.img || goto failed`,
 		'boot || goto failed',
 		':failed',
-		'echo This server did not send the image. Check that network boot is on.',
+		'echo This server did not send the loader. Check that network boot is on.',
 		'prompt --timeout 15000 Press any key to go back ||',
 		'exit 1',
 		'',
@@ -176,9 +210,11 @@ function cleanState(raw) {
 			id: i.id,
 			name: i.name,
 			machineId: typeof i.machineId === 'string' ? i.machineId : null,
-			os: typeof i.os === 'string' ? i.os : 'Linux',
+			os: typeof i.os === 'string' ? i.os : '',
 			firmware: i.firmware === 'bios' ? 'bios' : 'efi',
-			versions: (Array.isArray(i.versions) ? i.versions : []).filter((v) => Number.isInteger(v?.v) && v.v > 0 && TOKEN.test(v.token) && typeof v.root === 'string' && Array.isArray(v.args)),
+			versions: (Array.isArray(i.versions) ? i.versions : [])
+				.filter((v) => Number.isInteger(v?.v) && v.v > 0 && TOKEN.test(v.token))
+				.map((v) => ({v: v.v, at: v.at, token: v.token, args: Array.isArray(v.args) ? v.args.filter((a) => typeof a === 'string') : []})),
 		}))
 		.filter((i) => i.versions.length)
 	const disks = (Array.isArray(s.disks) ? s.disks : []).filter((d) => /^[0-9a-f]{12}$/.test(d?.mac) && IMAGE_ID.test(d.imageId) && Number.isInteger(d.v) && TOKEN.test(d.token))
@@ -193,12 +229,16 @@ export function createNetbootImages({
 	spawnImpl = spawn,
 	log = (m) => console.error(m),
 	now = () => Date.now(),
-	waitMs = {shutdown: 5 * 60_000, prepare: 30 * 60_000, poll: 2_000},
+	waitMs = {shutdown: 5 * 60_000, poll: 2_000},
+	fetchImpl = globalThis.fetch,
+	loader = LOADER,
+	console: consoleArgs = 'console=tty0',
 }) {
 	const root = join(dataDir, 'netboot', 'images')
 	const disksDir = join(dataDir, 'netboot', 'disks')
 	const stateFile = join(dataDir, 'netboot', 'images.json')
 	const qmpPath = join(dataDir, 'netboot', 'disks.qmp')
+	const loaderDir = join(dataDir, 'netboot', 'loader')
 	let state = {images: [], disks: []}
 	let loaded = null
 	let daemon = null
@@ -292,14 +332,12 @@ export function createNetbootImages({
 	function startHttp() {
 		return new Promise((resolve, reject) => {
 			const server = http.createServer(async (req, res) => {
-				const m = /^\/i\/([0-9a-f]{10})\/v(\d{1,6})\/(vmlinuz|initrd\.img)$/.exec(req.url ?? '')
-				const img = m && image(m[1])
-				const v = img?.versions.find((x) => x.v === Number(m[2]))
-				if (!v || (req.method !== 'GET' && req.method !== 'HEAD')) {
+				const m = /^\/loader\/(vmlinuz|loader\.img)$/.exec(req.url ?? '')
+				if (!m || (req.method !== 'GET' && req.method !== 'HEAD')) {
 					res.writeHead(404, {'content-type': 'text/plain'}).end('Not found\n')
 					return
 				}
-				const file = join(versionDir(img.id, v.v), m[3])
+				const file = join(loaderDir, m[1])
 				const st = await stat(file).catch(() => null)
 				if (!st?.isFile()) return void res.writeHead(404).end()
 				res.writeHead(200, {'content-type': 'application/octet-stream', 'content-length': st.size, 'cache-control': 'no-store'})
@@ -322,6 +360,7 @@ export function createNetbootImages({
 		stopping = false
 		serving = true
 		try {
+			await ensureLoader()
 			await startHttp()
 			await startDaemon()
 			await shareAll()
@@ -368,7 +407,7 @@ export function createNetbootImages({
 		if (mode === 'install') {
 			const v = latest(img)
 			await addExport(baseExport(v), join(versionDir(img.id, v.v), 'disk.qcow2'), false)
-			return imageScript({serverIp, httpPort: ports.http, nbdPort: ports.nbd, imageId, version: `v${v.v}`, exportName: baseExport(v), root: v.root, args: v.args, mode, name: host, id: token().slice(0, 16), label: img.name})
+			return imageScript({serverIp, httpPort: ports.http, nbdPort: ports.nbd, exportName: baseExport(v), mode, name: host, id: token().slice(0, 16), label: img.name, firmware: img.firmware, args: v.args, console: consoleArgs})
 		}
 		let d = state.disks.find((x) => x.mac === machex && x.imageId === imageId)
 		if (!d) {
@@ -382,30 +421,56 @@ export function createNetbootImages({
 		}
 		const v = img.versions.find((x) => x.v === d.v) ?? latest(img)
 		await addExport(diskExport(d), diskFile(d), true)
-		return imageScript({serverIp, httpPort: ports.http, nbdPort: ports.nbd, imageId, version: `v${v.v}`, exportName: diskExport(d), root: v.root, args: v.args, mode, name: host, id: d.token.slice(0, 16), label: img.name})
+		return imageScript({serverIp, httpPort: ports.http, nbdPort: ports.nbd, exportName: diskExport(d), mode, name: host, id: d.token.slice(0, 16), label: img.name, firmware: img.firmware, args: v.args, console: consoleArgs})
 	}
 
 	// ---- publishing ----
 
-	async function guestRun(agent, script) {
-		const started = await agent.exec({path: '/bin/sh', args: ['-s'], input: script})
-		if (!started?.pid) throw new RpcError('BAD_GATEWAY', 'The machine didn’t start the preparing step')
-		const until = now() + waitMs.prepare
-		while (now() < until) {
-			const r = await agent.status(started.pid)
-			if (r.exited) return `${r.out ?? ''}\n${r.err ?? ''}`
-			await sleep(waitMs.poll)
+	// The loader's kernel and start-up: downloaded once, checked, kept.
+	async function ensureLoader() {
+		await mkdir(loaderDir, {recursive: true, mode: 0o755})
+		const local = parseSums(await readFile(join(loaderDir, 'SHA256SUMS'), 'utf8').catch(() => ''))
+		let ok = true
+		for (const f of loader.files) {
+			const want = loader.sha256?.[f] ?? local[f]
+			const buf = want ? await readFile(join(loaderDir, f)).catch(() => null) : null
+			if (!buf || sha256(buf) !== want) ok = false
 		}
-		throw new RpcError('GATEWAY_TIMEOUT', 'Preparing the machine took too long')
+		if (ok) return
+		if (!loader.base) throw new Error('The network boot loader isn’t on this server')
+		const get = async (name) => {
+			const res = await fetchImpl(`${loader.base}/${name}`, {redirect: 'follow', signal: AbortSignal.timeout(10 * 60_000)})
+			if (!res.ok) throw new Error(`The network boot loader didn’t download (${res.status})`)
+			const buf = Buffer.from(await res.arrayBuffer())
+			if (buf.length > loader.maxBytes) throw new Error('The network boot loader is bigger than expected')
+			return buf
+		}
+		const sumsText = (await get('SHA256SUMS')).toString('utf8')
+		const sums = parseSums(sumsText)
+		for (const f of loader.files) {
+			const want = loader.sha256?.[f] ?? sums[f]
+			if (!want) throw new Error(`The loader release doesn’t list ${f}`)
+			const buf = await get(f)
+			if (sha256(buf) !== want) throw new Error(`The loader’s ${f} doesn’t match its checksum`)
+			await writeAtomic(join(loaderDir, f), buf, {mode: 0o644})
+		}
+		await writeAtomic(join(loaderDir, 'SHA256SUMS'), sumsText, {mode: 0o644})
 	}
 
-	async function copyOut(agent, from, to) {
-		const out = createWriteStream(to, {mode: 0o644})
-		const done = new Promise((resolve, reject) => (out.on('finish', resolve), out.on('error', reject)))
-		const read = await agent.readFile(from, (chunk) => new Promise((ok, bad) => out.write(chunk, (e) => (e ? bad(e) : ok()))))
-		out.end()
-		await done
-		return read
+	// The machine's own kernel arguments, when its guest agent can say (nice to have, not needed).
+	async function guestArgs(agent) {
+		try {
+			const started = await Promise.race([agent.exec({path: '/bin/cat', args: ['/proc/cmdline']}), sleep(10_000).then(() => null)])
+			if (!started?.pid) return []
+			for (let i = 0; i < 20; i++) {
+				const r = await agent.status(started.pid)
+				if (r?.exited) return safeArgs(r.out)
+				await sleep(250)
+			}
+		} catch {
+			/* no agent, or it can't run commands: fine */
+		}
+		return []
 	}
 
 	function setJob(patch) {
@@ -415,51 +480,53 @@ export function createNetbootImages({
 	async function publishJob({machineId, imageId, name}) {
 		const src = await machineSource(machineId)
 		const img = imageId ? image(imageId) : null
-		const id = img?.id ?? randomBytes(5).toString('hex')
+		const id = img?.id ?? rb(5).toString('hex')
 		const v = (img ? latest(img).v : 0) + 1
 		const dir = versionDir(id, v)
 		const part = `${dir}.part`
 		await rm(part, {recursive: true, force: true})
 		await mkdir(part, {recursive: true, mode: 0o755})
-		let wasRunning = false
+		let restart = false
 		try {
-			setJob({phase: 'preparing', message: `Preparing ${src.name}: adding network start-up (a few minutes)`})
-			if ((await src.state()) !== 'running') throw new RpcError('PRECONDITION_FAILED', `Start ${src.name} first: it’s prepared while it runs.`)
-			wasRunning = true
-			await src.agent.ping().catch(() => {
-				throw new RpcError('PRECONDITION_FAILED', `${src.name}’s guest agent isn’t answering. Install qemu-guest-agent in it and try again.`)
-			})
-			const prep = parsePrepare(await guestRun(src.agent, PREPARE_SCRIPT))
-			if (!prep.ok) throw new RpcError('PRECONDITION_FAILED', prep.message)
-			setJob({phase: 'files', message: 'Copying its kernel and start-up files'})
-			await copyOut(src.agent, prep.kernel, join(part, 'vmlinuz'))
-			await copyOut(src.agent, prep.initrd, join(part, 'initrd.img'))
-			setJob({phase: 'stopping', message: `Shutting down ${src.name} to copy its disk`})
-			await src.shutdown()
-			const until = now() + waitMs.shutdown
-			while ((await src.state()) !== 'stopped') {
-				if (now() > until) throw new RpcError('GATEWAY_TIMEOUT', `${src.name} didn’t shut down. Shut it down yourself and publish again.`)
-				await sleep(waitMs.poll)
-			}
+			let args = img ? latest(img).args : []
+			let os = img?.os ?? ''
+			const vmState = await src.state()
+			if (vmState === 'running') {
+				if (src.agent) {
+					const seen = await guestArgs(src.agent)
+					if (seen.length) args = seen
+					const info = await Promise.race([src.agent.osInfo?.().catch(() => null), sleep(5000).then(() => null)])
+					const pretty = String(info?.['pretty-name'] ?? info?.name ?? '').replace(/[^\x20-\x7e]/g, '').slice(0, 60)
+					if (pretty) os = pretty
+				}
+				setJob({phase: 'stopping', message: `Shutting down ${src.name} to copy its disk`})
+				restart = true
+				await src.shutdown()
+				const until = now() + waitMs.shutdown
+				while ((await src.state()) !== 'stopped') {
+					if (now() > until) throw new RpcError('GATEWAY_TIMEOUT', `${src.name} didn’t shut down. Shut it down yourself and publish again.`)
+					await sleep(waitMs.poll)
+				}
+			} else if (vmState !== 'stopped') throw new RpcError('PRECONDITION_FAILED', `${src.name} is ${vmState}. Publish it when it’s running or shut down.`)
 			setJob({phase: 'copying', message: 'Copying its disk'})
 			await run('qemu-img', ['convert', '-O', 'qcow2', src.disk.file, join(part, 'disk.qcow2')], {timeout: 6 * 60 * 60_000})
 			await rm(dir, {recursive: true, force: true})
 			await rename(part, dir)
-			const entry = {v, at: now(), token: token(), root: prep.root, args: prep.args}
+			const entry = {v, at: now(), token: token(), args}
 			if (img) {
 				img.versions.push(entry)
-				img.os = prep.os
+				img.os = os
 				img.firmware = src.firmware === 'bios' ? 'bios' : 'efi'
-			} else state.images.push({id, name, machineId, os: prep.os, firmware: src.firmware === 'bios' ? 'bios' : 'efi', versions: [entry]})
+			} else state.images.push({id, name, machineId, os, firmware: src.firmware === 'bios' ? 'bios' : 'efi', versions: [entry]})
 			await save()
 			await pruneVersions(id)
 			if (serving) await addExport(baseExport(entry), join(dir, 'disk.qcow2'), false).catch((e) => log(`[netboot] ${e.message}`))
-			setJob({imageId: id, phase: 'starting', message: `Starting ${src.name} again`})
+			if (restart) setJob({imageId: id, phase: 'starting', message: `Starting ${src.name} again`})
 		} catch (e) {
 			await rm(part, {recursive: true, force: true})
 			throw e
 		} finally {
-			if (wasRunning && (await src.state().catch(() => null)) === 'stopped') await src.start().catch((e) => log(`[netboot] start ${src.name}: ${e.message}`))
+			if (restart && (await src.state().catch(() => null)) === 'stopped') await src.start().catch((e) => log(`[netboot] start ${src.name}: ${e.message}`))
 		}
 	}
 

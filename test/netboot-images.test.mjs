@@ -9,9 +9,10 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import net from 'node:net'
 
-import {createNetbootImages, hostName, imageScript, menuLabel} from '../omarchyd/netboot-images.mjs'
-import {PREPARE_SCRIPT, parsePrepare} from '../omarchyd/netboot-guest.mjs'
+import {createNetbootImages, hostName, imageScript, menuLabel, parseSums, safeArgs} from '../omarchyd/netboot-images.mjs'
 import {bootScript} from '../omarchyd/netboot.mjs'
+import {createHash} from 'node:crypto'
+import {mkdir} from 'node:fs/promises'
 
 const has = (cmd) => {
 	try {
@@ -21,6 +22,7 @@ const has = (cmd) => {
 		return false
 	}
 }
+const sha = (b) => createHash('sha256').update(b).digest('hex')
 
 async function withDir(fn) {
 	const dir = await mkdtemp(join(tmpdir(), 'modc-nbimg-'))
@@ -31,33 +33,26 @@ async function withDir(fn) {
 	}
 }
 
-const PREP_OK = 'modc-os Ubuntu 24.04 LTS\nmodc-kernel /boot/vmlinuz-6.8.0-31-generic\nmodc-initrd /boot/initrd.img-6.8.0-31-generic\nmodc-root UUID=6f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b\nmodc-args console=tty0 quiet "evil $(x)" root=/dev/sdz\nmodc-ok\n'
-
-/** A machine whose guest agent answers like a prepared Ubuntu machine. */
-function fakeMachine(dir, {prep = PREP_OK, running = true} = {}) {
+/** A machine on this server: running with a guest agent, or stopped without one. */
+function fakeMachine(dir, {running = true, agent = true} = {}) {
 	const calls = []
 	let state = running ? 'running' : 'stopped'
-	const files = {'/boot/vmlinuz-6.8.0-31-generic': Buffer.alloc(5000, 1), '/boot/initrd.img-6.8.0-31-generic': Buffer.alloc(7 * 1024 * 1024, 2)}
 	const src = {
 		name: 'Lab desktop VM',
 		firmware: 'efi',
 		disk: {file: join(dir, 'vm-disk.qcow2')},
-		agent: {
-			ping: async () => calls.push('ping'),
-			exec: async ({path, args, input}) => (calls.push(['exec', path, args, input?.slice(0, 9)]), {pid: 7}),
-			status: async () => ({exited: true, exitcode: 0, out: prep, err: ''}),
-			readFile: async (path, onChunk) => {
-				calls.push(['read', path])
-				const buf = files[path]
-				for (let i = 0; i < buf.length; i += 3 * 1024 * 1024) await onChunk(buf.subarray(i, i + 3 * 1024 * 1024))
-				return buf.length
-			},
-		},
+		agent: agent
+			? {
+					exec: async ({path, args}) => (calls.push(['exec', path, ...args]), {pid: 7}),
+					status: async () => ({exited: true, exitcode: 0, out: 'BOOT_IMAGE=/vmlinuz-6.8 root=UUID=abc ro quiet splash nvidia-drm.modeset=1 "$(x)"\n'}),
+					osInfo: async () => ({'pretty-name': 'Omarchy 3.2 (Arch Linux)'}),
+				}
+			: null,
 		state: async () => state,
 		shutdown: async () => (calls.push('shutdown'), (state = 'stopped')),
 		start: async () => (calls.push('start'), (state = 'running')),
 	}
-	return {src, calls, files, setState: (s) => (state = s)}
+	return {src, calls, setState: (s) => (state = s)}
 }
 
 // qemu-img stand-in: convert copies, create writes a small file.
@@ -82,35 +77,25 @@ test('names: hostnames from labels, menu labels without anything iPXE would expa
 	assert.equal(hostName('Kid’s PC!!', 'aa:bb:cc:00:11:22'), 'kid-s-pc')
 	assert.equal(hostName('', 'aa:bb:cc:00:11:22'), 'modc-001122')
 	assert.equal(hostName('Ünïcode', 'x'), 'unicode')
-	assert.equal(menuLabel('Lab ${evil} \\ desktop — new'), 'Lab evil desktop  new'.replace('  ', ' '))
+	assert.equal(menuLabel('Lab ${evil} \\ desktop'), 'Lab evil desktop')
 	assert.equal(menuLabel(''), 'Image')
 })
 
-test('the prepare script is plain sh for Debian and Ubuntu, and its answer is read strictly', () => {
-	assert.match(PREPARE_SCRIPT, /^#!\/bin\/sh\n/)
-	execFileSync('sh', ['-n'], {input: PREPARE_SCRIPT})
-	assert.match(PREPARE_SCRIPT, /scripts\/local-top\/modc-netboot/)
-	assert.match(PREPARE_SCRIPT, /Type ERASE to continue/)
-	assert.match(PREPARE_SCRIPT, /\[ "\$mode" = install \] \|\| exit 0/, 'the installer does nothing unless asked')
-	const ok = parsePrepare(PREP_OK)
-	assert.equal(ok.ok, true)
-	assert.equal(ok.root, 'UUID=6f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b')
-	assert.deepEqual(ok.args, ['console=tty0', 'quiet'], 'only plain words, and never root= or other boot settings')
-	assert.equal(parsePrepare('modc-error unsupported fedora').message, 'Only Debian and Ubuntu machines can be published so far.')
-	assert.equal(parsePrepare('modc-error apt-update').ok, false)
-	assert.equal(parsePrepare('half way').message, 'Preparing didn’t finish.')
-	assert.equal(parsePrepare(PREP_OK.replace('UUID=6f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b', 'UUID=x;reboot')).ok, false)
-	assert.equal(parsePrepare(PREP_OK.replace('/boot/vmlinuz', '/etc/shadow')).ok, false)
+test('kernel arguments: plain words only, never where the system is', () => {
+	assert.deepEqual(safeArgs('BOOT_IMAGE=/vmlinuz root=UUID=abc ro quiet nvidia-drm.modeset=1 "$(x)" modc.mode=run ip=dhcp'), ['ro', 'quiet', 'nvidia-drm.modeset=1'])
+	assert.deepEqual(parseSums(`${'a'.repeat(64)}  vmlinuz\n${'b'.repeat(64)} *loader.img\nnope\n`), {vmlinuz: 'a'.repeat(64), 'loader.img': 'b'.repeat(64)})
 })
 
-test('the start script: kernel and initrd over HTTP, the disk over NBD, the install words only to install', () => {
-	const common = {serverIp: '192.168.25.80', httpPort: 8069, nbdPort: 10809, imageId: '0123456789', version: 'v2', root: 'UUID=abc', args: ['console=tty0'], name: 'desk-one', id: 'f00d', label: 'Lab ${x} desktop'}
-	const runScript = imageScript({...common, mode: 'run', exportName: 'run-aa'})
-	assert.match(runScript, /^kernel http:\/\/192\.168\.25\.80:8069\/i\/0123456789\/v2\/vmlinuz initrd=initrd\.img root=UUID=abc ro console=tty0 ip=dhcp nbdroot=192\.168\.25\.80:10809\/run-aa nbddev=\/dev\/nbd0 nbd\.max_part=16 modc\.mode=run modc\.id=f00d modc\.name=desk-one \|\| goto failed$/m)
-	assert.match(runScript, /^initrd http:\/\/192\.168\.25\.80:8069\/i\/0123456789\/v2\/initrd\.img \|\| goto failed$/m)
-	assert.doesNotMatch(runScript, /modc\.label|\$\{x\}/)
-	const inst = imageScript({...common, mode: 'install', exportName: 'img-bb'})
-	assert.match(inst, /modc\.mode=install .*modc\.label=Lab_x_desktop plymouth\.enable=0/)
+test('the start script boots the loader with where the image is, and the image’s own arguments', () => {
+	const common = {serverIp: '192.168.25.80', httpPort: 8069, nbdPort: 10809, name: 'desk-one', id: 'f00d', label: 'Lab ${x} desktop', args: ['quiet', 'nvidia-drm.modeset=1']}
+	const run = imageScript({...common, mode: 'run', exportName: 'run-aa'})
+	const kernel = run.split('\n').find((l) => l.startsWith('kernel '))
+	assert.equal(
+		kernel,
+		`kernel http://192.168.25.80:8069/loader/vmlinuz initrd=loader.img console=tty0 quiet modc.mode=run modc.nbd=192.168.25.80:10809:run-aa modc.name=desk-one modc.id=f00d modc.label=Lab_x_desktop modc.fw=efi modc.args=${Buffer.from('quiet nvidia-drm.modeset=1').toString('hex')} BOOTIF=01-\${netX/mac:hexhyp} || goto failed`,
+	)
+	assert.match(run, /^initrd http:\/\/192\.168\.25\.80:8069\/loader\/loader\.img \|\| goto failed$/m)
+	assert.match(imageScript({...common, mode: 'install', exportName: 'img-bb', firmware: 'bios', args: []}), /modc\.mode=install modc\.nbd=192\.168\.25\.80:10809:img-bb .*modc\.fw=bios BOOTIF/)
 	// On the menu: run on any 64-bit PC, install only where the firmware matches.
 	const menu = bootScript({images: [{id: '0123456789', name: 'Lab desktop', firmware: 'bios'}]})
 	assert.match(menu, /^iseq \$\{arch\} x86_64 && item modc_run_0123456789 \$\{space\} Lab desktop: run from this server \|\|$/m)
@@ -120,72 +105,89 @@ test('the start script: kernel and initrd over HTTP, the disk over NBD, the inst
 	assert.match(bootScript({pick: 'install:0123456789', images: [{id: '0123456789', name: 'L', firmware: 'efi'}]}), /^set modc_pick modc_install_0123456789\ngoto modc_go$/m)
 })
 
-test('publishing prepares the machine, copies its start-up files and disk, and starts it again', async () => {
+test('publishing copies the machine’s disk as it is, shutting it down and starting it again if it runs', async () => {
 	await withDir(async (dataDir) => {
 		await writeFile(join(dataDir, 'vm-disk.qcow2'), 'the disk')
 		const m = fakeMachine(dataDir)
 		const ran = []
-		const images = createNetbootImages({dataDir, machineSource: async () => m.src, run: fakeRun(ran), log: () => {}, waitMs: {shutdown: 1000, prepare: 1000, poll: 1}})
+		const images = createNetbootImages({dataDir, machineSource: async () => m.src, run: fakeRun(ran), log: () => {}, waitMs: {shutdown: 1000, poll: 1}})
 		await assert.rejects(images.publish({machineId: 'vm1', name: ''}), /name/)
 		await images.publish({machineId: 'vm1', name: 'Lab desktop'})
 		const s = await waitJob(images)
 		assert.equal(s.job.error, null)
-		assert.equal(s.images.length, 1)
 		const img = s.images[0]
 		assert.match(img.id, /^[0-9a-f]{10}$/)
-		assert.deepEqual([img.name, img.os, img.firmware, img.version], ['Lab desktop', 'Ubuntu 24.04 LTS', 'efi', 1])
-		assert.deepEqual(m.calls.slice(0, 2), ['ping', ['exec', '/bin/sh', ['-s'], '#!/bin/sh']])
-		assert.deepEqual(
-			m.calls.filter((c) => typeof c === 'string').slice(1),
-			['shutdown', 'start'],
-			'shut down to copy, started again',
-		)
+		assert.deepEqual([img.name, img.os, img.firmware, img.version], ['Lab desktop', 'Omarchy 3.2 (Arch Linux)', 'efi', 1])
+		assert.deepEqual(m.calls, [['exec', '/bin/cat', '/proc/cmdline'], 'shutdown', 'start'], 'only reads its arguments: nothing inside is changed')
 		const dir = join(dataDir, 'netboot', 'images', img.id, 'v1')
-		assert.equal((await stat(join(dir, 'initrd.img'))).size, m.files['/boot/initrd.img-6.8.0-31-generic'].length)
 		assert.equal(await readFile(join(dir, 'disk.qcow2'), 'utf8'), 'the disk')
 		assert.deepEqual(ran[0], ['qemu-img', 'convert', '-O', 'qcow2', join(dataDir, 'vm-disk.qcow2'), join(`${dir}.part`, 'disk.qcow2')])
+		const saved = JSON.parse(await readFile(join(dataDir, 'netboot', 'images.json'), 'utf8'))
+		assert.deepEqual(saved.images[0].versions[0].args, ['ro', 'quiet', 'splash', 'nvidia-drm.modeset=1'])
 		await assert.rejects(images.publish({machineId: 'vm1', name: 'lab DESKTOP'}), /already an image/)
 
-		// A new version replaces the old one, which nothing uses.
-		await images.publish({machineId: 'vm1', imageId: img.id})
-		const s2 = await waitJob(images)
+		// A new version replaces the old one, which nothing uses. A stopped machine without an agent is fine.
+		const off = fakeMachine(dataDir, {running: false, agent: false})
+		const images2 = createNetbootImages({dataDir, machineSource: async () => off.src, run: fakeRun(), log: () => {}, waitMs: {shutdown: 1000, poll: 1}})
+		await images2.publish({machineId: 'vm1', imageId: img.id})
+		const s2 = await waitJob(images2)
 		assert.equal(s2.images[0].version, 2)
+		assert.deepEqual(off.calls, [], 'stopped: not started, not stopped')
 		await assert.rejects(stat(join(dataDir, 'netboot', 'images', img.id, 'v1')))
 		assert.ok(await stat(join(dataDir, 'netboot', 'images', img.id, 'v2', 'disk.qcow2')))
 
-		await images.rename({imageId: img.id, name: 'Lab'})
-		assert.equal((await images.status()).images[0].name, 'Lab')
-		await images.remove({imageId: img.id})
-		assert.deepEqual((await images.status()).images, [])
+		await images2.rename({imageId: img.id, name: 'Lab'})
+		assert.equal((await images2.status()).images[0].name, 'Lab')
+		await images2.remove({imageId: img.id})
+		assert.deepEqual((await images2.status()).images, [])
 		await assert.rejects(stat(join(dataDir, 'netboot', 'images', img.id)))
 	})
 })
 
-test('a machine that can’t be prepared is left running and untouched', async () => {
-	await withDir(async (dataDir) => {
-		await writeFile(join(dataDir, 'vm-disk.qcow2'), 'the disk')
-		const m = fakeMachine(dataDir, {prep: 'modc-error unsupported fedora\n'})
-		const images = createNetbootImages({dataDir, machineSource: async () => m.src, run: fakeRun(), log: () => {}, waitMs: {shutdown: 1000, prepare: 1000, poll: 1}})
-		await images.publish({machineId: 'vm1', name: 'Fedora box'})
-		const s = await waitJob(images)
-		assert.equal(s.job.error, 'Only Debian and Ubuntu machines can be published so far.')
-		assert.equal(m.calls.includes('shutdown'), false)
-		assert.deepEqual(s.images, [])
-		const stopped = fakeMachine(dataDir, {running: false})
-		const images2 = createNetbootImages({dataDir, machineSource: async () => stopped.src, run: fakeRun(), log: () => {}, waitMs: {shutdown: 1000, prepare: 1000, poll: 1}})
-		await images2.publish({machineId: 'vm1', name: 'Off box'})
-		assert.match((await waitJob(images2)).job.error, /Start Lab desktop VM first/)
-	})
-})
-
-test('a machine that won’t shut down isn’t forced, and is left running', async () => {
+test('a machine that is busy or won’t shut down isn’t forced', async () => {
 	await withDir(async (dataDir) => {
 		const m = fakeMachine(dataDir)
 		m.src.shutdown = async () => m.calls.push('shutdown')
-		const images = createNetbootImages({dataDir, machineSource: async () => m.src, run: fakeRun(), log: () => {}, waitMs: {shutdown: 30, prepare: 1000, poll: 5}})
+		const images = createNetbootImages({dataDir, machineSource: async () => m.src, run: fakeRun(), log: () => {}, waitMs: {shutdown: 30, poll: 5}})
 		await images.publish({machineId: 'vm1', name: 'Stubborn'})
 		assert.match((await waitJob(images)).job.error, /didn’t shut down/)
 		assert.equal(m.calls.includes('start'), false, 'still running: nothing to start')
+		const busy = fakeMachine(dataDir, {agent: false})
+		busy.setState('installing')
+		const images2 = createNetbootImages({dataDir, machineSource: async () => busy.src, run: fakeRun(), log: () => {}, waitMs: {shutdown: 30, poll: 5}})
+		await images2.publish({machineId: 'vm1', name: 'Busy'})
+		assert.match((await waitJob(images2)).job.error, /is installing/)
+		assert.deepEqual((await images2.status()).images, [])
+	})
+})
+
+test('the loader is downloaded once and must match its checksums', async () => {
+	await withDir(async (dataDir) => {
+		const files = {vmlinuz: Buffer.from('kernel'), 'loader.img': Buffer.alloc(3000, 7)}
+		let sums = `${sha(files.vmlinuz)}  vmlinuz\n${sha(files['loader.img'])}  loader.img\n`
+		const fetched = []
+		const fetchImpl = async (url) => {
+			fetched.push(url.split('/').pop())
+			const name = url.split('/').pop()
+			const body = name === 'SHA256SUMS' ? Buffer.from(sums) : files[name]
+			return {ok: Boolean(body), status: body ? 200 : 404, arrayBuffer: async () => body}
+		}
+		const loader = {files: ['vmlinuz', 'loader.img'], base: 'https://example.test/rel', sha256: null, maxBytes: 1e6}
+		const ports = {nbd: await freePort(), http: await freePort()}
+		const images = createNetbootImages({dataDir, fetchImpl, loader, ports, spawnImpl: () => ({once() {}, stderr: null, exitCode: 1, kill() {}}), log: () => {}})
+		await assert.rejects(images.startServing(), /disk sharing/i, 'sharing needs QEMU; the loader came first')
+		assert.deepEqual(fetched, ['SHA256SUMS', 'vmlinuz', 'loader.img'])
+		assert.deepEqual(await readFile(join(dataDir, 'netboot', 'loader', 'loader.img')), files['loader.img'])
+		await assert.rejects(images.startServing(), /disk sharing/i)
+		assert.equal(fetched.length, 3, 'kept files aren’t downloaded again')
+		// A changed file is fetched again and refused when it doesn't match.
+		await writeFile(join(dataDir, 'netboot', 'loader', 'vmlinuz'), 'tampered')
+		files.vmlinuz = Buffer.from('something else')
+		await assert.rejects(images.startServing(), /doesn’t match its checksum/)
+		// A pinned sum wins over the release's list.
+		sums = `${sha(files.vmlinuz)}  vmlinuz\n${sha(files['loader.img'])}  loader.img\n`
+		const pinned = createNetbootImages({dataDir, fetchImpl, loader: {...loader, sha256: {vmlinuz: 'f'.repeat(64), 'loader.img': sha(files['loader.img'])}}, ports, log: () => {}})
+		await assert.rejects(pinned.startServing(), /doesn’t match its checksum/)
 	})
 })
 
@@ -197,13 +199,19 @@ const freePort = () =>
 		})
 	})
 
-test('sharing: each computer gets its own disk on this server, the image is read-only, HTTP serves only kernels and initrds', {skip: !has('qemu-storage-daemon') || !has('qemu-img')}, async () => {
+test('sharing: each computer gets its own disk on this server, the image is read-only, HTTP serves only the loader', {skip: !has('qemu-storage-daemon') || !has('qemu-img')}, async () => {
 	await withDir(async (dataDir) => {
 		execFileSync('qemu-img', ['create', '-q', '-f', 'qcow2', join(dataDir, 'vm-disk.qcow2'), '64M'])
 		const m = fakeMachine(dataDir)
 		const ports = {nbd: await freePort(), http: await freePort()}
 		const run = (cmd, args) => Promise.resolve(execFileSync(cmd, args).toString())
-		const images = createNetbootImages({dataDir, machineSource: async () => m.src, ports, run, log: () => {}, waitMs: {shutdown: 1000, prepare: 1000, poll: 1}})
+		const kernel = Buffer.alloc(5000, 1)
+		await mkdir(join(dataDir, 'netboot', 'loader'), {recursive: true})
+		await writeFile(join(dataDir, 'netboot', 'loader', 'vmlinuz'), kernel)
+		await writeFile(join(dataDir, 'netboot', 'loader', 'loader.img'), 'img')
+		await writeFile(join(dataDir, 'netboot', 'loader', 'SHA256SUMS'), `${sha(kernel)}  vmlinuz\n${sha(Buffer.from('img'))}  loader.img\n`)
+		const loader = {files: ['vmlinuz', 'loader.img'], base: null, sha256: null, maxBytes: 1e6}
+		const images = createNetbootImages({dataDir, machineSource: async () => m.src, ports, run, loader, log: () => {}, waitMs: {shutdown: 1000, poll: 1}})
 		try {
 			await images.publish({machineId: 'vm1', name: 'Lab desktop'})
 			const {images: list} = await waitJob(images)
@@ -212,7 +220,7 @@ test('sharing: each computer gets its own disk on this server, the image is read
 			const allowed = (mac) => (mac === 'aa:bb:cc:00:11:22' ? {name: 'Desk One'} : null)
 			assert.equal(await images.script(`modc/run/${id}/112233445566.ipxe`, {serverIp: '127.0.0.1', who: allowed}), null, 'not an allowed computer')
 			const runText = await images.script(`modc/run/${id}/aabbcc001122.ipxe`, {serverIp: '127.0.0.1', who: allowed})
-			const exportName = /nbdroot=127\.0\.0\.1:\d+\/(run-[0-9a-f]{32})/.exec(runText)[1]
+			const exportName = /modc\.nbd=127\.0\.0\.1:\d+:(run-[0-9a-f]{32})/.exec(runText)[1]
 			assert.match(runText, /modc\.name=desk-one/)
 			const again = await images.script(`modc/run/${id}/aabbcc001122.ipxe`, {serverIp: '127.0.0.1', who: allowed})
 			assert.ok(again.includes(exportName), 'the same disk next time')
@@ -220,7 +228,7 @@ test('sharing: each computer gets its own disk on this server, the image is read
 			assert.equal(info['virtual-size'], 64 * 1024 * 1024)
 			// The image itself is shared read-only for installs.
 			const inst = await images.script(`modc/install/${id}/aabbcc001122.ipxe`, {serverIp: '127.0.0.1', who: allowed})
-			const base = /nbdroot=127\.0\.0\.1:\d+\/(img-[0-9a-f]{32})/.exec(inst)[1]
+			const base = /modc\.nbd=127\.0\.0\.1:\d+:(img-[0-9a-f]{32})/.exec(inst)[1]
 			if (has('qemu-io')) {
 				let refused = ''
 				try {
@@ -240,10 +248,11 @@ test('sharing: each computer gets its own disk on this server, the image is read
 				const r = await fetch(`http://127.0.0.1:${ports.http}${path}`)
 				return [r.status, r.status === 200 ? (await r.arrayBuffer()).byteLength : 0]
 			}
-			assert.deepEqual(await get(`/i/${id}/v1/vmlinuz`), [200, 5000])
+			assert.deepEqual(await get('/loader/vmlinuz'), [200, 5000])
+			assert.deepEqual(await get('/loader/loader.img'), [200, 3])
+			assert.deepEqual(await get('/loader/SHA256SUMS'), [404, 0])
 			assert.deepEqual(await get(`/i/${id}/v1/disk.qcow2`), [404, 0])
-			assert.deepEqual(await get(`/i/${id}/v1/../../images.json`), [404, 0])
-			assert.deepEqual(await get(`/i/${id}/v9/vmlinuz`), [404, 0])
+			assert.deepEqual(await get('/loader/../images.json'), [404, 0])
 			// A new version keeps the old one while a computer's disk builds on it; starting fresh lets it go.
 			await images.publish({machineId: 'vm1', imageId: id})
 			await waitJob(images)
@@ -256,4 +265,19 @@ test('sharing: each computer gets its own disk on this server, the image is read
 			await images.stopServing()
 		}
 	})
+})
+
+test('the loader’s scripts are plain sh, and installing asks for the disk and ERASE first', async () => {
+	for (const f of ['init', 'stage2-init', 'dhcp']) {
+		const text = await readFile(new URL(`../netboot-loader/${f}`, import.meta.url), 'utf8')
+		assert.match(text, /^#!\/usr\/bin\/dash\n/, `${f} runs in dash, so real tools win over busybox's applets`)
+		execFileSync('sh', ['-n'], {input: text})
+	}
+	const init = await readFile(new URL('../netboot-loader/init', import.meta.url), 'utf8')
+	const install = init.slice(init.indexOf('do_install() {'))
+	assert.ok(install.indexOf('pick_disk') < install.indexOf('wipefs'), 'nothing is erased before the disk is picked')
+	assert.match(init, /\[ "\$ok" = ERASE \] && return 0/)
+	assert.match(init, /Cancelled\. Nothing was changed\./)
+	const build = await readFile(new URL('../scripts/build-netboot-loader.sh', import.meta.url), 'utf8')
+	execFileSync('sh', ['-n'], {input: build})
 })
