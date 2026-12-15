@@ -130,6 +130,13 @@ test('the answer gives no address, only this server and the boot file, and echoe
 	assert.equal(parsed.options.get(67).toString(), 'x86_64/ipxe-shim.efi')
 	assert.equal(parsed.options.has(1), false, 'no subnet mask: no address is offered')
 	assert.equal(parsed.options.has(51), false, 'no lease time')
+	const held = buildReply(parseDhcp(dhcpPacket({ipxe: true, https: true})), {type: 2, serverIp: '192.168.25.80', file: 'menu.ipxe', hold: true})
+	assert.equal([...held.subarray(20, 24)].join('.'), '0.0.0.0', 'an iPXE offer withholds the boot file until the computer has an address')
+	const heldBack = Buffer.from(held)
+	heldBack[0] = 1
+	const heldParsed = parseDhcp(heldBack)
+	assert.equal(heldParsed.options.has(67), false)
+	assert.deepEqual([...heldParsed.options.get(54)], [192, 168, 25, 80])
 })
 
 test('this server picks its own address on the client’s network, else the one on the default route', () => {
@@ -425,18 +432,16 @@ test('a request records the address, and a boot file does not', async () => {
 		await nb.lookup('menu.ipxe', {address: '192.168.1.50'})
 		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'two computers booting at once are not crossed')
 		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:ff', requested: '192.168.1.50'}), {address: '0.0.0.0'})
-		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'the address it asked the router for is the one it boots with')
-		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:00', requested: '192.168.1.50'}), {address: '0.0.0.0'})
-		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'two cards asking for one address are not crossed')
-		assert.equal(await nb.lookup(other, {address: '192.168.1.50'}), null)
+		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'naming an address is not sending from it')
 		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:ff'}), {address: '192.168.1.50'})
 		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'a packet from that address settles which card it is')
 		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:00', requested: '192.168.1.50'}), {address: '0.0.0.0'})
 		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'asking for an address someone is using does not take it')
-		nowMs += 2 * 60 * 1000 + 1000
+		assert.equal(await nb.lookup(other, {address: '192.168.1.50'}), null, 'the computer at that address does not receive the other script')
+		nowMs += 2 * 60 * 60 * 1000 - 1000
 		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:00', requested: '192.168.1.50'}), {address: '0.0.0.0'})
-		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'a quiet address passes to the computer that asks for it')
-		assert.equal((await nb.lookup(other, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n')
+		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'a quiet card keeps its address until a packet arrives from there')
+		assert.equal(await nb.lookup(other, {address: '192.168.1.50'}), null)
 		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:ff', ciaddr: '192.168.1.50'}), {address: '0.0.0.0'})
 		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'a request on port 67 carries the address')
 		assert.equal(await nb.lookup(file, {address: '192.168.1.9'}), null)

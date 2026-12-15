@@ -111,7 +111,6 @@ const isIpv4 = (s) => typeof s === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(s)
 /** The account created on a computer the first time it starts one of your images. Not root. */
 export const USER_NAME = /^[a-z_][a-z0-9_-]{0,31}$/
 const CLIENT_MS = 2 * 60 * 60 * 1000
-const RACE_MS = 2 * 60 * 1000
 const execP = promisify(execFile)
 
 export function cleanAccount(raw) {
@@ -123,24 +122,21 @@ export function cleanAccount(raw) {
 	return {username, hash}
 }
 
-/** Remember the address a card asked from. A later ask from a new address replaces it. 0.0.0.0 is not an address. `asked` means the card only named this address in its request; it is not yet sending from it. */
-export function rememberClient(map, mac, ip, nowMs, ttl = CLIENT_MS, asked = false) {
+/** Remember the address a card sent from. A later packet from a new address replaces it. 0.0.0.0 is not an address. */
+export function rememberClient(map, mac, ip, nowMs, ttl = CLIENT_MS) {
 	const clean = cleanMac(mac)
 	const addr = typeof ip === 'string' ? ip.replace(/^::ffff:/, '') : ''
 	if (!clean || !isIpv4(addr) || addr === '0.0.0.0') return null
-	map.set(clean, {ip: addr, at: nowMs, asked: Boolean(asked)})
+	map.set(clean, {ip: addr, at: nowMs})
 	for (const [k, v] of map) if (nowMs - v.at > ttl) map.delete(k)
 	return addr
 }
 
-/** The address last learned for this card, while it is still fresh. An address the card only requested is used when no other card requested it too. */
+/** The address last learned for this card, while it is still fresh. */
 export function clientAddress(map, mac, nowMs, ttl = CLIENT_MS) {
 	const clean = cleanMac(mac)
 	const v = clean ? map.get(clean) : null
 	if (!v || nowMs - v.at > ttl) return null
-	if (v.asked) {
-		for (const other of map.values()) if (other !== v && other.ip === v.ip && nowMs - other.at <= ttl) return null
-	}
 	return v.ip
 }
 
@@ -276,8 +272,12 @@ export function bootFileFor({arch, ipxe, https}, script, serverIp) {
 	return ipxe ? `${dir}/ipxe.efi` : `${dir}/ipxe-shim.efi`
 }
 
-/** The proxy answer: no address for the client, only where to boot from. */
-export function buildReply(req, {type, serverIp, file}) {
+/**
+ * The proxy answer: no address for the client, only where to boot from.
+ * `hold` withholds the boot file. iPXE skips its later request when the offer already names a
+ * file, and that later request is the one sent from the address the router gave it.
+ */
+export function buildReply(req, {type, serverIp, file, hold = false}) {
 	const head = Buffer.alloc(240)
 	head[0] = 2
 	head[1] = 1
@@ -286,10 +286,10 @@ export function buildReply(req, {type, serverIp, file}) {
 	head.writeUInt16BE(req.flags & 0x8000, 10)
 	const ip = (s) => Buffer.from(s.split('.').map(Number))
 	if (type === ACK && req.ciaddr !== '0.0.0.0') ip(req.ciaddr).copy(head, 12)
-	ip(serverIp).copy(head, 20)
+	if (!hold) ip(serverIp).copy(head, 20)
 	ip(req.giaddr).copy(head, 24)
 	req.chaddr.copy(head, 28, 0, 16)
-	Buffer.from(file, 'latin1').copy(head, 108, 0, 127)
+	if (!hold) Buffer.from(file, 'latin1').copy(head, 108, 0, 127)
 	head.writeUInt32BE(COOKIE, 236)
 	const opts = []
 	const add = (code, value) => opts.push(Buffer.from([code, value.length]), value)
@@ -298,10 +298,12 @@ export function buildReply(req, {type, serverIp, file}) {
 	add(60, Buffer.from('PXEClient'))
 	const guid = req.options.get(97)
 	if (guid && guid.length <= 255) add(97, guid)
-	// PXE discovery control 8: use the boot file in this answer, no boot server discovery or menu.
-	add(43, Buffer.from([6, 1, 8, 255]))
-	add(66, Buffer.from(serverIp))
-	add(67, Buffer.from(file.slice(0, 255), 'latin1'))
+	if (!hold) {
+		// PXE discovery control 8: use the boot file in this answer, no boot server discovery or menu.
+		add(43, Buffer.from([6, 1, 8, 255]))
+		add(66, Buffer.from(serverIp))
+		add(67, Buffer.from(file.slice(0, 255), 'latin1'))
+	}
 	opts.push(Buffer.from([255]))
 	const out = Buffer.concat([head, ...opts])
 	// Some PXE firmware drops a reply shorter than a classic BOOTP packet.
@@ -685,28 +687,18 @@ export function createNetboot({
 	// The address each card asked from. The image script is only sent back there.
 	// A boot-file download is not that ask: anyone can fetch the shim. Only a DHCP packet counts.
 	const clients = new Map()
-	const noteClient = (mac, ip, asked = false) => {
-		const addr = rememberClient(clients, mac, ip, now(), CLIENT_MS, asked)
+	const noteClient = (mac, ip) => {
+		const addr = rememberClient(clients, mac, ip, now())
 		if (!addr) return null
-		// A packet sent from an address settles it. A request takes a quiet address: the new lease's own packet often never arrives here.
+		// A packet sent from an address settles it. Naming an address in a request does not.
 		const clean = cleanMac(mac)
-		const t = now()
-		for (const [k, v] of clients) if (k !== clean && v.ip === addr && (!asked || t - v.at > RACE_MS)) clients.delete(k)
+		for (const [k, v] of clients) if (k !== clean && v.ip === addr) clients.delete(k)
 		return addr
 	}
-	// A discover often comes from 0.0.0.0, and the offer tells iPXE to skip the later proxy request.
-	// The first request still names the address it asked the router for (option 50). That is the address it uses next.
+	// A discover often comes from 0.0.0.0. The address is the one this packet was sent from, or the one the client already holds.
 	function noteFromDhcp(req, from) {
 		if (!req?.mac) return
-		if (noteClient(req.mac, from?.address)) return
-		if (noteClient(req.mac, req.ciaddr)) return
-		const raw = req.options?.get(50)
-		if (raw?.length !== 4) return
-		const ip = [...raw].join('.')
-		const clean = cleanMac(req.mac)
-		const cur = clean ? clients.get(clean) : null
-		if (cur && !cur.asked && cur.ip === ip && now() - cur.at <= CLIENT_MS) return
-		noteClient(req.mac, ip, true)
+		if (!noteClient(req.mac, from?.address)) noteClient(req.mac, req.ciaddr)
 	}
 	function noteDhcp(msg, from) {
 		noteFromDhcp(parseDhcp(msg), from)
@@ -893,7 +885,7 @@ export function createNetboot({
 		for (const serverIp of ips) {
 			const file = fileFor(d, serverIp)
 			if (!file) continue
-			const reply = buildReply(req, {type: OFFER, serverIp, file})
+			const reply = buildReply(req, {type: OFFER, serverIp, file, hold: d.client.ipxe})
 			const out = senders.get(serverIp) ?? sock
 			if (relayed) out.send(reply, 67, req.giaddr)
 			else if (req.ciaddr !== '0.0.0.0' && !(req.flags & 0x8000)) out.send(reply, 68, req.ciaddr)
