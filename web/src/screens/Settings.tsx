@@ -20,6 +20,7 @@ import {UnraidPage} from '../unraid'
 import {OidcSheet} from './Oidc'
 import {ConnectPage} from './Connect'
 import {NetBootPage} from './NetBoot'
+import {ServerSettings} from './ServerSettings'
 import {WhatsNewSheet, allReleases} from '../WhatsNew'
 import {clearTotpSetupQuery} from './twoFactorQuery'
 import {ReinstallRow} from '../ReinstallCommand'
@@ -356,6 +357,8 @@ export function Settings({
 			</Group>
 
 			{owner && <MachineTabOrder />}
+
+			{owner && <ServerSettings onSignedOut={onSignedOut} openPage={openPage} />}
 
 			{owner && (
 				<div ref={updateSection} id="software-update" className={showUpdate ? 'settings-update-focus' : undefined}>
