@@ -404,7 +404,7 @@ test('an image script is sent only to the address that computer asked from', asy
 	})
 })
 
-test('a request records the address, and one offered computer is learned from its first boot file', async () => {
+test('a request records the address, and a boot file does not', async () => {
 	await withDir(async (dataDir) => {
 		const images = {
 			menuImages: () => [],
@@ -426,9 +426,14 @@ test('a request records the address, and one offered computer is learned from it
 		assert.equal((await nb.lookup(file, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n', 'a request on port 67 carries the address')
 		assert.equal(await nb.lookup(file, {address: '192.168.1.9'}), null)
 		assert.equal(await nb.lookup(other, {address: '192.168.1.60'}), null, 'fetching the image script does not teach the address')
+		await nb.lookup('menu.ipxe', {address: '192.168.1.60'})
 		await nb.lookup('x86_64/ipxe.efi', {address: '192.168.1.60'})
-		assert.equal((await nb.lookup(other, {address: '192.168.1.60'})).data.toString(), '#!ipxe\n', 'the one computer still waiting is learned from its boot file')
-		assert.equal(await nb.lookup(other, {address: '192.168.1.61'}), null)
+		assert.equal(await nb.lookup(other, {address: '192.168.1.60'}), null, 'a boot file does not teach the address')
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:00'}), {address: '192.168.1.60'})
+		assert.equal((await nb.lookup(other, {address: '192.168.1.60'})).data.toString(), '#!ipxe\n')
+		nb.noteDhcp(dhcpPacket({type: 3, mac: 'aa:bb:cc:dd:ee:00'}), {address: '192.168.1.50'})
+		assert.equal(await nb.lookup(file, {address: '192.168.1.50'}), null, 'a reused address leaves the previous card')
+		assert.equal((await nb.lookup(other, {address: '192.168.1.50'})).data.toString(), '#!ipxe\n')
 		nb.close()
 	})
 })

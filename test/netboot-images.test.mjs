@@ -10,7 +10,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import net from 'node:net'
 
-import {createNetbootImages, createNbdGuard, createShareGrants, hostName, imageScript, joinScript, menuLabel, nbdExportName, parseSums, safeArgs} from '../omarchyd/netboot-images.mjs'
+import {createNetbootImages, createNbdGuard, createShareGrants, hostName, imageScript, joinScript, menuLabel, moveJoinTicket, nbdExportName, parseSums, safeArgs} from '../omarchyd/netboot-images.mjs'
 import {bootScript} from '../omarchyd/netboot.mjs'
 import {createHash} from 'node:crypto'
 import {mkdir} from 'node:fs/promises'
@@ -242,7 +242,6 @@ test('sharing: each computer gets its own disk on this server, the image is read
 			const exportName = /modc\.nbd=127\.0\.0\.1:\d+:(run-[0-9a-f]{32})/.exec(runText)[1]
 			assert.match(runText, /modc\.name=desk-one/)
 			assert.equal(runText.includes('$6$'), false, 'the password hash is not in the start script')
-			assert.equal(await images.script(`modc/run/${id}/aabbcc001122.ipxe`, {...fromHere, clientIp: '10.0.0.9', knownIp: '10.0.0.9'}), null, 'another address does not take the disk')
 			const again = await images.script(`modc/run/${id}/aabbcc001122.ipxe`, fromHere)
 			assert.ok(again.includes(exportName), 'the same disk next time')
 			// The guard runs on this process's event loop, so the client has to be asynchronous.
@@ -250,6 +249,15 @@ test('sharing: each computer gets its own disk on this server, the image is read
 			assert.equal((await fetch(`http://127.0.0.1:${ports.http}/claim/run-${'ab'.repeat(16)}`)).status, 404)
 			const info = JSON.parse((await exec('qemu-img', ['info', '--output=json', `nbd://127.0.0.1:${ports.nbd}/${exportName}`], {timeout: 15_000})).stdout.toString())
 			assert.equal(info['virtual-size'], 64 * 1024 * 1024)
+			const moved = await images.script(`modc/run/${id}/aabbcc001122.ipxe`, {...fromHere, clientIp: '10.0.0.9', knownIp: '10.0.0.9'})
+			assert.ok(moved.includes(exportName), 'this computer’s new address gets the same disk')
+			let lost = ''
+			try {
+				await exec('qemu-img', ['info', '--output=json', `nbd://127.0.0.1:${ports.nbd}/${exportName}`], {timeout: 15_000})
+			} catch (e) {
+				lost = String(e.stderr ?? e.message)
+			}
+			assert.notEqual(lost, '', 'the previous address no longer opens the disk')
 			// The image itself is shared read-only for installs.
 			const inst = await images.script(`modc/install/${id}/aabbcc001122.ipxe`, fromHere)
 			const base = /modc\.nbd=127\.0\.0\.1:\d+:(img-[0-9a-f]{32})/.exec(inst)[1]
@@ -313,6 +321,7 @@ test('the loader’s scripts are plain sh, and installing asks for the disk and 
 	assert.match(init, /\[ "\$ok" = ERASE \] && return 0/)
 	assert.match(init, /Cancelled\. Nothing was changed\./)
 	assert.match(init, /http:\/\/\$\{HTTP\}\/join\/\$\{JOIN\}/)
+	assert.match(init, /retry-join\.sh/)
 	assert.ok(init.indexOf('/claim/${NBD_EXPORT}') < init.indexOf('nbd-client'), 'the address is claimed before the disk is opened')
 	const ident = init.slice(init.indexOf('identity() {'), init.indexOf('pick_disk() {'))
 	assert.ok(ident.includes('"$joined" != 1') && ident.indexOf('"$joined" != 1') < ident.lastIndexOf('modc-netboot/identity'), 'a failed account is not stamped, so the next start tries again')
@@ -338,6 +347,18 @@ test('a disk stays with the address using it, and a shared image can be installe
 	assert.equal(grants.allows('run-abc', '192.168.1.12'), true)
 	assert.equal(grants.allows('run-abc', '192.168.1.11'), false)
 	assert.equal(grants.claim('run-missing', '192.168.1.12'), false)
+	const tickets = new Map([
+		['aa', {exportName: 'img-aaa', ip: '10.0.0.1', used: false}],
+		['bb', {exportName: 'img-aaa', ip: '10.0.0.2', used: false}],
+	])
+	moveJoinTicket(tickets, 'img-aaa', '10.0.0.9', 'aa')
+	assert.equal(tickets.get('aa').ip, '10.0.0.9')
+	assert.equal(tickets.get('bb').ip, '10.0.0.2', 'a shared image does not move the other computer’s account')
+	moveJoinTicket(tickets, 'img-aaa', '10.0.0.8')
+	assert.equal(tickets.get('bb').ip, '10.0.0.2')
+	tickets.delete('bb')
+	moveJoinTicket(tickets, 'img-aaa', '10.0.0.7')
+	assert.equal(tickets.get('aa').ip, '10.0.0.7', 'the one ticket on a private disk follows the claim')
 	assert.equal(grants.admit('img-aaa', '192.168.1.10', {shared: true}), true)
 	assert.equal(grants.admit('img-aaa', '192.168.1.11', {shared: true}), true)
 	assert.equal(grants.allows('img-aaa', '192.168.1.10'), true)
@@ -485,8 +506,9 @@ test('the join script creates the account and a one-time connector join', async 
 		assert.doesNotMatch(unit, /^User=/m, 'the join starts as root so it can open a session, then runs the installer as the user')
 		await stat(join(root, 'var', 'lib', 'systemd', 'linger', 'ada'))
 		const sudoers = await readFile(join(root, 'etc', 'sudoers.d', 'modc-join'), 'utf8')
-		assert.match(sudoers, /^ada ALL=\(root\) NOPASSWD: \/usr\/bin\/loginctl, \/bin\/loginctl\n$/)
+		assert.match(sudoers, /^ada ALL=\(root\) NOPASSWD: \/usr\/bin\/loginctl enable-linger ada, \/bin\/loginctl enable-linger ada\n$/)
 		const run = await readFile(join(root, 'home', 'ada', '.config', 'modc-join', 'run.sh'), 'utf8')
+		assert.match(run, /trap 'rm -f \/etc\/sudoers\.d\/modc-join' EXIT/)
 		assert.match(run, /systemctl start "user@\$\{uid\}\.service"/)
 		assert.match(run, /su -s \/bin\/sh "\$U"/)
 		execFileSync('sh', ['-n', join(root, 'home', 'ada', '.config', 'modc-join', 'run.sh')])

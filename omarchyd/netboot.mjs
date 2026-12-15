@@ -679,37 +679,19 @@ export function createNetboot({
 	let busy = null
 	let saveTimer = null
 	// The address each card asked from. The image script is only sent back there.
+	// A boot-file download is not that ask: anyone can fetch the shim. Only a DHCP packet counts.
 	const clients = new Map()
-	const pending = new Map()
 	const noteClient = (mac, ip) => {
 		const addr = rememberClient(clients, mac, ip, now())
-		if (addr) pending.delete(cleanMac(mac))
+		if (!addr) return null
+		const clean = cleanMac(mac)
+		for (const [k, v] of clients) if (k !== clean && v.ip === addr) clients.delete(k)
 		return addr
 	}
 	// A discover often comes from 0.0.0.0. A later request on port 67 carries the address the router gave.
 	function noteFromDhcp(req, from) {
 		if (!req?.mac) return
 		if (!noteClient(req.mac, from?.address)) noteClient(req.mac, req.ciaddr)
-	}
-	function offered(mac) {
-		const clean = cleanMac(mac)
-		if (!clean || clientAddress(clients, clean, now())) return
-		pending.set(clean, now())
-	}
-	// One computer we just offered, and no address yet: the next boot file it fetches is from its address.
-	// Two at once are left unset, so they are not crossed. The image script itself is not that fetch.
-	function learnFromTftp(ip) {
-		const addr = typeof ip === 'string' ? ip.replace(/^::ffff:/, '') : ''
-		if (!isIpv4(addr) || addr === '0.0.0.0') return
-		const t = now()
-		const open = []
-		for (const [mac, at] of pending) {
-			if (t - at > 120_000 || clientAddress(clients, mac, t)) pending.delete(mac)
-			else open.push(mac)
-		}
-		if (open.length !== 1) return
-		for (const v of clients.values()) if (v.ip === addr) return
-		noteClient(open[0], addr)
 	}
 	function noteDhcp(msg, from) {
 		noteFromDhcp(parseDhcp(msg), from)
@@ -794,7 +776,6 @@ export function createNetboot({
 		const m = machine(req.mac)
 		if (state.who !== 'everyone' && !m?.allowed) return null
 		if (m && !m.allowed) return null
-		offered(req.mac)
 		return {client, script: scriptFor(req.mac)}
 	}
 	const fileFor = (d, serverIp) => (serverIp ? bootFileFor(d.client, d.script, serverIp) : null)
@@ -819,7 +800,6 @@ export function createNetboot({
 
 	async function lookup(name, from) {
 		const lower = name.toLowerCase()
-		if (!lower.startsWith('modc/')) learnFromTftp(from?.address)
 		for (const n of bootFiles) if (n.toLowerCase() === lower && files.has(n)) return {data: files.get(n)}
 		if (lower === 'local-vars.ipxe') return {data: Buffer.from(LOCAL_VARS)}
 		if (lower === 'menu.ipxe') return {data: Buffer.from(bootScript({...state, title: serverName(), images: ownImages()}))}

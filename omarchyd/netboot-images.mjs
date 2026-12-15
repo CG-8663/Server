@@ -124,8 +124,9 @@ function normalizeIp(ip) {
 
 /**
  * Which address may open which export. A private disk stays with the address that is using it:
- * a reconnect from that address keeps working, and a different address waits until it has been
- * quiet. A shared install image can be opened by every address that was admitted.
+ * a reconnect from that address keeps working. A different address does not open it until this
+ * computer's new address has been learned and the start script is fetched again. A shared install
+ * image can be opened by every address that was admitted.
  */
 export function createShareGrants({ttl = GRANT_MS, now = () => Date.now()} = {}) {
 	const map = new Map()
@@ -167,6 +168,17 @@ export function createShareGrants({ttl = GRANT_MS, now = () => Date.now()} = {})
 			map.clear()
 		},
 	}
+}
+
+/** Point one computer's join ticket at its new address. A shared image has several tickets; only the one named moves. */
+export function moveJoinTicket(tickets, name, ip, joinId) {
+	if (joinId) {
+		const t = tickets.get(joinId)
+		if (t && t.exportName === name && !t.used) t.ip = ip
+		return
+	}
+	const mine = [...tickets.values()].filter((t) => t.exportName === name && !t.used)
+	if (mine.length === 1) mine[0].ip = ip
 }
 
 const IHAVEOPT = Buffer.from('IHAVEOPT')
@@ -379,7 +391,8 @@ export function joinScript({username, hash, command = '', input = ''}) {
 			`mkdir -p "$R${home}/.config/modc-join" "$R/etc/systemd/system" "$R/etc/systemd/system/multi-user.target.wants" "$R/var/lib/systemd/linger" "$R/etc/sudoers.d"`,
 			`printf '%s\\n' ${shQuote(Buffer.from(command).toString('base64'))} > "$R${home}/.config/modc-join/cmd.b64"`,
 			`: > "$R/var/lib/systemd/linger/$U"`,
-			`printf '%s\\n' "$U ALL=(root) NOPASSWD: /usr/bin/loginctl, /bin/loginctl" > "$R/etc/sudoers.d/modc-join"`,
+			`rm -f "$R/etc/sudoers.d/modc-join"`,
+			`printf '%s\\n' "$U ALL=(root) NOPASSWD: /usr/bin/loginctl enable-linger $U, /bin/loginctl enable-linger $U" > "$R/etc/sudoers.d/modc-join"`,
 			`chmod 440 "$R/etc/sudoers.d/modc-join" 2>/dev/null || true`,
 		)
 		if (input) lines.push(`printf '%s\\n' ${shQuote(Buffer.from(input).toString('base64'))} > "$R${home}/.config/modc-join/ca.b64"`)
@@ -405,6 +418,7 @@ export function joinScript({username, hash, command = '', input = ''}) {
 			'#!/bin/sh',
 			'set -eu',
 			`U=${username}`,
+			"trap 'rm -f /etc/sudoers.d/modc-join' EXIT",
 			'uid=$(id -u "$U")',
 			'mkdir -p /var/lib/systemd/linger',
 			'touch "/var/lib/systemd/linger/$U"',
@@ -683,9 +697,9 @@ export function createNetbootImages({
 		return new Promise((resolve, reject) => {
 			const server = http.createServer(async (req, res) => {
 				const url = (req.url ?? '').split('?')[0]
-				const claimPath = /^\/claim\/((?:run|img)-[0-9a-f]{32})$/.exec(url)
+				const claimPath = /^\/claim\/((?:run|img)-[0-9a-f]{32})(?:\/([0-9a-f]{16,64}))?$/.exec(url)
 				if (claimPath && req.method === 'GET') {
-					if (!claimExport(claimPath[1], req.socket.remoteAddress)) return void res.writeHead(404, {'content-type': 'text/plain', 'cache-control': 'no-store'}).end('Not found\n')
+					if (!claimExport(claimPath[1], req.socket.remoteAddress, claimPath[2])) return void res.writeHead(404, {'content-type': 'text/plain', 'cache-control': 'no-store'}).end('Not found\n')
 					return void res.writeHead(204, {'cache-control': 'no-store'}).end()
 				}
 				const joinPath = /^\/join\/([0-9a-f]{16,64})$/.exec(url)
@@ -767,7 +781,8 @@ export function createNetbootImages({
 	 * modc/install/<image>/<mac>.ipxe. `who` says whether that computer is answered and its name.
 	 */
 	function deliver({exportName, mode, host, id, label, firmware, args, ip, allowed, serverIp, mac}) {
-		if (!grants.admit(exportName, ip, {shared: mode === 'install'})) return null
+		// A private disk follows this card when its learned address changes. The caller already checked that.
+		if (!grants.admit(exportName, ip, {shared: mode === 'install'}) && !grants.claim(exportName, ip)) return null
 		let join = ''
 		const account = allowed.account
 		if (account?.username && typeof account.hash === 'string' && account.hash.startsWith('$6$')) {
@@ -778,10 +793,10 @@ export function createNetbootImages({
 		return imageScript({serverIp, httpPort: ports.http, nbdPort: ports.nbd, exportName, mode, name: host, id, label, firmware, args, console: consoleArgs, join})
 	}
 
-	function claimExport(name, ip) {
+	function claimExport(name, ip, joinId) {
 		const from = normalizeIp(ip)
 		if (!from || !grants.claim(name, from)) return false
-		for (const t of tickets.values()) if (t.exportName === name && !t.used) t.ip = from
+		moveJoinTicket(tickets, name, from, joinId)
 		return true
 	}
 
@@ -789,6 +804,7 @@ export function createNetbootImages({
 		const t = tickets.get(id)
 		const from = normalizeIp(ip)
 		if (!t || t.used || !from || from !== t.ip || now() - t.at > GRANT_MS) return null
+		t.used = true
 		let command = ''
 		let input = ''
 		if (typeof enroll === 'function') {
@@ -800,15 +816,13 @@ export function createNetbootImages({
 				log(`[netboot] join: ${e?.message ?? e}`)
 			}
 		}
-		let body
 		try {
-			body = joinScript({username: t.username, hash: t.hash, command, input})
+			return joinScript({username: t.username, hash: t.hash, command, input})
 		} catch (e) {
+			t.used = false
 			log(`[netboot] join: ${e?.message ?? e}`)
 			return null
 		}
-		t.used = true
-		return body
 	}
 
 	async function script(name, {serverIp, who, clientIp, knownIp}) {
