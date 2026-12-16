@@ -4,6 +4,23 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.161',
+		date: '2026-12-15',
+		title: 'Push a machine to the network, and a rain radar',
+		added: [
+			'Push to network: open a virtual machine, then Options → Network boot → Push. Computers on your network can install it or run it from this server. Push update sends a new version.',
+			'Network boot has its own place in Settings, on the desktop and on a phone.',
+			'Place and link, link speed, and the rest of this server’s settings moved from System to Settings.',
+			'Tap the weather widget for a rain radar of the last two hours around its place.',
+			'°C or °F: in Settings → Appearance and in the weather widget’s settings.',
+		],
+		fixed: [
+			'A computer starting one of your images from the network now gets a network connection: its network card’s driver loads (most real computers got “No network” before).',
+			'When the network doesn’t come up, the screen says why: no cable, no driver for the card, or no answer from your router.',
+			'A computer with Secure Boot on is told to turn it off, instead of being told network boot is off.',
+		],
+	},
+	{
 		version: '0.9.160',
 		date: '2026-12-15',
 		title: 'Network boot, and a steady Windows connector',
