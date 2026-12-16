@@ -4,6 +4,19 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.162',
+		date: '2026-12-15',
+		title: 'Network boot asks you, and lives in System',
+		added: [
+			'When a computer that isn’t on your list asks to start from the network, “Network boot requested” pops up on your phone or desktop: Allow it (and name it) right there.',
+			'Network boot is in System → Open.',
+		],
+		fixed: [
+			'Right after an update, your own images start from the menu while the new network boot loader downloads, instead of answering “Not found”.',
+			'If a computer asks before this server is ready to share images, it’s told so and goes back to the menu.',
+		],
+	},
+	{
 		version: '0.9.161',
 		date: '2026-12-15',
 		title: 'Push a machine to the network, and a rain radar',
