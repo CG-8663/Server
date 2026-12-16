@@ -11,6 +11,45 @@ import {haptic, InWindow} from '../../ui'
 import {FEATURES, featuresFor, POWER, powerFor, type FeatureId, type MachineCaps, type MachineKind, type MachinePowerState, type PowerActionId} from './features'
 import {machineKindLabel} from './kindLabel'
 import {keepPageAtTop} from './openScroll'
+import {LookEditor, LookIcon, lookKey, useLooks} from '../../fleet/looks'
+import {isOwner} from '../../isOwner'
+import {useUser} from '../../data'
+import type {FleetKind} from '../../fleet/list'
+import type {IconName} from '../../icons'
+
+const LOOK_KIND: Record<MachineKind, FleetKind> = {server: 'server', computer: 'computer', vm: 'guest', container: 'container'}
+const LOOK_ICON: Record<MachineKind, IconName> = {server: 'server', computer: 'machine', vm: 'vm', container: 'category'}
+const LOOK_BG = 'linear-gradient(140deg,#3a3a3c,#1c1c1e)'
+
+/** The machine's icon in its page header. The owner taps it to change the name and icon. */
+function HeadLook({kind, id, name}: {kind: MachineKind; id: string; name: string}) {
+	const fleetKind = LOOK_KIND[kind]
+	const look = useLooks().data?.[lookKey(fleetKind, id)]
+	const owner = isOwner(useUser().data)
+	const [editing, setEditing] = useState(false)
+	const tile = <LookIcon look={look} icon={LOOK_ICON[kind]} bg={LOOK_BG} size={20} className="vm-os machine-page-look" />
+	return (
+		<>
+			{owner ? (
+				<button type="button" className="machine-page-look-btn" aria-label={`Name and icon for ${name}`} title="Name and icon" onClick={() => (haptic(6), setEditing(true))}>
+					{tile}
+					<span className="machine-page-look-pen" aria-hidden="true">
+						<Icon name="pencil" size={10} />
+					</span>
+				</button>
+			) : (
+				tile
+			)}
+			{editing ? <LookEditor kind={fleetKind} id={id} name={name} icon={LOOK_ICON[kind]} bg={LOOK_BG} onClose={() => setEditing(false)} /> : null}
+		</>
+	)
+}
+
+/** The name chosen here for this machine, or its own. */
+function useShownName(kind: MachineKind, id: string | undefined, name: string) {
+	const looks = useLooks().data
+	return (id && looks?.[lookKey(LOOK_KIND[kind], id)]?.name) || name
+}
 
 /** The scrolling page this section lives in. A window, a phone sheet, and the desktop detail pane all scroll. */
 function scrollPort(el: HTMLElement): HTMLElement | null {
@@ -57,11 +96,14 @@ export type MachinePageProps = {
 	backLabel?: string
 	/** Distinguishes two machines that share a kind and a name. */
 	pageKey?: string
+	/** The machine's id in the fleet, for its own name and icon. Leave it out to show neither. */
+	lookId?: string
 	children: ReactNode
 }
 
 /** Shared machine page. A missing `desktop` prop leaves the Desktop button out. A container passes nothing. */
-export function MachinePage({kind, name, hostName, status, caps, powerState, section, onSection, onPower, powerCaps, terminal, desktop, pin, install, stats, facts, onBack, backLabel, pageKey, children}: MachinePageProps) {
+export function MachinePage({kind, name, hostName, status, caps, powerState, section, onSection, onPower, powerCaps, terminal, desktop, pin, install, stats, facts, onBack, backLabel, pageKey, lookId, children}: MachinePageProps) {
+	const shownName = useShownName(kind, lookId, name)
 	const saved = useMachineTabs().data?.order
 	const inWindow = useContext(InWindow)
 	const back = showBackButton(inWindow ? 'window' : 'phone') ? onBack : undefined
@@ -114,8 +156,9 @@ export function MachinePage({kind, name, hostName, status, caps, powerState, sec
 						<Icon name="back" size={18} />
 					</button>
 				)}
+				{lookId ? <HeadLook kind={kind} id={lookId} name={name} /> : null}
 				<div className="machine-page-name">
-					<h1 className="title">{name}</h1>
+					<h1 className="title">{shownName}</h1>
 					<span className="machine-page-kind">{machineKindLabel(kind, hostName)}</span>
 				</div>
 				<span className={`pill${status.kind === 'busy' ? ' busy' : ''}`} style={{'--c': STATUS_COLOR[status.kind] ?? 'var(--muted)'} as CSSProperties}>

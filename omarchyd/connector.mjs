@@ -26,6 +26,7 @@ import {containerPaceId} from './poll-pace.mjs'
 import {readJsonState, writeAtomic} from './atomic.mjs'
 import {GUEST_PAIR_TTL} from './guest-install.mjs'
 import {createKeyedLock} from './locks.mjs'
+import {cleanLook} from './looks.mjs'
 import {updateNics} from './nics.mjs'
 import {sumWatts} from './cpu-energy.mjs'
 import {RpcError} from './rpc.mjs'
@@ -369,7 +370,17 @@ function serverAddresses() {
 	return out
 }
 
-export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null}) {
+/** End a connector connection that a newer one from the same computer replaced, saying why. */
+function endReplaced(ws) {
+	try {
+		ws.close(4000, 'Replaced: this computer connected again')
+	} catch {
+		// already closing
+	}
+	setTimeout(() => ws.terminate(), 1000).unref?.()
+}
+
+export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null}) {
 	const file = join(dataDir, 'swarm.json')
 	let state = {agents: []}
 	// Set when swarm.json exists but cannot be used. Nothing may write it until the owner repairs it.
@@ -609,9 +620,22 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const token = randomBytes(24).toString('base64url')
 		for (const [k, p] of pairings) if (p.expires < now()) pairings.delete(k)
 		const ttl = linked || linkedContainer ? GUEST_PAIR_TTL : PAIR_TTL
+		// A name and an icon chosen in Add a computer, for when it joins.
+		const joinName = typeof input?.name === 'string' ? input.name.replace(/\s+/g, ' ').trim().slice(0, 60) : ''
+		let joinLook = null
+		if (input?.look && typeof input.look === 'object') {
+			try {
+				const look = cleanLook({glyph: input.look.glyph, color: input.look.color, picture: input.look.picture})
+				joinLook = Object.keys(look).length ? look : null
+			} catch (e) {
+				throw new RpcError('BAD_REQUEST', e.message)
+			}
+		}
 		pairings.set(sha(token), {
 			abilities,
 			expires: now() + ttl,
+			...(joinName ? {name: joinName} : {}),
+			...(joinLook ? {look: joinLook} : {}),
 			...(linked ? {guestOf: linked} : {}),
 			...(linkedContainer ? {containerOf: linkedContainer} : {}),
 			...(linkedHost ? {containerHost: linkedHost} : {}),
@@ -1109,8 +1133,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		}
 		const id = randomBytes(6).toString('hex')
 		const key = randomBytes(32).toString('base64url')
-		let name = info.hostname || 'computer'
-		for (let n = 2; state.agents.some((a) => a.name === name); n++) name = `${info.hostname || 'computer'} ${n}`
+		const wanted = p.name || info.hostname || 'computer'
+		let name = wanted
+		for (let n = 2; state.agents.some((a) => a.name === name); n++) name = `${wanted} ${n}`
 		const agent = {id, name, keyHash: sha(key), allowed, on: {...allowed}, enrolledAt: t, lastSeen: null, info}
 		tickNics(agent, reportedMacs(body?.info ?? info))
 		if (p.guestOf) agent.guestOf = p.guestOf
@@ -1118,6 +1143,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (p.containerHost) agent.containerHost = p.containerHost
 		state.agents.push(agent)
 		await save()
+		if (p.look) onJoined?.(id, p.look)
 		if (p.addSession && addMode?.session === p.addSession) addMode.joined++
 		// A code from add mode was handed out after a password check; joining with it isn't guessing,
 		// so a room of computers joining at once isn't held to the per-minute limit.
@@ -1158,7 +1184,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				for (const c of old.calls.values()) (clearTimeout(c.timer), c.reject(new RpcError('BAD_GATEWAY', 'The computer reconnected')))
 				old.channels.clear()
 				old.calls.clear()
-				old.ws.terminate()
+				// Said to the old connection, so a connector log shows why it was let go (two copies
+				// of the connector on one computer push each other off like this).
+				endReplaced(old.ws)
 			}
 			a.nicSession = (a.nicSession ?? 0) + 1
 			a.nicTick = now()
@@ -1172,7 +1200,10 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			})
 			const alive = setInterval(() => {
 				if (ws.readyState !== ws.OPEN) return
-				if (!ponged) return ws.terminate()
+				if (!ponged) {
+					console.error(`[omarchyd] connector ${a.name}: no answer to the last ping; ending its connection`)
+					return ws.terminate()
+				}
 				ponged = false
 				ws.ping()
 			}, pingInterval)
@@ -1276,8 +1307,17 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				a.lastSeen = now()
 				await save().catch(() => {})
 			}
-			ws.on('close', gone)
-			ws.on('error', gone)
+			ws.on('close', (code, reason) => {
+				// Why a computer went offline, in omarchyd's log: replaced by another connection from it,
+				// no answer to pings, or the connector closing.
+				if (live.get(a.id)?.ws === ws) console.error(`[omarchyd] connector ${a.name} disconnected (${code}${reason?.length ? ` ${String(reason).slice(0, 120)}` : ''})`)
+				else if (code === 4000) console.error(`[omarchyd] connector ${a.name}: an older connection was replaced by a newer one from the same computer`)
+				gone()
+			})
+			ws.on('error', (e) => {
+				console.error(`[omarchyd] connector ${a.name}: ${String(e?.message ?? e).slice(0, 160)}`)
+				gone()
+			})
 		})
 	}
 

@@ -120,14 +120,17 @@ test('Horizon secondary text is at least 4.5:1 on the frost card over a white pi
 	assert.ok(got >= 4.5, `horizon muted on the card over white is ${got.toFixed(2)}`)
 })
 
-test('Linen and Sky muted text is at least 4.5:1 on the card over the page', () => {
+test('Daylight, Linen, and Sky muted text is at least 4.5:1 on the card over the page and over black', () => {
 	for (const id of ['latte', 'linen', 'sky']) {
 		const css = block(`[data-theme='${id}']`)
-		const glass = rgbaToken(css, '--glass')
+		const card = rgbaToken(css, '--card')
 		const page = rgb(token(css, '--bg'))
-		const card = over(glass.rgb, page, glass.a)
-		const got = contrastRatio(rgb(token(css, '--muted')), card)
-		assert.ok(got >= 4.5, `${id} muted on the card is ${got.toFixed(2)}`)
+		const muted = rgb(token(css, '--muted'))
+		for (const behind of [page, [0, 0, 0]]) {
+			const surface = over(card.rgb, behind, card.a)
+			const got = contrastRatio(muted, surface)
+			assert.ok(got >= 4.5, `${id} muted on the card is ${got.toFixed(2)}`)
+		}
 	}
 })
 

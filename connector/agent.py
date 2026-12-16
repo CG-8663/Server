@@ -12,8 +12,8 @@ server can't widen):
             x11vnc on X11, then ffmpeg copying that X11 screen on the CPU, and ffmpeg on a Mac).
             If one program stops, the next starts. A virtual machine stays on QEMU’s framebuffer,
             which needs no graphics card. Shared only through a private socket in your runtime
-            folder; on Windows, TightVNC set to accept connections from this PC only, signed in
-            to by the connector
+            folder. On Windows the connector copies the screen and types itself; TightVNC, if
+            installed (set to accept connections from this PC only), is used instead
   manage    a short fixed list: Omarchy plugins (verified, pinned), Omarchy theme, restart
   storage   extra disks: list, mount, unmount, format, pools, sleep (helper)
   backup    back up the folders in your home folder that you choose on the server, on its schedule,
@@ -55,6 +55,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 # Windows has no pty, pwd, fcntl or termios: the connector runs there with its own shell and readings.
 try:
@@ -92,8 +93,35 @@ RESTIC_SHA256 = {
 VNC_SOCK = os.path.join(RUNTIME, "omarchy-connector", "vnc.sock")
 
 
+# On Windows the connector runs with no window (pythonw), so nothing it prints is seen. It keeps its
+# log in this file too, at most about 2 MB with the older half in connector.log.1, so the machine's
+# Logs → Connector page in My Own Data Center (and a person at the PC) can read it.
+LOG_FILE = os.path.join(CONFIG_DIR, "connector.log") if IS_WINDOWS else None
+LOG_FILE_MAX = 1024 * 1024
+_log_lock = threading.Lock()
+
+
 def log(*a):
-    print("[connector]", *a, file=sys.stderr, flush=True)
+    line = " ".join(str(x) for x in ("[connector]",) + a)
+    if sys.stderr is not None:
+        try:
+            print(line, file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass
+    if LOG_FILE:
+        _log_to_file(line)
+
+
+def _log_to_file(line, path=None):
+    path = path or LOG_FILE
+    try:
+        with _log_lock:
+            if os.path.exists(path) and os.path.getsize(path) > LOG_FILE_MAX:
+                os.replace(path, path + ".1")
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + line + "\n")
+    except OSError:
+        pass
 
 
 # HTTP 401 on the handshake only. Not a PermissionError: a local EACCES is that class too, and must retry.
@@ -178,6 +206,8 @@ def _keepalive(sock):
 # ---------------------------------------------------------------------------------------------
 # A small WebSocket client (RFC 6455), enough for this: text and binary frames, ping/pong, close.
 READ_TIMEOUT = 90
+# How long one send may take before the connection counts as gone (a big picture on a slow link).
+SEND_TIMEOUT = 60
 
 
 class WS:
@@ -210,7 +240,14 @@ class WS:
         # The server pings every 25 s. Hearing nothing for this long means the connection is gone (the
         # computer slept, or its network changed) even though the socket never said so: give up on it
         # and connect again, instead of waiting on it forever.
-        self.sock.settimeout(READ_TIMEOUT)
+        #
+        # One lock for every read and write on this socket. A TLS connection isn't safe to read on
+        # one thread while another writes: under load (a busy machine page, a desktop) its records
+        # get out of step and the connection breaks, which on Windows showed as "Connection closed"
+        # every few seconds while someone watched. Reads wait for data outside the lock, so a
+        # quiet connection never holds up a send.
+        self.sock.settimeout(SEND_TIMEOUT)
+        self.read_timeout = READ_TIMEOUT
         self.lock = threading.Lock()
 
     def _send(self, opcode, data):
@@ -233,12 +270,33 @@ class WS:
     def send_binary(self, b):
         self._send(0x2, b)
 
-    def _read(self, n):
-        while len(self.buf) < n:
-            chunk = self.sock.recv(65536)
+    def _recv_some(self):
+        deadline = time.monotonic() + self.read_timeout
+        pending = getattr(self.sock, "pending", lambda: 0)  # TLS keeps decrypted bytes of its own
+        while True:
+            if not pending():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise socket.timeout("timed out")
+                ready, _, _ = select.select([self.sock], [], [], min(left, 1.0))
+                if not ready:
+                    continue
+            with self.lock:
+                # Data is waiting, or most of a TLS record: a short wait for the rest of it.
+                self.sock.settimeout(1.0)
+                try:
+                    chunk = self.sock.recv(65536)
+                except (socket.timeout, ssl.SSLWantReadError, ssl.SSLWantWriteError):
+                    continue
+                finally:
+                    self.sock.settimeout(SEND_TIMEOUT)
             if not chunk:
                 raise ConnectionError("Connection closed")
-            self.buf += chunk
+            return chunk
+
+    def _read(self, n):
+        while len(self.buf) < n:
+            self.buf += self._recv_some()
         out, self.buf = self.buf[:n], self.buf[n:]
         return out
 
@@ -262,7 +320,9 @@ class WS:
             if op == 0xA:
                 continue
             if op == 0x8:
-                raise ConnectionError("Closed by the server")
+                code = struct.unpack(">H", data[:2])[0] if len(data) >= 2 else None
+                why = data[2:].decode("utf-8", "replace").strip() if len(data) > 2 else ""
+                raise ConnectionError("Closed by the server" + (f" ({code})" if code else "") + (f": {why}" if why else ""))
             if op in (0x1, 0x2):
                 first_op, message = op, data
             elif op == 0x0:
@@ -1961,7 +2021,10 @@ def desktop_kind():
             installed = False
         if installed:
             return {"kind": "tightvnc", "ok": True, "why": ""}
-        return {"kind": "none", "ok": False, "why": "Remote desktop on Windows needs TightVNC. Run the connector’s install command again and answer yes to remote desktop."}
+        # The connector shares the screen itself (WinBuiltinScreen), as the person signed in.
+        if windows_screen_ready():
+            return {"kind": "windows", "ok": True, "why": ""}
+        return {"kind": "none", "ok": False, "why": "Nobody is signed in to a desktop on this computer."}
     return desktop_report(choose_desktop_captures(desktop_facts()))
 
 
@@ -3234,6 +3297,623 @@ class WinScreen(Channel):
             self.sock.close()
         except OSError:
             pass
+
+
+# ---- Windows: the built-in screen -------------------------------------------------------------
+# Without TightVNC, the connector shares the Windows screen itself. It runs as the signed-in person
+# (a task that starts at sign-in), so it sees that person's desktop: it copies the screen with GDI,
+# sends only the 64×64 squares that changed, packed with zlib (ZRLE, which every VNC viewer reads),
+# and moves the mouse and types with SendInput. Nothing listens on a port; the picture goes out on
+# the connector's own connection to the server. Windows doesn't let an ordinary program see the
+# lock screen or answer an administrator prompt, so those show as the last picture until they close.
+
+RFB_TILE = 64
+ENC_RAW = 0
+ENC_ZRLE = 16
+ENC_DESKTOP_SIZE = -223
+# Fastest picture this sends: about twelve a second, and only when something changed.
+SCREEN_MIN_GAP = 0.08
+# The server ends a connector's whole connection for one message over 16 MB, and the first picture
+# of several large screens with a photo wallpaper can be bigger. The viewer reads one stream of
+# bytes, so a picture goes out in pieces of this size.
+SCREEN_CHUNK = 1 << 20
+
+
+def _cpixels(src, red_first):
+    """BGRx pixels as ZRLE's three-byte pixels, in the order the viewer asked for."""
+    out = bytearray(len(src) // 4 * 3)
+    if red_first:
+        out[0::3] = src[2::4]
+        out[2::3] = src[0::4]
+    else:
+        out[0::3] = src[0::4]
+        out[2::3] = src[2::4]
+    out[1::3] = src[1::4]
+    return out
+
+
+def _pixels32(src, red_first):
+    """BGRx pixels as the viewer's 32-bit pixels."""
+    if not red_first:
+        return bytes(src)
+    out = bytearray(src)
+    out[0::4] = src[2::4]
+    out[2::4] = src[0::4]
+    return bytes(out)
+
+
+def _rect_bytes(frame, stride, x, y, w, h):
+    start = y * stride + x * 4
+    if w * 4 == stride:
+        return frame[start:start + h * stride]
+    return b"".join(frame[start + r * stride:start + r * stride + w * 4] for r in range(h))
+
+
+def changed_tiles(prev, cur, width, height):
+    """The 64-pixel squares that differ, as rectangles, joined along each row of squares."""
+    stride = width * 4
+    rects = []
+    for ty in range(0, height, RFB_TILE):
+        th = min(RFB_TILE, height - ty)
+        band = slice(ty * stride, (ty + th) * stride)
+        if prev is not None and prev[band] == cur[band]:
+            continue
+        run = None
+        for tx in range(0, width, RFB_TILE):
+            tw = min(RFB_TILE, width - tx)
+            same = prev is not None and all(
+                prev[(ty + r) * stride + tx * 4:(ty + r) * stride + (tx + tw) * 4] == cur[(ty + r) * stride + tx * 4:(ty + r) * stride + (tx + tw) * 4]
+                for r in range(th)
+            )
+            if same:
+                if run:
+                    rects.append(run)
+                    run = None
+            elif run:
+                run = (run[0], ty, run[2] + tw, th)
+            else:
+                run = (tx, ty, tw, th)
+        if run:
+            rects.append(run)
+    return rects
+
+
+def zrle_rect(z, frame, stride, x, y, w, h, red_first):
+    """One ZRLE rectangle: its 64×64 tiles, each one colour or raw, through the session's zlib stream."""
+    tiles = []
+    for ty in range(y, y + h, RFB_TILE):
+        th = min(RFB_TILE, y + h - ty)
+        for tx in range(x, x + w, RFB_TILE):
+            tw = min(RFB_TILE, x + w - tx)
+            px = _rect_bytes(frame, stride, tx, ty, tw, th)
+            if px == px[:4] * (tw * th):
+                tiles.append(b"\x01" + bytes(_cpixels(px[:4], red_first)))
+            else:
+                tiles.append(b"\x00" + bytes(_cpixels(px, red_first)))
+    data = z.compress(b"".join(tiles)) + z.flush(zlib.Z_SYNC_FLUSH)
+    return struct.pack(">HHHHi", x, y, w, h, ENC_ZRLE) + struct.pack(">I", len(data)) + data
+
+
+class RfbScreen:
+    """A VNC server for a picture this process takes itself. Platform-free: `grab()` gives
+    (width, height, BGRx bytes) or None, `pointer(mask, x, y)` and `key(down, keysym)` act on it.
+
+    `feed(data)` takes what the viewer sends. `send(bytes)` sends to it. A thread sends pictures
+    when the viewer has asked for one and something changed, so typing never waits for a picture.
+    """
+
+    def __init__(self, send, grab, pointer=None, key=None, name=b"Windows", min_gap=SCREEN_MIN_GAP, clock=time.monotonic):
+        self.send, self.grab, self.pointer, self.key = send, grab, pointer, key
+        self.name = name if isinstance(name, bytes) and 0 < len(name) <= 32 else b"desktop"
+        self.min_gap, self.clock = min_gap, clock
+        self.buf = bytearray()
+        self.stage = "version"
+        self.red_first = False
+        self.encodings = set()
+        self.wanted = threading.Event()
+        self.full = True
+        self.closed = False
+        self.prev = None
+        self.size = None
+        self.z = zlib.compressobj(6)
+        self.lock = threading.Lock()
+        self.input_failed = set()
+        first = grab()
+        if not first:
+            raise RuntimeError("This computer’s screen couldn’t be copied.")
+        self.size = (first[0], first[1])
+        self.first = first
+
+    def start(self):
+        """Say hello to the viewer and start sending pictures. Only once the connector has this
+        channel in its list: the viewer answers at once, and an answer to an unlisted channel is lost."""
+        self.send(b"RFB 003.008\n")
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def _act(self, what, fn, *args):
+        """Move the mouse or press a key. One that fails is skipped (and noted once), not the end
+        of the picture: a click Windows refuses shouldn't close the desktop."""
+        try:
+            fn(*args)
+        except Exception as e:  # noqa: BLE001
+            if what not in self.input_failed:
+                self.input_failed.add(what)
+                log("screen: the %s didn’t go through:" % what, repr(e)[:200])
+
+    def feed(self, data):
+        self.buf += data
+        while not self.closed and self._one():
+            pass
+
+    def _take(self, n):
+        if len(self.buf) < n:
+            return None
+        part = bytes(self.buf[:n])
+        del self.buf[:n]
+        return part
+
+    def _one(self):
+        b = self.buf
+        if self.stage == "version":
+            if len(b) < 12:
+                return False
+            if not bytes(b[:4]) == b"RFB ":
+                raise RuntimeError("The viewer didn’t speak VNC")
+            del b[:12]
+            self.send(b"\x01\x01")  # one kind of sign-in: none, the server already signed the viewer in
+            self.stage = "security"
+            return True
+        if self.stage == "security":
+            if len(b) < 1:
+                return False
+            del b[:1]
+            self.send(struct.pack(">I", 0))
+            self.stage = "init"
+            return True
+        if self.stage == "init":
+            if len(b) < 1:
+                return False
+            del b[:1]
+            w, h = self.size
+            self.send(struct.pack(">HH", w, h) + _rfb_pixel_format() + struct.pack(">I", len(self.name)) + self.name)
+            self.stage = "open"
+            return True
+        if not b:
+            return False
+        kind = b[0]
+        need = {0: 20, 2: 4, 3: 10, 4: 8, 5: 6, 6: 8}.get(kind)
+        if need is None:
+            raise RuntimeError("The viewer sent something this screen doesn’t use")
+        if len(b) < need:
+            return False
+        if kind == 2:
+            count = struct.unpack(">H", bytes(b[2:4]))[0]
+            if len(b) < 4 + 4 * count:
+                return False
+            body = self._take(4 + 4 * count)
+            self.encodings = set(struct.unpack(">%di" % count, body[4:])) if count else set()
+            return True
+        if kind == 6:
+            length = struct.unpack(">I", bytes(b[4:8]))[0]
+            if length > (1 << 20):
+                raise RuntimeError("The viewer sent too much clipboard text")
+            if len(b) < 8 + length:
+                return False
+            self._take(8 + length)
+            return True
+        body = self._take(need)
+        if kind == 0:
+            bpp, depth, big, true_colour, rmax, gmax, bmax, rshift, gshift, bshift = struct.unpack(">BBBBHHHBBB", body[4:17])
+            if bpp != 32 or not true_colour or big or (rmax, gmax, bmax) != (255, 255, 255) or gshift != 8 or {rshift, bshift} != {0, 16}:
+                raise RuntimeError("The viewer asked for colours this screen doesn’t send")
+            with self.lock:
+                self.red_first = rshift == 0
+                self.full = True
+        elif kind == 3:
+            if not body[1]:
+                with self.lock:
+                    self.full = True
+            self.wanted.set()
+        elif kind == 4:
+            if self.key:
+                self._act("keyboard", self.key, bool(body[1]), struct.unpack(">I", body[4:8])[0])
+        elif kind == 5:
+            if self.pointer:
+                x, y = struct.unpack(">HH", body[2:6])
+                self._act("mouse", self.pointer, body[1], x, y)
+        return True
+
+    def run(self):
+        last = 0.0
+        frame = self.first
+        self.first = None
+        while not self.closed:
+            if not self.wanted.wait(1.0):
+                continue
+            gap = self.min_gap - (self.clock() - last)
+            if gap > 0:
+                time.sleep(gap)
+            if frame is None:
+                try:
+                    frame = self.grab()
+                except Exception as e:  # noqa: BLE001 - a picture that fails is skipped, the last one stays
+                    if "grab" not in self.input_failed:
+                        self.input_failed.add("grab")
+                        log("screen: a picture failed:", repr(e)[:200])
+                    frame = None
+            last = self.clock()
+            if not frame:
+                continue
+            try:
+                sent = self.update(frame)
+            except Exception as e:  # noqa: BLE001 - the viewer went away mid-send
+                log("screen: sending stopped:", repr(e)[:200])
+                break
+            frame = None
+            if not sent:
+                time.sleep(self.min_gap)
+
+    def update(self, frame):
+        """Send the parts of `frame` that changed. False when nothing did (the viewer keeps waiting)."""
+        w, h, px = frame
+        with self.lock:
+            red_first, full = self.red_first, self.full
+        head = []
+        if (w, h) != self.size:
+            if ENC_DESKTOP_SIZE not in self.encodings:
+                return False
+            self.size = (w, h)
+            self.prev = None
+            full = True
+            head.append(struct.pack(">HHHHi", 0, 0, w, h, ENC_DESKTOP_SIZE))
+        rects = changed_tiles(None if full else self.prev, px, w, h)
+        if not rects and not head:
+            return False
+        with self.lock:
+            self.full = False
+        self.wanted.clear()
+        stride = w * 4
+        body = []
+        for (x, y, rw, rh) in rects:
+            if ENC_ZRLE in self.encodings:
+                body.append(zrle_rect(self.z, px, stride, x, y, rw, rh, red_first))
+            else:
+                body.append(struct.pack(">HHHHi", x, y, rw, rh, ENC_RAW) + _pixels32(_rect_bytes(px, stride, x, y, rw, rh), red_first))
+        self.send(struct.pack(">BxH", 0, len(head) + len(body)) + b"".join(head) + b"".join(body))
+        self.prev = px
+        return True
+
+    def close(self):
+        self.closed = True
+        self.wanted.set()
+
+
+# X keysyms the viewer sends, as Windows virtual keys. Letters, digits and symbols go as the
+# characters themselves, so any keyboard layout types what was pressed.
+_KEYSYM_VK = {
+    0xFF08: 0x08, 0xFF09: 0x09, 0xFF0D: 0x0D, 0xFF1B: 0x1B, 0xFFFF: 0x2E, 0xFF63: 0x2D,
+    0xFF50: 0x24, 0xFF57: 0x23, 0xFF55: 0x21, 0xFF56: 0x22,
+    0xFF51: 0x25, 0xFF52: 0x26, 0xFF53: 0x27, 0xFF54: 0x28,
+    0xFFE1: 0xA0, 0xFFE2: 0xA1, 0xFFE3: 0xA2, 0xFFE4: 0xA3, 0xFFE9: 0xA4, 0xFFEA: 0xA5,
+    0xFFE7: 0x5B, 0xFFE8: 0x5C, 0xFFEB: 0x5B, 0xFFEC: 0x5C, 0xFFE5: 0x14, 0xFF67: 0x5D,
+    0xFF61: 0x2C, 0xFF13: 0x13, 0xFF14: 0x91, 0xFF7F: 0x90, 0xFF8D: 0x0D,
+    0xFFAA: 0x6A, 0xFFAB: 0x6B, 0xFFAD: 0x6D, 0xFFAE: 0x6E, 0xFFAF: 0x6F,
+    0x0020: 0x20,
+}
+_KEYSYM_VK.update({0xFFBE + i: 0x70 + i for i in range(12)})  # F1–F12
+_KEYSYM_VK.update({0xFFB0 + i: 0x60 + i for i in range(10)})  # keypad digits
+# Keys Windows marks as extended (the arrows and the block above them, right Ctrl and Alt, …).
+_EXTENDED_VK = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0xA3, 0xA5, 0x5B, 0x5C, 0x5D, 0x6F, 0x90, 0x2C}
+_MODIFIER_VK = {0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C}
+
+
+def keysym_char(keysym):
+    """The character a keysym types, or None for a key that isn't one."""
+    if 0x20 <= keysym <= 0x7E or 0xA0 <= keysym <= 0xFF:
+        return chr(keysym)
+    if 0x01000100 <= keysym <= 0x0110FFFF:
+        return chr(keysym - 0x01000000)
+    return None
+
+
+def plan_key(down, keysym, held):
+    """What to press for one key from the viewer: ("vk", vk, extended) or ("char", text), or None.
+
+    `held` is the set of modifier keys down now; it is updated. With Ctrl, Alt or the Windows key
+    held a letter goes as its key, so shortcuts like Ctrl+C work; on its own it goes as the character.
+    """
+    vk = _KEYSYM_VK.get(keysym)
+    if vk is not None:
+        if vk in _MODIFIER_VK:
+            (held.add if down else held.discard)(vk)
+        return ("vk", vk, vk in _EXTENDED_VK or keysym == 0xFF8D)
+    ch = keysym_char(keysym)
+    if ch is None:
+        return None
+    if held:
+        return ("shortcut", ch)
+    return ("char", ch)
+
+
+class _WinInput:
+    """The mouse and keyboard, through SendInput, as the person signed in to this PC."""
+
+    def __init__(self, origin):
+        from ctypes import wintypes as wt
+
+        self.wt = wt
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        ulong_ptr = ctypes.c_size_t
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [("dx", wt.LONG), ("dy", wt.LONG), ("mouseData", wt.DWORD), ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ulong_ptr)]
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD), ("dwFlags", wt.DWORD), ("time", wt.DWORD), ("dwExtraInfo", ulong_ptr)]
+
+        class HARDWAREINPUT(ctypes.Structure):
+            _fields_ = [("uMsg", wt.DWORD), ("wParamL", wt.WORD), ("wParamH", wt.WORD)]
+
+        class _U(ctypes.Union):
+            _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT), ("hi", HARDWAREINPUT)]
+
+        class INPUT(ctypes.Structure):
+            _anonymous_ = ("u",)
+            _fields_ = [("type", wt.DWORD), ("u", _U)]
+
+        self.MOUSEINPUT, self.KEYBDINPUT, self.INPUT = MOUSEINPUT, KEYBDINPUT, INPUT
+        self.user32.SendInput.argtypes = (wt.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+        self.user32.SendInput.restype = wt.UINT
+        self.user32.MapVirtualKeyW.argtypes = (wt.UINT, wt.UINT)
+        self.user32.MapVirtualKeyW.restype = wt.UINT
+        self.user32.VkKeyScanW.argtypes = (wt.WCHAR,)
+        self.user32.VkKeyScanW.restype = ctypes.c_short
+        self.origin = origin  # (x, y, width, height) of the whole picture, across all screens
+        self.buttons = 0
+        self.held = set()
+        # What each key went down as, so it comes up the same way even if Ctrl was let go first.
+        self.pressed = {}
+
+    def _send(self, items):
+        if not items:
+            return
+        arr = (self.INPUT * len(items))(*items)
+        self.user32.SendInput(len(items), arr, ctypes.sizeof(self.INPUT))
+
+    def _mouse(self, flags, dx=0, dy=0, data=0):
+        return self.INPUT(type=0, mi=self.MOUSEINPUT(dx, dy, data & 0xFFFFFFFF, flags, 0, 0))
+
+    def _kb(self, vk=0, scan=0, flags=0):
+        return self.INPUT(type=1, ki=self.KEYBDINPUT(vk, scan, flags, 0, 0))
+
+    def pointer(self, mask, x, y):
+        ox, oy, w, h = self.origin
+        # Absolute, across every screen: 0–65535 spans the whole virtual desktop.
+        ax = int((x * 65535) / max(1, w - 1))
+        ay = int((y * 65535) / max(1, h - 1))
+        items = [self._mouse(0x0001 | 0x8000 | 0x4000, ax, ay)]
+        for bit, down, up in ((1, 0x0002, 0x0004), (2, 0x0020, 0x0040), (4, 0x0008, 0x0010)):
+            if mask & bit and not self.buttons & bit:
+                items.append(self._mouse(down))
+            elif self.buttons & bit and not mask & bit:
+                items.append(self._mouse(up))
+        for bit, flag, amount in ((8, 0x0800, 120), (16, 0x0800, -120), (32, 0x1000, -120), (64, 0x1000, 120)):
+            if mask & bit and not self.buttons & bit:
+                items.append(self._mouse(flag, data=amount))
+        self.buttons = mask
+        self._send(items)
+
+    def key(self, down, keysym):
+        plan = plan_key(down, keysym, self.held)
+        if plan is None:
+            return
+        if down:
+            self.pressed[keysym] = plan
+        else:
+            plan = self.pressed.pop(keysym, plan)
+        up = 0 if down else 0x0002
+        if plan[0] == "vk":
+            vk, extended = plan[1], plan[2]
+            scan = self.user32.MapVirtualKeyW(vk, 0)
+            self._send([self._kb(vk, scan, up | (0x0001 if extended else 0))])
+            return
+        ch = plan[1]
+        if plan[0] == "shortcut" and len(ch) == 1:
+            found = self.user32.VkKeyScanW(ch)
+            if found != -1 and (found & 0xFF) != 0xFF:
+                vk = found & 0xFF
+                self._send([self._kb(vk, self.user32.MapVirtualKeyW(vk, 0), up)])
+                return
+        # The character itself (UTF-16, so emoji and other wide characters arrive whole).
+        units = ch.encode("utf-16-le")
+        self._send([self._kb(0, struct.unpack("<H", units[i:i + 2])[0], 0x0004 | up) for i in range(0, len(units), 2)])
+
+
+class _WinGrab:
+    """Copies everything on every screen, with the mouse pointer drawn in, as BGRx rows."""
+
+    def __init__(self):
+        from ctypes import wintypes as wt
+
+        u = self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        g = self.gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+        # Real pixels on a scaled display (125%, 150%, …), not Windows' blurred stand-in.
+        try:
+            u.SetProcessDpiAwarenessContext.argtypes = (ctypes.c_void_p,)
+            if not u.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):
+                raise OSError
+        except (AttributeError, OSError):
+            try:
+                ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
+            except (AttributeError, OSError):
+                try:
+                    u.SetProcessDPIAware()
+                except (AttributeError, OSError):
+                    pass
+        h = ctypes.c_void_p
+        u.GetDC.argtypes, u.GetDC.restype = (h,), h
+        u.ReleaseDC.argtypes = (h, h)
+        u.GetSystemMetrics.argtypes, u.GetSystemMetrics.restype = (ctypes.c_int,), ctypes.c_int
+        g.CreateCompatibleDC.argtypes, g.CreateCompatibleDC.restype = (h,), h
+        g.CreateDIBSection.argtypes = (h, ctypes.c_void_p, wt.UINT, ctypes.POINTER(ctypes.c_void_p), h, wt.DWORD)
+        g.CreateDIBSection.restype = h
+        g.SelectObject.argtypes, g.SelectObject.restype = (h, h), h
+        g.BitBlt.argtypes = (h, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, h, ctypes.c_int, ctypes.c_int, wt.DWORD)
+        g.DeleteObject.argtypes = (h,)
+        g.DeleteDC.argtypes = (h,)
+
+        class CURSORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wt.DWORD), ("flags", wt.DWORD), ("hCursor", h), ("ptScreenPos", wt.POINT)]
+
+        class ICONINFO(ctypes.Structure):
+            _fields_ = [("fIcon", wt.BOOL), ("xHotspot", wt.DWORD), ("yHotspot", wt.DWORD), ("hbmMask", h), ("hbmColor", h)]
+
+        self.CURSORINFO, self.ICONINFO = CURSORINFO, ICONINFO
+        u.GetCursorInfo.argtypes = (ctypes.POINTER(CURSORINFO),)
+        u.GetIconInfo.argtypes = (h, ctypes.POINTER(ICONINFO))
+        u.DrawIconEx.argtypes = (h, ctypes.c_int, ctypes.c_int, h, ctypes.c_int, ctypes.c_int, wt.UINT, h, wt.UINT)
+        self.mem = None
+        self.bmp = None
+        self.bits = None
+        self.size = None
+        self.origin = self._origin()
+
+    def _origin(self):
+        m = self.user32.GetSystemMetrics
+        return (m(76), m(77), max(1, m(78)), max(1, m(79)))
+
+    def _surface(self, w, h):
+        self._free()
+        screen = self.user32.GetDC(None)
+        try:
+            self.mem = self.gdi32.CreateCompatibleDC(screen)
+            header = struct.pack("<IiiHHIIiiII", 40, w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+            info = ctypes.create_string_buffer(header + b"\x00" * 4)
+            bits = ctypes.c_void_p()
+            self.bmp = self.gdi32.CreateDIBSection(screen, info, 0, ctypes.byref(bits), None, 0)
+            if not self.bmp or not bits.value:
+                raise RuntimeError("This computer’s screen couldn’t be copied.")
+            self.gdi32.SelectObject(self.mem, self.bmp)
+            self.bits = bits.value
+            self.size = (w, h)
+        finally:
+            self.user32.ReleaseDC(None, screen)
+
+    def _free(self):
+        if self.mem:
+            self.gdi32.DeleteDC(self.mem)
+        if self.bmp:
+            self.gdi32.DeleteObject(self.bmp)
+        self.mem = self.bmp = self.bits = None
+
+    def _cursor(self, ox, oy):
+        info = self.CURSORINFO()
+        info.cbSize = ctypes.sizeof(info)
+        if not self.user32.GetCursorInfo(ctypes.byref(info)) or not info.flags & 1 or not info.hCursor:
+            return
+        icon = self.ICONINFO()
+        if not self.user32.GetIconInfo(info.hCursor, ctypes.byref(icon)):
+            return
+        try:
+            self.user32.DrawIconEx(self.mem, info.ptScreenPos.x - ox - icon.xHotspot, info.ptScreenPos.y - oy - icon.yHotspot, info.hCursor, 0, 0, 0, None, 3)
+        finally:
+            for bm in (icon.hbmMask, icon.hbmColor):
+                if bm:
+                    self.gdi32.DeleteObject(bm)
+
+    def grab(self):
+        ox, oy, w, h = self.origin = self._origin()
+        if self.size != (w, h):
+            self._surface(w, h)
+        screen = self.user32.GetDC(None)
+        try:
+            # SRCCOPY | CAPTUREBLT: windows drawn in layers (menus, tooltips) are in the picture too.
+            if not self.gdi32.BitBlt(self.mem, 0, 0, w, h, screen, ox, oy, 0x00CC0020 | 0x40000000):
+                return None  # the lock screen or an administrator prompt: keep the last picture
+        finally:
+            self.user32.ReleaseDC(None, screen)
+        self._cursor(ox, oy)
+        return (w, h, ctypes.string_at(self.bits, w * h * 4))
+
+    def close(self):
+        self._free()
+
+
+def windows_screen_ready():
+    """Whether this PC can share its screen without TightVNC (a desktop this process can copy)."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        user32 = ctypes.WinDLL("user32")
+        return user32.GetSystemMetrics(78) > 0 and user32.GetSystemMetrics(79) > 0
+    except (AttributeError, OSError):
+        return False
+
+
+class WinBuiltinScreen(Channel):
+    """The Windows screen without TightVNC: RfbScreen with GDI pictures and SendInput."""
+
+    def __init__(self, conn, ch, grab=None, inputs=None):
+        super().__init__(conn, ch)
+        self.grabber = grab or _WinGrab()
+        self.inputs = inputs or _WinInput(self.grabber.origin)
+        if hasattr(self.inputs, "origin"):
+            # The mouse follows the picture when a screen is added or the resolution changes.
+            original = self.grabber.grab
+
+            def grab_and_track():
+                frame = original()
+                self.inputs.origin = self.grabber.origin
+                return frame
+
+            grab_fn = grab_and_track
+        else:
+            grab_fn = self.grabber.grab
+        self.screen = RfbScreen(self.send_pieces, grab_fn, pointer=self.inputs.pointer, key=self.inputs.key, name=b"Windows")
+
+    def send_pieces(self, data):
+        for i in range(0, len(data), SCREEN_CHUNK):
+            if self.closed:
+                return
+            self.out(data[i:i + SCREEN_CHUNK])
+
+    def begin(self):
+        """Called once this channel is in the connector's list (see Connection._open_vnc)."""
+        self.screen.start()
+
+    def write(self, data):
+        if self.closed:
+            return
+        try:
+            self.screen.feed(data)
+        except Exception as e:  # noqa: BLE001 - this desktop ends, saying why; the connector stays
+            log("screen:", repr(e)[:200])
+            self.ended(str(e)[:200] or "The screen sharing ended")
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.screen.close()
+        try:
+            self.grabber.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def open_windows_screen(conn, ch, settings=None, builtin=None):
+    """TightVNC when it's on this PC and answers (it also shows the lock screen and administrator
+    prompts); otherwise the connector's own screen sharing."""
+    try:
+        cfg = settings if settings is not None else tightvnc_settings()
+    except Exception:  # noqa: BLE001
+        cfg = None
+    if cfg:
+        try:
+            return WinScreen(conn, ch, settings=cfg)
+        except RuntimeError:
+            pass
+    return (builtin or WinBuiltinScreen)(conn, ch)
 
 
 class GuestVnc(Channel):
@@ -5543,12 +6223,68 @@ def suspend(_args):
 
 def _exit_for_restart():
     # systemd starts the connector again. Windows' scheduled task doesn't, so start the new one first.
+    # It waits for this one to be gone (see windows_single_copy) rather than leaving as a second copy.
     if IS_WINDOWS:
         try:
-            subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=CONFIG_DIR, creationflags=_WIN_NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0), close_fds=True)
+            env = dict(os.environ, MODC_CONNECTOR_AFTER=str(os.getpid()))
+            subprocess.Popen([sys.executable, os.path.abspath(__file__)], cwd=CONFIG_DIR, env=env, creationflags=_WIN_NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0), close_fds=True)
         except OSError:
             pass
     os._exit(0)
+
+
+_single_copy = None
+
+
+def windows_end_stray_copies(run_cmd=None):
+    """End other copies of this connector (same command, same user), started before the one-copy
+    rule existed. Only the copy holding the rule calls this. Returns the process ids it ended."""
+    me, parent = os.getpid(), os.getppid()
+    script = (
+        "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { "
+        "$_.ProcessId -ne %d -and $_.ProcessId -ne %d -and $_.CommandLine -and "
+        "$_.CommandLine -like '*omarchy-connector*agent.py*' } | ForEach-Object { "
+        "Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $_.ProcessId }" % (me, parent)
+    )
+    try:
+        r = (run_cmd or subprocess.run)(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], capture_output=True, text=True, timeout=60, creationflags=_WIN_NO_WINDOW)
+    except (OSError, subprocess.SubprocessError) as e:
+        log("stray copies:", e)
+        return []
+    ended = [int(x) for x in (r.stdout or "").split() if x.strip().isdigit() and int(x) not in (me, parent)]
+    if ended:
+        log("ended %d older cop%s of the connector that kept replacing this one (pid %s)" % (len(ended), "y" if len(ended) == 1 else "ies", ", ".join(map(str, ended))))
+    return ended
+
+
+def windows_single_copy(wait=None, kernel32=None):
+    """One connector per Windows sign-in. The scheduled task starts it at sign-in and every five
+    minutes, which Windows skips only while the task's own copy runs. After an update the running
+    copy is one the old one started, so the task started more, and each copy that connected pushed
+    the one before off the server: on, off, on. A named mutex settles it. A copy started by an
+    update waits for the old one to finish; any other copy finds one already running and leaves.
+    True to carry on, False to leave."""
+    global _single_copy
+    if wait is None:
+        wait = bool(os.environ.pop("MODC_CONNECTOR_AFTER", ""))
+    k = kernel32
+    if k is None:
+        from ctypes import wintypes as wt
+
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateMutexW.argtypes = (ctypes.c_void_p, wt.BOOL, wt.LPCWSTR)
+        k.CreateMutexW.restype = wt.HANDLE
+        k.WaitForSingleObject.argtypes = (wt.HANDLE, wt.DWORD)
+        k.WaitForSingleObject.restype = wt.DWORD
+    handle = k.CreateMutexW(None, False, "Local\\MyOwnDataCenterConnector")
+    if not handle:
+        return True  # no mutex to be had: better one connector too many than none
+    # 0: ours. 0x80: the last owner ended without letting go (os._exit): ours too. 0x102: timed out.
+    got = k.WaitForSingleObject(handle, 90_000 if wait else 0)
+    if got in (0, 0x80):
+        _single_copy = handle  # held until this process ends
+        return True
+    return False
 
 
 def update_self(args, cfg, cafile=None, target_path=None, on_restart=None, fetch=None, fetch_named=None, abilities=None, data_dir=None, helper_path=None, sudo_install=None):
@@ -5670,6 +6406,8 @@ def host_logs(args):
         lines = max(50, min(5000, int((args or {}).get("lines") or 1500)))
     except (TypeError, ValueError):
         lines = 1500
+    if IS_WINDOWS:
+        return windows_logs(kind, lines)
     if kind == "connector":
         cmd = ["journalctl", "--user", "-u", "omarchy-connector.service", "-n", str(lines), "--no-pager", "-o", "short-iso"]
     elif kind == "system":
@@ -5682,6 +6420,30 @@ def host_logs(args):
         raise RuntimeError(str(e) or "Couldn’t read the logs")
     text = r.stdout or r.stderr or "No log lines."
     return {"logs": text[-400_000:]}
+
+
+def windows_logs(kind, lines, log_file=None, run_cmd=None):
+    """Windows has no journal. The connector: its own log file. The system: Windows' System event log,
+    newest first."""
+    if kind == "connector":
+        path = log_file or LOG_FILE
+        text = ""
+        for p in (path + ".1", path):
+            try:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    text += f.read()
+            except OSError:
+                pass
+        rows = text.splitlines()[-lines:]
+        return {"logs": "\n".join(rows) if rows else "No log lines yet. The connector writes here from version 0.9.157 on."}
+    if kind == "system":
+        cmd = ["wevtutil", "qe", "System", "/c:%d" % max(20, min(500, lines // 5)), "/rd:true", "/f:text"]
+        try:
+            r = (run_cmd or subprocess.run)(cmd, capture_output=True, text=True, timeout=30, creationflags=_WIN_NO_WINDOW)
+        except (OSError, subprocess.SubprocessError) as e:
+            raise RuntimeError(str(e) or "Couldn’t read Windows’ event log")
+        return {"logs": (r.stdout or r.stderr or "No log lines.")[-400_000:]}
+    raise RuntimeError("Unknown log")
 
 
 _SIGN_IN_SHOW = ["-p", "Name", "-p", "Type", "-p", "Class", "-p", "State"]
@@ -7986,7 +8748,7 @@ class Connection:
 
         def start():
             try:
-                obj = (WinScreen if IS_WINDOWS else Screen)(self, ch)
+                obj = open_windows_screen(self, ch) if IS_WINDOWS else Screen(self, ch)
             except Exception as e:  # noqa: BLE001 - said back to the person, in plain words
                 self.send({"op": "closed", "ch": ch, "code": 1011, "reason": str(e)[:200]})
                 return
@@ -7998,6 +8760,14 @@ class Connection:
                     drop = False
             if drop:
                 obj.close()
+                return
+            # A screen that speaks first says hello only now, so the viewer's answer has a channel to reach.
+            begin = getattr(obj, "begin", None)
+            if begin:
+                try:
+                    begin()
+                except Exception as e:  # noqa: BLE001
+                    obj.ended(str(e)[:200] or "The screen sharing ended")
 
         threading.Thread(target=start, daemon=True).start()
 
@@ -8101,7 +8871,7 @@ class Connection:
             if _local["conn"] is self:
                 _local["connected_since"] = time.time()
                 _local["error"] = ""
-        log("connected to", self.cfg["server"])
+        log("connected to", self.cfg["server"], "(pid %d)" % os.getpid())
         self.send({"op": "hello", "info": info(self.allowed), "abilities": self.allowed})
         stop = threading.Event()
 
@@ -8139,7 +8909,18 @@ class Connection:
                     if len(data) >= 4:
                         ch = self.channels.get(struct.unpack(">I", data[:4])[0])
                         if ch:
-                            ch.write(data[4:])
+                            # One channel's fault ends that channel, not the whole connection (and
+                            # every other terminal, desktop and transfer with it).
+                            try:
+                                ch.write(data[4:])
+                            except (ConnectionError, socket.timeout):
+                                raise
+                            except Exception as e:  # noqa: BLE001
+                                log("channel:", repr(e)[:200])
+                                try:
+                                    ch.ended(str(e)[:200] or "That stopped working", 1011)
+                                except Exception:  # noqa: BLE001
+                                    pass
                     continue
                 self.handle(json.loads(data))
         finally:
@@ -9364,6 +10145,302 @@ def start_local_control(path=None, host="127.0.0.1"):
     return server
 
 
+# ---- Windows: the tray icon -------------------------------------------------------------------
+# A connected Windows PC shows that it is: an icon by the clock, "Connected to My Own Data Center ·
+# <server>", a red dot and a notice while someone sees this screen or uses a terminal on it, and a
+# menu to open the server or pause the connection. Drawn by the connector itself, so it comes with
+# every connector update and needs nothing installed. Set "tray": false in the connector's
+# settings (config.json) to go without it. Anything wrong with the icon never touches the connection.
+
+def local_activity(conn=None):
+    """Who is using this computer from the server right now: screens shared, terminals open."""
+    if conn is None:
+        with _local_lock:
+            conn = _local["conn"]
+    out = {"screen": 0, "terminal": 0}
+    if conn is None:
+        return out
+    for ch in list(getattr(conn, "channels", {}).values()):
+        if getattr(ch, "closed", False):
+            continue
+        if isinstance(ch, (Screen, WinScreen, WinBuiltinScreen)):
+            out["screen"] += 1
+        elif isinstance(ch, (Shell, ShellChannel)):
+            out["terminal"] += 1
+    return out
+
+
+def tray_view(status, activity):
+    """What the tray shows: its colour, tooltip, red dot, and menu lines."""
+    host = status.get("serverHost") or "your server"
+    if status.get("paused"):
+        mood, line = "paused", "Paused · %s can’t reach this PC" % host
+    elif status.get("connected"):
+        mood, line = "connected", "Connected to My Own Data Center · %s" % host
+    else:
+        mood, line = "offline", "Not connected · trying %s" % host
+    using = []
+    if activity.get("screen"):
+        using.append("seeing this screen")
+    if activity.get("terminal"):
+        using.append("using a terminal here")
+    busy = " and ".join(using)
+    tip = line + ("\n%s is %s" % (host, busy) if busy else "")
+    return {
+        "mood": mood,
+        "dot": bool(busy),
+        "tip": tip[:127],
+        "line": line,
+        "busy": ("%s is %s" % (host, busy)) if busy else "",
+        "pause": "Resume connection" if status.get("paused") else "Pause connection",
+        "server": status.get("server") or "",
+    }
+
+
+def tray_notice(before, after, host):
+    """A notice for a change worth knowing about: a screen share or terminal starting or ending."""
+    if after.get("screen") and not before.get("screen"):
+        return ("Your screen is being shared", "%s is seeing this screen through My Own Data Center." % host)
+    if before.get("screen") and not after.get("screen"):
+        return ("Screen sharing ended", "%s is no longer seeing this screen." % host)
+    if after.get("terminal") and not before.get("terminal"):
+        return ("A terminal is open on this PC", "%s opened a terminal here through My Own Data Center." % host)
+    return None
+
+
+_TRAY_COLOURS = {"connected": (0x3D, 0xDC, 0x4A), "paused": (0x9A, 0x9A, 0xA0), "offline": (0xFF, 0x9F, 0x0A)}
+
+
+def tray_icon_pixels(mood, dot, size=32):
+    """The icon as BGRA rows (top row first): a dark rounded tile with three server bars in the
+    state's colour, and a red dot in the corner while someone is using this PC."""
+    r, g, b = _TRAY_COLOURS.get(mood, _TRAY_COLOURS["offline"])
+    px = bytearray(size * size * 4)
+    radius = size * 0.22
+    bar_left, bar_right = round(size * 0.22), round(size * 0.78)
+    bars = [(round(size * y0), round(size * y1)) for (y0, y1) in ((0.20, 0.34), (0.43, 0.57), (0.66, 0.80))]
+    dot_c, dot_r = (size * 0.80, size * 0.20), size * 0.19
+    for y in range(size):
+        for x in range(size):
+            # Inside the rounded tile (distance from the nearest corner centre)?
+            cx = min(max(x + 0.5, radius), size - radius)
+            cy = min(max(y + 0.5, radius), size - radius)
+            if (x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 > radius * radius:
+                continue
+            colour = (0x1C, 0x1C, 0x1E)
+            if bar_left <= x < bar_right and any(y0 <= y < y1 for (y0, y1) in bars):
+                colour = (r, g, b)
+            if dot and (x + 0.5 - dot_c[0]) ** 2 + (y + 0.5 - dot_c[1]) ** 2 <= dot_r * dot_r:
+                colour = (0xFF, 0x45, 0x3A)
+            i = (y * size + x) * 4
+            px[i:i + 4] = bytes((colour[2], colour[1], colour[0], 0xFF))
+    return bytes(px)
+
+
+class WinTray:
+    """The icon itself: a hidden window, Shell_NotifyIcon, and a timer that keeps it current."""
+
+    WM_TRAY = 0x8000 + 1  # WM_APP + 1
+
+    def __init__(self, status=None, activity=None, set_paused=None, open_url=None):
+        self.status = status or local_status
+        self.activity = activity or local_activity
+        self.set_paused = set_paused or local_set_paused
+        self.open_url = open_url
+        self.view = None
+        self.icon = None
+        self.icons = {}
+        self.last_activity = {"screen": 0, "terminal": 0}
+
+    def run(self):
+        import ctypes.wintypes as wt
+
+        u = ctypes.WinDLL("user32", use_last_error=True)
+        g = ctypes.WinDLL("gdi32", use_last_error=True)
+        sh = ctypes.WinDLL("shell32", use_last_error=True)
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.u, self.g, self.sh = u, g, sh
+        LRESULT = ctypes.c_ssize_t
+        WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+        class WNDCLASSEXW(ctypes.Structure):
+            _fields_ = [("cbSize", wt.UINT), ("style", wt.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int), ("cbWndExtra", ctypes.c_int),
+                        ("hInstance", wt.HINSTANCE), ("hIcon", wt.HICON), ("hCursor", wt.HICON), ("hbrBackground", wt.HBRUSH),
+                        ("lpszMenuName", wt.LPCWSTR), ("lpszClassName", wt.LPCWSTR), ("hIconSm", wt.HICON)]
+
+        class NOTIFYICONDATAW(ctypes.Structure):
+            _fields_ = [("cbSize", wt.DWORD), ("hWnd", wt.HWND), ("uID", wt.UINT), ("uFlags", wt.UINT), ("uCallbackMessage", wt.UINT),
+                        ("hIcon", wt.HICON), ("szTip", wt.WCHAR * 128), ("dwState", wt.DWORD), ("dwStateMask", wt.DWORD),
+                        ("szInfo", wt.WCHAR * 256), ("uVersion", wt.UINT), ("szInfoTitle", wt.WCHAR * 64), ("dwInfoFlags", wt.DWORD),
+                        ("guidItem", ctypes.c_ubyte * 16), ("hBalloonIcon", wt.HICON)]
+
+        class ICONINFO(ctypes.Structure):
+            _fields_ = [("fIcon", wt.BOOL), ("xHotspot", wt.DWORD), ("yHotspot", wt.DWORD), ("hbmMask", wt.HBITMAP), ("hbmColor", wt.HBITMAP)]
+
+        self.NOTIFYICONDATAW, self.ICONINFO = NOTIFYICONDATAW, ICONINFO
+        u.DefWindowProcW.argtypes = (wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+        u.DefWindowProcW.restype = LRESULT
+        u.CreateWindowExW.argtypes = (wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID)
+        u.CreateWindowExW.restype = wt.HWND
+        u.RegisterClassExW.argtypes = (ctypes.POINTER(WNDCLASSEXW),)
+        u.RegisterWindowMessageW.argtypes = (wt.LPCWSTR,)
+        u.RegisterWindowMessageW.restype = wt.UINT
+        u.SetTimer.argtypes = (wt.HWND, ctypes.c_size_t, wt.UINT, ctypes.c_void_p)
+        u.CreatePopupMenu.restype = wt.HMENU
+        u.AppendMenuW.argtypes = (wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR)
+        u.TrackPopupMenu.argtypes = (wt.HMENU, wt.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, ctypes.c_void_p)
+        u.DestroyMenu.argtypes = (wt.HMENU,)
+        u.SetForegroundWindow.argtypes = (wt.HWND,)
+        u.PostMessageW.argtypes = (wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+        u.GetCursorPos.argtypes = (ctypes.POINTER(wt.POINT),)
+        u.CreateIconIndirect.argtypes = (ctypes.POINTER(ICONINFO),)
+        u.CreateIconIndirect.restype = wt.HICON
+        u.DestroyIcon.argtypes = (wt.HICON,)
+        u.GetMessageW.argtypes = (ctypes.POINTER(wt.MSG), wt.HWND, wt.UINT, wt.UINT)
+        u.TranslateMessage.argtypes = (ctypes.POINTER(wt.MSG),)
+        u.DispatchMessageW.argtypes = (ctypes.POINTER(wt.MSG),)
+        u.DispatchMessageW.restype = LRESULT
+        g.CreateBitmap.argtypes = (ctypes.c_int, ctypes.c_int, wt.UINT, wt.UINT, ctypes.c_void_p)
+        g.CreateBitmap.restype = wt.HBITMAP
+        g.CreateDIBSection.argtypes = (wt.HDC, ctypes.c_void_p, wt.UINT, ctypes.POINTER(ctypes.c_void_p), wt.HANDLE, wt.DWORD)
+        g.CreateDIBSection.restype = wt.HBITMAP
+        g.DeleteObject.argtypes = (wt.HGDIOBJ,)
+        sh.Shell_NotifyIconW.argtypes = (wt.DWORD, ctypes.POINTER(NOTIFYICONDATAW))
+        sh.ShellExecuteW.argtypes = (wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, ctypes.c_int)
+        sh.ShellExecuteW.restype = wt.HINSTANCE
+        k.GetModuleHandleW.argtypes = (wt.LPCWSTR,)
+        k.GetModuleHandleW.restype = wt.HMODULE
+
+        taskbar_created = u.RegisterWindowMessageW("TaskbarCreated")
+
+        def proc(hwnd, msg, wparam, lparam):
+            try:
+                if msg == self.WM_TRAY:
+                    if lparam in (0x0205, 0x0202, 0x007B):  # right or left button up, context menu
+                        self.menu()
+                    return 0
+                if msg == 0x0113:  # WM_TIMER
+                    self.refresh()
+                    return 0
+                if msg == taskbar_created:  # Explorer restarted: put the icon back
+                    self.shown = False
+                    self.refresh(force=True)
+                    return 0
+            except Exception as e:  # noqa: BLE001 - the icon, never the connection
+                log("tray:", repr(e)[:200])
+            return u.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+        self._proc = WNDPROC(proc)  # kept, so it isn't collected while Windows still calls it
+        inst = k.GetModuleHandleW(None)
+        wc = WNDCLASSEXW(cbSize=ctypes.sizeof(WNDCLASSEXW), lpfnWndProc=self._proc, hInstance=inst, lpszClassName="MODCConnectorTray")
+        u.RegisterClassExW(ctypes.byref(wc))
+        self.hwnd = u.CreateWindowExW(0, "MODCConnectorTray", "My Own Data Center", 0, 0, 0, 0, 0, None, None, inst, None)
+        if not self.hwnd:
+            raise OSError("no window for the tray icon")
+        self.shown = False
+        self.refresh(force=True)
+        u.SetTimer(self.hwnd, 1, 2000, None)
+        msg = wt.MSG()
+        while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            u.TranslateMessage(ctypes.byref(msg))
+            u.DispatchMessageW(ctypes.byref(msg))
+
+    def _hicon(self, mood, dot):
+        key = (mood, dot)
+        if key in self.icons:
+            return self.icons[key]
+        import ctypes.wintypes as wt
+
+        size = 32
+        header = struct.pack("<IiiHHIIiiII", 40, size, -size, 1, 32, 0, 0, 0, 0, 0, 0)
+        info = ctypes.create_string_buffer(header + b"\x00" * 4)
+        bits = ctypes.c_void_p()
+        colour = self.g.CreateDIBSection(None, info, 0, ctypes.byref(bits), None, 0)
+        pixels = tray_icon_pixels(mood, dot, size)
+        ctypes.memmove(bits, pixels, len(pixels))
+        mask = self.g.CreateBitmap(size, size, 1, 1, None)
+        ii = self.ICONINFO(fIcon=True, hbmMask=mask, hbmColor=colour)
+        icon = self.u.CreateIconIndirect(ctypes.byref(ii))
+        self.g.DeleteObject(colour)
+        self.g.DeleteObject(mask)
+        self.icons[key] = icon
+        return icon
+
+    def _notify(self, op, flags, title="", text=""):
+        nid = self.NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(self.NOTIFYICONDATAW)
+        nid.hWnd = self.hwnd
+        nid.uID = 1
+        nid.uFlags = flags
+        nid.uCallbackMessage = self.WM_TRAY
+        nid.hIcon = self.icon
+        nid.szTip = self.view["tip"]
+        if title or text:
+            nid.uFlags |= 0x10  # NIF_INFO
+            nid.szInfoTitle = title[:63]
+            nid.szInfo = text[:255]
+            nid.dwInfoFlags = 0x1  # NIIF_INFO
+        return self.sh.Shell_NotifyIconW(op, ctypes.byref(nid))
+
+    def refresh(self, force=False):
+        status = self.status()
+        activity = self.activity()
+        view = tray_view(status, activity)
+        notice = tray_notice(self.last_activity, activity, status.get("serverHost") or "Your server")
+        self.last_activity = activity
+        if not force and view == self.view and not notice:
+            return
+        self.view = view
+        self.icon = self._hicon(view["mood"], view["dot"])
+        flags = 0x1 | 0x2 | 0x4  # NIF_MESSAGE | NIF_ICON | NIF_TIP
+        if not self.shown:
+            self.shown = bool(self._notify(0, flags))  # NIM_ADD
+        else:
+            self._notify(1, flags)  # NIM_MODIFY
+        if notice and self.shown:
+            self._notify(1, flags, *notice)
+
+    def menu(self):
+        import ctypes.wintypes as wt
+
+        self.refresh()
+        v = self.view
+        m = self.u.CreatePopupMenu()
+        self.u.AppendMenuW(m, 0x1, 0, v["line"])  # MF_GRAYED: a line to read
+        if v["busy"]:
+            self.u.AppendMenuW(m, 0x1, 0, v["busy"])
+        self.u.AppendMenuW(m, 0x800, 0, None)  # separator
+        self.u.AppendMenuW(m, 0x0 if v["server"] else 0x1, 1, "Open My Own Data Center")
+        self.u.AppendMenuW(m, 0x0, 2, v["pause"])
+        pt = wt.POINT()
+        self.u.GetCursorPos(ctypes.byref(pt))
+        self.u.SetForegroundWindow(self.hwnd)
+        cmd = self.u.TrackPopupMenu(m, 0x0100 | 0x0002, pt.x, pt.y, 0, self.hwnd, None)  # TPM_RETURNCMD | TPM_RIGHTBUTTON
+        self.u.PostMessageW(self.hwnd, 0, 0, 0)
+        self.u.DestroyMenu(m)
+        if cmd == 1 and v["server"]:
+            (self.open_url or (lambda url: self.sh.ShellExecuteW(None, "open", url, None, None, 1)))(v["server"])
+        elif cmd == 2:
+            self.set_paused(v["pause"] == "Pause connection")
+            self.refresh(force=True)
+
+
+def start_windows_tray(cfg):
+    """The tray icon on a Windows PC, in its own thread. Off with "tray": false."""
+    if not IS_WINDOWS or cfg.get("tray") is False:
+        return None
+
+    def run():
+        try:
+            WinTray().run()
+        except Exception as e:  # noqa: BLE001 - the icon is a courtesy; the connector carries on
+            log("tray:", repr(e)[:200])
+
+    t = threading.Thread(target=run, name="tray", daemon=True)
+    t.start()
+    return t
+
+
 def main(argv=None):
     args = sys.argv[1:] if argv is None else list(argv)
     if args in (["-h"], ["--help"], ["help"], ["help", "enroll"], ["help", "info"]):
@@ -9413,6 +10490,18 @@ def main(argv=None):
             cfg = json.load(f)
     except (OSError, ValueError):
         sys.exit("Not joined to a server yet. Run the install command from Machines → Local swarm → Add a computer.")
+    if IS_WINDOWS:
+        try:
+            if not windows_single_copy():
+                log("another copy of the connector is already running for this user; this one is leaving (pid %d)" % os.getpid())
+                return
+        except Exception as e:  # noqa: BLE001
+            log("single copy:", e)
+    log("starting, version", VERSION, "(pid %d)" % os.getpid())
+    if IS_WINDOWS:
+        # Copies from before the one-copy rule (0.9.157) don't know it, and keep pushing this one off
+        # the server. This copy holds the rule now, so it ends them, as Turn off in the Start menu does.
+        threading.Thread(target=windows_end_stray_copies, name="strays", daemon=True).start()
     _backup_password_dir(True)
     signal.signal(signal.SIGTERM, _on_connector_stop)
     with _local_lock:
@@ -9421,6 +10510,10 @@ def main(argv=None):
         start_local_control()
     except Exception as e:  # noqa: BLE001 - the tray app is optional; connecting isn't
         log("local control:", e)
+    try:
+        start_windows_tray(cfg)
+    except Exception as e:  # noqa: BLE001 - the icon is optional; connecting isn't
+        log("tray:", e)
     delay = 2
     while True:
         # Paused from the MODC app: stay off the server until it's resumed there.
@@ -9440,6 +10533,10 @@ def main(argv=None):
                 forget()
             else:
                 log("connection:", e)
+                # Another connection with this computer's key pushed this one off: on Windows that's
+                # another copy of the connector. This copy holds the one-copy rule, so end it.
+                if IS_WINDOWS and _single_copy and "Replaced" in str(e):
+                    windows_end_stray_copies()
         finally:
             with _local_lock:
                 _local["conn"] = None

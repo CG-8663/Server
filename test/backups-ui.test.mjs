@@ -101,3 +101,23 @@ test('every kept computer backup is listed, not only the newest 20', async () =>
 	assert.match(src, /Removed computers/)
 	assert.match(src, /remove: true/)
 })
+
+test('Cloudflare R2 and Backblaze B2 helpers and UI wiring', async () => {
+	const mod = await import('../web/src/backupHelpers.ts')
+	assert.equal(mod.s3ProviderLabel('r2'), 'Cloudflare R2')
+	assert.equal(mod.s3ProviderLabel('backblaze'), 'Backblaze B2')
+	assert.equal(mod.s3DerivedEndpoint('r2', 'acc123456'), 'https://acc123456.r2.cloudflarestorage.com')
+	assert.equal(mod.s3DerivedEndpoint('backblaze', 's3.us-west-004.backblazeb2.com'), 'https://s3.us-west-004.backblazeb2.com')
+	assert.equal(
+		mod.s3HistorySummary({r2: {ok: true, uploaded: 3, uploadedBytes: 2048}, backblaze: {ok: true, mode: 'direct'}}, (n) => `${n} B`),
+		' · 3 files (2048 B) to R2 · direct to Backblaze B2',
+	)
+
+	const src = await readFile(new URL('../web/src/backups.tsx', import.meta.url), 'utf8')
+	assert.match(src, /S3Group/)
+	assert.match(src, /S3SetupSheet/)
+	assert.match(src, /backups\.s3\.configure/)
+	assert.match(src, /backups\.s3\.test/)
+	assert.match(src, /backups\.s3\.connectExisting/)
+	assert.match(src, /backups\.s3\.disconnect/)
+})

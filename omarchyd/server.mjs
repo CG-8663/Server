@@ -1,6 +1,7 @@
 // omarchyd: the My Own Data Center backend. It listens on localhost only; the Touch web server in front
 // of it is the one thing that faces the network. Runs as the owner's own user, not root.
 import {endProcesses, readProcesses} from './processes.mjs'
+import {ICON_SIZES, KINDS as LOOK_KINDS, createLooks} from './looks.mjs'
 import {execFile} from 'node:child_process'
 import {lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, symlink, unlink, writeFile} from 'node:fs/promises'
 import {randomBytes} from 'node:crypto'
@@ -33,7 +34,9 @@ import {createOmarchyPlugins} from './omarchy-plugins.mjs'
 import {createClips} from './clips.mjs'
 import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
-import {closeReason, connectorScriptName, createConnector, terminalUpgradePlan} from './connector.mjs'
+import {closeReason, connectorScriptName, createConnector, sendWolPacket, terminalUpgradePlan} from './connector.mjs'
+import {createNetboot} from './netboot.mjs'
+import {createNetbootImages} from './netboot-images.mjs'
 import {shapeFleetAddresses} from './fleet-addresses.mjs'
 import {createStorage} from './storage.mjs'
 import {createUsb, listHostUsb} from './usb.mjs'
@@ -64,7 +67,7 @@ import {viewerBackpressure} from './backpressure.mjs'
 import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
 import {isNixosOs, writeCacheFragment} from './nixos-config.mjs'
 
-export const OMARCHYD_VERSION = '0.9.151'
+export const OMARCHYD_VERSION = '0.9.164'
 // Written by install.sh when the owner turns on unattended boot: the disk then unlocks itself at boot.
 export const UNATTENDED_BOOT_CONF = '/etc/mkinitcpio.conf.d/zz-modc-unattended.conf'
 
@@ -80,7 +83,7 @@ function explicitIssuerHosts(settings, security, extra) {
 	return names
 }
 
-export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
+export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
 	const sourceDir = localGitDir('OMARCHY_SERVER_SOURCE', process.env.OMARCHY_SERVER_SOURCE)
 	const storeDir = localGitDir('OMARCHY_SERVER_APP_STORE', process.env.OMARCHY_SERVER_APP_STORE)
 	const appDir = fileURLToPath(new URL('..', import.meta.url))
@@ -130,6 +133,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	// request through its awaits, so machines.mjs needs no account passed into each action.
 	const taskAsker = new AsyncLocalStorage()
 	const pace = createPollPace({file: join(dataDir, 'poll-pace.json')})
+	const looks = createLooks({dataDir})
 	await pace.load()
 	const machineTabs = createMachineTabs({file: join(dataDir, 'machine-tabs.json')})
 	await machineTabs.load()
@@ -174,6 +178,17 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		pace,
 	})
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
+	// Network boot (omarchyd/netboot.mjs): off until the owner turns it on in Settings.
+	// Your own images for network boot, published from machines here (omarchyd/netboot-images.mjs).
+	const netbootImages = createNetbootImages({dataDir, machineSource: (id) => machines.netbootSource(id), machineSink: (spec) => machines.netbootSink(spec), ...netbootOptions.images})
+	const netboot = createNetboot({
+		dataDir,
+		firewall: process.env.NODE_TEST_CONTEXT && netbootOptions.firewall == null ? null : storage.firewall,
+		sendWol: sendWolPacket,
+		serverName: () => os.hostname(),
+		images: netbootImages,
+		...netbootOptions,
+	})
 	const updater = createUpdater({appDir, dataDir, currentVersion: OMARCHYD_VERSION, webPort, ...(sourceDir ? {sourceDir} : {}), ...(storeDir ? {appStoreDir: storeDir} : {}), ...updaterOptions})
 	// One certificate context for the app gateways and the Security settings. On a server this is
 	// the folder the web server uses too (omarchyd/cli.mjs passes it), so apps are served with the
@@ -359,6 +374,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	// here does not count as a read, so it never starts a graphics reading.
 	const dayHistory = createDayHistory({dataDir, home, live: () => sampler.history('1h')})
 	void dayHistory.start().catch(() => {})
+	void netbootImages.sweep().catch(() => {})
+	void netboot.start().catch((e) => console.error('[omarchyd] network boot', e?.message ?? e))
 	sampler.setIntervals(pace.hardware('server'))
 	pace.subscribe(() => {
 		sampler.setIntervals(pace.hardware('server'))
@@ -579,6 +596,48 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			},
 		},
 		// What's using this server's memory and processor, by program, and closing one of yours.
+		// How machines look here (a name and an icon of your own), and this server's icon in the browser.
+		'looks.list': {kind: 'query', run: async () => looks.list()},
+		'looks.set': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'change how a machine looks')
+				const kind = String(input?.kind ?? '')
+				if (!LOOK_KINDS.has(kind)) throw new RpcError('BAD_REQUEST', 'Nothing to change')
+				try {
+					return await looks.set(kind, String(input?.id ?? ''), input)
+				} catch (e) {
+					throw new RpcError('BAD_REQUEST', e.message)
+				}
+			},
+		},
+		// Network boot: computers on this network start from a menu of images (omarchyd/netboot.mjs).
+		'netboot.status': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see network boot'), netboot.status())},
+		'netboot.turnOn': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'turn on network boot'), netboot.turnOn({allowPorts: input?.allowPorts === true}))},
+		'netboot.turnOff': {kind: 'mutation', run: async (_input, {auth}) => (ownerOnly(auth, 'turn off network boot'), netboot.turnOff())},
+		'netboot.settings': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'change network boot'), netboot.settings(input ?? {}))},
+		'netboot.setMachine': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'change network boot'), netboot.setMachine(input ?? {}))},
+		'netboot.forgetMachine': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'change network boot'), netboot.forgetMachine(input ?? {}))},
+		'netboot.wake': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'wake a computer'), netboot.wake(input ?? {}))},
+		'netboot.images': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see network boot images'), netbootImages.status())},
+		'netboot.publish': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'publish an image'), netbootImages.publish(input ?? {}))},
+		'netboot.renameImage': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'rename an image'), netbootImages.rename(input ?? {}))},
+		'netboot.removeImage': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'delete an image'), netbootImages.remove(input ?? {}))},
+		'netboot.resetDisk': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'reset a computer’s disk'), netbootImages.resetDisk(input ?? {}))},
+		'netboot.saveDisk': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'save a computer as a machine'), netbootImages.saveDisk(input ?? {}))},
+		'netboot.clearKept': {kind: 'mutation', run: async (_input, {auth}) => (ownerOnly(auth, 'clear kept downloads'), netbootImages.clearKept())},
+		'branding.icon': {kind: 'query', run: async () => ({version: await looks.icon()})},
+		'branding.setIcon': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'change this server’s icon')
+				try {
+					return {version: await looks.setIcon(input?.reset === true ? null : input?.sizes)}
+				} catch (e) {
+					throw new RpcError('BAD_REQUEST', e.message)
+				}
+			},
+		},
 		'system.processes': {kind: 'query', run: async (_input, {auth}) => (ownerOnly(auth, 'see what’s running'), readProcesses())},
 		'system.endProcesses': {
 			kind: 'mutation',
@@ -1012,7 +1071,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const omarchyTheme = createOmarchyTheme({home, ...themeOptions})
 	const omarchyPlugins = createOmarchyPlugins({home, theme: omarchyTheme, stateFile: join(dataDir, 'omarchy-plugins.json'), ...pluginOptions})
 	// Local swarm: other Linux computers joined through the connector (see connector.mjs).
-	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace})
+	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace, onJoined: (id, look) => looks.set('computer', id, look).catch(() => {})})
 	const alertRelay = createAlertRelay({dataDir, alerts: () => connector.getAlerts(), serverName: () => settings.hostname})
 	for (const [name, p] of Object.entries(alertRelay.procedures)) procedures[name] = {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, p.kind === 'query' ? 'see where alerts go' : 'change where alerts go'), p.run(input))}
 	alertRelay.start(60_000)
@@ -1643,6 +1702,28 @@ WantedBy=graphical-session.target
 				res.end(JSON.stringify(out))
 				return
 			}
+			// This server's own icon, for the web server on this machine to serve to browsers.
+			if (url.pathname.startsWith('/internal/branding') && req.method === 'GET') {
+				const a = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/, '')
+				if (a !== '::1' && !/^127\./.test(a)) {
+					res.writeHead(404).end()
+					return
+				}
+				const m = /^\/internal\/branding\/icon-(\d+)\.png$/.exec(url.pathname)
+				if (m) {
+					const bytes = await looks.iconFile(Number(m[1]))
+					if (!bytes) {
+						res.writeHead(404).end()
+						return
+					}
+					res.writeHead(200, {'content-type': 'image/png', 'cache-control': 'no-store'})
+					res.end(bytes)
+					return
+				}
+				res.writeHead(200, {'content-type': 'application/json', 'cache-control': 'no-store'})
+				res.end(JSON.stringify({icon: await looks.icon(), sizes: ICON_SIZES}))
+				return
+			}
 			if (url.pathname === '/internal/remote-gate' && req.method === 'GET') {
 				const a = String(req.socket.remoteAddress ?? '').replace(/^::ffff:/, '')
 				if (a !== '::1' && !/^127\./.test(a)) {
@@ -2228,6 +2309,7 @@ WantedBy=graphical-session.target
 		updater.stop()
 		alertRelay.stop()
 		connector.close()
+		netboot.close()
 		revokeAllHyprStreams()
 		hyprland.close()
 		assistant.chatgpt.close()

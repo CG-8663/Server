@@ -11,6 +11,7 @@ import {isOwner} from '../isOwner'
 import {ClipBook} from '../clips/ClipBook'
 import {computerHere} from '../clips/view'
 import {hostedVms} from '../fleet/hostedVms'
+import {VmSection} from '../fleet/GuestSection'
 import {queryProblem, useBrowserOnline} from '../connection'
 import {errorText} from '../queryNotice'
 import {Icon, type IconName} from '../icons'
@@ -31,6 +32,7 @@ import {LiveStats} from '../fleet/StatRegion'
 import {type MachineTab} from '../fleet/MachineTabs'
 import {SheetGroup} from '../fleet/sheetGroup'
 import {PinButton} from '../fleet/PinButton'
+import {LookPicker, type Look} from '../fleet/looks'
 import {MachineApps} from '../fleet/MachineApps'
 import {openStore} from '../fleet/openStore'
 import {ThemePicker} from '../theme/ThemePicker'
@@ -59,7 +61,7 @@ import {joinedComputerScreen, openMachineTerminal, openRemoteDesktop} from '../d
 import {AgentServices} from './AgentServices'
 import {ComputerBackups} from '../backups'
 import {RADIO_SELECTOR, rovingKeyDown, rovingTabIndex} from '../roving'
-import {Row, Sheet, SheetHeader, StatChip, StatusPill, Switch, duration, haptic, useConfirm, useToast} from '../ui'
+import {Field, Row, Sheet, SheetHeader, StatChip, StatusPill, Switch, duration, haptic, useConfirm, useToast} from '../ui'
 
 const TerminalTabs = lazy(() => import('../TerminalTabs').then((m) => ({default: m.TerminalTabs})))
 const HostContainers = lazy(() => import('../containers/Containers').then((m) => ({default: m.HostContainers})))
@@ -511,9 +513,12 @@ export function ComputerMachinePage({
 	vms = [],
 	onCreateVm,
 	onOpenVm,
+	onOpenContainer,
 	onOpenApp,
 	onBack,
 	selectedId,
+	onPhoneTerminal,
+	onPhoneDesktop,
 }: {
 	a: Agent
 	onClose: () => void
@@ -522,9 +527,12 @@ export function ComputerMachinePage({
 	vms?: Machine[]
 	onCreateVm?: () => void
 	onOpenVm?: (id: string) => void
+	onOpenContainer?: (id: string) => void
 	onOpenApp?: (app: UserApp) => void
 	onBack?: () => void
 	selectedId?: string | null
+	onPhoneTerminal?: (input?: string) => void
+	onPhoneDesktop?: () => void
 }) {
 	const act = useSwarmAction()
 	const confirm = useConfirm()
@@ -578,25 +586,31 @@ export function ComputerMachinePage({
 	const offline = !a.online
 	const wake = wakeOffer(a)
 	const onTerminal = (input?: string) => {
-		openMachineTerminal(shell, {kind: 'computer', id: a.id, name: a.name, input}, () => setTerm({input}))
+		setScreenOn(false)
+		openMachineTerminal(shell, {kind: 'computer', id: a.id, name: a.name, input}, () => {
+			if (onPhoneTerminal) onPhoneTerminal(input)
+			else setTerm({input})
+		})
 	}
 	const onDesktop = () => {
-		openRemoteDesktop(shell, {kind: 'computer', id: a.id, name: a.name}, () => setScreenOn(true))
+		setTerm(null)
+		openRemoteDesktop(shell, {kind: 'computer', id: a.id, name: a.name}, () => {
+			if (onPhoneDesktop) onPhoneDesktop()
+			else setScreenOn(true)
+		})
 	}
 	const openServices = () => {
 		place('services', <AgentServices id={a.id} name={a.name} onClose={() => phone?.pop()} chrome="bare" />, () => setServices(true))
 	}
 	if (selectedId && selectedId !== a.id) return null
-	if (term) {
-		return (
-			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-				<TerminalTabs agent={{id: a.id, name: a.name}} input={term.input} onClose={() => setTerm(null)} />
-			</Suspense>
-		)
-	}
-	if (screenOn) {
-		return <MachineScreen machine={joinedComputerScreen(a.id, a.name)} onClose={() => setScreenOn(false)} fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />} />
-	}
+	const phoneTerminal = term ? (
+		<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
+			<TerminalTabs agent={{id: a.id, name: a.name}} input={term.input} overSheet onClose={() => setTerm(null)} />
+		</Suspense>
+	) : null
+	const phoneDesktop = screenOn ? (
+		<MachineScreen machine={joinedComputerScreen(a.id, a.name)} overSheet onClose={() => setScreenOn(false)} fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />} />
+	) : null
 	const tabs: MachineTab[] = [
 		...(may(a, 'files')
 			? [
@@ -659,22 +673,7 @@ export function ComputerMachinePage({
 					{
 						id: 'vms',
 						label: 'Virtual machines',
-						body: (
-							<>
-								{vms.length === 0 ? (
-									<p className="quiet">No virtual machines on {a.name}.</p>
-								) : (
-									vms.map((vm) => (
-										<Row key={vm.id} icon="machine" label={vm.name} sub="Virtual machine" onClick={onOpenVm ? () => (haptic(6), onOpenVm(vm.id)) : undefined} />
-									))
-								)}
-								{onCreateVm && may(a, 'vms') && a.libvirt && (
-									<button type="button" className="btn small" style={{margin: '8px 12px 12px'}} onClick={() => (haptic(6), onCreateVm())}>
-										<Icon name="plus" size={15} /> Create VM
-									</button>
-								)}
-							</>
-						),
+						body: <VmSection name={a.name} vms={vms} onOpen={onOpenVm} onCreate={onCreateVm && may(a, 'vms') && a.libvirt ? onCreateVm : undefined} />,
 					},
 				]
 			: []),
@@ -685,7 +684,7 @@ export function ComputerMachinePage({
 						label: 'LXC containers',
 						body: (
 							<Suspense fallback={<div className="skeleton" style={{height: 80, borderRadius: 16}} />}>
-								<HostContainers hostId={a.id} hostName={a.name} canCreate={may(a, 'containers') && a.online} />
+								<HostContainers hostId={a.id} hostName={a.name} canCreate={may(a, 'containers') && a.online} onOpen={onOpenContainer} />
 							</Suspense>
 						),
 					},
@@ -744,10 +743,14 @@ export function ComputerMachinePage({
 	const hostOnly = (id: string) => tabs.find((item) => item.id === id)?.body
 	const reach = reachLabel('computer', a.online)
 	return (
+		<>
+		{phoneTerminal}
+		{phoneDesktop}
 		<MachinePage
 			kind="computer"
 			name={a.name}
 			pageKey={a.id}
+			lookId={a.id}
 			status={reach}
 			caps={caps}
 			powerState={!a.online ? 'stopped' : act.isPending ? 'busy' : 'running'}
@@ -834,6 +837,7 @@ export function ComputerMachinePage({
 				tabs.find((item) => item.id === current)?.body
 			)}
 		</MachinePage>
+		</>
 	)
 }
 
@@ -940,12 +944,18 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 	const shown = (Object.keys(ABILITY) as Ability[]).filter((k) => !guest || (k !== 'vms' && k !== 'containers'))
 	const asked = allow
 	const [host, setHost] = useState('')
+	// Its name and icon here, for when it joins. Empty keeps the computer's own name.
+	const [joinName, setJoinName] = useState('')
+	const [joinLook, setJoinLook] = useState<Look>({})
 	const [copied, setCopied] = useState('')
 	const [now, setNow] = useState(Date.now())
 	const toast = useToast()
 	const swarm = useSwarm()
 	const pair = useMutation({
-		mutationFn: () => mutate<Pairing>('swarm.pair', guest ? {...allow, vms: false, containers: false, machineId: guest.id} : asked),
+		mutationFn: () => {
+			const chosen = joinLook.glyph || joinLook.color || joinLook.picture ? {look: {glyph: joinLook.glyph, color: joinLook.color, picture: joinLook.picture}} : {}
+			return mutate<Pairing>('swarm.pair', guest ? {...allow, vms: false, containers: false, machineId: guest.id} : {...asked, ...(joinName.trim() ? {name: joinName.trim()} : {}), ...chosen})
+		},
 		onSuccess: (p) => {
 			setPairing(p)
 			setHost(defaultPairHost(location.hostname, p.addresses))
@@ -1021,9 +1031,17 @@ export function AddComputer({before, onClose, onJoined, guest}: {before: string[
 							<NetworkAdd allow={asked} agents={swarm.data ?? []} onOpenComputer={onJoined} />
 						</div>
 					) : (
-						<button className="btn primary" style={{width: '100%', marginTop: 18}} disabled={pair.isPending} onClick={() => pair.mutate()}>
-							{pair.isPending ? <span className="spinner" /> : <Icon name="key" size={18} />} Make the install command
-						</button>
+						<>
+							{!guest && (
+								<div style={{marginTop: 16}}>
+									<Field id="join-name" label="Name" placeholder="The computer’s own name" value={joinName} maxLength={60} onChange={(e) => setJoinName(e.target.value)} />
+									<LookPicker value={joinLook} onChange={setJoinLook} icon="machine" bg="linear-gradient(140deg,#3a3a3c,#1c1c1e)" />
+								</div>
+							)}
+							<button className="btn primary" style={{width: '100%', marginTop: guest ? 18 : 0}} disabled={pair.isPending} onClick={() => pair.mutate()}>
+								{pair.isPending ? <span className="spinner" /> : <Icon name="key" size={18} />} Make the install command
+							</button>
+						</>
 					)}
 				</>
 			) : joined ? (

@@ -45,7 +45,7 @@ describe('omarchyd', () => {
 		const r = await call('query', 'system.version')
 		assert.equal(r.status, 200)
 		const v = r.body.result.data
-		assert.equal(v.version, '0.9.151')
+		assert.equal(v.version, '0.9.164')
 		assert.equal(typeof v.startedAt, 'number')
 		assert.ok(v.startedAt <= Date.now() && Date.now() - v.startedAt < 60_000)
 		let expectedRevision
@@ -224,6 +224,11 @@ describe('network shares are owner-only', () => {
 			['mutation', 'backups.runNow'],
 			['mutation', 'backups.restoreApp', {snapshotId: 'abcdef12', appId: 'notes'}],
 			['mutation', 'backups.connectExisting', {}],
+			['query', 'backups.s3.status'],
+			['mutation', 'backups.s3.test', {provider: 'r2'}],
+			['mutation', 'backups.s3.configure', {provider: 'r2'}],
+			['mutation', 'backups.s3.connectExisting', {provider: 'r2'}],
+			['mutation', 'backups.s3.disconnect', {provider: 'r2'}],
 			['query', 'unraid.status'],
 			['mutation', 'unraid.connect', {host: 'tower.local', password: 'x'}],
 			['mutation', 'unraid.scan'],

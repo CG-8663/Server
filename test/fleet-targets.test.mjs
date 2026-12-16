@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import {readFile} from 'node:fs/promises'
 import {test} from 'node:test'
 
 import {installTargetId} from '../omarchyd/install-target.mjs'
-import {computerInstallInput, confirmInstallTarget, guestInstallInput, installKindLabel, installTargets, installsOf, machineCountLabel, SERVER_INSTALL_ID} from '../web/src/fleet/installTargets.ts'
+import {computerInstallInput, confirmInstallTarget, filterInstallTargets, guestInstallInput, installAsksForMachine, installKindLabel, installTargets, installsOf, keepStartedChoice, machineCountLabel, pickerInstallTargets, readyInstallCount, SERVER_INSTALL_ID, showInstallPicker} from '../web/src/fleet/installTargets.ts'
 import {matchThemeName} from '../web/src/swarm/themePicker.ts'
 import {themeAction} from '../web/src/theme/themeAction.ts'
 
@@ -56,6 +57,89 @@ test('a guest without an online connector is never an install target', () => {
 		targets.map((t) => t.id),
 		[SERVER_INSTALL_ID],
 	)
+})
+
+test('the store lists a virtual machine that is not running and offers start', () => {
+	const targets = pickerInstallTargets({
+		serverName: 'Den',
+		computers: [
+			computerInstallInput({id: 'kitchen', name: 'Kitchen', online: true}),
+			computerInstallInput({id: 'garage', name: 'Garage', online: false}),
+		],
+		guests: [
+			guestInstallInput({id: 'ubuntu', name: 'Ubuntu lab', state: 'running', connector: true}),
+			guestInstallInput({id: 'haos', name: 'HA OS', state: 'stopped', connector: true}),
+			guestInstallInput({id: 'win', name: 'Windows', state: 'running', connector: false}),
+			guestInstallInput({id: 'pause', name: 'Paused box', state: 'suspended', connector: false}),
+		],
+	})
+	assert.deepEqual(
+		targets.map((t) => [t.id, t.ability, t.start ?? '', t.reason]),
+		[
+			[SERVER_INSTALL_ID, 'ready', '', ''],
+			['kitchen', 'ready', '', ''],
+			['haos', 'offline', 'start', 'Offline'],
+			['pause', 'offline', 'resume', 'Paused'],
+			['ubuntu', 'ready', '', ''],
+			['win', 'needs-connector', '', 'Install the connector on Windows before apps can be installed there.'],
+		],
+	)
+	assert.equal(targets.some((t) => t.id === 'garage'), false)
+})
+
+test('install asks for a machine only when the store is not already aimed and more than one can take it', () => {
+	assert.equal(installAsksForMachine(true, 4), false)
+	assert.equal(installAsksForMachine(false, 1), false)
+	assert.equal(installAsksForMachine(false, 0), false)
+	assert.equal(installAsksForMachine(false, 2), true)
+})
+
+test('a stopped guest does not make the store ask which machine', () => {
+	const targets = pickerInstallTargets({
+		serverName: 'Den',
+		computers: [],
+		guests: [guestInstallInput({id: 'haos', name: 'HA OS', state: 'stopped', connector: true})],
+	})
+	assert.equal(readyInstallCount(targets), 1)
+	assert.equal(installAsksForMachine(false, readyInstallCount(targets)), false)
+})
+
+test('the machine list stays up when the chosen computer can no longer take the install', () => {
+	assert.equal(showInstallPicker(false, true, true, true), true)
+	assert.equal(showInstallPicker(true, true, false, true), false)
+	assert.equal(showInstallPicker(false, false, true, true), false)
+	assert.equal(showInstallPicker(false, false, false, true), true)
+	assert.equal(showInstallPicker(false, false, false, false), false)
+})
+
+test('a guest that finishes starting does not replace a machine chosen later', () => {
+	assert.deepEqual(keepStartedChoice('guest', 'other', true), {startingId: null, chosenId: 'other'})
+	assert.deepEqual(keepStartedChoice('guest', 'guest', false), {startingId: 'guest', chosenId: 'guest'})
+	assert.deepEqual(keepStartedChoice('guest', 'guest', true), {startingId: null, chosenId: 'guest'})
+	assert.deepEqual(keepStartedChoice(null, 'server', true), {startingId: null, chosenId: 'server'})
+})
+
+test('a machine filter matches the name and physical or virtual', async () => {
+	const targets = installTargets({
+		serverName: 'Den',
+		computers: [
+			computerInstallInput({id: 'kitchen', name: 'Kitchen', online: true}),
+			computerInstallInput({id: 'loft', name: 'Loft', online: true}),
+		],
+		guests: [guestInstallInput({id: 'ubuntu', name: 'Ubuntu lab', state: 'running', connector: true})],
+	})
+	assert.deepEqual(filterInstallTargets(targets, '', 'all').map((t) => t.id), ['server', 'kitchen', 'loft', 'ubuntu'])
+	assert.deepEqual(filterInstallTargets(targets, '  kit ', 'all').map((t) => t.id), ['kitchen'])
+	assert.deepEqual(filterInstallTargets(targets, '', 'physical').map((t) => t.id), ['server', 'kitchen', 'loft'])
+	assert.deepEqual(filterInstallTargets(targets, 'lab', 'physical').map((t) => t.id), [])
+	assert.deepEqual(filterInstallTargets(targets, '', 'virtual').map((t) => t.id), ['ubuntu'])
+	assert.deepEqual(filterInstallTargets(targets, 'den', 'physical').map((t) => t.id), ['server'])
+	const store = await readFile(new URL('../web/src/screens/Store.tsx', import.meta.url), 'utf8')
+	assert.match(store, /id: 'all', label: 'All'/)
+	assert.match(store, /id: 'physical', label: 'Physical'/)
+	assert.match(store, /id: 'virtual', label: 'Virtual'/)
+	assert.doesNotMatch(store, /label: 'Computers'/)
+	assert.doesNotMatch(store, /label: 'Virtual machines'/)
 })
 
 test('an app count is shown only when it is on more than one machine', () => {

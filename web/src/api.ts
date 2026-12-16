@@ -6,6 +6,7 @@ export type RequestOptions = {timeoutMs?: number; signal?: AbortSignal}
 
 // Long blocking server operations keep a generous timeout; normal RPCs and polling fail in 20 s.
 const SLOW_RPC = new Set([
+	'netboot.turnOn',
 	'hermes.connect',
 	'hermes.connectRemote',
 	'hermes.disconnect',
@@ -23,6 +24,9 @@ const SLOW_RPC = new Set([
 	'backups.gdrive.configure',
 	'backups.gdrive.test',
 	'backups.gdrive.connectExisting',
+	'backups.s3.configure',
+	'backups.s3.test',
+	'backups.s3.connectExisting',
 	'storage.growSystem',
 	'system.replaceCertificate',
 	'system.desktopSignIn',

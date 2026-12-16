@@ -4,12 +4,14 @@
 // inside Omarchy's theme folders.
 import {spawn} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {access, readFile, readdir, realpath, stat} from 'node:fs/promises'
+import {access, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat} from 'node:fs/promises'
 import {basename, extname, join} from 'node:path'
 import {createRequire} from 'node:module'
 
 const require = createRequire(import.meta.url)
 const EXTRA = require('./omarchy-extra-themes.json')
+// Themes sent in by the My Own Data Center community, checked by hand, each pinned to one commit.
+const COMMUNITY = require('./community-themes.json')
 
 const TYPES = {'.png': 'image/png', '.webp': 'image/webp', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg'}
 const idOf = (path) => createHash('sha256').update(path).digest('hex').slice(0, 16)
@@ -17,7 +19,13 @@ const SLUG = /^[a-z0-9_][a-z0-9._+-]{0,80}$/
 
 // "tokyo-night" -> "Tokyo Night" (as omarchy-theme-list shows it)
 export const themeLabel = (name) => String(name).replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-const extraName = new Map(EXTRA.themes.map((t) => [t.slug, t.name]))
+const extraName = new Map([...EXTRA.themes, ...COMMUNITY.themes].map((t) => [t.slug, t.name]))
+const COMMIT = /^[0-9a-f]{40}$/
+const TAG = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,80}$/
+const GITHUB_REPO = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)\/?$/
+// A community theme is pictures and settings. These limits keep a bad one from filling the disk.
+const THEME_FILE_MAX = 30 * 1024 * 1024
+const THEME_TOTAL_MAX = 150 * 1024 * 1024
 // Community themes keep the name from the extra-themes list; themeLabel is only for anything else.
 export const themeDisplayName = (slug) => extraName.get(slug) ?? themeLabel(slug)
 
@@ -153,11 +161,25 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 		const more = EXTRA.themes
 			.filter((t) => !dirs.has(t.slug))
 			.map((t) => ({slug: t.slug, name: t.name, url: t.url, preview: previewUrl(t.url), ...(jobs.has(t.slug) ? {job: jobs.get(t.slug)} : {})}))
-		return {available: !!(await bin('omarchy-theme-set')), current, installed, more, source: EXTRA.source}
+		const community = COMMUNITY.themes
+			.filter((t) => !dirs.has(t.slug))
+			.map((t) => ({
+				slug: t.slug,
+				name: t.name,
+				url: t.url,
+				author: t.author,
+				license: t.license,
+				about: t.about,
+				colors: t.colors ?? null,
+				// The picture from the commit that was checked, not whatever the repository has now.
+				preview: previewUrl(t.url, t.commit),
+				...(jobs.has(t.slug) ? {job: jobs.get(t.slug)} : {}),
+			}))
+		return {available: !!(await bin('omarchy-theme-set')), current, installed, more, community, submit: COMMUNITY.submit, source: EXTRA.source}
 	}
-	const previewUrl = (url) => {
-		const m = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)\/?$/.exec(url)
-		return m ? `https://raw.githubusercontent.com/${m[1]}/${m[2]}/HEAD/preview.png` : null
+	const previewUrl = (url, commit = 'HEAD') => {
+		const m = GITHUB_REPO.exec(url)
+		return m ? `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${commit}/preview.png` : null
 	}
 
 	async function bin(name) {
@@ -237,8 +259,53 @@ export function createOmarchyTheme({home, run = null, env = process.env, systemS
 		await work
 		return true
 	}
-	// Only themes from the Omarchy manual's list are installed from here.
+	// A community theme: its repository at the tag that was checked, refused unless that tag is still
+	// the commit that was checked. No symbolic links, nothing huge, and no git folder is kept. Then
+	// Omarchy switches to it, the way it does after its own install.
+	async function installCommunity(t) {
+		if (!SLUG.test(t.slug) || !GITHUB_REPO.test(t.url) || !TAG.test(t.tag) || !COMMIT.test(t.commit)) throw Object.assign(new Error('That community theme’s entry is incomplete'), {code: 'PRECONDITION_FAILED'})
+		const target = join(USER_THEMES, t.slug)
+		if (await exists(target)) throw Object.assign(new Error(`${t.name} is already on this server`), {code: 'CONFLICT'})
+		const git = await bin('git')
+		if (!git) throw Object.assign(new Error('Git isn’t installed on this server, so community themes can’t be downloaded.'), {code: 'PRECONDITION_FAILED'})
+		await mkdir(USER_THEMES, {recursive: true})
+		const temp = join(USER_THEMES, `.${t.slug}.getting-${process.pid}-${Date.now()}`)
+		try {
+			await inTurn('git', ['-c', 'advice.detachedHead=false', 'clone', '--quiet', '--depth', '1', '--single-branch', '--no-tags', '--branch', t.tag, `${t.url.replace(/\/$/, '')}.git`, temp])
+			// A shallow clone of a tag leaves HEAD at that commit, written out in .git/HEAD.
+			const head = (await readFile(join(temp, '.git', 'HEAD'), 'utf8').catch(() => '')).trim()
+			if (head !== t.commit) throw Object.assign(new Error(`${t.name} changed since it was checked, so it wasn’t installed. Its ${t.tag} is no longer the version that was looked at.`), {code: 'PRECONDITION_FAILED'})
+			await rm(join(temp, '.git'), {recursive: true, force: true})
+			let total = 0
+			const walk = async (dir) => {
+				for (const e of await readdir(dir, {withFileTypes: true})) {
+					const p = join(dir, e.name)
+					const s = await lstat(p)
+					if (s.isSymbolicLink()) throw Object.assign(new Error(`${t.name} has a link in it (${e.name}), so it wasn’t installed.`), {code: 'PRECONDITION_FAILED'})
+					if (s.isDirectory()) await walk(p)
+					else if (s.isFile()) {
+						total += s.size
+						if (s.size > THEME_FILE_MAX || total > THEME_TOTAL_MAX) throw Object.assign(new Error(`${t.name} is bigger than a theme should be, so it wasn’t installed.`), {code: 'PRECONDITION_FAILED'})
+					}
+				}
+			}
+			await walk(temp)
+			await rename(temp, target)
+		} catch (e) {
+			await rm(temp, {recursive: true, force: true}).catch(() => {})
+			throw e
+		}
+		await inTurn('omarchy-theme-set', [t.slug])
+	}
+
+	// Only themes from the Omarchy manual's list, or checked community themes, are installed from here.
 	async function installTheme(slug) {
+		const mine = COMMUNITY.themes.find((x) => x.slug === slug)
+		if (mine) {
+			if (jobs.has(slug) && jobs.get(slug).state !== 'error') return true
+			job(slug, 'installing', installCommunity(mine))
+			return true
+		}
 		const t = EXTRA.themes.find((x) => x.slug === slug)
 		if (!t) throw Object.assign(new Error('That theme isn’t in the Omarchy theme list'), {code: 'NOT_FOUND'})
 		if (jobs.has(slug) && jobs.get(slug).state !== 'error') return true

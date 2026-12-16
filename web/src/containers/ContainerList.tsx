@@ -1,11 +1,49 @@
-import {useState} from 'react'
+import {useState, type ReactNode} from 'react'
 
-import {SERVER_FLEET_ID} from '../fleet/list'
-import {Icon} from '../icons'
+import {GuestSection, useGuestFilter} from '../fleet/GuestSection'
+import {guestListed, guestReach} from '../fleet/machineManagerLogic'
+import {containerFleetId, SERVER_FLEET_ID} from '../fleet/list'
 import {Row, StatusPill, haptic} from '../ui'
 import {containerPill, osColor, osLabel, useContainerStatus, useContainers, type Container} from './containerModel'
 import {ContainerDetail} from './ContainerDetail'
 import {CreateContainer, SetUp} from './CreateContainerSheet'
+
+function ContainerListBody({
+	rows,
+	empty,
+	canCreate,
+	addLabel,
+	onCreate,
+	onOpen,
+}: {
+	rows: Container[]
+	empty: ReactNode
+	canCreate: boolean
+	addLabel: string
+	onCreate: () => void
+	onOpen: (name: string) => void
+}) {
+	const {query, setQuery, filter, setFilter} = useGuestFilter()
+	const running = rows.filter((c) => guestReach(c.status) === 'running').length
+	const shown = rows.filter((c) => guestListed(guestReach(c.status), filter, c.name, query))
+	return (
+		<GuestSection
+			total={rows.length}
+			running={running}
+			shown={shown.length}
+			query={query}
+			onQuery={setQuery}
+			queryLabel="Find a container"
+			slotsLabel="Which containers"
+			filter={filter}
+			onFilter={setFilter}
+			addLabel={addLabel}
+			onAdd={canCreate ? onCreate : undefined}
+		>
+			{rows.length === 0 ? empty : shown.length === 0 ? <p className="quiet">No containers match.</p> : shown.map((c) => <ContainerRow key={c.name} c={c} onOpen={() => onOpen(c.name)} />)}
+		</GuestSection>
+	)
+}
 
 function ContainerRow({c, onOpen}: {c: Container; onOpen: () => void}) {
 	const pill = containerPill(c)
@@ -21,7 +59,7 @@ function ContainerRow({c, onOpen}: {c: Container; onOpen: () => void}) {
 	)
 }
 
-export function ContainersPanel({serverName}: {serverName: string}) {
+export function ContainersPanel({serverName, onOpen}: {serverName: string; onOpen?: (id: string) => void}) {
 	const status = useContainerStatus()
 	const ready = status.data?.available === true
 	const list = useContainers(ready)
@@ -47,21 +85,23 @@ export function ContainersPanel({serverName}: {serverName: string}) {
 		<>
 			{list.isLoading ? (
 				<div className="skeleton" style={{height: 80, borderRadius: 16}} />
-			) : rows.length === 0 ? (
-				<p className="quiet">No containers on {serverName}. A container is a lightweight Linux system that shares this server’s kernel: it starts in seconds and uses far less memory than a virtual machine.</p>
 			) : (
-				rows.map((c) => <ContainerRow key={c.name} c={c} onOpen={() => setOpen(c.name)} />)
+				<ContainerListBody
+					rows={rows}
+					canCreate
+					addLabel="Add a container"
+					onCreate={() => setCreating(true)}
+					onOpen={(name) => (onOpen ? onOpen(containerFleetId(rows.find((row) => row.name === name) ?? {name})) : setOpen(name))}
+					empty={<p className="quiet">No containers on {serverName}. A container is a lightweight Linux system that shares this server’s kernel: it starts in seconds and uses far less memory than a virtual machine.</p>}
+				/>
 			)}
-			{open && current && <ContainerSheet c={current} all={rows} onClose={() => setOpen(null)} onOpen={setOpen} />}
-			<button type="button" className="btn small" style={{margin: '8px 12px 12px'}} onClick={() => (haptic(6), setCreating(true))}>
-				<Icon name="plus" size={15} /> New container
-			</button>
+			{!onOpen && open && current && <ContainerSheet c={current} all={rows} onClose={() => setOpen(null)} onOpen={setOpen} />}
 		</>
 	)
 }
 
 /** LXC containers on one joined computer: the same list, page, and creator as this server, locked to that computer. */
-export function HostContainers({hostId, hostName, canCreate}: {hostId: string; hostName: string; canCreate: boolean}) {
+export function HostContainers({hostId, hostName, canCreate, onOpen}: {hostId: string; hostName: string; canCreate: boolean; onOpen?: (id: string) => void}) {
 	const list = useContainers(true)
 	const [open, setOpen] = useState<string | null>(null)
 	const [creating, setCreating] = useState(false)
@@ -81,17 +121,15 @@ export function HostContainers({hostId, hostName, canCreate}: {hostId: string; h
 	const current = open ? (rows.find((c) => c.name === open) ?? null) : null
 	return (
 		<>
-			{rows.length === 0 ? (
-				<p className="quiet">No containers on {hostName}.</p>
-			) : (
-				rows.map((c) => <ContainerRow key={c.name} c={c} onOpen={() => setOpen(c.name)} />)
-			)}
-			{current && <ContainerSheet c={current} all={list.data ?? rows} onClose={() => setOpen(null)} onOpen={setOpen} />}
-			{canCreate && (
-				<button type="button" className="btn small" style={{margin: '8px 12px 12px'}} onClick={() => (haptic(6), setCreating(true))}>
-					<Icon name="plus" size={15} /> New container
-				</button>
-			)}
+			<ContainerListBody
+				rows={rows}
+				canCreate={canCreate}
+				addLabel="Add a container"
+				onCreate={() => setCreating(true)}
+				onOpen={(name) => (onOpen ? onOpen(containerFleetId({name, hostId})) : setOpen(name))}
+				empty={<p className="quiet">No containers on {hostName}.</p>}
+			/>
+			{!onOpen && current && <ContainerSheet c={current} all={list.data ?? rows} onClose={() => setOpen(null)} onOpen={setOpen} />}
 		</>
 	)
 }

@@ -4,6 +4,157 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.164',
+		date: '2026-12-16',
+		title: 'Network boot after an update, and kernels that won’t start',
+		fixed: [
+			'After an update, your own images are shared again: disk sharing left running from before the restart is ended first.',
+			'A computer running one of your images starts its own kernel the way UEFI computers need. If that kernel still restarts the computer, the next start uses MODC’s kernel instead.',
+			'If the image’s start-up fails, its message stays on screen instead of restarting a minute later.',
+		],
+	},
+	{
+		version: '0.9.163',
+		date: '2026-12-15',
+		title: 'Omarchy starts over the network, and tidier Settings',
+		added: [
+			'Try-it-live images download once: this server keeps them, so the next start comes from here. See what’s kept, or clear it, in Network boot.',
+			'Save as a machine: a computer that ran one of your images from this server can become a machine here, with everything it changed. Use it, then push it to the network again.',
+			'Settings has less to scroll: Software update is under Assistant, signed-in devices open from one row, and place, link speed, checking and machine tab order are under More settings.',
+		],
+		fixed: ['Running an Arch-based image (like Omarchy) from this server no longer gets stuck repeating “Maximum function recursion depth”.'],
+	},
+	{
+		version: '0.9.162',
+		date: '2026-12-15',
+		title: 'Network boot asks you, and lives in System',
+		added: [
+			'When a computer that isn’t on your list asks to start from the network, “Network boot requested” pops up on your phone or desktop: Allow it (and name it) right there.',
+			'Network boot is in System → Open.',
+		],
+		fixed: [
+			'Right after an update, your own images start from the menu while the new network boot loader downloads, instead of answering “Not found”.',
+			'If a computer asks before this server is ready to share images, it’s told so and goes back to the menu.',
+		],
+	},
+	{
+		version: '0.9.161',
+		date: '2026-12-15',
+		title: 'Push a machine to the network, and a rain radar',
+		added: [
+			'Push to network: open a virtual machine, then Options → Network boot → Push. Computers on your network can install it or run it from this server. Push update sends a new version.',
+			'Network boot has its own place in Settings, on the desktop and on a phone.',
+			'Place and link, link speed, and the rest of this server’s settings moved from System to Settings.',
+			'Tap the weather widget for a rain radar of the last two hours around its place.',
+			'°C or °F: in Settings → Appearance and in the weather widget’s settings.',
+		],
+		fixed: [
+			'A computer starting one of your images from the network now gets a network connection: its network card’s driver loads (most real computers got “No network” before).',
+			'When the network doesn’t come up, the screen says why: no cable, no driver for the card, or no answer from your router.',
+			'A computer with Secure Boot on is told to turn it off, instead of being told network boot is off.',
+		],
+	},
+	{
+		version: '0.9.160',
+		date: '2026-12-15',
+		title: 'Network boot, and a steady Windows connector',
+		added: [
+			'Network boot: computers on your network can start from a menu of images on this server instead of a USB stick. Install Linux, try one live, or run a disk tool. Your router keeps handing out addresses. Off until you turn it on in Settings, and only for computers you allow.',
+			'Your own images: build a machine here the way you want it, then publish it. A computer on your network can install that exact system on its own disk (any operating system) or run it from this server (Linux), with its changes kept here.',
+			'Pick what a computer starts next, and wake it from Network boot.',
+		],
+		fixed: ['A Windows computer no longer drops its connection every few seconds while you watch its screen.'],
+	},
+	{
+		version: '0.9.159',
+		date: '2026-12-14',
+		title: 'The machine page stays put, and Up Linux',
+		added: [
+			'On a phone, Terminal and Desktop open over the machine page. Closing one brings you back to the same page, on the same tab.',
+			'Create an Up Linux machine. Its disk stays at 40 GB or larger.',
+		],
+	},
+	{
+		version: '0.9.158',
+		date: '2026-12-14',
+		title: 'Windows connectors clear out old copies',
+		fixed: [
+			'A Windows computer that kept dropping and coming back settles down: its connector ends older copies of itself that kept pushing it off.',
+			'When a computer is disconnected, its connector’s log now says why.',
+		],
+	},
+	{
+		version: '0.9.157',
+		date: '2026-12-13',
+		title: 'Windows connectors stay connected',
+		added: [
+			'Logs on a Windows computer’s page work: Connector shows the connector’s own log, and System shows Windows’ system events.',
+		],
+		fixed: [
+			'A Windows computer no longer goes online and offline after its connector updates. Only one connector runs at a time; restart that PC once after updating to clear extra copies.',
+		],
+	},
+	{
+		version: '0.9.156',
+		date: '2026-12-13',
+		title: 'Windows stays connected, and shows it',
+		added: [
+			'A connected Windows PC shows an icon by the clock: green when connected, a red dot while its screen is seen or a terminal is open, and a menu to open your server or pause.',
+		],
+		fixed: [
+			'Opening the desktop of a Windows PC no longer drops its connection over and over.',
+			'A Windows desktop that sometimes stayed blank now opens every time.',
+		],
+	},
+	{
+		version: '0.9.155',
+		date: '2026-12-13',
+		title: 'Choose a machine, and back up off this server',
+		added: [
+			'Installing an app asks which machine when more than one can take it. Next walks through settings only when the app asks, then Install Now.',
+			'Each step is its own window, and the earlier steps stay partly in view.',
+			'A virtual machine that is off can be started from that list. Opening the store from a machine installs there.',
+			'Back up to Cloudflare R2 or Backblaze B2. Files are encrypted on this server before they leave.',
+		],
+	},
+	{
+		version: '0.9.154',
+		date: '2026-12-13',
+		title: 'Widgets, Windows desktop, and community themes',
+		added: [
+			'Home widgets: weather, notes, clocks and links. Add them from the pencil on Home → Widgets. They follow your account to every screen.',
+			'Remote desktop on a Windows computer works without TightVNC: the connector shares the screen, mouse and keyboard itself. Update its connector to get it.',
+			'Themes from the community, checked by hand, with who made them. The first is Cyan Sanctuary by Lee Shand. Made one? Send it in from the Themes page.',
+		],
+	},
+	{
+		version: '0.9.153',
+		date: '2026-12-13',
+		title: 'Newer machines, and the list you left',
+		added: [
+			'Create Ubuntu 26.10 desktop or server, Fedora 45 desktop or server, or Alpine Linux 3.25.',
+			'On a machine, Back returns to the same tab, filter, and place in the list. Opening one in a desktop window leaves that list where it was.',
+			'Buttons, fields, and tiles keep one size on the phone and in a window.',
+			'This server’s built-in list also adds the CachyOS 261123 installer beside 261122.',
+		],
+		fixed: [
+			'Files hides More when every action already fits on the row.',
+			'Copying a container on a joined computer opens that computer’s copy.',
+			'Linux Mint’s installer downloads from a mirror whose certificate is still valid.',
+		],
+	},
+	{
+		version: '0.9.152',
+		date: '2026-12-12',
+		title: 'Your own names and icons',
+		added: [
+			'Tapping the update note on Home opens this server’s page at System update. Tapping “apps need attention” opens the app, or Apps when there are several.',
+			'Give this server, a computer, a virtual machine or a container its own name and icon, or a picture. Tap the icon on its page. Pins and Machines show it.',
+			'Add a computer, New virtual machine and New container can choose the name and icon up front.',
+			'Settings → Appearance → Browser icon: this server’s own icon on tabs, bookmarks and home screens.',
+		],
+	},
+	{
 		version: '0.9.151',
 		date: '2026-12-11',
 		title: 'Back on the phone, and a check before updating',

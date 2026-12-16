@@ -292,3 +292,20 @@ test('a hello that cannot save swarm.json does not reject the message handler', 
 		process.off('unhandledRejection', onRejection)
 	}
 })
+
+test('a computer that connects again replaces its old connection and tells the old one why', async () => {
+	await withAgent(terminalOn, async ({id, key, agentWs, port}) => {
+		const closed = new Promise((resolve) => agentWs.once('close', (code, reason) => resolve({code, reason: String(reason)})))
+		const next = connectAgent(port, id, key)
+		await next.open
+		try {
+			const {code, reason} = await closed
+			// Two copies of the connector on one computer push each other off like this. The old
+			// copy's log says so, rather than a bare "Connection closed".
+			assert.equal(code, 4000)
+			assert.equal(reason, 'Replaced: this computer connected again')
+		} finally {
+			next.ws.terminate()
+		}
+	})
+})

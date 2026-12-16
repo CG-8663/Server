@@ -21,10 +21,11 @@ import {ServerLogs, ServerNetwork} from '../screens/machineHost'
 import {AgentServices} from '../swarm/AgentServices'
 import {LogsCard} from '../machines/page/LogsCard'
 import {HostStatus} from '../machines/page/HostStatus'
-import {UpdateReadyCard} from './UpdateReady'
+import {UpdateReadyCard, useUpdateFocusAsk} from './UpdateReady'
 import {usePhoneStack} from '../machines/page/PhoneStack'
 import {useSectionPlace} from '../machines/page/sectionPlace'
 import {ContainersPanel} from '../containers/Containers'
+import {VmSection} from './GuestSection'
 import {ClipBook} from '../clips/ClipBook'
 import {serverHere} from '../clips/view'
 import {serverPower} from '../power'
@@ -46,6 +47,7 @@ export function ServerSheet({
 	onDesktop,
 	onTerminal,
 	onOpenVm,
+	onOpenContainer,
 	onCreateVm,
 	onOpenApp,
 	onBack,
@@ -57,6 +59,7 @@ export function ServerSheet({
 	onDesktop: () => void
 	onTerminal?: () => void
 	onOpenVm: (id: string) => void
+	onOpenContainer?: (id: string) => void
 	onCreateVm: () => void
 	onOpenApp?: (app: UserApp) => void
 	onBack?: () => void
@@ -86,6 +89,8 @@ export function ServerSheet({
 	const [picked, setPicked] = useState<FeatureId | null>(null)
 	const [logsOpen, setLogsOpen] = useState(false)
 	const [services, setServices] = useState(false)
+	// The update note on Home asks for System update, which is on Summary.
+	useUpdateFocusAsk(() => (setPicked('summary'), setServices(false)), owner)
 	const place = useSectionPlace()
 	const phone = usePhoneStack()
 	const openServices = () => {
@@ -142,16 +147,9 @@ export function ServerSheet({
 		{
 			id: 'vms',
 			label: 'Virtual machines',
-			body: (
-				<>
-					{vms.length === 0 ? <p className="quiet">No virtual machines on {name}.</p> : vms.map((vm) => <Row key={vm.id} icon="machine" label={vm.name} sub="Virtual machine" onClick={() => (haptic(6), onOpenVm(vm.id))} />)}
-					<button type="button" className="btn small" style={{margin: '8px 12px 12px'}} onClick={() => (haptic(6), onCreateVm())}>
-						<Icon name="plus" size={15} /> Create VM
-					</button>
-				</>
-			),
+			body: <VmSection name={name} vms={vms} onOpen={onOpenVm} onCreate={onCreateVm} />,
 		},
-		...(owner ? [{id: 'containers', label: 'LXC containers', body: <ContainersPanel serverName={name} />}] : []),
+		...(owner ? [{id: 'containers', label: 'LXC containers', body: <ContainersPanel serverName={name} onOpen={onOpenContainer} />}] : []),
 		...(owner
 			? [
 					{id: 'network', label: 'Network', body: <ServerNetwork />},
@@ -203,6 +201,7 @@ export function ServerSheet({
 			kind="server"
 			name={name}
 			pageKey={SERVER_FLEET_ID}
+			lookId={SERVER_FLEET_ID}
 			status={reach}
 			caps={caps}
 			powerState={online ? 'running' : 'stopped'}

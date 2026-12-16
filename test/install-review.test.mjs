@@ -227,7 +227,17 @@ test('a bound store names its machine, and the confirmation waits for a choice',
 	const review = await readFile(new URL('../web/src/beforeInstall.tsx', import.meta.url), 'utf8')
 	const desk = await readFile(new URL('../web/src/desktop/Desktop.tsx', import.meta.url), 'utf8')
 	assert.match(store, /bound \? `App Store for \$\{bound\.name\}` : 'App Store'/)
-	assert.match(store, /const machineName = bound\?\.name \|\| chosen\?\.name \|\| preferredTarget\?\.name \|\| ''/)
+	assert.match(store, /const machineName = bound\?\.name \|\| chosen\?\.name \|\| ''/)
+	assert.doesNotMatch(store, /store-install-on/)
+	assert.doesNotMatch(store, /preferredTarget/)
+	assert.doesNotMatch(store, /Change the target at the top/)
+	assert.match(store, /installAsksForMachine\(/)
+	assert.match(store, /pickerInstallTargets\(/)
+	assert.match(store, /filterInstallTargets\(/)
+	assert.doesNotMatch(store, /showChooser \?/)
+	assert.doesNotMatch(store, /<Icon name="back" size=\{16\} \/> Back/)
+	assert.match(store, /<FilterBar/)
+	assert.match(store, /No machines match\./)
 	assert.match(store, /machineName !== ''/)
 	assert.match(store, /machineName=\{machineName\}/)
 	assert.match(review, /will be installed on \{machineName \|\| 'your server'\}/)
@@ -268,6 +278,6 @@ test('extra access stays checked only for the same permissions and typed paths',
 
 test('store install review stays open until the install request succeeds', async () => {
 	const store = await readFile(new URL('../web/src/screens/Store.tsx', import.meta.url), 'utf8')
-	const block = store.match(/<BeforeInstall[\s\S]*?\/>/)?.[0] ?? ''
-	assert.match(block, /onSuccess:\s*\(\)\s*=>\s*setReviewing\(false\)/)
+	assert.match(store, /onSuccess:\s*\(\)\s*=>\s*setPage\('about'\)/)
+	assert.doesNotMatch(store, /onSuccess:\s*\(\)\s*=>\s*onClose\(\)/)
 })

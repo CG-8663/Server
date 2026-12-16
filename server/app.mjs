@@ -19,6 +19,7 @@ import express from 'express'
 import WebSocket, {WebSocketServer} from 'ws'
 
 import {connectorScriptName} from '../omarchyd/connector.mjs'
+import {MAP_ZOOMS, RADAR_URL, RADAR_ZOOMS, cleanHomeWidgets, forecastUrl, mapTileUrl, placesUrl, radarTileUrl, readForecast, readPlaces, readRadar, tileAt} from '../omarchyd/homeWidgets.mjs'
 import {virtualInterface} from '../omarchyd/system.mjs'
 import {dualProtocolServer, fromLocalProxy, wantsUpgrade} from '../omarchyd/tls.mjs'
 import {linkProxy} from '../omarchyd/proxy-link.mjs'
@@ -29,7 +30,7 @@ import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 import {allowUploadBody} from '../omarchyd/upload-body.mjs'
 
-export const VERSION = '0.9.151'
+export const VERSION = '0.9.164'
 
 /** Close codes the browser may see. 1011 carries why a console was refused. */
 export function relayCloseCode(code) {
@@ -360,6 +361,11 @@ export const ALLOWED = {
 	'backups.gdrive.test': 'mutation',
 	'backups.gdrive.connectExisting': 'mutation',
 	'backups.gdrive.disconnect': 'mutation',
+	'backups.s3.status': 'query',
+	'backups.s3.test': 'mutation',
+	'backups.s3.configure': 'mutation',
+	'backups.s3.connectExisting': 'mutation',
+	'backups.s3.disconnect': 'mutation',
 	// Move from Unraid (owner only, checked in omarchyd)
 	'unraid.status': 'query',
 	'unraid.connect': 'mutation',
@@ -459,6 +465,25 @@ export const ALLOWED = {
 	// Settings: advanced (omarchyd itself re-checks the password for factory reset)
 	'system.logs': 'query',
 	'system.processes': 'query',
+	'looks.list': 'query',
+	'looks.set': 'mutation',
+	// Network boot. Owner only, checked in omarchyd.
+	'netboot.status': 'query',
+	'netboot.turnOn': 'mutation',
+	'netboot.turnOff': 'mutation',
+	'netboot.settings': 'mutation',
+	'netboot.setMachine': 'mutation',
+	'netboot.forgetMachine': 'mutation',
+	'netboot.wake': 'mutation',
+	'netboot.images': 'query',
+	'netboot.publish': 'mutation',
+	'netboot.renameImage': 'mutation',
+	'netboot.removeImage': 'mutation',
+	'netboot.resetDisk': 'mutation',
+	'netboot.saveDisk': 'mutation',
+	'netboot.clearKept': 'mutation',
+	'branding.icon': 'query',
+	'branding.setIcon': 'mutation',
 	'system.endProcesses': 'mutation',
 	'swarm.processes': 'query',
 	'swarm.endProcesses': 'mutation',
@@ -532,7 +557,7 @@ export const ALLOWED = {
 }
 
 // Long-running mutations: omarchyd answers when the operation finishes.
-export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.rename', 'containers.trash', 'containers.mkdir', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.move', 'apps.moveCancel', 'apps.update', 'apps.setPorts', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'apps.importCompose', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.growSystem', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'machines.moveCancel', 'containers.move', 'containers.moveCancel'])
+export const SLOW = new Set(['containers.create', 'containers.images', 'containers.setRootPassword', 'containers.setNixosConfig', 'containers.applyNixosConfig', 'containers.installConnector', 'containers.templateFiles', 'containers.importTemplate', 'containers.downloadTemplate', 'machines.downloadIso', 'containers.files', 'containers.copyToServer', 'containers.rename', 'containers.trash', 'containers.mkdir', 'containers.setResources', 'containers.clone', 'containers.saveTemplate', 'containers.backup', 'containers.restoreBackup', 'containers.stop', 'containers.restart', 'containers.delete', 'containers.snapshot', 'containers.restoreSnapshot', 'hyprland.launch', 'hermes.connect', 'hermes.connectRemote', 'hermes.disconnect', 'hyprland.profileRun', 'unraid.connect', 'unraid.scan', 'unraid.preflight', 'unraid.resync', 'tailscale.login', 'tailscale.ping', 'oidc.setConfig', 'apps.setOidc', 'backups.configure', 'backups.shares', 'backups.restoreApp', 'backups.connectExisting', 'backups.snapshots', 'backups.computerSnapshots', 'backups.setComputer', 'backups.computerFolders', 'backups.gdrive.authFinish', 'backups.gdrive.configure', 'backups.gdrive.test', 'backups.gdrive.connectExisting', 'backups.s3.configure', 'backups.s3.test', 'backups.s3.connectExisting', 'storage.growSystem', 'system.replaceCertificate', 'system.desktopSignIn', 'system.desktopShare', 'omarchy.removeTheme', 'storage.disks', 'storage.createPool', 'storage.addToPool', 'storage.importPool', 'storage.forgetPool', 'files.addShare', 'files.removeShare', 'files.copy', 'files.unarchive', 'files.getThumbnail', 'files.move', 'files.delete', 'files.emptyTrash', 'files.search', 'files.list', 'swarm.files.list', 'swarm.files.recents', 'files.transfer', 'files.fleetRecents', 'apps.install', 'apps.move', 'apps.moveCancel', 'apps.update', 'apps.setPorts', 'apps.uninstall', 'apps.start', 'apps.stop', 'apps.restart', 'appStore.registry', 'appStore.app', 'appStore.addRepository', 'appStore.refresh', 'apps.importCompose', 'omarchy.plugins', 'omarchy.installPlugin', 'omarchy.updatePlugins', 'files.updateShare', 'files.setSharePassword', 'apps.logs', 'swarm.action', 'system.update', 'system.logs', 'machines.create', 'machines.installConnector', 'machines.uninstall', 'machines.snapshot', 'machines.revertSnapshot', 'machines.deleteSnapshot', 'machines.resizeDisk', 'machines.addDisk', 'machines.restart', 'machines.applyNixosConfig', 'machines.start', 'machines.hibernate', 'machines.updateCloudInit', 'machines.details', 'machines.node', 'wifi.connect', 'wifi.networks', 'system.setHostname', 'hardware.internalStorage.getDevices', 'hardware.raid.addDevice', 'hardware.raid.addMirror', 'hardware.raid.addAccelerator', 'hardware.raid.replaceDevice', 'hardware.raid.transitionToFailsafeRaidz', 'storage.unmount', 'storage.mount', 'storage.format', 'swarm.storage.disks', 'swarm.storage.unmount', 'swarm.storage.mount', 'swarm.storage.format', 'swarm.storage.growSystem', 'swarm.storage.pools', 'swarm.storage.importable', 'swarm.storage.createPool', 'swarm.storage.addToPool', 'swarm.storage.importPool', 'swarm.storage.forgetPool', 'swarm.storage.scrub', 'assistant.approve', 'clips.paste', 'clips.addFile', 'clips.fleetList', 'swarm.updateConnector', 'swarm.updateAllConnectors', 'swarm.services.list', 'swarm.services.logs', 'swarm.services.control', 'swarm.files.copyToServer', 'swarm.files.copyFromServer', 'machines.move', 'machines.moveCancel', 'containers.move', 'containers.moveCancel', 'netboot.turnOn'])
 export const timeoutFor = (path) => (SLOW.has(path) ? 30 * 60 * 1000 : path === 'system.updateReady' ? 75_000 : 20_000)
 
 // An IPv6 address in a URL needs brackets; req.hostname and URL.hostname may already have them.
@@ -1113,11 +1138,15 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const jsonClipboard = express.json({limit: '256kb'})
 	// omarchyd takes up to 100,000 bytes for one assistant message, so the proxy must not cut it at 64 KB.
 	const jsonAssistant = express.json({limit: 100_000})
+	const jsonIcon = express.json({limit: 990_000})
 	api.use((req, res, next) => {
 		if (req.path === '/rpc/hyprland.clipboardWrite') return jsonClipboard(req, res, next)
 		// A pasted docker-compose.yml can be up to 200 KB.
 		if (req.path === '/rpc/apps.importCompose') return jsonClipboard(req, res, next)
 		if (req.path === '/assistant/stream') return jsonAssistant(req, res, next)
+		// A machine's own picture (under 96 KB), and this server's icon at five sizes (under 1 MB together).
+		if (req.path === '/rpc/looks.set' || req.path === '/rpc/swarm.pair') return jsonClipboard(req, res, next)
+		if (req.path === '/rpc/branding.setIcon') return jsonIcon(req, res, next)
 		return json64k(req, res, next)
 	})
 	api.use((req, res, next) => {
@@ -1725,8 +1754,10 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	const cleanTempPicks = (value) => cleanPicks(value, TEMP_ID)
 	const cleanStatPicks = (value) => cleanPicks(value, STAT_ID)
 	const cleanDashboardWidgets = (value) => cleanPicks(value, STAT_ID)
-	// Home section order. The same ids as web/src/home/sections.ts. An older list of three is still accepted.
-	const DASHBOARD_SECTION_IDS = ['now', 'over-time', 'activity', 'places', 'pins']
+	// Home section order. The same ids as web/src/home/sections.ts. An older list of three, or of five
+	// (before Widgets), is still accepted; Widgets goes first in it.
+	const DASHBOARD_SECTION_IDS = ['widgets', 'now', 'over-time', 'activity', 'places', 'pins']
+	const BEFORE_WIDGETS_IDS = DASHBOARD_SECTION_IDS.filter((id) => id !== 'widgets')
 	const LEGACY_SECTION_IDS = ['performance', 'activity', 'places']
 	const cleanDashboardSections = (value) => {
 		if (!Array.isArray(value)) return {ok: false}
@@ -1737,8 +1768,9 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 		let order = null
 		if (ids.length === DASHBOARD_SECTION_IDS.length && ids.every((id) => DASHBOARD_SECTION_IDS.includes(id))) order = ids
+		else if (ids.length === BEFORE_WIDGETS_IDS.length && ids.every((id) => BEFORE_WIDGETS_IDS.includes(id))) order = ['widgets', ...ids]
 		else if (ids.length === LEGACY_SECTION_IDS.length && ids.every((id) => LEGACY_SECTION_IDS.includes(id))) {
-			order = []
+			order = ['widgets']
 			for (const id of ids) {
 				if (id === 'performance') order.push('now', 'over-time')
 				else order.push(id)
@@ -1830,7 +1862,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	api.post('/prefs', catchSave(async (req, res) => {
 		const session = requireSession(req, res)
 		if (!session) return
-		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, pins, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
+		const {theme, darkTheme, lightTheme, pictureTheme, accent, customBrandHsl, omarchyBackground, omarchySync, omarchyTheme, solidColor, backgroundFit, assistantLook, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, homeWidgets, pins, tempPicks, tempUnit, dismissedTutorials} = req.body ?? {}
 		const patch = {}
 		// How the assistant looks for this account (character, name, motion). Appearance only: it never
 		// reaches the assistant itself. Checked field by field; anything else is dropped.
@@ -1940,6 +1972,12 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				patch.dashboardSections = order.value
 			}
 		}
+		// Home widgets (weather, notes, clocks, links) for this account. Null is none.
+		if (homeWidgets !== undefined) {
+			const list = cleanHomeWidgets(homeWidgets)
+			if (!list.ok) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad widgets'}})
+			patch.homeWidgets = list.value
+		}
 		// Home pins. The same list on every phone and desktop signed in to this account.
 		// pinsMerge is a first copy from a browser that has never read a saved list. It adds to
 		// the list already stored. A later edit sends pins alone and replaces the list.
@@ -1962,6 +2000,112 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 		res.json({prefs: await savePrefs(session.accountId, patch)})
 	}))
+
+	// Weather for the Home widget, from Open-Meteo. The server asks, so the browser never talks to
+	// another site, and a place asked by several people or screens is asked once every ten minutes.
+	const weatherCache = new Map()
+	const weatherAsk = async (key, url, read) => {
+		const hit = weatherCache.get(key)
+		if (hit && Date.now() - hit.at < 10 * 60_000) return hit.value
+		const r = await fetchImpl(url, {signal: AbortSignal.timeout(8000), headers: {accept: 'application/json'}})
+		if (!r.ok) throw new Error(`weather ${r.status}`)
+		const value = read(await r.json())
+		if (weatherCache.size > 200) weatherCache.delete(weatherCache.keys().next().value)
+		weatherCache.set(key, {at: Date.now(), value})
+		return value
+	}
+	api.get('/weather', async (req, res) => {
+		const session = requireSession(req, res)
+		if (!session) return
+		const lat = Number(req.query.lat)
+		const lon = Number(req.query.lon)
+		if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return res.status(400).json({error: {code: 'BAD_REQUEST', message: 'Bad place'}})
+		const la = Math.round(lat * 100) / 100
+		const lo = Math.round(lon * 100) / 100
+		try {
+			const forecast = await weatherAsk(`f:${la},${lo}`, forecastUrl(la, lo), readForecast)
+			if (!forecast) return res.status(502).json({error: {code: 'UPSTREAM', message: 'The weather service sent something unexpected.'}})
+			res.set('Cache-Control', 'no-store').json({forecast})
+		} catch {
+			res.status(502).json({error: {code: 'UPSTREAM', message: 'Couldn’t reach the weather service from this server.'}})
+		}
+	})
+	api.get('/weather/places', async (req, res) => {
+		const session = requireSession(req, res)
+		if (!session) return
+		const q = String(req.query.q ?? '').replace(/\s+/g, ' ').trim()
+		if (q.length < 2 || q.length > 80) return res.json({places: []})
+		try {
+			res.set('Cache-Control', 'no-store').json({places: await weatherAsk(`p:${q.toLowerCase()}`, placesUrl(q), readPlaces)})
+		} catch {
+			res.status(502).json({error: {code: 'UPSTREAM', message: 'Couldn’t reach the weather service from this server.'}})
+		}
+	})
+
+	// Rain radar for the weather widget: which frames there are, then the radar and map pictures,
+	// passed on from RainViewer and CARTO so the browser talks only to this server. Kept a few minutes.
+	let radarList = null
+	const radarFrames = async () => {
+		if (radarList && Date.now() - radarList.at < 4 * 60_000) return radarList.value
+		const r = await fetchImpl(RADAR_URL, {signal: AbortSignal.timeout(8000), headers: {accept: 'application/json'}})
+		if (!r.ok) throw new Error(`radar ${r.status}`)
+		const value = readRadar(await r.json())
+		if (!value) throw new Error('radar answer')
+		radarList = {at: Date.now(), value}
+		return value
+	}
+	const tileCache = new Map()
+	const TILE_MAX = 800
+	const passTile = async (res, key, url, maxAge) => {
+		let hit = tileCache.get(key)
+		if (!hit || Date.now() - hit.at > maxAge) {
+			const r = await fetchImpl(url, {signal: AbortSignal.timeout(10_000), headers: {accept: 'image/png', 'user-agent': 'MyOwnDataCenter (self-hosted home server)'}})
+			if (!r.ok) return res.status(r.status === 404 ? 404 : 502).end()
+			const body = Buffer.from(await r.arrayBuffer())
+			if (body.length > 512 * 1024) return res.status(502).end()
+			hit = {at: Date.now(), body, type: /^image\/(png|webp|jpeg)$/.test(r.headers.get('content-type') ?? '') ? r.headers.get('content-type') : 'image/png'}
+			tileCache.delete(key)
+			tileCache.set(key, hit)
+			while (tileCache.size > TILE_MAX) tileCache.delete(tileCache.keys().next().value)
+		}
+		res.set({'Content-Type': hit.type, 'Cache-Control': `private, max-age=${Math.round(maxAge / 1000)}`, 'X-Content-Type-Options': 'nosniff'}).end(hit.body)
+	}
+	api.get('/weather/radar', async (req, res) => {
+		const session = requireSession(req, res)
+		if (!session) return
+		try {
+			const {frames} = await radarFrames()
+			res.set('Cache-Control', 'no-store').json({frames: frames.map((f) => f.time), zooms: RADAR_ZOOMS, credit: {radar: 'RainViewer', map: '© OpenStreetMap contributors, © CARTO'}})
+		} catch {
+			res.status(502).json({error: {code: 'UPSTREAM', message: 'Couldn’t reach the radar service from this server.'}})
+		}
+	})
+	api.get('/weather/radar/:time/:z/:x/:y.png', async (req, res) => {
+		const session = requireSession(req, res)
+		if (!session) return
+		const at = tileAt(req.params.z, req.params.x, req.params.y, RADAR_ZOOMS)
+		if (!at) return res.status(400).end()
+		try {
+			const {host, frames} = await radarFrames()
+			const frame = frames.find((f) => String(f.time) === req.params.time)
+			if (!frame) return res.status(404).end()
+			await passTile(res, `r:${frame.time}:${at.z}:${at.x}:${at.y}`, radarTileUrl(host, frame.path, at), 30 * 60_000)
+		} catch {
+			if (!res.headersSent) res.status(502).end()
+		}
+	})
+	api.get('/weather/map/:style/:z/:x/:y.png', async (req, res) => {
+		const session = requireSession(req, res)
+		if (!session) return
+		const style = req.params.style === 'light' ? 'light' : req.params.style === 'dark' ? 'dark' : null
+		const at = tileAt(req.params.z, req.params.x, req.params.y, MAP_ZOOMS)
+		if (!style || !at) return res.status(400).end()
+		try {
+			await passTile(res, `m:${style}:${at.z}:${at.x}:${at.y}`, mapTileUrl(style, at), 24 * 60 * 60_000)
+		} catch {
+			if (!res.headersSent) res.status(502).end()
+		}
+	})
 
 	// The desktop's own layout and look (wallpaper, style, dock, icons), per account, so every
 	// browser you sign in on shows the same desktop. The browser checks the contents when it reads them.
@@ -3081,14 +3225,27 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 							stopWatching()
 							upstream.on('message', (data, isBinary) => client.readyState === WebSocket.OPEN && client.send(data, {binary: isBinary}))
 							client.on('message', (data, isBinary) => upstream.readyState === WebSocket.OPEN && upstream.send(data, {binary: isBinary}))
-							upstream.on('close', (code) => {
+							upstream.on('close', (code, reason) => {
 								if (client.readyState !== WebSocket.OPEN) return
-								if (code === 1006) client.terminate()
-								else client.close(1000)
+								// Pass omarchyd's reason through, so the connector's log says why (replaced by
+								// another connection from that computer, …). One it can't pass on still says so.
+								const why = String(reason ?? '').slice(0, 120)
+								const sendable = (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999)
+								try {
+									if (sendable) client.close(code, why)
+									else client.close(4001, 'The server ended this connection without a reason')
+								} catch {
+									client.terminate()
+								}
 							})
 							client.on('close', () => upstream.readyState === WebSocket.OPEN && upstream.close(1000))
 							upstream.on('error', () => client.terminate())
-							client.on('error', () => upstream.terminate())
+							// A frame from the connector that can't be read ends its connection without a close
+							// frame (the connector logs only "Connection closed"): say why here.
+							client.on('error', (e) => {
+								console.error(`[server] connector connection: ${String(e?.message ?? e).slice(0, 160)}`)
+								upstream.terminate()
+							})
 							// Keep it open through idle stretches (pings and pongs pass between omarchyd and the connector).
 							upstream.on('ping', (d) => client.readyState === WebSocket.OPEN && client.ping(d))
 							client.on('pong', (d) => upstream.readyState === WebSocket.OPEN && upstream.pong(d))
@@ -3465,6 +3622,7 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 			const data = await authedCall(req, path, kind, input)
 			// Remote access switched (here or after a check): the gate learns it now, not in 10 s.
 			if (path.startsWith('connect.')) gate.refresh().catch(() => {})
+			if (path === 'branding.setIcon') app.brandingChanged()
 			res.json({data: data ?? null})
 		} catch (error) {
 			if (error instanceof BackendError && error.code === 'UNAUTHORIZED' && !store.getSession(req.sid)) setCookie(res, '', 0)
@@ -3916,6 +4074,37 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 	app.use('/api', api)
 
 	// ---- PWA -----------------------------------------------------------------
+	// This server's own icon, when the owner set one: served at the standard icon paths, so the browser
+	// tab, the home-screen icon and the installed app all pick it up. The standard icon otherwise.
+	const ICON_PATHS = {'/favicon.ico': 32, '/favicon-32.png': 32, '/favicon-64.png': 64, '/icon-180.png': 180, '/icon-192.png': 192, '/icon-512.png': 512, '/icon-512-maskable.png': 512}
+	let brandingSeen = {at: 0, icon: null}
+	const brandingIcon = async () => {
+		if (Date.now() - brandingSeen.at < 10_000) return brandingSeen.icon
+		const base = getClient()?.baseUrl
+		let icon = null
+		if (base) {
+			try {
+				const r = await fetchImpl(`${base}/internal/branding`, {signal: AbortSignal.timeout(3000)})
+				icon = r.ok ? ((await r.json())?.icon ?? null) : null
+			} catch {
+				icon = brandingSeen.icon
+			}
+		}
+		brandingSeen = {at: Date.now(), icon}
+		return icon
+	}
+	app.brandingChanged = () => (brandingSeen = {at: 0, icon: null})
+	app.get(Object.keys(ICON_PATHS), async (req, res, next) => {
+		try {
+			if (!(await brandingIcon())) return next()
+			const r = await fetchImpl(`${getClient().baseUrl}/internal/branding/icon-${ICON_PATHS[req.path]}.png`, {signal: AbortSignal.timeout(3000)})
+			if (!r.ok) return next()
+			res.set({'Content-Type': 'image/png', 'Cache-Control': 'no-cache'}).send(Buffer.from(await r.arrayBuffer()))
+		} catch {
+			next()
+		}
+	})
+
 	if (staticDir && existsSync(staticDir)) {
 		app.use('/assets', express.static(join(staticDir, 'assets'), {immutable: true, maxAge: '1y'}))
 		app.use('/assets', (_req, res) => res.status(404).end())

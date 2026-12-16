@@ -36,6 +36,15 @@ import {
 	parseAuthCodeInput,
 	pkceChallenge,
 } from './gdrive.mjs'
+import {
+	S3_PROVIDERS,
+	cleanS3Config,
+	cleanS3Credentials,
+	cleanS3Provider,
+	createS3Client,
+	resticS3Repo,
+	s3ProviderLabel,
+} from './s3.mjs'
 import {RpcError} from './rpc.mjs'
 import {stoppedMessage} from './exec-error.mjs'
 
@@ -58,6 +67,7 @@ const APP_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 const DEFAULTS = {
 	nas: null, // {host, port?, share, folder, username, domain?}
 	gdrive: null, // {enabled, mode: 'direct'|'mirror', folderName, folderId, email, displayName, packSizeMiB, quotaPausedUntil, quota}
+	s3: {}, // {r2?: {enabled, mode, accountId?, endpoint, region, bucket, prefix, packSizeMiB}, backblaze?: {...}}
 	repo: '/Home/Backups/Omarchy Server',
 	include: {apps: true, settings: true, machineBackups: false},
 	customPaths: [],
@@ -190,7 +200,7 @@ export function defaultSpawn(cmd, args, {env, input, onLine, timeout = 6 * 60 * 
 	})
 }
 
-export function createBackups({dataDir, home = os.homedir(), serverDataDir = join(home, '.config', 'omarchy-server'), files, apps, swarm = null, run = defaultSpawn, fetchImpl = globalThis.fetch, arch = os.arch() === 'arm64' ? 'arm64' : 'amd64', resticPath = null, unshare = true, now = () => Date.now(), timers = true, gdriveOptions = {}}) {
+export function createBackups({dataDir, home = os.homedir(), serverDataDir = join(home, '.config', 'omarchy-server'), files, apps, swarm = null, run = defaultSpawn, fetchImpl = globalThis.fetch, arch = os.arch() === 'arm64' ? 'arm64' : 'amd64', resticPath = null, unshare = true, now = () => Date.now(), timers = true, gdriveOptions = {}, s3Options = {}}) {
 	const backupNotice = (auth, name, ok, error) => {
 		const lead = ok ? (name ? `Backup of ${name} finished` : 'Backup finished') : (name ? `Backup of ${name} didn’t finish` : 'Backup didn’t finish')
 		const detail = !ok && error ? String(error).replace(/\s+/g, ' ').trim().slice(0, 160) : ''
@@ -235,24 +245,67 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}),
 		...gdriveOptions,
 	})
+	const hasNas = () => !!config.nas
 	const hasGdrive = () => !!(config.gdrive?.enabled && config.gdrive?.folderId && secrets.gdriveRefreshToken)
-	const hasTarget = () => !!config.nas || hasGdrive()
-	const isDirectDrive = () => hasGdrive() && config.gdrive.mode === 'direct' && !config.nas
-	const packSizeArgs = () => {
-		const mib = clampInt(config.gdrive?.packSizeMiB, 16, 128, 64)
-		return hasGdrive() ? ['--pack-size', String(mib)] : []
+	const s3Config = (provider) => (plainObject(config.s3) ? (config.s3[provider] ?? null) : null)
+	const s3Creds = (provider) => ({
+		accessKeyId: String(secrets[`s3_${provider}_accessKeyId`] ?? ''),
+		secretAccessKey: String(secrets[`s3_${provider}_secretAccessKey`] ?? ''),
+	})
+	const hasS3 = (provider) => {
+		const cfg = s3Config(provider)
+		const creds = s3Creds(provider)
+		return !!(cfg?.enabled && cfg.endpoint && cfg.bucket && creds.accessKeyId && creds.secretAccessKey)
 	}
-	async function withServerRepo(fn, {forceDirect = false} = {}) {
+	const activeS3Providers = () => S3_PROVIDERS.filter((p) => hasS3(p))
+	const hasAnyS3 = () => activeS3Providers().length > 0
+	const hasTarget = () => hasNas() || hasGdrive() || hasAnyS3()
+	const targetCount = () => (hasNas() ? 1 : 0) + (hasGdrive() ? 1 : 0) + activeS3Providers().length
+	const isDirectDrive = () => hasGdrive() && config.gdrive.mode === 'direct' && targetCount() === 1
+	const directS3Provider = () => {
+		const active = activeS3Providers()
+		return active.length === 1 && targetCount() === 1 && s3Config(active[0])?.mode === 'direct' ? active[0] : null
+	}
+	const isDirectCloud = () => isDirectDrive() || !!directS3Provider()
+	const packSizeArgs = () => {
+		const dS3 = directS3Provider()
+		if (dS3) return ['--pack-size', String(clampInt(s3Config(dS3)?.packSizeMiB, 16, 128, 64))]
+		if (isDirectDrive()) return ['--pack-size', String(clampInt(config.gdrive?.packSizeMiB, 16, 128, 64))]
+		const sizes = []
+		if (hasGdrive()) sizes.push(clampInt(config.gdrive?.packSizeMiB, 16, 128, 64))
+		for (const p of activeS3Providers()) sizes.push(clampInt(s3Config(p)?.packSizeMiB, 16, 128, 64))
+		return sizes.length ? ['--pack-size', String(Math.max(...sizes))] : []
+	}
+	const allowInsecureS3 = s3Options.allowInsecureEndpoint === true
+	const makeS3Client = (provider, cfgOverride = null, credsOverride = null) =>
+		createS3Client({
+			config: {...(cfgOverride ?? s3Config(provider)), provider},
+			credentials: credsOverride ?? s3Creds(provider),
+			fetchImpl,
+			now,
+			...s3Options,
+		})
+	async function withServerRepo(fn, {forceDirect = false, forceS3Provider = null} = {}) {
+		const s3Provider = forceS3Provider ?? (!forceDirect ? directS3Provider() : null)
+		if (s3Provider) {
+			const cfg = s3Config(s3Provider)
+			const creds = s3Creds(s3Provider)
+			if (!cfg?.endpoint || !cfg?.bucket || !creds.accessKeyId || !creds.secretAccessKey) {
+				throw new RpcError('PRECONDITION_FAILED', `Connect ${s3ProviderLabel(s3Provider)} first`)
+			}
+			const {repoUrl, env} = resticS3Repo({...cfg, provider: s3Provider}, creds, 'server', {allowInsecureEndpoint: allowInsecureS3})
+			return await fn(repoUrl, null, env)
+		}
 		if (forceDirect || isDirectDrive()) {
 			if (!config.gdrive?.folderId || !secrets.gdriveRefreshToken) throw new RpcError('PRECONDITION_FAILED', 'Connect Google Drive first')
 			const bridge = await gdrive.startResticBridge(config.gdrive.folderId, {repoPrefix: 'server'})
 			try {
-				return await fn(bridge.repoUrl, bridge)
+				return await fn(bridge.repoUrl, bridge, null)
 			} finally {
 				await bridge.close()
 			}
 		}
-		return fn(await serverRepo(), null)
+		return fn(await serverRepo(), null, null)
 	}
 
 	const plainObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -440,9 +493,9 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	const serverRepo = async () => join(await repoReal(), 'server')
 	const computerRepo = async (id) => join(await repoReal(), 'computers', id)
 	const computerKey = (id) => join(dir, 'computers', `${id}.key`)
-	async function restic(args, {inside = false, onLine, timeout, repo = null, passwordFile = keyFile} = {}) {
+	async function restic(args, {inside = false, onLine, timeout, repo = null, passwordFile = keyFile, extraEnv = null} = {}) {
 		const {path} = await ensureEngine()
-		const env = {...baseEnv(), RESTIC_REPOSITORY: repo ?? (await serverRepo()), RESTIC_PASSWORD_FILE: passwordFile, RESTIC_CACHE_DIR: join(dir, 'cache'), RESTIC_PROGRESS_FPS: '0.5'}
+		const env = {...baseEnv(), ...(extraEnv ?? {}), RESTIC_REPOSITORY: repo ?? (await serverRepo()), RESTIC_PASSWORD_FILE: passwordFile, RESTIC_CACHE_DIR: join(dir, 'cache'), RESTIC_PROGRESS_FPS: '0.5'}
 		if (inside && unshare) return run('podman', ['unshare', path, ...args], {env, onLine, timeout})
 		return run(path, args, {env, onLine, timeout})
 	}
@@ -636,13 +689,13 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			}
 		}
 	}
-	async function backupOne(paths, tags, extra, step, base, span, {repo = null} = {}) {
+	async function backupOne(paths, tags, extra, step, base, span, {repo = null, extraEnv = null} = {}) {
 		job = {...job, step, progress: base}
 		const args = ['backup', ...packSizeArgs(), '--json', '--host', 'omarchy-server', ...tags.flatMap((t) => ['--tag', t]), ...extra, ...paths]
 		let stdout = ''
 		let warning
 		try {
-			stdout = (await restic(args, {inside: tags.some((t) => t.startsWith('app:')), repo, onLine: progressLine(base, span, step)})).stdout
+			stdout = (await restic(args, {inside: tags.some((t) => t.startsWith('app:')), repo, extraEnv, onLine: progressLine(base, span, step)})).stdout
 		} catch (e) {
 			if (e?.code !== 3) throw e
 			stdout = e.stdout ?? ''
@@ -666,7 +719,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (job) throw new RpcError('CONFLICT', 'A backup is already running')
 		// Claim it before the first await, so a second request in the meantime is refused too.
 		job = {step: 'Getting ready', progress: 0, startedAt: now()}
-		const entry = {id: randomBytes(4).toString('hex'), reason, startedAt: job.startedAt, endedAt: null, ok: false, error: null, items: [], added: 0, nas: null, gdrive: null}
+		const entry = {id: randomBytes(4).toString('hex'), reason, startedAt: job.startedAt, endedAt: null, ok: false, error: null, items: [], added: 0, nas: null, gdrive: null, s3: null}
 		try {
 			if (!hasTarget() || !(await hasKey())) throw new RpcError('PRECONDITION_FAILED', 'Set up backups first')
 			history.unshift(entry)
@@ -677,8 +730,11 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 		const done = (async () => {
 			try {
-				const direct = isDirectDrive()
-				const runCore = async (repoUrl, bridge) => {
+				const directS3 = directS3Provider()
+				const directDrive = isDirectDrive()
+				const direct = directDrive || !!directS3
+				const s3Targets = activeS3Providers()
+				const runCore = async (repoUrl, bridge, extraEnv = null) => {
 					if (!direct) await ensureRepo({allowInit: false})
 					const targets = config.include.apps ? await apps.backupTargets() : []
 					const customPaths = Array.isArray(config.customPaths) ? config.customPaths : []
@@ -693,7 +749,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 							await apps.pauseForBackup(app.id).catch(() => {})
 						}
 						try {
-							const r = await backupOne([app.dir], [`app:${app.id}`], [], `Saving ${app.name}`, n * span, span, {repo: repoUrl})
+							const r = await backupOne([app.dir], [`app:${app.id}`], [], `Saving ${app.name}`, n * span, span, {repo: repoUrl, extraEnv})
 							entry.items.push({kind: 'app', id: app.id, name: app.name, ok: true, added: r.added, ...(r.warning ? {warning: r.warning} : {})})
 							entry.added += r.added
 						} catch (e) {
@@ -709,7 +765,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 					if (config.include.settings) {
 						try {
 							const paths = [dataDir, ...((await exists(serverDataDir)) ? [serverDataDir] : [])]
-							const r = await backupOne(paths, ['settings'], settingsExcludes().flatMap((x) => ['--exclude', x]), 'Saving server settings', n * span, span, {repo: repoUrl})
+							const r = await backupOne(paths, ['settings'], settingsExcludes().flatMap((x) => ['--exclude', x]), 'Saving server settings', n * span, span, {repo: repoUrl, extraEnv})
 							entry.items.push({kind: 'settings', name: 'Server settings', ok: true, added: r.added, ...(r.warning ? {warning: r.warning} : {})})
 							entry.added += r.added
 						} catch (e) {
@@ -721,7 +777,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 						try {
 							const {real} = await files.resolve('/Home/Backups/Machines', {mustExist: false})
 							if (await exists(real)) {
-								const r = await backupOne([real], ['machines'], [], 'Saving VM backups', n * span, span, {repo: repoUrl})
+								const r = await backupOne([real], ['machines'], [], 'Saving VM backups', n * span, span, {repo: repoUrl, extraEnv})
 								entry.items.push({kind: 'machines', name: 'VM backups', ok: true, added: r.added, ...(r.warning ? {warning: r.warning} : {})})
 								entry.added += r.added
 							}
@@ -734,7 +790,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 						const label = basename(vp) || vp
 						try {
 							const {real} = await files.resolve(vp, {mustExist: true})
-							const r = await backupOne([real], [`folder:${encodeURIComponent(vp)}`], [], `Saving ${label}`, n * span, span, {repo: repoUrl})
+							const r = await backupOne([real], [`folder:${encodeURIComponent(vp)}`], [], `Saving ${label}`, n * span, span, {repo: repoUrl, extraEnv})
 							entry.items.push({kind: 'folder', id: vp, name: label, ok: true, added: r.added, ...(r.warning ? {warning: r.warning} : {})})
 							entry.added += r.added
 						} catch (e) {
@@ -747,14 +803,14 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 					if (bridgeStats?.authError) throw bridgeStats.authError
 					job = {...job, step: 'Tidying old backups', progress: direct ? 0.9 : 0.72}
 					const k = config.keep
-					await restic(['forget', ...packSizeArgs(), '--group-by', 'host,tags', '--keep-daily', String(k.daily), '--keep-weekly', String(k.weekly), '--keep-monthly', String(k.monthly), '--keep-last', '1', '--prune'], {inside: !direct, repo: repoUrl})
+					await restic(['forget', ...packSizeArgs(), '--group-by', 'host,tags', '--keep-daily', String(k.daily), '--keep-weekly', String(k.weekly), '--keep-monthly', String(k.monthly), '--keep-last', '1', '--prune'], {inside: !direct, repo: repoUrl, extraEnv})
 					if (now() - (config.lastCheckAt ?? 0) > 7 * 86400_000) {
 						job = {...job, step: 'Checking the backups', progress: direct ? 0.94 : 0.76}
-						await restic(['check', direct ? '--read-data-subset=1%' : '--read-data-subset=2%'], {inside: !direct, repo: repoUrl})
+						await restic(['check', direct ? '--read-data-subset=1%' : '--read-data-subset=2%'], {inside: !direct, repo: repoUrl, extraEnv})
 						config.lastCheckAt = now()
 						await saveConfig()
 					}
-					if (direct && bridge) {
+					if (directDrive && bridge) {
 						const st = bridge.stats()
 						if (st.quotaError) throw st.quotaError
 						if (st.authError) throw st.authError
@@ -764,8 +820,18 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 							await saveConfig().catch(() => {})
 						}
 					}
+					if (directS3) {
+						entry.s3 = {[directS3]: {ok: true, mode: 'direct', uploadedBytes: entry.added}}
+					}
 				}
-				if (direct) {
+				if (directS3) {
+					try {
+						await withServerRepo(runCore, {forceS3Provider: directS3})
+					} catch (e) {
+						entry.s3 = {[directS3]: {ok: false, mode: 'direct', error: e.message}}
+						throw e
+					}
+				} else if (directDrive) {
 					try {
 						await withServerRepo(runCore, {forceDirect: true})
 					} catch (e) {
@@ -779,22 +845,25 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 						}
 					}
 				} else {
-					await runCore(await serverRepo(), null)
+					await runCore(await serverRepo(), null, null)
+					const mirrorCount = (config.nas ? 1 : 0) + (hasGdrive() ? 1 : 0) + s3Targets.length
+					const slice = 0.2 / Math.max(1, mirrorCount)
+					let mirrorIdx = 0
 					if (config.nas) {
-						job = {...job, step: 'Copying to the NAS', progress: 0.8}
+						const baseP = 0.8 + mirrorIdx++ * slice
+						job = {...job, step: 'Copying to the NAS', progress: baseP}
 						try {
-							const m = await mirrorOnce((f) => (job = {...job, progress: 0.8 + (hasGdrive() ? 0.1 : 0.2) * f}))
+							const m = await mirrorOnce((f) => (job = {...job, progress: baseP + slice * f}))
 							entry.nas = {ok: true, ...m}
 						} catch (e) {
 							entry.nas = {ok: false, error: e.message}
 						}
 					}
 					if (hasGdrive()) {
-						const baseP = config.nas ? 0.9 : 0.8
-						const spanP = config.nas ? 0.1 : 0.2
+						const baseP = 0.8 + mirrorIdx++ * slice
 						job = {...job, step: 'Uploading encrypted backup to Google Drive', progress: baseP}
 						try {
-							const m = await mirrorGdriveOnce((f) => (job = {...job, progress: baseP + spanP * f}))
+							const m = await mirrorGdriveOnce((f) => (job = {...job, progress: baseP + slice * f}))
 							entry.gdrive = {ok: true, mode: 'mirror', ...m}
 							if (config.gdrive.quotaPausedUntil) {
 								config.gdrive.quotaPausedUntil = 0
@@ -810,11 +879,22 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 							}
 						}
 					}
+					for (const provider of s3Targets) {
+						const baseP = 0.8 + mirrorIdx++ * slice
+						job = {...job, step: `Uploading encrypted backup to ${s3ProviderLabel(provider)}`, progress: baseP}
+						try {
+							const m = await mirrorS3Once(provider, (f) => (job = {...job, progress: baseP + slice * f}))
+							entry.s3 = {...(entry.s3 ?? {}), [provider]: {ok: true, mode: 'mirror', ...m}}
+						} catch (e) {
+							entry.s3 = {...(entry.s3 ?? {}), [provider]: {ok: false, mode: 'mirror', error: e.message}}
+						}
+					}
 				}
 				const failed = entry.items.filter((i) => !i.ok)
 				const nasOk = !config.nas || !!entry.nas?.ok
 				const driveOk = !hasGdrive() || !!entry.gdrive?.ok
-				entry.ok = !failed.length && nasOk && driveOk
+				const failedS3 = s3Targets.find((p) => !entry.s3?.[p]?.ok)
+				entry.ok = !failed.length && nasOk && driveOk && !failedS3
 				entry.error = failed.length
 					? `${failed.map((i) => i.name).join(', ')}: ${failed[0].error}`
 					: !nasOk
@@ -823,7 +903,9 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 							? entry.gdrive?.quotaPaused
 								? entry.gdrive.error
 								: `Saved on this server, but Google Drive upload failed: ${entry.gdrive?.error}`
-							: null
+							: failedS3
+								? `Saved on this server, but ${s3ProviderLabel(failedS3)} upload failed: ${entry.s3?.[failedS3]?.error}`
+								: null
 			} catch (e) {
 				entry.ok = false
 				entry.error = e.message
@@ -871,7 +953,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 	async function ensureComputerRepo(id, {allowInit = true} = {}) {
 		if (!allowInit) {
 			const real = await repoReal({create: false}).catch(() => null)
-			if (!real || (!isDirectDrive() && !(await exists(join(real, 'server', 'config')))) || !(await exists(join(real, 'computers', id, 'config')))) {
+			if (!real || (!isDirectCloud() && !(await exists(join(real, 'server', 'config')))) || !(await exists(join(real, 'computers', id, 'config')))) {
 				throw new RpcError('PRECONDITION_FAILED', 'The backup folder is empty or missing. Is the drive connected?')
 			}
 		}
@@ -935,6 +1017,17 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			const root = await repoReal({create: false})
 			return gdrive.mirrorLocalRepo(config.gdrive.folderId, root, {onProgress, prefix})
 		}))
+	const s3MirrorChains = new Map()
+	const mirrorS3Once = (provider, onProgress, {prefix = ''} = {}) => {
+		const prev = s3MirrorChains.get(provider) ?? Promise.resolve()
+		const next = prev.catch(() => {}).then(async () => {
+			if (!hasS3(provider)) throw new RpcError('PRECONDITION_FAILED', `${s3ProviderLabel(provider)} isn’t connected`)
+			const root = await repoReal({create: false})
+			return makeS3Client(provider).mirrorLocalRepo(root, {onProgress, prefix})
+		})
+		s3MirrorChains.set(provider, next)
+		return next
+	}
 	const DEFAULT_COMPUTER = {enabled: false, folders: [], schedule: {frequency: 'daily', hour: 1, weekday: 0}, lastSuccessAt: 0, lastAttemptAt: 0, failures: 0, failedSlot: 0}
 	const computerConfig = (id) => ({...structuredClone(DEFAULT_COMPUTER), ...(config.computers?.[id] ?? {})})
 	const COMPUTER_RETRY_DELAYS = [0, 30 * 60_000, 2 * 60 * 60_000]
@@ -1096,7 +1189,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		if (!c.enabled || !c.folders.length) throw new RpcError('PRECONDITION_FAILED', `Choose ${a.name}’s folders first`)
 		if (!a.on) throw new RpcError('FORBIDDEN', `Backups aren’t switched on for ${a.name}`)
 		if (!a.online) throw new RpcError('PRECONDITION_FAILED', `${a.name} is offline right now`)
-		const entry = {id: randomBytes(4).toString('hex'), computer: a.id, name: a.name, reason, startedAt: now(), endedAt: null, ok: false, error: null, items: [], added: 0, nas: null}
+		const entry = {id: randomBytes(4).toString('hex'), computer: a.id, name: a.name, reason, startedAt: now(), endedAt: null, ok: false, error: null, items: [], added: 0, nas: null, s3: null}
 		// Claim it before the first await, so a second request in the meantime is refused too.
 		computerJobs.set(a.id, {step: 'Getting ready', progress: 0, startedAt: entry.startedAt})
 		try {
@@ -1155,14 +1248,27 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 						}
 					}
 				}
+				const s3Targets = activeS3Providers()
+				for (const provider of s3Targets) {
+					computerJobs.set(a.id, {...computerJobs.get(a.id), step: `Uploading encrypted backup to ${s3ProviderLabel(provider)}`, progress: 0.96})
+					try {
+						const m = await mirrorS3Once(provider, undefined, {prefix: directS3Provider() === provider ? 'computers/' : ''})
+						entry.s3 = {...(entry.s3 ?? {}), [provider]: {ok: true, ...m}}
+					} catch (e) {
+						entry.s3 = {...(entry.s3 ?? {}), [provider]: {ok: false, error: e.message}}
+					}
+				}
 				const nasOk = !config.nas || !!entry.nas?.ok
 				const driveOk = !hasGdrive() || !!entry.gdrive?.ok
-				entry.ok = nasOk && driveOk
+				const failedS3 = s3Targets.find((p) => !entry.s3?.[p]?.ok)
+				entry.ok = nasOk && driveOk && !failedS3
 				entry.error = !nasOk
 					? `Saved on this server, but not copied to the NAS: ${entry.nas?.error}`
 					: !driveOk
 						? `Saved on this server, but Google Drive upload failed: ${entry.gdrive?.error}`
-						: null
+						: failedS3
+							? `Saved on this server, but ${s3ProviderLabel(failedS3)} upload failed: ${entry.s3?.[failedS3]?.error}`
+							: null
 				const cc = computerConfig(a.id)
 				cc.lastSuccessAt = entry.startedAt
 				cc.failures = 0
@@ -1384,7 +1490,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 		if (!hasTarget() || job || !(await hasKey())) return
 		// If paused by Google Drive's 750 GB daily upload cap, wait until the cooldown expires.
-		if (hasGdrive() && config.gdrive.quotaPausedUntil && now() < config.gdrive.quotaPausedUntil && !config.nas) return
+		if (hasGdrive() && config.gdrive.quotaPausedUntil && now() < config.gdrive.quotaPausedUntil && !config.nas && !hasAnyS3()) return
 		const slot = latestSlot(config.schedule, now())
 		if (!slot || lastServerActivity() >= slot) return
 		await runBackup('scheduled', noticeOwner()).catch(() => {})
@@ -1415,6 +1521,31 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		}
 	}
 
+	function s3Summary(provider) {
+		const cfg = s3Config(provider)
+		const creds = s3Creds(provider)
+		const hasAccessKeyId = !!creds.accessKeyId
+		const hasSecretAccessKey = !!creds.secretAccessKey
+		return {
+			provider,
+			label: s3ProviderLabel(provider),
+			connected: !!(cfg?.endpoint && cfg?.bucket && hasAccessKeyId && hasSecretAccessKey),
+			enabled: !!cfg?.enabled,
+			mode: cfg?.mode === 'mirror' ? 'mirror' : 'direct',
+			accountId: cfg?.accountId ?? '',
+			endpoint: cfg?.endpoint ?? '',
+			region: cfg?.region ?? (provider === 'r2' ? 'auto' : 'us-west-004'),
+			bucket: cfg?.bucket ?? '',
+			prefix: cfg?.prefix ?? 'omarchy-server',
+			packSizeMiB: clampInt(cfg?.packSizeMiB, 16, 128, 64),
+			hasAccessKeyId,
+			hasSecretAccessKey,
+		}
+	}
+	function s3AllSummary() {
+		return {r2: s3Summary('r2'), backblaze: s3Summary('backblaze')}
+	}
+
 	// ---- procedures ----------------------------------------------------------------------------
 	async function status() {
 		await ready
@@ -1423,6 +1554,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			configured,
 			nas: config.nas ? {...config.nas, hasPassword: !!secrets.nasPassword} : null,
 			gdrive: gdriveSummary(),
+			s3: s3AllSummary(),
 			repo: config.repo,
 			include: {apps: config.include?.apps !== false, settings: config.include?.settings !== false, machineBackups: config.include?.machineBackups === true},
 			customPaths: Array.isArray(config.customPaths) ? config.customPaths : [],
@@ -1568,15 +1700,15 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		let newKey = false
 		let stage = 'folder'
 		try {
-			if (opts.repo && opts.repo !== config.repo && (await hasKey()) && !isDirectDrive() && (await exists(join(await serverRepo(), 'config')))) throw new RpcError('CONFLICT', 'The backup folder can’t move once backups exist')
+			if (opts.repo && opts.repo !== config.repo && (await hasKey()) && !isDirectCloud() && (await exists(join(await serverRepo(), 'config')))) throw new RpcError('CONFLICT', 'The backup folder can’t move once backups exist')
 			Object.assign(config, opts)
-			if (!hasTarget()) throw new RpcError('BAD_REQUEST', 'Connect a NAS or Google Drive first')
+			if (!hasTarget()) throw new RpcError('BAD_REQUEST', 'Connect a NAS, Google Drive, or S3 storage first')
 			stage = 'engine'
 			await ensureEngine()
 			if (resetSince()) throw new RpcError('PRECONDITION_FAILED', 'Backups were reset')
 			stage = 'folder'
 			if (!(await hasKey())) {
-				const real = !isDirectDrive() ? await repoReal({create: false}).catch(() => null) : null
+				const real = !isDirectCloud() ? await repoReal({create: false}).catch(() => null) : null
 				const storeThere = real && ((await exists(join(real, 'server', 'config'))) || ((await exists(join(real, 'config'))) && (await exists(join(real, 'keys')))))
 				if (storeThere) throw new RpcError('PRECONDITION_FAILED', `${config.repo} already has a backup, but the recovery key is missing. Use “Restore from an existing backup” with the old key.`)
 				if (resetSince()) throw new RpcError('PRECONDITION_FAILED', 'Backups were reset')
@@ -1586,7 +1718,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				config.keySaved = false
 				out.recoveryKey = key
 			}
-			if (!isDirectDrive()) await ensureRepo()
+			if (!isDirectCloud()) await ensureRepo()
 		} catch (e) {
 			if (!resetSince()) config = before
 			if (newKey) await rm(keyFile, {force: true})
@@ -1618,35 +1750,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return true
 	}
 
-	async function snapshots() {
-		await ready
-		if (!(await hasKey())) return []
-		if (isDirectDrive()) {
-			return withServerRepo(
-				async (repoUrl) => {
-					const idx = await gdrive.loadIndex()
-					if (!idx.files['server/config']) return []
-					const {stdout} = await restic(['snapshots', '--json'], {repo: repoUrl, timeout: 120_000})
-					const list = JSON.parse(stdout || '[]')
-					return list
-						.map((s) => ({
-							id: s.id,
-							shortId: s.short_id ?? s.id.slice(0, 8),
-							time: Date.parse(s.time),
-							tags: s.tags ?? [],
-							paths: s.paths ?? [],
-							size: s.summary?.total_bytes_processed ?? null,
-						}))
-						.sort((a, b) => b.time - a.time)
-				},
-				{forceDirect: true},
-			)
-		}
-		const real = await repoReal({create: false}).catch(() => null)
-		if (!real) return []
-		await migrateLegacyRepo(real)
-		if (!(await exists(join(real, 'server', 'config')))) return []
-		const {stdout} = await restic(['snapshots', '--json'], {timeout: 120_000})
+	function mapSnapshotsJson(stdout) {
 		const list = JSON.parse(stdout || '[]')
 		return list
 			.map((s) => ({
@@ -1658,6 +1762,40 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 				size: s.summary?.total_bytes_processed ?? null,
 			}))
 			.sort((a, b) => b.time - a.time)
+	}
+
+	async function snapshots() {
+		await ready
+		if (!(await hasKey())) return []
+		const directS3 = directS3Provider()
+		if (directS3) {
+			return withServerRepo(
+				async (repoUrl, _bridge, extraEnv) => {
+					const hasCfg = await makeS3Client(directS3).existsObject('server/config')
+					if (!hasCfg) return []
+					const {stdout} = await restic(['snapshots', '--json'], {repo: repoUrl, extraEnv, timeout: 120_000})
+					return mapSnapshotsJson(stdout)
+				},
+				{forceS3Provider: directS3},
+			)
+		}
+		if (isDirectDrive()) {
+			return withServerRepo(
+				async (repoUrl) => {
+					const idx = await gdrive.loadIndex()
+					if (!idx.files['server/config']) return []
+					const {stdout} = await restic(['snapshots', '--json'], {repo: repoUrl, timeout: 120_000})
+					return mapSnapshotsJson(stdout)
+				},
+				{forceDirect: true},
+			)
+		}
+		const real = await repoReal({create: false}).catch(() => null)
+		if (!real) return []
+		await migrateLegacyRepo(real)
+		if (!(await exists(join(real, 'server', 'config')))) return []
+		const {stdout} = await restic(['snapshots', '--json'], {timeout: 120_000})
+		return mapSnapshotsJson(stdout)
 	}
 
 	// Put an app back the way it was in a backup: stop it, set its current files aside, restore, start.
@@ -1692,8 +1830,8 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		let stopped = false
 		try {
 			await mkdir(staging, {mode: 0o700})
-			await withServerRepo(async (repoUrl) => {
-				await restic(['restore', snap.id, '--target', staging, '--include', app.dir, '--json'], {inside: true, repo: repoUrl, onLine: progressLine(0, 0.9, `Restoring ${app.name}`)})
+			await withServerRepo(async (repoUrl, _bridge, extraEnv) => {
+				await restic(['restore', snap.id, '--target', staging, '--include', app.dir, '--json'], {inside: true, repo: repoUrl, extraEnv, onLine: progressLine(0, 0.9, `Restoring ${app.name}`)})
 			})
 			const restored = join(staging, app.dir)
 			if (!(await exists(restored))) throw new Error('The backup had no files for this app')
@@ -1918,7 +2056,7 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			if (folderName !== config.gdrive.folderName) {
 				folderId = await gdrive.ensureRootFolder(folderName)
 			}
-			const mode = input.mode === 'mirror' || input.mode === 'direct' ? input.mode : config.gdrive.mode || (config.nas ? 'mirror' : 'direct')
+			const mode = input.mode === 'mirror' || input.mode === 'direct' ? input.mode : config.gdrive.mode || (config.nas || hasAnyS3() ? 'mirror' : 'direct')
 			const packSizeMiB = input.packSizeMiB !== undefined ? clampInt(Number(input.packSizeMiB), 16, 128, 64) : clampInt(config.gdrive.packSizeMiB, 16, 128, 64)
 			const enabled = input.enabled !== undefined ? input.enabled === true : true
 			const opts = cleanOptions(input)
@@ -2053,6 +2191,210 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 		return status()
 	}
 
+	// ---- S3-compatible targets (Cloudflare R2 & Backblaze B2) -----------------------------------
+
+	function mergeS3Input(provider, input, saved) {
+		const out = {
+			provider,
+			bucket: input.bucket !== undefined ? input.bucket : saved?.bucket,
+			prefix: input.prefix !== undefined ? input.prefix : saved?.prefix,
+			packSizeMiB: input.packSizeMiB !== undefined ? input.packSizeMiB : saved?.packSizeMiB,
+			mode: input.mode !== undefined ? input.mode : saved?.mode,
+		}
+		if (provider === 'r2') {
+			out.accountId = input.accountId !== undefined ? input.accountId : saved?.accountId
+			out.endpoint = input.endpoint !== undefined ? input.endpoint : input.accountId !== undefined ? '' : saved?.endpoint
+			out.region = input.region !== undefined ? input.region : saved?.region
+		} else {
+			out.endpoint = input.endpoint !== undefined ? input.endpoint : input.region !== undefined ? '' : saved?.endpoint
+			out.region = input.region !== undefined ? input.region : input.endpoint !== undefined ? '' : saved?.region
+		}
+		return out
+	}
+
+	async function s3Status() {
+		await ready
+		return s3AllSummary()
+	}
+
+	async function s3Test(input = {}) {
+		await ready
+		const provider = cleanS3Provider(input.provider)
+		const cfg = cleanS3Config(mergeS3Input(provider, input, s3Config(provider)), {allowInsecureEndpoint: allowInsecureS3})
+		const creds = cleanS3Credentials(input, s3Creds(provider), provider)
+		return makeS3Client(provider, cfg, creds).probe()
+	}
+
+	async function s3Configure(input = {}) {
+		await ready
+		refuseDamaged(configFile)
+		refuseDamaged(secretFile)
+		refuseDamaged(historyFile)
+		const started = epoch
+		const resetSince = () => started !== epoch
+		if (job) throw new RpcError('CONFLICT', 'Wait for the running backup to finish')
+		const provider = cleanS3Provider(input.provider)
+		const label = s3ProviderLabel(provider)
+		const savedCfg = s3Config(provider)
+		const savedCreds = s3Creds(provider)
+		const cfg = cleanS3Config(mergeS3Input(provider, input, savedCfg), {allowInsecureEndpoint: allowInsecureS3})
+		const creds = cleanS3Credentials(input, savedCreds, provider)
+		const client = makeS3Client(provider, cfg, creds)
+		await client.probe()
+		if (resetSince()) throw new RpcError('PRECONDITION_FAILED', 'Backups were reset')
+
+		const before = structuredClone(config)
+		const beforeSecrets = {...secrets}
+		const out = {}
+		let newKey = false
+		try {
+			const otherTargets = hasNas() || hasGdrive() || activeS3Providers().some((p) => p !== provider)
+			const enabled = input.enabled !== undefined ? input.enabled === true : true
+			const mode = otherTargets
+				? 'mirror'
+				: input.mode === 'mirror' || input.mode === 'direct'
+					? input.mode
+					: savedCfg?.mode || 'direct'
+			const opts = cleanOptions(input)
+			Object.assign(config, opts)
+			config.s3 = {
+				...(plainObject(config.s3) ? config.s3 : {}),
+				[provider]: {...cfg, enabled, mode},
+			}
+			secrets[`s3_${provider}_accessKeyId`] = creds.accessKeyId
+			secrets[`s3_${provider}_secretAccessKey`] = creds.secretAccessKey
+
+			if (enabled) {
+				await ensureEngine()
+				if (resetSince()) throw new RpcError('PRECONDITION_FAILED', 'Backups were reset')
+				if (!(await hasKey())) {
+					const key = recoveryKey()
+					await writePrivate(keyFile, `${key}\n`)
+					newKey = true
+					config.keySaved = false
+					out.recoveryKey = key
+				}
+				const remoteExists = await client.existsObject('server/config')
+				if (directS3Provider() === provider) {
+					if (!remoteExists) {
+						await withServerRepo(
+							async (repoUrl, _bridge, extraEnv) => {
+								await restic(['init'], {repo: repoUrl, extraEnv})
+							},
+							{forceS3Provider: provider},
+						)
+					} else if (newKey) {
+						throw new RpcError('PRECONDITION_FAILED', `That ${label} bucket prefix already holds an encrypted backup. Use “Restore from an existing backup” with your recovery key, or choose a different prefix.`)
+					}
+				} else {
+					const localReal = await repoReal({create: false}).catch(() => null)
+					const hasLocal = !!(localReal && (await exists(join(localReal, 'server', 'config'))))
+					if (remoteExists && !hasLocal) {
+						throw new RpcError('PRECONDITION_FAILED', `That ${label} bucket prefix already has backups and no matching local copy. Keep Direct mode, or choose a different prefix for 3-2-1 Mirror mode.`)
+					}
+					await ensureRepo()
+				}
+			}
+			if (resetSince()) throw new RpcError('PRECONDITION_FAILED', 'Backups were reset')
+			if (!savedCfg?.enabled && enabled) config.scheduleSince = now()
+			await saveSecrets()
+			await saveConfig()
+			return {...(await status()), ...out}
+		} catch (e) {
+			if (!resetSince()) {
+				config = before
+				secrets = beforeSecrets
+			}
+			if (newKey) await rm(keyFile, {force: true}).catch(() => {})
+			if (e instanceof RpcError) throw e
+			throw new RpcError('PRECONDITION_FAILED', e.message)
+		}
+	}
+
+	async function s3ConnectExisting(input = {}) {
+		await ready
+		refuseDamaged(configFile)
+		refuseDamaged(secretFile)
+		refuseDamaged(historyFile)
+		const started = epoch
+		const resetSince = () => started !== epoch
+		if (job) throw new RpcError('CONFLICT', 'Wait for the running backup to finish')
+		if (await hasKey()) throw new RpcError('CONFLICT', 'Backups are already set up on this server')
+		const provider = cleanS3Provider(input.provider)
+		const label = s3ProviderLabel(provider)
+		const cfg = cleanS3Config(mergeS3Input(provider, input, s3Config(provider)), {allowInsecureEndpoint: allowInsecureS3})
+		const creds = cleanS3Credentials(input, s3Creds(provider), provider)
+		const key = String(input.recoveryKey ?? '').trim().toLowerCase()
+		if (!/^[a-z0-9]{4}(?:-[a-z0-9]{4}){7}$/.test(key)) throw new RpcError('BAD_REQUEST', 'Enter the recovery key, like abcd-efgh-…')
+		const before = structuredClone(config)
+		const beforeSecrets = {...secrets}
+		job = {step: `Checking encrypted backup on ${label}`, progress: 0.2, startedAt: now()}
+		try {
+			const client = makeS3Client(provider, cfg, creds)
+			const remoteExists = await client.existsObject('server/config')
+			if (!remoteExists) {
+				throw new RpcError('NOT_FOUND', `There’s no My Own Data Center backup in that ${label} bucket prefix`)
+			}
+			await ensureEngine()
+			if (resetSince()) throw new RpcError('PRECONDITION_FAILED', 'Backups were reset')
+			await writePrivate(keyFile, `${key}\n`)
+			config.s3 = {
+				...(plainObject(config.s3) ? config.s3 : {}),
+				[provider]: {...cfg, enabled: true, mode: 'direct'},
+			}
+			secrets[`s3_${provider}_accessKeyId`] = creds.accessKeyId
+			secrets[`s3_${provider}_secretAccessKey`] = creds.secretAccessKey
+			try {
+				await withServerRepo(
+					async (repoUrl, _bridge, extraEnv) => {
+						await restic(['cat', 'config'], {repo: repoUrl, extraEnv, timeout: 60_000})
+					},
+					{forceS3Provider: provider},
+				)
+			} catch (e) {
+				await rm(keyFile, {force: true}).catch(() => {})
+				const out = `${e?.stderr ?? ''}\n${e?.message ?? ''}`
+				if (/wrong password|no key found/i.test(out)) {
+					throw new RpcError('FORBIDDEN', `That recovery key doesn’t open this ${label} backup`)
+				}
+				if (e instanceof RpcError) throw e
+				throw new RpcError('PRECONDITION_FAILED', `Couldn’t open the ${label} backup: ${e?.message || 'restic failed'}`)
+			}
+			if (resetSince()) throw new RpcError('PRECONDITION_FAILED', 'Backups were reset')
+			Object.assign(config, cleanOptions(input))
+			config.keySaved = true
+			config.scheduleSince = now()
+			await saveSecrets()
+			await saveConfig()
+			return status()
+		} catch (e) {
+			if (!resetSince()) {
+				config = before
+				secrets = beforeSecrets
+			}
+			await rm(keyFile, {force: true}).catch(() => {})
+			throw e
+		} finally {
+			job = null
+		}
+	}
+
+	async function s3Disconnect(input = {}) {
+		await ready
+		if (job) throw new RpcError('CONFLICT', 'Wait for the running backup to finish')
+		const provider = cleanS3Provider(input.provider)
+		if (plainObject(config.s3)) {
+			const next = {...config.s3}
+			delete next[provider]
+			config.s3 = next
+		}
+		delete secrets[`s3_${provider}_accessKeyId`]
+		delete secrets[`s3_${provider}_secretAccessKey`]
+		await saveSecrets()
+		await saveConfig()
+		return status()
+	}
+
 	async function runNow(_input, ctx) {
 		const {id} = await runBackup('manual', ctx?.auth)
 		return {id}
@@ -2119,6 +2461,11 @@ export function createBackups({dataDir, home = os.homedir(), serverDataDir = joi
 			'backups.gdrive.test': {kind: 'mutation', run: gdriveTest},
 			'backups.gdrive.connectExisting': {kind: 'mutation', run: gdriveConnectExisting},
 			'backups.gdrive.disconnect': {kind: 'mutation', run: gdriveDisconnect},
+			'backups.s3.status': {kind: 'query', run: s3Status},
+			'backups.s3.test': {kind: 'mutation', run: s3Test},
+			'backups.s3.configure': {kind: 'mutation', run: s3Configure},
+			'backups.s3.connectExisting': {kind: 'mutation', run: s3ConnectExisting},
+			'backups.s3.disconnect': {kind: 'mutation', run: s3Disconnect},
 		},
 	}
 }

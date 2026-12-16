@@ -85,7 +85,7 @@ const readMode = (): Mode => {
 	}
 }
 
-export function Console({machine, onClose, embedded, windowId}: {machine: Machine; onClose: () => void; embedded?: boolean; windowId?: string}) {
+export function Console({machine, onClose, embedded, windowId, overSheet = false}: {machine: Machine; onClose: () => void; embedded?: boolean; windowId?: string; overSheet?: boolean}) {
 	const portalRoot = usePortalRoot()
 	const rootRef = useRef<HTMLDivElement>(null)
 	const screenRef = useRef<HTMLDivElement>(null) // the visible viewport
@@ -1677,7 +1677,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 		return createPortal(
 			<div
 				ref={rootRef}
-				className={`console${embedded ? ' embedded' : ''}${deskUi ? ' desk-ui' : ''}${fullscreen ? ' fs' : ''}`}
+				className={`console${embedded ? ' embedded' : ''}${deskUi ? ' desk-ui' : ''}${fullscreen ? ' fs' : ''}${overSheet ? ' over-sheet' : ''}`}
 				role="dialog"
 				aria-modal={!embedded}
 				aria-label={`${machine.name} direct GPU desktop`}
@@ -1704,7 +1704,7 @@ export function Console({machine, onClose, embedded, windowId}: {machine: Machin
 	return createPortal(
 		<div
 			ref={rootRef}
-			className={`console${embedded ? ' embedded' : ''}${deskUi ? ' desk-ui' : ''}${fullscreen ? ' fs' : ''}${barShown ? ' bar-shown' : ''}`}
+			className={`console${embedded ? ' embedded' : ''}${deskUi ? ' desk-ui' : ''}${fullscreen ? ' fs' : ''}${barShown ? ' bar-shown' : ''}${overSheet ? ' over-sheet' : ''}`}
 			role="dialog"
 			aria-modal={!embedded}
 			aria-label={`${machine.name} desktop`}

@@ -1,8 +1,10 @@
 // The order of Home's sections for one account. Null means the default order below.
 // An older saved list used one Performance section and left Pins off the list. That list still applies:
 // Performance becomes Performance now, then Performance over time, and Pins stays at the end.
+// A list saved before Widgets existed still applies, with Widgets first.
 
 export const DASHBOARD_SECTIONS = [
+	{id: 'widgets', name: 'Widgets'},
 	{id: 'now', name: 'Performance now'},
 	{id: 'over-time', name: 'Performance over time'},
 	{id: 'activity', name: 'Activity'},
@@ -41,8 +43,9 @@ function readOrder(value: unknown): DashboardSectionId[] | null {
 		ids.push(id)
 	}
 	if (ids.length === DEFAULT_ORDER.length && ids.every((id) => isDashboardSection(id))) return ids as DashboardSectionId[]
+	if (ids.length === DEFAULT_ORDER.length - 1 && !ids.includes('widgets') && ids.every((id) => isDashboardSection(id))) return ['widgets', ...(ids as DashboardSectionId[])]
 	if (ids.length !== LEGACY_SECTIONS.length || !ids.every((id) => (LEGACY_SECTIONS as readonly string[]).includes(id))) return null
-	const order: DashboardSectionId[] = []
+	const order: DashboardSectionId[] = ['widgets']
 	for (const id of ids) {
 		if (id === 'performance') order.push('now', 'over-time')
 		else order.push(id as DashboardSectionId)

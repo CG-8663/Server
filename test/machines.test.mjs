@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
+import {readFileSync} from 'node:fs'
 import {copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
@@ -13,9 +14,17 @@ import WebSocket from 'ws'
 
 import {openAccounts} from '../omarchyd/accounts.mjs'
 import {cloudUserData, isWindowsClientLabel, omarchyConfiguration, windowsAnswerFile} from '../omarchyd/machine-media.mjs'
-import {backupProgress, createMachines, findChecksum} from '../omarchyd/machines.mjs'
+import {backupProgress, createMachines, findChecksum, minDiskGb} from '../omarchyd/machines.mjs'
 import {RpcError} from '../omarchyd/rpc.mjs'
 import {startOmarchyd} from '../omarchyd/server.mjs'
+
+test('minDiskGb keeps a published disk from being shrunk', () => {
+	assert.equal(minDiskGb('cloud', {kind: 'cloud'}), 4)
+	assert.equal(minDiskGb('omarchy', {kind: 'iso', install: 'omarchy'}), 20)
+	assert.equal(minDiskGb('windows', {kind: 'windows'}), 64)
+	assert.equal(minDiskGb('cloud', {kind: 'cloud', minDiskGb: 40}), 40)
+	assert.equal(minDiskGb('cloud', {kind: 'cloud', minDiskGb: 0}), 4)
+})
 
 test('catalog: reads a local file:// catalog without GitHub', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-cat-'))
@@ -904,6 +913,7 @@ async function cloudCreate({root, run}) {
 	await machines.ready
 	await mkdir(join(dataDir, 'machines', 'images'), {recursive: true})
 	await writeFile(join(dataDir, 'machines', 'images', 'testos-amd64.qcow2'), 'cloud-image-bytes')
+	await writeFile(join(dataDir, 'machines', 'images', 'testos-amd64.qcow2.sha256'), `${'a'.repeat(64)}\n`)
 	return machines
 }
 
@@ -916,6 +926,163 @@ const untilMachine = async (machines, id, state) => {
 		await new Promise((r) => setTimeout(r, 20))
 	}
 }
+
+// A create that reaches "running" with libvirt, qemu-img, and the seed ISO simulated.
+async function createFromCatalog({root, bytes, sha, fetchImpl}) {
+	const dataDir = join(root, 'data')
+	const catalog = join(root, 'catalog.json')
+	await writeFile(
+		catalog,
+		JSON.stringify({
+			version: 1,
+			images: [{id: 'testos-amd64', name: 'TestOS', version: '1', arch: 'amd64', kind: 'cloud', url: 'https://example.test/test.qcow2', sha256: sha, sizeMb: 1, adminGroup: 'sudo'}],
+		}),
+	)
+	const kvmDevice = join(root, 'kvm')
+	await writeFile(kvmDevice, '')
+	const image = join(dataDir, 'machines', 'images', 'testos-amd64.qcow2')
+	await mkdir(join(dataDir, 'machines', 'images'), {recursive: true})
+	await writeFile(image, bytes)
+	let libvirt = 'shut off'
+	let name = ''
+	const run = async (cmd, args, opts = {}) => {
+		if (cmd === 'openssl') return execFileSync('openssl', args, {input: opts.input}).toString()
+		if (cmd === 'xorriso') {
+			await writeFile(args[args.indexOf('-output') + 1], 'iso')
+			return ''
+		}
+		if (cmd === 'qemu-img' && args[0] === 'convert') {
+			await writeFile(args.at(-1), 'disk')
+			return ''
+		}
+		if (cmd === 'virsh') {
+			const a = args[0] === '-c' ? args.slice(2) : args
+			if (a[0] === 'define') name = /<name>([^<]+)<\/name>/.exec(await readFile(a[1], 'utf8'))[1]
+			if (a[0] === 'start') libvirt = 'running'
+			if (a[0] === 'list') return ` Id   Name   State\n------------------\n${name ? ` -    ${name}   ${libvirt}\n` : ''}`
+		}
+		return ''
+	}
+	const machines = createMachines({dataDir, catalogUrl: `file://${catalog}`, fetchImpl, run, kvmDevice})
+	await machines.ready
+	const {id} = await machines.procedures['machines.create'].run({name: 'Repin', osId: 'testos-amd64', cores: 1, memoryGb: 1, diskSizeGb: 10, username: 'chris', password: 'hunter2'})
+	await untilMachine(machines, id, 'running')
+	return image
+}
+
+test('a cached image is downloaded again when the catalog pin no longer matches it', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-repin-'))
+	try {
+		const newBytes = Buffer.from('new-up-image')
+		const newSha = createHash('sha256').update(newBytes).digest('hex')
+		let fetches = 0
+		const image = await createFromCatalog({
+			root,
+			bytes: Buffer.from('old-up-image'),
+			sha: newSha,
+			fetchImpl: async () => {
+				fetches += 1
+				return new Response(newBytes, {headers: {'content-length': String(newBytes.length)}})
+			},
+		})
+		assert.equal(fetches, 1)
+		assert.equal(await readFile(image, 'utf8'), 'new-up-image')
+		assert.equal((await readFile(`${image}.sha256`, 'utf8')).trim(), newSha)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a second machine waits when the catalog pin changes during a download', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-repin-share-'))
+	try {
+		const oldBytes = Buffer.from('old-disk')
+		const newBytes = Buffer.from('new-disk-bytes')
+		const oldSha = createHash('sha256').update(oldBytes).digest('hex')
+		const newSha = createHash('sha256').update(newBytes).digest('hex')
+		const dataDir = join(root, 'data')
+		const catalog = join(root, 'catalog.json')
+		const imageRow = (sha) => ({id: 'testos-amd64', name: 'TestOS', version: '1', arch: 'amd64', kind: 'cloud', url: 'https://example.test/test.qcow2', sha256: sha, sizeMb: 1, adminGroup: 'sudo'})
+		await writeFile(catalog, JSON.stringify({version: 1, images: [imageRow(oldSha)]}))
+		const kvmDevice = join(root, 'kvm')
+		await writeFile(kvmDevice, '')
+		const cache = join(dataDir, 'machines', 'images', 'testos-amd64.qcow2')
+		let release
+		const hold = new Promise((r) => (release = r))
+		let fetches = 0
+		const fetchImpl = async () => {
+			fetches += 1
+			const first = fetches === 1
+			if (first) await hold
+			const body = first ? oldBytes : newBytes
+			return new Response(body, {headers: {'content-length': String(body.length)}})
+		}
+		const domains = new Map()
+		const run = async (cmd, args, opts = {}) => {
+			if (cmd === 'openssl') return execFileSync('openssl', args, {input: opts.input}).toString()
+			if (cmd === 'xorriso') {
+				await writeFile(args[args.indexOf('-output') + 1], 'iso')
+				return ''
+			}
+			if (cmd === 'qemu-img' && args[0] === 'convert') {
+				// Yield first. Without a hold on the cache, the second create replaces it before this read.
+				await new Promise((r) => setTimeout(r, 40))
+				const copied = readFileSync(args.at(-2))
+				await writeFile(args.at(-1), copied)
+				return ''
+			}
+			if (cmd === 'virsh') {
+				const a = args[0] === '-c' ? args.slice(2) : args
+				if (a[0] === 'define') domains.set(/<name>([^<]+)<\/name>/.exec(await readFile(a[1], 'utf8'))[1], 'shut off')
+				if (a[0] === 'start') domains.set(a[1], 'running')
+				if (a[0] === 'list') return ` Id   Name   State\n------------------\n${[...domains].map(([n, s]) => ` -    ${n}   ${s}`).join('\n')}\n`
+			}
+			return ''
+		}
+		const machines = createMachines({dataDir, catalogUrl: `file://${catalog}`, fetchImpl, run, kvmDevice, catalogTtlMs: 0})
+		await machines.ready
+		const spec = {osId: 'testos-amd64', cores: 1, memoryGb: 1, diskSizeGb: 10, username: 'chris', password: 'hunter2', connector: false}
+		const {id: first} = await machines.procedures['machines.create'].run({...spec, name: 'First'})
+		const end = Date.now() + 3000
+		while (fetches < 1) {
+			if (Date.now() > end) throw new Error('the first download did not start')
+			await new Promise((r) => setTimeout(r, 10))
+		}
+		await writeFile(catalog, JSON.stringify({version: 1, images: [imageRow(newSha)]}))
+		const {id: second} = await machines.procedures['machines.create'].run({...spec, name: 'Second'})
+		await new Promise((r) => setTimeout(r, 80))
+		release()
+		await untilMachine(machines, first, 'running')
+		await untilMachine(machines, second, 'running')
+		assert.equal(fetches, 2)
+		assert.equal(await readFile(join(dataDir, 'machines', 'vms', first, 'disk.qcow2'), 'utf8'), 'old-disk')
+		assert.equal(await readFile(join(dataDir, 'machines', 'vms', second, 'disk.qcow2'), 'utf8'), 'new-disk-bytes')
+		assert.equal(await readFile(cache, 'utf8'), 'new-disk-bytes')
+		assert.equal((await readFile(`${cache}.sha256`, 'utf8')).trim(), newSha)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a cached image that still matches its pin is kept, and stamped once', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-stamp-'))
+	try {
+		const bytes = Buffer.from('same-image')
+		const sha = createHash('sha256').update(bytes).digest('hex')
+		const image = await createFromCatalog({
+			root,
+			bytes,
+			sha,
+			fetchImpl: async () => {
+				throw new Error('the matching image should stay on disk')
+			},
+		})
+		assert.equal(await readFile(image, 'utf8'), 'same-image')
+		assert.equal((await readFile(`${image}.sha256`, 'utf8')).trim(), sha)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
 
 test('qemu-img convert failure keeps a partial disk off disk.qcow2', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-conv-'))
@@ -1710,11 +1877,41 @@ test('an x86 server’s machines are unchanged', async () => {
 	const {readFile: rf} = await import('node:fs/promises')
 	const catalog = JSON.parse(await rf(new URL('../omarchyd/machine-catalog.json', import.meta.url), 'utf8'))
 	const ids = catalog.images.map((i) => i.id)
-	for (const id of ['omarchy-4.6.0-amd64', 'ubuntu-26.04-desktop-amd64', 'debian-13-server-amd64', 'debian-12-server-amd64', 'ubuntu-22.04-server-amd64', 'opensuse-leap-16.1-amd64', 'rocky-10-server-amd64', 'omarchy-4.5.0-amd64', 'cachyos-desktop-amd64', 'linuxmint-22.3-cinnamon-amd64']) assert.ok(ids.includes(id))
+	for (const id of ['omarchy-4.6.0-amd64', 'omarchy-4.5.0-amd64', 'ubuntu-26.10-desktop-amd64', 'ubuntu-26.10-server-amd64', 'ubuntu-26.10-desktop-arm64', 'ubuntu-26.10-server-arm64', 'fedora-45-desktop-amd64', 'fedora-45-server-amd64', 'alpine-3.25.0-amd64', 'cachyos-desktop-261123-amd64', 'ubuntu-26.04-desktop-amd64', 'debian-13-server-amd64', 'debian-12-server-amd64', 'ubuntu-22.04-server-amd64', 'opensuse-leap-16.1-amd64', 'rocky-10-server-amd64', 'cachyos-desktop-amd64', 'linuxmint-22.3-cinnamon-amd64']) assert.ok(ids.includes(id))
 	const omarchy46 = catalog.images.find((i) => i.id === 'omarchy-4.6.0-amd64')
 	assert.equal(omarchy46.version, '4.6.0')
 	assert.equal(omarchy46.install, 'omarchy')
 	assert.equal(omarchy46.kind, 'iso')
+	const prior = catalog.images.find((i) => i.id === 'ubuntu-26.04-desktop-amd64')
+	for (const id of ['ubuntu-26.10-desktop-amd64', 'ubuntu-26.10-desktop-arm64']) {
+		const image = catalog.images.find((i) => i.id === id)
+		assert.equal(image.version, '26.10')
+		assert.deepEqual(image.cloudInit, prior.cloudInit)
+		assert.match(image.url, /\/stonking\/release\/ubuntu-26\.10-server-cloudimg-/)
+	}
+	const fedora44 = catalog.images.find((i) => i.id === 'fedora-44-desktop-amd64')
+	const fedora45 = catalog.images.find((i) => i.id === 'fedora-45-desktop-amd64')
+	assert.equal(fedora45.version, '45')
+	assert.deepEqual(fedora45.cloudInit, fedora44.cloudInit)
+	assert.equal(catalog.images.find((i) => i.id === 'fedora-45-server-amd64').url, fedora45.url)
+	const alpine324 = catalog.images.find((i) => i.id === 'alpine-3.24.1-amd64')
+	const alpine325 = catalog.images.find((i) => i.id === 'alpine-3.25.0-amd64')
+	assert.equal(alpine325.version, '3.25.0')
+	assert.equal(alpine325.firmware, 'efi')
+	assert.deepEqual(alpine325.cloudInit, alpine324.cloudInit)
+	const up = catalog.images.find((i) => i.id === 'up-0.2.0-dev-amd64')
+	assert.equal(up.familyId, 'up')
+	assert.equal(up.kind, 'cloud')
+	assert.equal(up.firmware, 'efi')
+	assert.equal(up.adminGroup, 'wheel')
+	assert.equal(up.minDiskGb, 40)
+	assert.equal(up.sha256, 'c84bc629c344caf62e6bcbf252af22bc8e59b4a6fe86eae7e99063370599dc42')
+	assert.equal(up.sizeMb, 1970)
+	assert.match(up.url, /^https:\/\/github\.com\/calledtoconstruct\/up\/releases\/download\/0\.2\.0-dev\//)
+	const cachy = catalog.images.find((i) => i.id === 'cachyos-desktop-261123-amd64')
+	assert.equal(cachy.version, '261123')
+	assert.equal(cachy.install, 'manual')
+	assert.equal(cachy.kind, 'iso')
 	for (const i of catalog.images.filter((x) => x.arch === 'arm64')) {
 		assert.match(i.url, /arm64/)
 		assert.equal(i.firmware, 'efi')

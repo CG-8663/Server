@@ -44,6 +44,10 @@ export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id:
 		const guest = list.find((m) => m.id === guestId)
 		desk?.open('machine', {machine: {kind: 'guest', id: guestId}, name: guest?.name ?? 'Machine'})
 	}
+	const openContainer = (containerId: string) => {
+		const row = containerRows.find((c) => containerFleetId(c) === containerId)
+		desk?.open('machine', {machine: {kind: 'container', id: containerId}, name: row?.name ?? 'Container'})
+	}
 	const openFeature = (feature: DrillId) => {
 		if (!desk) return
 		if (feature === 'files' || feature === 'apps' || feature === 'clips') {
@@ -87,6 +91,7 @@ export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id:
 					vms={hostedVms(list, computer.id)}
 					onCreateVm={() => setCreateHost({id: computer.id, name: computer.name})}
 					onOpenVm={openGuest}
+					onOpenContainer={openContainer}
 					onOpenApp={(app) => desk?.launch(app)}
 					onClose={onClose}
 				/>
@@ -101,6 +106,7 @@ export function MachineWindow({kind, id, onClose}: {kind: MachineWindowKind; id:
 					onDesktop={() => openRemoteDesktop(desk, {kind: 'server'})}
 					onTerminal={() => openMachineTerminal(desk, {kind: 'server'})}
 					onOpenVm={openGuest}
+					onOpenContainer={openContainer}
 					onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
 					onOpenApp={(app) => desk?.launch(app)}
 				/>

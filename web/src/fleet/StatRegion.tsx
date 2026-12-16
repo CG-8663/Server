@@ -17,6 +17,8 @@ type StatViewApi = {
 	setDashboardWidgets: (next: Prefs['dashboardWidgets']) => void
 	dashboardSections: Prefs['dashboardSections']
 	setDashboardSections: (next: Prefs['dashboardSections']) => void
+	homeWidgets: NonNullable<Prefs['homeWidgets']>
+	setHomeWidgets: (next: (current: NonNullable<Prefs['homeWidgets']>) => NonNullable<Prefs['homeWidgets']>) => void
 	pins: DashboardPin[] | null
 	setPins: (next: DashboardPin[]) => void
 	tempPicks: Prefs['tempPicks']
@@ -49,6 +51,12 @@ export function StatViewProvider({prefs, setPrefs, children}: {prefs: Prefs; set
 	const setDashboardSections = (next: Prefs['dashboardSections']) => {
 		setPrefs((current) => ({...current, dashboardSections: next ?? null}))
 	}
+	const setHomeWidgets = (next: (current: NonNullable<Prefs['homeWidgets']>) => NonNullable<Prefs['homeWidgets']>) => {
+		setPrefs((current) => {
+			const list = next(current.homeWidgets ?? [])
+			return {...current, homeWidgets: list.length ? list : null}
+		})
+	}
 	const setPins = (next: DashboardPin[]) => {
 		setPrefs((current) => ({...current, pins: next}))
 	}
@@ -59,7 +67,7 @@ export function StatViewProvider({prefs, setPrefs, children}: {prefs: Prefs; set
 		setPrefs((current) => ({...current, tempUnit: unit === 'f' ? 'f' : null}))
 	}
 	return (
-		<StatViewContext.Provider value={{view, cycle, statPicks: prefs.statPicks ?? null, setStatPicks, dashboardWidgets: prefs.dashboardWidgets ?? null, setDashboardWidgets, dashboardSections: prefs.dashboardSections ?? null, setDashboardSections, pins: prefs.pins ?? null, setPins, tempPicks: prefs.tempPicks ?? null, setTempPicks, tempUnit: tempUnitOf(prefs.tempUnit), setTempUnit}}>
+		<StatViewContext.Provider value={{view, cycle, statPicks: prefs.statPicks ?? null, setStatPicks, dashboardWidgets: prefs.dashboardWidgets ?? null, setDashboardWidgets, dashboardSections: prefs.dashboardSections ?? null, setDashboardSections, homeWidgets: prefs.homeWidgets ?? [], setHomeWidgets, pins: prefs.pins ?? null, setPins, tempPicks: prefs.tempPicks ?? null, setTempPicks, tempUnit: tempUnitOf(prefs.tempUnit), setTempUnit}}>
 			{children}
 			<div className="sr-only" role="status" aria-live="polite">
 				{note}
@@ -260,7 +268,7 @@ export function StatRegion({readings, choices = readings, temps = [], machineNam
 					<div className="temp-dialog-head">
 						<h1 id={titleId}>Stats</h1>
 						<form method="dialog">
-							<button className="icon-btn" aria-label="Close">
+							<button className="round-btn" aria-label="Close">
 								<Icon name="close" size={18} />
 							</button>
 						</form>

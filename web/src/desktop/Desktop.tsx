@@ -117,7 +117,7 @@ type Rect = {x: number; y: number; w: number; h: number}
 type Win = Rect & {id: string; kind: Kind; key: string; payload?: Payload; z: number; min: boolean; snap: Snap; born: number; workspace?: number; float?: boolean; minAt?: number}
 type SysKind = Exclude<Kind, 'app' | 'console' | 'rail'>
 
-const TOP = 34 // top bar height
+const TOP = 48 // top bar height. Header controls are 44px, and the bar holds them.
 const MIN_W = 380
 const MIN_H = 260
 const CELL_W = 104

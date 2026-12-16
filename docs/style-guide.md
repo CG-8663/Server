@@ -18,7 +18,7 @@ A window frame belongs to the shell. The screen inside the frame is the same com
 
 ## Materials
 
-A sentence the person reads sits on a card. The card is the class `glass` and the colour `--card`. Buttons, chips, fields, and hovers use `--glass`. The picture behind the page is the backdrop. It is not a card. Hiding the picture is not a way to make text readable.
+A sentence the person reads sits on the card colour `--card`. The class `glass` is that card. A button, a chip, a field, a search, and a composer use that same colour, so a word is never drawn on the picture. `--glass` is the wash for a hover on a surface that already has the card colour. The picture behind the page is the backdrop. It is not a card. Hiding the picture is not a way to make text readable.
 
 A title, a section heading, a subtitle, and a short line drawn on that picture keep the theme text colour while that colour is clear on the picture behind the line. Clarity is the perceptual contrast, so a darker card colour is not taken just because a luminance ratio ranks it higher, as happens with a linen colour on a medium blue. An even split of the picture stays with the theme colour. When about six tenths of the picture behind the line would be clearer in the card colour, the line eases to the card colour, and eases back when the picture behind it is readable again. When the same line crosses both a light and a dark part of the picture, a soft blur eases in behind that line and fades out at its edges. The picture stays visible. The colour follows the picture as the page scrolls. Any other short line drawn on the picture takes the class `on-wall`.
 
@@ -28,7 +28,31 @@ A setting uses `Row`. A machine uses the machine list. A file uses the file list
 
 Round and Square change `--r-lg` and `--r-md`. A circle stays a circle in both shapes: a status dot, a spinner, an avatar, a badge. A new control uses those tokens.
 
-Secondary text, placeholders, and hints are at least 4.5:1 on the page, the solid page colour, and the card. Danger text meets the same on its own fill. Accent text on a light theme is darkened for that page. A primary action is at least 44px, or a smaller control whose hit area reaches 44px. `btn small` is for a repeated compact action, not the only way to do the thing. A button draws the shared focus ring inside its own box: 2px, the accent text colour, offset -2px. When the drawing fills the button, that ring is painted on top of the drawing so every side stays visible. The ring stays on the button. A sheet, a card, or a sticky header is not given extra padding so a ring can hang outside the button. A button with no box keeps the ring outside, because there is no fill to draw it in: a name that is only underlined text, and the assistant character. A field uses the field shadow.
+Secondary text, placeholders, and hints are at least 4.5:1 on the page, the solid page colour, and the card. Danger text meets the same on its own fill. Accent text on a light theme is darkened for that page. Button sizes are in [Buttons](#buttons). A button draws the shared focus ring inside its own box: 2px, the accent text colour, offset -2px. When the drawing fills the button, that ring is painted on top of the drawing so every side stays visible. The ring stays on the button. A sheet, a card, or a sticky header is not given extra padding so a ring can hang outside the button. A button with no box keeps the ring outside, because there is no fill to draw it in: a name that is only underlined text, and the assistant character. A field uses the field shadow.
+
+## Buttons
+
+A control keeps the same size on the phone and in a desktop window. The distance to a control on a large window is long, so a precise pointer does not earn a smaller button inside the window. The window frame is the one place the drawing is smaller than the tap.
+
+A header control is 44px. That is Back, Add, refresh, the bell, the theme switch, Settings, and Close on a sheet or a viewer. A word in that same row, such as Flat, is 44px tall. Search, a filter chip, and a segmented track in that block are 44px tall. The desktop top bar uses these controls, and the bar is tall enough to hold them.
+
+A content button is 54px. It sits in the body of a page, a sheet, or a window. It may show an icon, an icon and a word, or a word. Upload, New folder, Paste, a confirm, sign-in, and an empty-state action are content buttons. The row under a machine name is content buttons: Terminal, Desktop, and Pin. Each one is 54px on the phone and in a window.
+
+A content tile is a set of equal actions. The icon sits above a short label. Every tile in the set is 78px, and the row wraps. Machine power uses tiles. An app sheet uses the same tiles.
+
+A section button is 44px. It sits inside a tab, a card, or a tool row: Save on Options, Copy and Rename in the file viewer, Try again, Up and Down on a provider, and the tools on a desktop session. `btn small` is this button. A menu row is 44px.
+
+A row icon is 36px, and its tap is 44px. It sits on a list row: check, delete, Send on a clip, and the file actions on a row. Store Get and Open are a 36px pill with a 44px tap, and they stay on the store row.
+
+A window-frame button is drawn at 28px, and its tap is 44px. Close, minimize, and the buttons on the front window’s top edge are this one size. Hover may change the colour. The screen inside the frame does not use this size.
+
+## Fields
+
+A form field is 54px, the same height as a content button. It is a labeled value: a name, a password, a port, a dropdown. The word is 17px. A textarea uses that box and grows from 96px. The class `field` wraps the input. The fill is the card colour.
+
+Search is one 44px bar. Machines, Files, Apps, Clip book, Storage, and the desktop overview use it. The input inside the bar has no border of its own.
+
+A composer starts at 44px and grows. The assistant and paste into a terminal use it. The colours come from the theme. On a desktop session the buttons beside that paste box keep a dark fill, because their words are white.
 
 ## Reuse components
 
@@ -51,9 +75,9 @@ The layout named Desktop is the windowed layout of this application. That layout
 
 Internal paths, CSS classes, protocol names, and developer logs may still say console. That does not make console a product name. User-facing copy follows this guide even when the code behind it still says console.
 
-A machine's status is Online or Offline. Online means this server is up, a joined computer's connector answers, a virtual machine is running, or a system container (LXC) is running. Offline means that computer's connector does not answer, or the virtual machine or system container is shut off. Do not show stopped or running as that status. Paused, Hibernated, Installing, Starting, Stopping, Restarting, and Error stay, because those are neither Online nor Offline. A count of machines uses the same word, such as "3 of 4 online".
+A machine's status is Online or Offline. Online means this server is up, a joined computer's connector answers, a virtual machine is running, or a system container (LXC) is running. Offline means that computer's connector does not answer, or the virtual machine or system container is shut off. Do not show stopped or running as that status. Paused, Hibernated, Installing, Starting, Stopping, Restarting, and Error stay, because those are neither Online nor Offline. The Machines list counts with that word, such as "3 of 4 online". On a host, the Virtual machines tab and the Containers tab count how many of that list are running, such as "3 of 5 running". When the filter hides some, the line also says how many are shown, such as "2 of 5 shown · 3 of 5 running". The running count is the whole tab. That row has Add on the right. The filter is the next row, then the list. Add creates a virtual machine, or adds a container. The filter offers All, Running, and Stopped. Stopped means shut off. Paused and the other states stay under All. A row's status pill still says Online or Offline.
 
-Power buttons may say Start, Shut down, Restart, Pause, Suspend, Hibernate, Resume, and Stop. Stop is the action that cuts power. It is not a status. Suspend is the word for a joined computer. Pause is the word for a virtual machine or a system container. Each power button is the same size. The row wraps when the buttons do not fit.
+Power buttons may say Start, Shut down, Restart, Pause, Suspend, Hibernate, Resume, and Stop. Stop is the action that cuts power. It is not a status. Suspend is the word for a joined computer. Pause is the word for a virtual machine or a system container. Each power button is a content tile, and each tile in that row is the same size. The row wraps when the buttons do not fit.
 
 Pin places a machine or an application on Home. The button says Pin. When it is already there, the button says Pinned. Add to desktop belongs only to the desktop shell, for an icon on the desktop. A machine page does not say Add to desktop.
 

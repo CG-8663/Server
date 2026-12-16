@@ -16,6 +16,7 @@ import {wallpaperBlocked} from './desktop/wallpaperGate'
 import {backgroundFitClass, backgroundFitOf, tileBackgroundSize, type BackgroundFit} from './backgroundFit'
 import {resolvePrefsUpdate} from './photoPrefs'
 import {cleanPins, loadPins, PINS_KEY, pinsAfterWait, pinsToUpload, queuePinEdit, type DashboardPin} from './fleet/pins'
+import {cleanHomeWidgets, type HomeWidget} from '../../omarchyd/homeWidgets.mjs'
 import {createPrefsSync, SYNCED_PREF_KEYS} from './prefsSync'
 import {cleanTutorials, type TutorialId} from './tutorials'
 import {darkenForTextOn, darkenHslForWhite, hslToRgb, legibleMuted, parseRgbColor, pickOnAccent, resolveCssColor} from './theme/contrast'
@@ -427,19 +428,21 @@ export function useScreenLock(ref: RefObject<HTMLElement>, guardTouch = true, en
 }
 
 // ---- bottom sheet -----------------------------------------------------------
-export function Sheet({open, onClose, label, children, tall}: {open: boolean; onClose: () => void; label: string; children: ReactNode; tall?: boolean}) {
+export function Sheet({open, onClose, label, children, tall, parked = false, bare = false}: {open: boolean; onClose: () => void; label: string; children: ReactNode; tall?: boolean; parked?: boolean; bare?: boolean}) {
 	const ref = useRef<HTMLDivElement>(null)
 	const scrollRef = useRef<HTMLDivElement>(null)
 	const portalRoot = usePortalRoot()
 	const start = useRef<{y: number; t: number} | null>(null)
 	const [drag, setDrag] = useState(0)
-	useDialogFocus(open, ref, onClose)
+	// A parked sheet stays mounted under the page that covered it, so Back reveals the same scroll and tab.
+	const live = open && !parked
+	useDialogFocus(live, ref, onClose)
 	useEffect(() => {
-		if (!open) return
+		if (!live) return
 		return lockPageScroll()
-	}, [open])
+	}, [live])
 	useEffect(() => {
-		if (!open) return
+		if (!live) return
 		const root = document.documentElement
 		root.dataset.sheets = String(Number(root.dataset.sheets || 0) + 1)
 		return () => {
@@ -447,14 +450,15 @@ export function Sheet({open, onClose, label, children, tall}: {open: boolean; on
 			if (left <= 0) delete root.dataset.sheets
 			else root.dataset.sheets = String(left)
 		}
-	}, [open])
+	}, [live])
 	if (!open) return null
 	// Drag the handle or the header down to dismiss, and only when the page is already at the top.
 	// A drag that starts on the page itself scrolls that page. The close button is the accessible path.
 	// Disabled on centered desktop dialogs so a touch drag cannot drop the centering transform.
 	const onTouchStart = (e: React.TouchEvent) => {
 		if (document.documentElement.classList.contains('desk-mode')) return
-		if ((scrollRef.current?.scrollTop ?? 0) > 0) return
+		const scroller = scrollRef.current ?? (e.target as HTMLElement).closest('.sheet-scroll')
+		if ((scroller?.scrollTop ?? 0) > 0) return
 		const target = e.target as HTMLElement
 		if (target.closest('.logs, .gallery, input, textarea')) return
 		if (!target.closest('.sheet-chrome, .sheet-head, .page-head, .sheet-drag')) return
@@ -476,8 +480,9 @@ export function Sheet({open, onClose, label, children, tall}: {open: boolean; on
 		setDrag(0)
 	}
 	// Portalled to <body> so a transformed/animated ancestor can't re-anchor position: fixed.
+	// The wrapper stays put when the sheet is parked, so the scroll inside it is the same scroll.
 	return createPortal(
-		<>
+		<div hidden={parked} style={parked ? {display: 'none'} : undefined}>
 			<button className="scrim" aria-label="Close" onClick={onClose} tabIndex={-1} style={drag > 0 ? {opacity: Math.max(0.2, 1 - drag / 400)} : undefined} />
 			<div
 				ref={ref}
@@ -485,20 +490,26 @@ export function Sheet({open, onClose, label, children, tall}: {open: boolean; on
 				aria-modal="true"
 				aria-label={label}
 				tabIndex={-1}
-				className={`sheet${tall ? ' tall' : ''}`}
-				style={drag ? {transform: `translate(-50%, ${drag}px)`, transition: 'none'} : undefined}
+				className={`sheet${tall ? ' tall' : ''}${bare ? ' store-wizard-stage' : ''}`}
+				style={drag ? {transform: bare ? `translateY(${drag}px)` : `translate(-50%, ${drag}px)`, transition: 'none'} : undefined}
 				onTouchStart={onTouchStart}
 				onTouchMove={onTouchMove}
 				onTouchEnd={onTouchEnd}
 			>
-				<div className="sheet-chrome">
-					<span className="grabber" />
-				</div>
-				<div className="sheet-scroll" ref={scrollRef}>
-					{children}
-				</div>
+				{bare ? (
+					children
+				) : (
+					<>
+						<div className="sheet-chrome">
+							<span className="grabber" />
+						</div>
+						<div className="sheet-scroll" ref={scrollRef}>
+							{children}
+						</div>
+					</>
+				)}
 			</div>
-		</>,
+		</div>,
 		portalRoot,
 	)
 }
@@ -511,7 +522,7 @@ export function SheetHeader({icon, title, subtitle, onClose}: {icon?: ReactNode;
 				<h3>{title}</h3>
 				{subtitle && <p>{subtitle}</p>}
 			</div>
-			<button className="icon-btn" aria-label="Close" onClick={onClose}>
+			<button className="round-btn" aria-label="Close" onClick={onClose}>
 				<Icon name="close" size={18} stroke={2.2} />
 			</button>
 		</div>
@@ -794,6 +805,8 @@ export type Prefs = {
 	dashboardWidgets?: {on: string[]; off: string[]} | null
 	/** Order of Home's sections. Null means Performance now, Performance over time, Activity, Places, Pins. */
 	dashboardSections?: DashboardSectionId[] | null
+	/** Weather, notes, clocks and links on Home. Null means none. */
+	homeWidgets?: HomeWidget[] | null
 	/** Machines, guests, and apps pinned on Home. Null means this account has not saved pins yet. */
 	pins?: DashboardPin[] | null
 	/** Which temperature sensors this account shows. Null means each sensor's own default. */
@@ -840,11 +853,13 @@ function clean(p: Partial<Prefs> | null | undefined): Prefs {
 	const statPicks = cleanStatPicks(p?.statPicks)
 	const dashboardWidgets = cleanDashboardWidgets(p?.dashboardWidgets)
 	const dashboardSections = cleanDashboardSections(p?.dashboardSections)
+	const widgetList = cleanHomeWidgets(p?.homeWidgets)
+	const homeWidgets = widgetList.ok ? widgetList.value : null
 	const pins = cleanPins(p?.pins)
 	const tempPicks = cleanTempPicks(p?.tempPicks)
 	const tempUnit = p?.tempUnit === 'f' ? 'f' : null
 	const dismissedTutorials = cleanTutorials(p?.dismissedTutorials)
-	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, ...cleanOmarchyApp(p), solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, pins, tempPicks, tempUnit, dismissedTutorials}
+	return {theme, ...slots, accent, customBrandHsl: p?.customBrandHsl ?? null, backgroundVersion: p?.backgroundVersion ?? null, omarchyBackground, ...cleanOmarchyApp(p), solidColor: isSolidColor(p?.solidColor) ? p.solidColor.toLowerCase() : null, backgroundFit, assistantLook: p?.assistantLook ? cleanLook(p.assistantLook) : null, statView, machinesCompact, statPicks, dashboardWidgets, dashboardSections, homeWidgets, pins, tempPicks, tempUnit, dismissedTutorials}
 }
 export function readPrefs(): Prefs {
 	try {

@@ -23,6 +23,7 @@ import {FilesSection} from './FilesSection'
 import {NetworkSection} from './NetworkSection'
 import {useMachineAdmin} from './machineAdmin'
 import {OptionsSection} from './OptionsSection'
+import {PushToNetwork} from './PushToNetwork'
 import {autostartHint, snapshotFootnote} from './sections'
 import {SnapshotsSection} from './SnapshotsSection'
 import {DevicesPanel} from '../../usb'
@@ -50,7 +51,7 @@ function vmPowerState(state: string): MachinePowerState {
 	return 'busy'
 }
 
-export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack, onOpenApp}: {machine: Machine; onClose: () => void; onDeleted?: () => void; onConsole: () => void; onBack?: () => void; onOpenApp?: (app: UserApp) => void; bare?: boolean}) {
+export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerminal, onBack, onOpenApp}: {machine: Machine; onClose: () => void; onDeleted?: () => void; onConsole: () => void; onTerminal?: (agent: {id: string; name: string}, input?: string) => void; onBack?: () => void; onOpenApp?: (app: UserApp) => void; bare?: boolean}) {
 	const status = machineStatus(m.state)
 	const details = useMachineDetails(m.id)
 	const d = details.data
@@ -79,8 +80,15 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack
 	const [picked, setPicked] = useState<FeatureId | null>(null)
 	const [guestTerm, setGuestTerm] = useState<{id: string; name: string; input?: string} | null>(null)
 	const shell = useDesktop()
-	const openScreen = () => openRemoteDesktop(shell, {kind: 'guest', id: m.id, name: m.name}, onConsole)
-	const openTerm = (id: string, name: string, input?: string) => openMachineTerminal(shell, {kind: 'guest', id, name, input}, () => setGuestTerm({id, name, input}))
+	const openScreen = () => {
+		setGuestTerm(null)
+		openRemoteDesktop(shell, {kind: 'guest', id: m.id, name: m.name}, onConsole)
+	}
+	const openTerm = (id: string, name: string, input?: string) =>
+		openMachineTerminal(shell, {kind: 'guest', id, name, input}, () => {
+			if (onTerminal) onTerminal({id, name}, input)
+			else setGuestTerm({id, name, input})
+		})
 	const busy = status.kind === 'busy' || power.pending
 	const caps: MachineCaps = {
 		files: !!(agent && agentMay(agent, 'files')),
@@ -110,13 +118,11 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack
 		else if (id === 'stop') void power.stop()
 		else if (id === 'hibernate') void power.hibernate()
 	}
-	if (guestTerm) {
-		return (
-			<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
-				<TerminalTabs agent={{id: guestTerm.id, name: guestTerm.name}} input={guestTerm.input} onClose={() => setGuestTerm(null)} />
-			</Suspense>
-		)
-	}
+	const phoneTerminal = guestTerm ? (
+		<Suspense fallback={<div className="skeleton" style={{height: 180, borderRadius: 16}} />}>
+			<TerminalTabs agent={{id: guestTerm.id, name: guestTerm.name}} input={guestTerm.input} overSheet onClose={() => setGuestTerm(null)} />
+		</Suspense>
+	) : null
 	const panel = (id: FeatureId) => {
 		if (!d) {
 			if (id === 'summary') return <div className="skeleton" style={{height: 160, borderRadius: 20}} />
@@ -129,6 +135,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack
 			return (
 				<VmOptions
 					d={d}
+					hostId={m.hostId}
 					cloneDisabled={busy || !power.canStart || m.state === 'error'}
 					moveDisabled={busy}
 					deleteDisabled={busy}
@@ -165,6 +172,8 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack
 		return null
 	}
 	return (
+		<>
+		{phoneTerminal}
 		<GuestLive
 			inlineLead
 			machine={m}
@@ -178,6 +187,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack
 					kind="vm"
 					name={m.name}
 					pageKey={m.id}
+					lookId={m.id}
 					hostName={hostName}
 					status={status}
 					caps={caps}
@@ -236,6 +246,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onBack
 				</MachinePage>
 			)}
 		/>
+		</>
 	)
 }
 
@@ -316,6 +327,7 @@ function VmNetwork({machine: m}: {machine: Machine}) {
 
 function VmOptions({
 	d,
+	hostId,
 	cloneDisabled,
 	moveDisabled,
 	deleteDisabled,
@@ -324,6 +336,7 @@ function VmOptions({
 	onDelete,
 }: {
 	d: MachineDetails
+	hostId?: string | null
 	cloneDisabled: boolean
 	moveDisabled: boolean
 	deleteDisabled: boolean
@@ -376,6 +389,7 @@ function VmOptions({
 				}
 				protection={{on: o.protection, note: 'Prevents deleting this machine until it’s turned off.', disabled: action.isPending, onToggle: (on) => set({protection: on}, `Protection ${on ? 'on' : 'off'}`)}}
 				copies={{onClone, onMove, cloneDisabled, moveDisabled}}
+				network={<PushToNetwork machine={{id: d.id, name: d.name, state: d.state, hostId}} />}
 				deleteMachine={{label: `Delete ${d.name}`, disabled: deleteDisabled, onDelete}}
 			/>
 		</>

@@ -222,7 +222,7 @@ function Backups({c, busy, all, folderBackups}: {c: Container; busy: boolean; al
 	)
 }
 
-export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBack = true}: {c: Container; all: Container[]; onBack: () => void; onOpen: (name: string) => void; page?: boolean; headerBack?: boolean}) {
+export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBack = true, onPhoneTerminal, onPhoneConsole}: {c: Container; all: Container[]; onBack: () => void; onOpen: (name: string) => void; page?: boolean; headerBack?: boolean; onPhoneTerminal?: (agent: {id: string; name: string}, input?: string) => void; onPhoneConsole?: () => void}) {
 	const action = useContainerAction()
 	const admin = useMachineAdmin(containerFleetId(c))
 	const pins = usePins()
@@ -249,9 +249,18 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 	const [installing, setInstalling] = useState(false)
 	const [agentTerm, setAgentTerm] = useState<string | null>(null)
 	const shell = useDesktop()
+	const openLoginConsole = () => {
+		setAgentTerm(null)
+		if (onPhoneConsole) onPhoneConsole()
+		else setTerm('console')
+	}
 	const openAgentShell = (input?: string) => {
 		if (!agent) return
-		openMachineTerminal(shell, {kind: 'computer', id: agent.id, name: c.name, input}, () => setAgentTerm(input ?? ''))
+		setTerm(null)
+		openMachineTerminal(shell, {kind: 'computer', id: agent.id, name: c.name, input}, () => {
+			if (onPhoneTerminal) onPhoneTerminal({id: agent.id, name: c.name}, input)
+			else setAgentTerm(input ?? '')
+		})
 	}
 	const [services, setServices] = useState(false)
 	const place = useSectionPlace()
@@ -391,7 +400,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 							</span>
 						</div>
 						{showEmbeddedContainerTerminal(c) && (
-							<EmbeddedConsole name={c.name} hostId={c.hostId} onFull={() => setTerm('console')} />
+							<EmbeddedConsole name={c.name} hostId={c.hostId} onFull={() => openLoginConsole()} />
 						)}
 					</>
 				)
@@ -417,10 +426,10 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 						/>
 					)}
 					{showEmbeddedContainerTerminal(c) ? (
-						<EmbeddedConsole name={c.name} hostId={c.hostId} onFull={() => setTerm('console')} />
+						<EmbeddedConsole name={c.name} hostId={c.hostId} onFull={() => openLoginConsole()} />
 					) : page ? null : c.status === 'running' && !(agent?.online && agentMay(agent, 'terminal')) ? (
 						<div className="primary-row">
-							<button type="button" className="btn primary" onClick={() => setTerm('console')}>
+							<button type="button" className="btn primary" onClick={() => openLoginConsole()}>
 								<Icon name="terminal" size={20} /> Terminal
 							</button>
 						</div>
@@ -649,6 +658,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 				kind="container"
 				name={c.name}
 				pageKey={containerKey}
+				lookId={containerFleetId(c)}
 				hostName={hostName}
 				status={pill}
 				caps={containerCaps}
@@ -656,7 +666,7 @@ export function ContainerDetail({c, all, onBack, onOpen, page = false, headerBac
 				section={featureSection}
 				onSection={(id) => setTab(id === 'backups' ? 'backup' : id)}
 				onPower={onContainerPower}
-				terminal={{enabled: c.status === 'running', onOpen: () => (agent?.online && agentMay(agent, 'terminal') ? openAgentShell() : setTerm('console'))}}
+				terminal={{enabled: c.status === 'running', onOpen: () => (agent?.online && agentMay(agent, 'terminal') ? openAgentShell() : openLoginConsole())}}
 				pin={<PinButton pin={pin} name={c.name} />}
 				install={
 					canInstall ? (

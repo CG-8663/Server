@@ -1,0 +1,19 @@
+{
+ "about": "Themes made and sent in by the My Own Data Center community. Each is checked by hand and installed from the exact commit that was checked. To send one: https://github.com/MyOwnDataCenter/server/issues/new?template=theme.yml",
+ "submit": "https://github.com/MyOwnDataCenter/server/issues/new?template=theme.yml",
+ "themes": [
+  {
+   "name": "Cyan Sanctuary",
+   "slug": "cyan-sanctuary",
+   "author": "Lee Shand",
+   "url": "https://github.com/shaggyrs6-netizen/omarchy-cyan-sanctuary-theme",
+   "tag": "v1.0.0",
+   "commit": "11d7c6787e135cb4b902156e6f3b52b2fb1c2c3e",
+   "license": "MIT",
+   "mode": "dark",
+   "colors": {"background": "#0b1216", "foreground": "#d5e6e6", "accent": "#65e5e2", "dots": ["#86b9e8", "#8bcda3", "#e6c48c", "#ef8780"]},
+   "about": "A cyan spire above a dark landscape. The cyan light on the tower turns up again on the border of the window with keyboard focus.",
+   "added": "2026-12-13"
+  }
+ ]
+}
