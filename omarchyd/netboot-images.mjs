@@ -259,6 +259,8 @@ export function createNetbootImages({
 	loader = LOADER,
 	console: consoleArgs = 'console=tty0',
 	kept: keptOptions = {},
+	procDir = '/proc',
+	killImpl = (pid, sig) => process.kill(pid, sig),
 	machineSink = null, // async ({name, firmware, file}) => the new machine: copies a disk into a new VM here
 }) {
 	const root = join(dataDir, 'netboot', 'images')
@@ -315,8 +317,48 @@ export function createNetbootImages({
 
 	// ---- sharing ----
 
+	// The service keeps its programs running across its own restarts (KillMode=process), so disk sharing
+	// started before an update is still there holding its port. It's ours when it listens on our own
+	// control socket: end it before starting again. Anything else using the port is left alone.
+	const alive = (pid) => {
+		try {
+			killImpl(pid, 0)
+			return true
+		} catch {
+			return false
+		}
+	}
+	async function endStrays() {
+		const ours = `socket,id=qmp,path=${qmpPath},server=on,wait=off`
+		const found = []
+		for (const pid of await readdir(procDir).catch(() => [])) {
+			if (!/^\d+$/.test(pid) || Number(pid) === daemon?.pid) continue
+			const argv = (await readFile(join(procDir, pid, 'cmdline'), 'utf8').catch(() => '')).split('\0')
+			if (/(^|\/)qemu-storage-daemon$/.test(argv[0] ?? '') && argv.includes(ours)) found.push(Number(pid))
+		}
+		if (!found.length) return
+		for (const pid of found) {
+			try {
+				killImpl(pid, 'SIGTERM')
+			} catch {
+				/* already gone */
+			}
+		}
+		for (let i = 0; i < 30 && found.some(alive); i++) await sleep(100)
+		for (const pid of found.filter(alive)) {
+			try {
+				killImpl(pid, 'SIGKILL')
+			} catch {
+				/* already gone */
+			}
+		}
+		for (let i = 0; i < 20 && found.some(alive); i++) await sleep(100)
+		log(`[netboot] ended disk sharing left running from before (${found.join(', ')})`)
+	}
+
 	async function startDaemon() {
 		await mkdir(join(dataDir, 'netboot'), {recursive: true, mode: 0o700})
+		await endStrays()
 		await rm(qmpPath, {force: true})
 		const child = spawnImpl('qemu-storage-daemon', ['--nbd-server', `addr.type=inet,addr.host=0.0.0.0,addr.port=${ports.nbd},max-connections=128`, '--chardev', `socket,id=qmp,path=${qmpPath},server=on,wait=off`, '--monitor', 'chardev=qmp'], {stdio: ['ignore', 'ignore', 'pipe']})
 		let errText = ''
@@ -334,6 +376,7 @@ export function createNetbootImages({
 		}
 		if (child.exitCode != null || child.signalCode || !(await stat(qmpPath).catch(() => null))) {
 			daemon = null
+			if (/Address already in use/i.test(errText)) throw new Error(`Something else on this server already uses port ${ports.nbd}, which disk sharing needs.`)
 			throw new Error(errText.trim().split('\n').pop() || 'The disk sharing service didn’t start')
 		}
 		qmp = createQmp(qmpPath)
@@ -437,7 +480,10 @@ export function createNetbootImages({
 		if (daemon) {
 			const d = daemon
 			daemon = null
+			// Wait for it to go, so its port is free for the next start.
+			const gone = d.exitCode != null || d.signalCode ? Promise.resolve() : new Promise((r) => (d.once('exit', r), setTimeout(r, 3000).unref?.()))
 			d.kill('SIGTERM')
+			await gone
 		}
 		exported.clear()
 		await new Promise((r) => (httpServer ? httpServer.close(() => r()) : r()))

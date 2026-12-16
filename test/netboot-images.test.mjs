@@ -508,3 +508,47 @@ test('the loader starts the image’s kernel the file-based way first, shows its
 	assert.match(script, / modc\.note=http:\/\/192\.168\.25\.80:8069\/note\/abcdef0123456789 modc\.kernel=loader BOOTIF=/)
 	assert.doesNotMatch(imageScript({serverIp: '192.168.25.80', httpPort: 8069, nbdPort: 10809, exportName: 'x', mode: 'install', name: 'n', id: 'zz', label: 'L', note: true}), /modc\.note/)
 })
+
+test('disk sharing left running from before a restart is ended, and something else on the port is named', {skip: !has('qemu-storage-daemon')}, async () => {
+	await withDir(async (dataDir) => {
+		const {spawn} = await import('node:child_process')
+		const nb = join(dataDir, 'netboot')
+		await mkdir(join(nb, 'loader'), {recursive: true})
+		const kernel = Buffer.from('k')
+		await writeFile(join(nb, 'loader', 'vmlinuz'), kernel)
+		await writeFile(join(nb, 'loader', 'loader.img'), 'img')
+		await writeFile(join(nb, 'loader', 'SHA256SUMS'), `${sha(kernel)}  vmlinuz\n${sha(Buffer.from('img'))}  loader.img\n`)
+		const loader = {files: ['vmlinuz', 'loader.img'], base: null, sha256: null, maxBytes: 1e6}
+		const ports = {nbd: await freePort(), http: await freePort()}
+		const qmpPath = join(nb, 'disks.qmp')
+		// What an earlier start of the service left running: its own control socket, its port.
+		const stray = spawn('qemu-storage-daemon', ['--nbd-server', `addr.type=inet,addr.host=0.0.0.0,addr.port=${ports.nbd},max-connections=128`, '--chardev', `socket,id=qmp,path=${qmpPath},server=on,wait=off`, '--monitor', 'chardev=qmp'], {stdio: 'ignore', detached: true})
+		stray.unref()
+		const strayExit = new Promise((r) => stray.once('exit', r))
+		for (let i = 0; i < 50 && !(await stat(qmpPath).catch(() => null)); i++) await new Promise((r) => setTimeout(r, 100))
+		const logs = []
+		const images = createNetbootImages({dataDir, ports, loader, log: (m) => logs.push(m)})
+		try {
+			await images.startServing()
+			await strayExit
+			assert.ok(logs.some((l) => l.includes(`ended disk sharing left running from before (${stray.pid})`)))
+			assert.equal(images.isServing(), true)
+		} finally {
+			await images.stopServing()
+			try {
+				process.kill(stray.pid, 'SIGKILL')
+			} catch {
+				/* gone */
+			}
+		}
+		// Something that isn't ours on the port is left alone, and named.
+		const other = net.createServer().listen(ports.nbd, '0.0.0.0')
+		await new Promise((r) => other.once('listening', r))
+		try {
+			const again = createNetbootImages({dataDir, ports: {...ports, http: await freePort()}, loader, log: () => {}})
+			await assert.rejects(again.startServing(), new RegExp(`Something else on this server already uses port ${ports.nbd}`))
+		} finally {
+			other.close()
+		}
+	})
+})
