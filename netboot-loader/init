@@ -26,7 +26,7 @@ echo 3 > /proc/sys/kernel/printk 2>/dev/null
 echo /usr/sbin/modprobe > /proc/sys/kernel/modprobe
 exec </dev/console >/dev/console 2>&1
 
-MODE=""; NBD=""; NAME=""; ID=""; LABEL="this image"; FW=""; ARGS_HEX=""; BOOTIF=""
+MODE=""; NBD=""; NAME=""; ID=""; LABEL="this image"; FW=""; ARGS_HEX=""; BOOTIF=""; NOTE=""; KERNEL_PICK=""; CONSOLES=""
 for x in $(cat /proc/cmdline); do
 	case "$x" in
 		modc.mode=*) MODE="${x#*=}" ;;
@@ -36,12 +36,19 @@ for x in $(cat /proc/cmdline); do
 		modc.label=*) LABEL="$(echo "${x#*=}" | tr '_' ' ')" ;;
 		modc.fw=*) FW="${x#*=}" ;;
 		modc.args=*) ARGS_HEX="${x#*=}" ;;
+		modc.note=*) NOTE="${x#*=}" ;;
+		modc.kernel=*) KERNEL_PICK="${x#*=}" ;;
+		console=*) CONSOLES="$CONSOLES $x" ;;
 		BOOTIF=*) BOOTIF="$(echo "${x#*=}" | cut -c4- | tr '-' ':' | tr 'A-F' 'a-f')" ;;
 	esac
 done
 NBD_HOST="${NBD%%:*}"; rest="${NBD#*:}"; NBD_PORT="${rest%%:*}"; NBD_EXPORT="${rest#*:}"
 
 say() { echo "  $*"; }
+# Tell the server how the start is going (it picks this loader's kernel next time when the image's own
+# kernel restarted the computer). Only a plain http://address:port/note/<id> is used.
+case "$NOTE" in http://[0-9]*:[0-9]*/note/[0-9a-f]*) ;; *) NOTE="" ;; esac
+note() { [ -n "$NOTE" ] && wget -q -T 3 -O /dev/null "$NOTE/$1" >/dev/null 2>&1; return 0; }
 die() {
 	echo
 	echo "  $*"
@@ -522,7 +529,9 @@ INIT=$INIT
 CRYPT_UUID=$CRYPT_UUID
 CRYPT_NAME=$CRYPT_NAME"
 
-	if find_kernel && command -v kexec >/dev/null; then
+	if [ "$KERNEL_PICK" = loader ]; then
+		say "Its own kernel restarted this computer last time, so this loader's kernel starts it."
+	elif find_kernel && command -v kexec >/dev/null; then
 		say "Starting its own kernel ($KVER)..."
 		rm -rf /run/s2
 		cp -a /stage2 /run/s2
@@ -544,7 +553,12 @@ CRYPT_NAME=$CRYPT_NAME"
 		umount "$ROOT_MNT"
 		vgchange -an >/dev/null 2>&1
 		[ -n "$CRYPT_NAME" ] && cryptsetup close "$CRYPT_NAME" 2>/dev/null
-		if kexec -l /run/kernel --initrd=/run/s2.img --command-line="$KARGS rdinit=/init ro" 2>/dev/null; then
+		# Where its messages show (this loader's console), and where it says it came up.
+		KCMD="$KARGS$CONSOLES rdinit=/init ro${NOTE:+ modc.note=$NOTE}"
+		# The file-based load first: the kernel sets up the UEFI hand-over itself, which some computers
+		# need (with the older load they restart instead of starting the new kernel).
+		if kexec -s -l /run/kernel --initrd=/run/s2.img --command-line="$KCMD" 2>/dev/null || kexec -l /run/kernel --initrd=/run/s2.img --command-line="$KCMD" 2>/dev/null; then
+			note kexec
 			nbd-client -d /dev/nbd0 >/dev/null 2>&1
 			sync
 			kexec -e
@@ -568,6 +582,7 @@ CRYPT_NAME=$CRYPT_NAME"
 	fi
 	for d in proc sys dev run; do umount "/$d" 2>/dev/null; done
 	mount -t proc proc /proc 2>/dev/null
+	note up-loader
 	exec switch_root "$R" "$INIT" || die "Couldn't start $LABEL."
 }
 

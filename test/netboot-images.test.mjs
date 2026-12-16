@@ -450,3 +450,61 @@ test('the loader finds paths inside a system whose /bin, /sbin and /lib are link
 		assert.match(at('/loop-a/x'), /^\/loop-[ab]\/x$/, 'a link loop ends')
 	})
 })
+
+test('a computer that restarted under its image’s own kernel gets the loader’s kernel next time', {skip: !has('qemu-storage-daemon') || !has('qemu-img')}, async () => {
+	await withDir(async (dataDir) => {
+		const nb = join(dataDir, 'netboot')
+		await mkdir(join(nb, 'loader'), {recursive: true})
+		const kernel = Buffer.from('k')
+		await writeFile(join(nb, 'loader', 'vmlinuz'), kernel)
+		await writeFile(join(nb, 'loader', 'loader.img'), 'img')
+		await writeFile(join(nb, 'loader', 'SHA256SUMS'), `${sha(kernel)}  vmlinuz\n${sha(Buffer.from('img'))}  loader.img\n`)
+		const base = join(nb, 'images', '0123456789', 'v1')
+		await mkdir(base, {recursive: true})
+		execFileSync('qemu-img', ['create', '-q', '-f', 'qcow2', join(base, 'disk.qcow2'), '16M'])
+		const tok = 'b'.repeat(32)
+		await writeFile(join(nb, 'images.json'), JSON.stringify({images: [{id: '0123456789', name: 'Omarchy', machineId: null, os: 'Linux', firmware: 'efi', versions: [{v: 1, at: 1, token: 'a'.repeat(32), args: []}]}], disks: []}))
+		const ports = {nbd: await freePort(), http: await freePort()}
+		const images = createNetbootImages({dataDir, ports, loader: {files: ['vmlinuz', 'loader.img'], base: null, sha256: null, maxBytes: 1e6}, log: () => {}})
+		await images.startServing()
+		try {
+			const who = () => ({name: 'laptop'})
+			const ask = () => images.script('modc/run/0123456789/aabbccddeeff.ipxe', {serverIp: '127.0.0.1', who})
+			const first = await ask()
+			const id = /modc\.note=http:\/\/127\.0\.0\.1:\d+\/note\/([0-9a-f]{16})/.exec(first)?.[1]
+			assert.ok(id, 'the loader is told where to say how it went')
+			assert.doesNotMatch(first, /modc\.kernel=loader/, 'first: the image’s own kernel')
+			const note = (step) => fetch(`http://127.0.0.1:${ports.http}/note/${id}/${step}`).then((r) => r.status)
+			assert.equal(await note('kexec'), 204)
+			// It never said it came up, and asked again: it restarted.
+			assert.match(await ask(), /modc\.kernel=loader/)
+			assert.equal(await note('up-loader'), 204)
+			assert.match(await ask(), /modc\.kernel=loader/, 'stays on the loader’s kernel')
+			// Its own kernel came up (say after an update of the image): back to it.
+			assert.equal(await note('up'), 204)
+			assert.doesNotMatch(await ask(), /modc\.kernel=loader/)
+			assert.equal(await note('failed'), 204)
+			assert.match(await ask(), /modc\.kernel=loader/, 'its start-up failed under its own kernel')
+			for (const bad of [`/note/${id}/reboot`, '/note/xyz/up', `/note/${id}`, `/note/${id}/up/x`]) assert.equal((await fetch(`http://127.0.0.1:${ports.http}${bad}`)).status, 404, bad)
+		} finally {
+			await images.stopServing()
+		}
+	})
+})
+
+test('the loader starts the image’s kernel the file-based way first, shows its messages, and notes how it went', async () => {
+	const init = await readFile(new URL('../netboot-loader/init', import.meta.url), 'utf8')
+	const stage2 = await readFile(new URL('../netboot-loader/stage2-init', import.meta.url), 'utf8')
+	assert.match(init, /kexec -s -l \/run\/kernel --initrd=\/run\/s2\.img --command-line="\$KCMD" 2>\/dev\/null \|\| kexec -l \/run\/kernel --initrd=\/run\/s2\.img --command-line="\$KCMD"/)
+	assert.match(init, /KCMD="\$KARGS\$CONSOLES rdinit=\/init ro\$\{NOTE:\+ modc\.note=\$NOTE\}"/)
+	assert.ok(init.indexOf('note kexec') < init.indexOf('kexec -e'))
+	assert.match(init, /if \[ "\$KERNEL_PICK" = loader \]; then/)
+	assert.match(init, /note up-loader\n\texec switch_root/)
+	assert.match(stage2, /note up\nexec switch_root \/newroot/)
+	assert.match(stage2, /fail\(\) \{\n\tnote failed/)
+	assert.doesNotMatch(stage2, /read -r -t 60 _/, 'no restart a minute later')
+	for (const t of [init, stage2]) assert.match(t, /case "\$NOTE" in http:\/\/\[0-9\]\*:\[0-9\]\*\/note\/\[0-9a-f\]\*\) ;; \*\) NOTE="" ;; esac/)
+	const script = imageScript({serverIp: '192.168.25.80', httpPort: 8069, nbdPort: 10809, exportName: 'x', mode: 'run', name: 'n', id: 'abcdef0123456789', label: 'L', note: true, loaderKernel: true})
+	assert.match(script, / modc\.note=http:\/\/192\.168\.25\.80:8069\/note\/abcdef0123456789 modc\.kernel=loader BOOTIF=/)
+	assert.doesNotMatch(imageScript({serverIp: '192.168.25.80', httpPort: 8069, nbdPort: 10809, exportName: 'x', mode: 'install', name: 'n', id: 'zz', label: 'L', note: true}), /modc\.note/)
+})
