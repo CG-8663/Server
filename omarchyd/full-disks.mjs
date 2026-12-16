@@ -4,7 +4,7 @@ import {mkdir} from 'node:fs/promises'
 import {join} from 'node:path'
 
 import {readJsonState, writeAtomic} from './atomic.mjs'
-import {expectedFull, fullDiskKey, saveFullDisk} from './full-disk.mjs'
+import {saveFullDisk} from './full-disk.mjs'
 
 function validFile(value) {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -37,13 +37,6 @@ export function createFullDisks({dataDir} = {}) {
 	async function list() {
 		return exclusive(async () => (await load()) ?? {})
 	}
-	/** True when this disk's alert should stay quiet at this fullness. */
-	async function suppresses(machineId, mount, percent) {
-		const key = fullDiskKey(machineId, mount)
-		if (!key) return false
-		const map = await list()
-		return expectedFull(map[key], percent)
-	}
 	async function set(next) {
 		return exclusive(async () => {
 			const current = await load()
@@ -53,5 +46,5 @@ export function createFullDisks({dataDir} = {}) {
 			return saved ?? {}
 		})
 	}
-	return {list, set, suppresses}
+	return {list, set}
 }

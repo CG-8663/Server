@@ -67,24 +67,26 @@ test('damaged entries are dropped instead of being trusted', () => {
 
 test('the store keeps an accepted disk across a restart, and silences only that disk', async () => {
 	const dir = await mkdtemp(join(tmpdir(), 'full-disks-'))
+	// The same two steps the connector takes before it raises a disk alert.
+	const quiet = async (store, machineId, mount, percent) => expectedFull((await store.list())[fullDiskKey(machineId, mount)], percent)
 	try {
 		const store = createFullDisks({dataDir: dir})
 		assert.deepEqual(await store.list(), {})
 
 		await store.set({machineId: 'm1', mount: '/mnt/kiwix', percent: 99})
-		assert.equal(await store.suppresses('m1', '/mnt/kiwix', 99), true)
-		assert.equal(await store.suppresses('m1', '/mnt/kiwix', 100), false, 'it got fuller')
-		assert.equal(await store.suppresses('m1', '/', 99), false, 'another disk on the same computer')
-		assert.equal(await store.suppresses('m2', '/mnt/kiwix', 99), false, 'another computer')
+		assert.equal(await quiet(store, 'm1', '/mnt/kiwix', 99), true)
+		assert.equal(await quiet(store, 'm1', '/mnt/kiwix', 100), false, 'it got fuller')
+		assert.equal(await quiet(store, 'm1', '/', 99), false, 'another disk on the same computer')
+		assert.equal(await quiet(store, 'm2', '/mnt/kiwix', 99), false, 'another computer')
 
 		// A second instance reads the same file back, so a restart does not lose it.
 		const reopened = createFullDisks({dataDir: dir})
-		assert.equal(await reopened.suppresses('m1', '/mnt/kiwix', 99), true)
+		assert.equal(await quiet(reopened, 'm1', '/mnt/kiwix', 99), true)
 		const saved = JSON.parse(await readFile(join(dir, 'full-disks.json'), 'utf8'))
 		assert.deepEqual(Object.keys(saved), ['disks'])
 
 		await reopened.set({machineId: 'm1', mount: '/mnt/kiwix', percent: null})
-		assert.equal(await reopened.suppresses('m1', '/mnt/kiwix', 99), false)
+		assert.equal(await quiet(reopened, 'm1', '/mnt/kiwix', 99), false)
 	} finally {
 		await rm(dir, {recursive: true, force: true})
 	}
