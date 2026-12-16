@@ -41,9 +41,10 @@ const NAME = /^[\p{L}\p{N} ._'()+&-]{1,40}$/u
  */
 export const LOADER = {
 	// 2: drivers uncompressed (1's network drivers didn't load on most real computers), and it says why
-	// when there's no network.
-	release: 'netboot-loader-2',
-	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-2',
+	// when there's no network. 3: running an Arch-based image (Omarchy) no longer loops forever
+	// looking for its init.
+	release: 'netboot-loader-3',
+	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-3',
 	files: ['vmlinuz', 'loader.img'],
 	sha256: null,
 	maxBytes: 400 * 1024 * 1024,
