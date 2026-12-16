@@ -41,9 +41,10 @@ const NAME = /^[\p{L}\p{N} ._'()+&-]{1,40}$/u
  */
 export const LOADER = {
 	// 2: drivers uncompressed (1's network drivers didn't load on most real computers), and it says why
-	// when there's no network.
-	release: 'netboot-loader-2',
-	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-2',
+	// when there's no network. 3: running an Arch-based image (Omarchy) no longer loops forever
+	// looking for its init.
+	release: 'netboot-loader-3',
+	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-3',
 	files: ['vmlinuz', 'loader.img'],
 	sha256: null,
 	maxBytes: 400 * 1024 * 1024,
@@ -141,8 +142,15 @@ function normalizeIp(ip) {
  * computer's new address has been learned and the start script is fetched again. A shared install
  * image can be opened by every address that was admitted.
  */
-export function createShareGrants({ttl = GRANT_MS, now = () => Date.now()} = {}) {
+export function createShareGrants({ttl = GRANT_MS, now = () => Date.now(), onChange} = {}) {
 	const map = new Map()
+	const changed = () => {
+		try {
+			onChange?.()
+		} catch {
+			/* the caller logs a failed save */
+		}
+	}
 	return {
 		admit(name, ip, {shared = false} = {}) {
 			if (!name || !ip) return false
@@ -152,11 +160,13 @@ export function createShareGrants({ttl = GRANT_MS, now = () => Date.now()} = {})
 				const ips = cur?.shared ? new Set(cur.ips) : new Set()
 				ips.add(ip)
 				map.set(name, {shared: true, ips, at: t})
+				changed()
 				return true
 			}
 			if (cur?.shared) return false
 			if (cur && cur.ip !== ip && t - cur.at < ttl) return false
 			map.set(name, {ip, at: t})
+			changed()
 			return true
 		},
 		allows(name, ip) {
@@ -175,10 +185,30 @@ export function createShareGrants({ttl = GRANT_MS, now = () => Date.now()} = {})
 			if (cur.shared) cur.ips.add(ip)
 			else cur.ip = ip
 			cur.at = now()
+			changed()
 			return true
 		},
 		clear() {
 			map.clear()
+		},
+		/** What to keep across a restart: the export and the address, not when it was last used. */
+		snapshot() {
+			return [...map.entries()].map(([name, cur]) => (cur.shared ? {name, shared: true, ips: [...cur.ips]} : {name, ip: cur.ip}))
+		},
+		/** A restart starts the quiet time again, so the computer using the disk can reconnect. */
+		restore(rows) {
+			if (!Array.isArray(rows)) return
+			const t = now()
+			for (const row of rows) {
+				if (!row || typeof row.name !== 'string' || !/^(run|img)-[0-9a-f]{32}$/.test(row.name)) continue
+				if (row.shared) {
+					const ips = [...new Set((Array.isArray(row.ips) ? row.ips : []).map((ip) => normalizeIp(ip)).filter(Boolean))]
+					if (ips.length) map.set(row.name, {shared: true, ips: new Set(ips), at: t})
+				} else {
+					const ip = normalizeIp(row.ip)
+					if (ip) map.set(row.name, {ip, at: t})
+				}
+			}
 		},
 	}
 }
@@ -192,6 +222,26 @@ export function moveJoinTicket(tickets, name, ip, joinId) {
 	}
 	const mine = [...tickets.values()].filter((t) => t.exportName === name && !t.used)
 	if (mine.length === 1) mine[0].ip = ip
+}
+
+/**
+ * This computer's unused join ticket, '' when a new one should be made, or null when too many are
+ * still unfinished. Finished and expired tickets are dropped. An unfinished one is never dropped:
+ * that computer is still booting, and an install retry asks for the same ticket.
+ */
+export function reserveJoinTicket(tickets, {mac, exportName, username, ip, now = Date.now(), ttl = GRANT_MS, limit = 64} = {}) {
+	const t = now()
+	for (const [id, ticket] of [...tickets]) {
+		if (ticket.used || t - ticket.at > ttl) tickets.delete(id)
+	}
+	for (const [id, ticket] of tickets) {
+		if (!ticket.used && ticket.mac === mac && ticket.exportName === exportName && ticket.username === username) {
+			ticket.ip = ip
+			ticket.at = t
+			return id
+		}
+	}
+	return tickets.size >= limit ? null : ''
 }
 
 const IHAVEOPT = Buffer.from('IHAVEOPT')
@@ -210,7 +260,7 @@ export function nbdExportName(buf) {
 		if (len > 4096) return ''
 		if (buf.length < i + 16 + len) return null
 		const data = buf.subarray(i + 16, i + 16 + len)
-		if (opt === 1) return data.toString('utf8')
+		if (opt === 1 || opt === 4) return data.toString('utf8')
 		if (opt === 6 || opt === 7) {
 			if (data.length < 4) return ''
 			const nlen = data.readUInt32BE(0)
@@ -265,7 +315,8 @@ function byteReader(socket) {
 }
 
 const exportNameOf = (opt, data) => {
-	if (opt === 1) return data.toString('utf8')
+	// 1 names the export and starts it. 4 only asks about it. 6 asks, and 7 starts it, both with a length.
+	if (opt === 1 || opt === 4) return data.toString('utf8')
 	if (opt === 6 || opt === 7) {
 		if (data.length < 4) return ''
 		const nlen = data.readUInt32BE(0)
@@ -291,8 +342,10 @@ export function createNbdGuard({port, host = '0.0.0.0', upstreamPort, allows}) {
 			const upstream = byteReader(up)
 			try {
 				// The client negotiates options before it names the export, and waits for each reply.
-				// Those options are proxied. The option that names the export is forwarded only when this
-				// address was given that export.
+				// Those options are proxied. Listing is answered here, empty: the disk server would name
+				// every export, and a name is enough to claim that disk. Asking about an export (info)
+				// is checked and answered, then the client may send another option. Starting an export
+				// is forwarded only when this address was given it, and that ends the handshake.
 				socket.write(await upstream.read(18))
 				up.write(await client.read(4))
 				for (;;) {
@@ -302,10 +355,18 @@ export function createNbdGuard({port, host = '0.0.0.0', upstreamPort, allows}) {
 					const len = hdr.readUInt32BE(12)
 					if (len > 4096) return kill()
 					const data = len ? await client.read(len) : Buffer.alloc(0)
+					if (opt === 3) {
+						const ack = Buffer.alloc(20)
+						ack.writeBigUInt64BE(0x3e8890457a1cn, 0)
+						ack.writeUInt32BE(opt, 8)
+						ack.writeUInt32BE(1, 12)
+						socket.write(ack)
+						continue
+					}
 					const name = exportNameOf(opt, data)
-					if (name != null) {
-						if (!name || !allows(name, ip)) return kill()
-						up.write(Buffer.concat([hdr, data]))
+					if (name != null && (!name || !allows(name, ip))) return kill()
+					up.write(Buffer.concat([hdr, data]))
+					if (opt === 1 || opt === 7) {
 						client.stop()
 						upstream.stop()
 						const extraClient = client.rest()
@@ -316,7 +377,6 @@ export function createNbdGuard({port, host = '0.0.0.0', upstreamPort, allows}) {
 						up.pipe(socket)
 						return
 					}
-					up.write(Buffer.concat([hdr, data]))
 					// One option can be answered with several replies. The last is an ack or an error.
 					for (;;) {
 						const rep = await upstream.read(20)
@@ -362,6 +422,7 @@ export function joinScript({username, hash, command = '', input = ''}) {
 	const home = `/home/${username}`
 	const lines = [
 		'#!/bin/sh',
+		'set -eu',
 		'R="$1"',
 		'[ -d "$R" ] || exit 1',
 		`U=${shQuote(username)}`,
@@ -374,8 +435,9 @@ export function joinScript({username, hash, command = '', input = ''}) {
 		'  echo "$U:x:$uid:" >> "$R/etc/group"',
 		'fi',
 		`uid=$(awk -F: -v u="$U" '$1==u {print $3; exit}' "$R/etc/passwd")`,
+		'[ -n "$uid" ]',
 		'if [ -f "$R/etc/shadow" ] && grep -q "^$U:" "$R/etc/shadow"; then',
-		'  grep -v "^$U:" "$R/etc/shadow" > "$R/etc/shadow.new"',
+		'  grep -v "^$U:" "$R/etc/shadow" > "$R/etc/shadow.new" || [ -f "$R/etc/shadow.new" ]',
 		'  echo "$U:$H:19000:0:99999:7:::" >> "$R/etc/shadow.new"',
 		'  cat "$R/etc/shadow.new" > "$R/etc/shadow"',
 		'  rm -f "$R/etc/shadow.new"',
@@ -390,7 +452,7 @@ export function joinScript({username, hash, command = '', input = ''}) {
 		`      *",$U"|*",$U,"*|*:$U|*:$U,*) ;;`,
 		'      *)',
 		'        rest=${line#*:}; rest=${rest#*:}; rest=${rest#*:}',
-		'        grep -v "^$g:" "$R/etc/group" > "$R/etc/group.new"',
+		'        grep -v "^$g:" "$R/etc/group" > "$R/etc/group.new" || [ -f "$R/etc/group.new" ]',
 		'        if [ -n "$rest" ]; then echo "$line,$U" >> "$R/etc/group.new"; else echo "$line$U" >> "$R/etc/group.new"; fi',
 		'        cat "$R/etc/group.new" > "$R/etc/group"',
 		'        rm -f "$R/etc/group.new"',
@@ -593,6 +655,7 @@ export function createNetbootImages({
 	const root = join(dataDir, 'netboot', 'images')
 	const disksDir = join(dataDir, 'netboot', 'disks')
 	const stateFile = join(dataDir, 'netboot', 'images.json')
+	const grantsFile = join(dataDir, 'netboot', 'grants.json')
 	const qmpPath = join(dataDir, 'netboot', 'disks.qmp')
 	const loaderDir = join(dataDir, 'netboot', 'loader')
 	let state = {images: [], disks: []}
@@ -608,7 +671,29 @@ export function createNetbootImages({
 	let guard = null
 	let localPort = 0
 	const exported = new Set()
-	const grants = createShareGrants({now})
+	let grantsLoaded = false
+	let grantsSaved = Promise.resolve()
+	function rememberGrants() {
+		const rows = grants.snapshot()
+		grantsSaved = grantsSaved
+			.then(async () => {
+				await mkdir(join(dataDir, 'netboot'), {recursive: true, mode: 0o700})
+				await writeAtomic(grantsFile, `${JSON.stringify(rows)}\n`, {mode: 0o600})
+			})
+			.catch((e) => log(`[netboot] grants: ${e?.message ?? e}`))
+	}
+	async function recallGrants() {
+		if (grantsLoaded) return
+		grantsLoaded = true
+		const text = await readFile(grantsFile, 'utf8').catch(() => '')
+		if (!text) return
+		try {
+			grants.restore(JSON.parse(text))
+		} catch {
+			/* a damaged file is ignored; the next boot learns the address again */
+		}
+	}
+	const grants = createShareGrants({now, onChange: rememberGrants})
 	const tickets = new Map()
 	let job = null // {imageId?, machineId, name, phase, percent, error, done}
 
@@ -759,6 +844,7 @@ export function createNetbootImages({
 	async function startServing() {
 		await load()
 		if (serving) return
+		await recallGrants()
 		stopping = false
 		serving = true
 		try {
@@ -787,6 +873,8 @@ export function createNetbootImages({
 		}
 		exported.clear()
 		grants.clear()
+		grantsLoaded = false
+		await grantsSaved
 		tickets.clear()
 		if (guard) {
 			const g = guard
@@ -811,9 +899,18 @@ export function createNetbootImages({
 		let join = ''
 		const account = allowed.account
 		if (account?.username && typeof account.hash === 'string' && account.hash.startsWith('$6$')) {
-			join = token()
-			if (tickets.size > 64) tickets.delete(tickets.keys().next().value)
-			tickets.set(join, {ip, username: account.username, hash: account.hash, name: allowed.name ?? '', serverIp, mac, exportName, at: now(), used: false})
+			const reused = reserveJoinTicket(tickets, {mac, exportName, username: account.username, ip, now})
+			if (reused === null) log(`[netboot] ${mac}: too many accounts are still being created`)
+			else {
+				join = reused || token()
+				if (!reused) tickets.set(join, {ip, username: account.username, hash: account.hash, name: allowed.name ?? '', serverIp, mac, exportName, at: now(), used: false})
+				else {
+					const held = tickets.get(join)
+					held.hash = account.hash
+					held.name = allowed.name ?? ''
+					held.serverIp = serverIp
+				}
+			}
 		}
 		return imageScript({serverIp, httpPort: ports.http, nbdPort: ports.nbd, exportName, mode, name: host, id, label, firmware, args, console: consoleArgs, join})
 	}
@@ -838,7 +935,9 @@ export function createNetbootImages({
 				command = typeof got?.command === 'string' ? got.command : ''
 				input = typeof got?.input === 'string' ? got.input : ''
 			} catch (e) {
+				t.used = false
 				log(`[netboot] join: ${e?.message ?? e}`)
+				return null
 			}
 		}
 		try {

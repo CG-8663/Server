@@ -5,12 +5,12 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {execFile, execFileSync} from 'node:child_process'
 import {promisify} from 'node:util'
-import {copyFile, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises'
+import {chmod, copyFile, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import net from 'node:net'
 
-import {createNetbootImages, createNbdGuard, createShareGrants, hostName, imageScript, joinScript, menuLabel, messageScript, moveJoinTicket, nbdExportName, parseSums, safeArgs} from '../omarchyd/netboot-images.mjs'
+import {createNetbootImages, createNbdGuard, createShareGrants, hostName, imageScript, joinScript, menuLabel, messageScript, moveJoinTicket, nbdExportName, parseSums, reserveJoinTicket, safeArgs} from '../omarchyd/netboot-images.mjs'
 import {bootScript} from '../omarchyd/netboot.mjs'
 import {createHash} from 'node:crypto'
 import {mkdir} from 'node:fs/promises'
@@ -289,6 +289,7 @@ test('sharing: each computer gets its own disk on this server, the image is read
 		await writeFile(join(dataDir, 'netboot', 'loader', 'loader.img'), 'img')
 		await writeFile(join(dataDir, 'netboot', 'loader', 'SHA256SUMS'), `${sha(kernel)}  vmlinuz\n${sha(Buffer.from('img'))}  loader.img\n`)
 		const loader = {files: ['vmlinuz', 'loader.img'], base: null, sha256: null, maxBytes: 1e6}
+		let enrolls = 0
 		const images = createNetbootImages({
 			dataDir,
 			machineSource: async () => m.src,
@@ -297,7 +298,11 @@ test('sharing: each computer gets its own disk on this server, the image is read
 			loader,
 			log: () => {},
 			waitMs: {shutdown: 1000, poll: 1},
-			enroll: async () => ({command: 'echo joined-ok', input: '-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----\n'}),
+			enroll: async () => {
+				enrolls += 1
+				if (enrolls === 1) throw new Error('not ready')
+				return {command: 'echo joined-ok', input: '-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----\n'}
+			},
 		})
 		try {
 			await images.publish({machineId: 'vm1', name: 'Lab desktop'})
@@ -318,6 +323,16 @@ test('sharing: each computer gets its own disk on this server, the image is read
 			assert.equal(runText.includes('$6$'), false, 'the password hash is not in the start script')
 			const again = await images.script(`modc/run/${id}/aabbcc001122.ipxe`, fromHere)
 			assert.ok(again.includes(exportName), 'the same disk next time')
+			const joinId = /modc\.join=([0-9a-f]+)/.exec(runText)[1]
+			assert.ok(again.includes(`modc.join=${joinId}`), 'the same account ticket next time')
+			assert.equal((await fetch(`http://127.0.0.1:${ports.http}/join/${joinId}`)).status, 404, 'a failed account is not used up')
+			const joined = await fetch(`http://127.0.0.1:${ports.http}/join/${joinId}`)
+			assert.equal(joined.status, 200)
+			const bundle = await joined.text()
+			assert.match(bundle, /ada/)
+			assert.ok(bundle.includes(Buffer.from('echo joined-ok').toString('base64')))
+			assert.equal(bundle.includes('plaintext'), false)
+			assert.equal((await fetch(`http://127.0.0.1:${ports.http}/join/${joinId}`)).status, 404, 'the account bundle is one use')
 			// The guard runs on this process's event loop, so the client has to be asynchronous.
 			assert.equal((await fetch(`http://127.0.0.1:${ports.http}/claim/${exportName}`)).status, 204, 'the computer that has the export name claims its address')
 			assert.equal((await fetch(`http://127.0.0.1:${ports.http}/claim/run-${'ab'.repeat(16)}`)).status, 404)
@@ -361,14 +376,6 @@ test('sharing: each computer gets its own disk on this server, the image is read
 			assert.deepEqual(await get('/loader/SHA256SUMS'), [404, 0])
 			assert.deepEqual(await get(`/i/${id}/v1/disk.qcow2`), [404, 0])
 			assert.deepEqual(await get('/loader/../images.json'), [404, 0])
-			const joinId = /modc\.join=([0-9a-f]+)/.exec(runText)[1]
-			const joined = await fetch(`http://127.0.0.1:${ports.http}/join/${joinId}`)
-			assert.equal(joined.status, 200)
-			const bundle = await joined.text()
-			assert.match(bundle, /ada/)
-			assert.ok(bundle.includes(Buffer.from('echo joined-ok').toString('base64')))
-			assert.equal(bundle.includes('plaintext'), false)
-			assert.equal((await fetch(`http://127.0.0.1:${ports.http}/join/${joinId}`)).status, 404, 'the account bundle is one use')
 			// A new version keeps the old one while a computer's disk builds on it; starting fresh lets it go.
 			await images.publish({machineId: 'vm1', imageId: id})
 			await waitJob(images)
@@ -451,6 +458,42 @@ test('a disk stays with the address using it, and a shared image can be installe
 	assert.equal(grants.allows('img-aaa', '192.168.1.10'), true)
 	assert.equal(grants.allows('img-aaa', '192.168.1.11'), true)
 	assert.equal(grants.allows('img-aaa', '192.168.1.12'), false)
+	const saved = grants.snapshot()
+	assert.deepEqual(
+		saved.find((r) => r.name === 'run-abc'),
+		{name: 'run-abc', ip: '192.168.1.12'},
+	)
+	assert.deepEqual(saved.find((r) => r.name === 'img-aaa').ips.sort(), ['192.168.1.10', '192.168.1.11'])
+	const real = `run-${'ab'.repeat(16)}`
+	const shared = `img-${'cd'.repeat(16)}`
+	grants.clear()
+	t = 9_000
+	grants.restore([
+		{name: real, ip: '192.168.1.12'},
+		{name: shared, shared: true, ips: ['192.168.1.10', '192.168.1.11', '0.0.0.0']},
+		{name: '../etc/passwd', ip: '10.0.0.1'},
+		{name: 'run-nope', ip: '10.0.0.2'},
+	])
+	assert.equal(grants.allows(real, '192.168.1.12'), true, 'a restart keeps the disk with the address that had it')
+	assert.equal(grants.allows(shared, '192.168.1.10'), true, 'a shared image is kept for each address that had it')
+	assert.equal(grants.allows(shared, '192.168.1.11'), true)
+	assert.equal(grants.allows('../etc/passwd', '10.0.0.1'), false)
+	assert.equal(grants.allows('run-nope', '10.0.0.2'), false)
+	t = 9_500
+	assert.equal(grants.admit(real, '192.168.1.13'), false, 'a restored grant starts its quiet time again')
+})
+
+test('an unfinished join ticket is kept, and a full list refuses a new one', () => {
+	const tickets = new Map()
+	for (let i = 0; i < 64; i++) tickets.set(String(i).padStart(2, '0'), {used: false, mac: `m${i}`, exportName: 'run-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', username: 'ada', ip: '192.168.1.10', at: 1_000})
+	assert.equal(reserveJoinTicket(tickets, {mac: 'new', exportName: 'run-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', username: 'bea', ip: '192.168.1.20', now: () => 2_000, ttl: 10_000}), null)
+	assert.equal(tickets.size, 64, 'an unfinished ticket is not dropped to make room')
+	assert.equal(reserveJoinTicket(tickets, {mac: 'm0', exportName: 'run-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', username: 'ada', ip: '192.168.1.30', now: () => 2_000, ttl: 10_000}), '00')
+	assert.equal(tickets.get('00').ip, '192.168.1.30', 'the same computer keeps its ticket, at its new address')
+	tickets.delete('01')
+	tickets.set('old', {used: true, mac: 'm0', exportName: 'run-cccccccccccccccccccccccccccccccc', username: 'ada', ip: '192.168.1.10', at: 1_000})
+	assert.equal(reserveJoinTicket(tickets, {mac: 'fresh', exportName: 'run-cccccccccccccccccccccccccccccccc', username: 'ada', ip: '192.168.1.40', now: () => 2_000, ttl: 10_000}), '')
+	assert.equal(tickets.has('old'), false, 'a finished ticket makes room')
 })
 
 test('the NBD handshake yields the export name', () => {
@@ -567,6 +610,102 @@ test('the disk guard forwards only a granted export from the granted address', a
 	}
 })
 
+test('the disk guard does not list export names, and asking about one export does not open another', async () => {
+	const seen = []
+	const upstream = net.createServer((socket) => {
+		const chunks = []
+		seen.push(chunks)
+		socket.write(Buffer.concat([Buffer.from('NBDMAGICIHAVEOPT'), Buffer.from([0, 1])]))
+		socket.on('data', (b) => {
+			chunks.push(b)
+			const all = Buffer.concat(chunks)
+			if (!socket.replied && all.length >= 4 + 16 && all.readUInt32BE(4 + 8) === 6) {
+				socket.replied = true
+				const ack = Buffer.alloc(20)
+				ack.writeBigUInt64BE(0x3e8890457a1cn, 0)
+				ack.writeUInt32BE(6, 8)
+				ack.writeUInt32BE(1, 12)
+				socket.write(ack)
+			}
+		})
+	})
+	await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+	const grants = createShareGrants()
+	grants.admit('run-ok', '127.0.0.1')
+	const port = await freePort()
+	const guard = await createNbdGuard({port, host: '127.0.0.1', upstreamPort: upstream.address().port, allows: (name, ip) => grants.allows(name, ip)})
+	const option = (code, body) => {
+		const opt = Buffer.alloc(16 + body.length)
+		opt.write('IHAVEOPT', 0)
+		opt.writeUInt32BE(code, 8)
+		opt.writeUInt32BE(body.length, 12)
+		body.copy(opt, 16)
+		return opt
+	}
+	const named = (code, name) => {
+		const body = Buffer.alloc(4 + name.length)
+		body.writeUInt32BE(name.length, 0)
+		Buffer.from(name).copy(body, 4)
+		return option(code, body)
+	}
+	try {
+		const list = net.connect(port, '127.0.0.1')
+		const listed = await new Promise((resolve, reject) => {
+			const got = []
+			list.on('data', (b) => got.push(b))
+			list.once('data', () => list.write(Buffer.concat([Buffer.alloc(4), option(3, Buffer.alloc(0))])))
+			const check = setInterval(() => {
+				const buf = Buffer.concat(got)
+				if (buf.length >= 18 + 20) {
+					clearInterval(check)
+					resolve(buf.subarray(18, 38))
+				}
+			}, 20)
+			list.once('error', (e) => {
+				clearInterval(check)
+				reject(e)
+			})
+			setTimeout(() => {
+				clearInterval(check)
+				reject(new Error('the list request was not answered'))
+			}, 2000)
+		})
+		assert.equal(listed.readBigUInt64BE(0), 0x3e8890457a1cn)
+		assert.equal(listed.readUInt32BE(8), 3)
+		assert.equal(listed.readUInt32BE(12), 1, 'a list is an empty acknowledgement')
+		await new Promise((r) => setTimeout(r, 30))
+		assert.equal(Buffer.concat(seen[0] ?? []).includes('IHAVEOPT'), false, 'the list is not sent to the disk server')
+		list.end()
+		const info = net.connect(port, '127.0.0.1')
+		await new Promise((resolve, reject) => {
+			let stage = 0
+			let got = 0
+			info.on('data', (b) => {
+				got += b.length
+				if (stage === 0 && got >= 18) {
+					stage = 1
+					info.write(Buffer.concat([Buffer.alloc(4), named(6, 'run-ok')]))
+					return
+				}
+				if (stage === 1 && got >= 18 + 20) {
+					stage = 2
+					info.write(named(7, 'nope'))
+				}
+			})
+			info.once('close', resolve)
+			info.once('error', reject)
+			setTimeout(() => reject(new Error('asking about one export left the connection open for another')), 2000)
+		})
+		await new Promise((r) => setTimeout(r, 30))
+		const forwarded = Buffer.concat(seen.at(-1) ?? [])
+		assert.equal(forwarded.includes('run-ok'), true, 'the export it was allowed to ask about is forwarded')
+		assert.equal(forwarded.includes('nope'), false, 'a later export it was not given is not forwarded')
+	} finally {
+		await guard.close()
+		await new Promise((resolve) => upstream.close(resolve))
+	}
+})
+
 test('the join script creates the account and a one-time connector join', async () => {
 	await withDir(async (dir) => {
 		const hash = '$6$rounds=1$salt$hashed'
@@ -604,5 +743,53 @@ test('the join script creates the account and a one-time connector join', async 
 		const ca = Buffer.from((await readFile(join(root, 'home', 'ada', '.config', 'modc-join', 'ca.b64'), 'utf8')).trim(), 'base64').toString()
 		assert.match(ca, /BEGIN CERTIFICATE/)
 		execFileSync('sh', ['-n', file])
+		const locked = join(dir, 'locked')
+		await mkdir(join(locked, 'etc'), {recursive: true})
+		await chmod(join(locked, 'etc'), 0o500)
+		let status = 0
+		try {
+			execFileSync('sh', [file, locked], {stdio: 'ignore'})
+		} catch (e) {
+			status = e.status ?? 1
+		} finally {
+			await chmod(join(locked, 'etc'), 0o755)
+		}
+		assert.notEqual(status, 0, 'a disk that cannot be written must not count as joined')
+	})
+})
+
+test('the loader finds paths inside a system whose /bin, /sbin and /lib are links into /usr (Arch, Omarchy), without calling itself forever', {skip: !has('dash')}, async () => {
+	await withDir(async (dir) => {
+		const init = await readFile(new URL('../netboot-loader/init', import.meta.url), 'utf8')
+		const fn = init.slice(init.indexOf('inroot() {'), init.indexOf('\n}\n', init.indexOf('inroot() {')) + 3)
+		assert.doesNotMatch(fn, /inroot "/, 'no recursion')
+		assert.doesNotMatch(fn, /dirname/, 'busybox’s dirname keeps "//"')
+		const r = join(dir, 'root')
+		for (const d of ['usr/bin', 'usr/lib/systemd', 'usr/lib/modules/6.12.1-arch1-1', 'etc', 'nix/store/abc-system', 'nix/var/nix/profiles']) await mkdir(join(r, d), {recursive: true})
+		await writeFile(join(r, 'usr/lib/systemd/systemd'), '')
+		const ln = (target, at) => execFileSync('ln', ['-s', target, join(r, at)])
+		ln('usr/bin', 'bin')
+		ln('usr/bin', 'sbin')
+		ln('usr/lib', 'lib')
+		ln('usr/lib', 'lib64')
+		ln('bin', 'usr/sbin')
+		ln('lib', 'usr/lib64')
+		ln('../lib/systemd/systemd', 'usr/bin/init')
+		ln('/nix/store/abc-system', 'nix/var/nix/profiles/system')
+		ln('loop-b', 'loop-a')
+		ln('loop-a', 'loop-b')
+		ln('/', 'to-root')
+		const at = (p) => execFileSync('dash', ['-c', `${fn}\ninroot "$1" "$2"`, 'x', r, p], {timeout: 5000}).toString().trim()
+		assert.equal(at('/sbin/init'), '/usr/lib/systemd/systemd')
+		assert.equal(at('/bin/init'), '/usr/lib/systemd/systemd')
+		assert.equal(at('/lib/modules'), '/usr/lib/modules')
+		assert.equal(at('/lib/modules/6.12.1-arch1-1'), '/usr/lib/modules/6.12.1-arch1-1')
+		assert.equal(at('/usr/sbin/../lib64/systemd/./systemd'), '/usr/lib/systemd/systemd')
+		assert.equal(at('//etc//os-release'), '/etc/os-release')
+		assert.equal(at('/nix/var/nix/profiles/system/kernel'), '/nix/store/abc-system/kernel', 'absolute links stay inside the system')
+		assert.equal(at('/to-root/etc'), '/etc')
+		assert.equal(at('/'), '/')
+		assert.equal(at('/../../etc'), '/etc', 'never above the system’s root')
+		assert.match(at('/loop-a/x'), /^\/loop-[ab]\/x$/, 'a link loop ends')
 	})
 })

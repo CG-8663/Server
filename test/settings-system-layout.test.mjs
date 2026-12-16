@@ -20,9 +20,14 @@ function order(src, labels) {
 	}
 }
 
-test('Settings groups run You, Appearance, Assistant, Sign-in, Connection, this server, Software update', () => {
+test('Settings groups run You, Appearance, Assistant, Software update, Sign-in, Connection, this server', () => {
 	const main = settings.slice(settings.indexOf('<h1 className="title"'), settings.indexOf('NameSheet'))
-	order(main, ['title="You"', 'title="Appearance"', 'title="Assistant"', 'title="Sign-in"', 'title="Connection"', '<MachineTabOrder />', '<ServerSettings onSignedOut={onSignedOut} openPage={openPage} />', 'title="Software update"'])
+	order(main, ['title="You"', 'title="Appearance"', 'title="Assistant"', 'title="Software update"', 'title="Sign-in"', 'title="Connection"', '<ServerSettings onSignedOut={onSignedOut} openPage={openPage} />'])
+	// Signed-in devices are closed until opened; Sign-in for apps stays in view.
+	const signIn = main.slice(main.indexOf('title="Sign-in"'), main.indexOf('title="Connection"'))
+	order(signIn, ['label="Sign-in for apps"', '<FoldRow', 'label="Signed-in devices"', '{devicesOpen && (sessions.data ?? []).map', '{devicesOpen && (sessions.data?.length ?? 0) > 1 && <Row icon="signout"'])
+	assert.match(settings, /const \[devicesOpen, toggleDevices\] = useFold\('settings-devices'\)/)
+	assert.doesNotMatch(main, /<MachineTabOrder/)
 	assert.match(main, /\{owner && <ServerSettings /)
 	assert.match(main, /label="Name"/)
 	assert.match(main, /label="Password"/)
@@ -49,7 +54,8 @@ test('Settings has this server’s settings; System keeps status, opening things
 	for (const moved of ['Place and link', 'PollPaceControl', 'This server’s work', 'MODC Cloud Connect', 'Move from Unraid', 'AlertsOut', 'Factory reset', 'FactoryReset', 'system.enableBootStart']) {
 		assert.equal(screen.includes(moved), false, `${moved} moved to Settings`)
 	}
-	order(serverSettings, ['<h2>Place and link</h2>', '<PollPaceControl kind="system" />', 'title="This server’s work"', 'title="Factory reset"'])
+	// Set once and rarely changed: More settings, each closed until opened, after this server's work and before factory reset.
+	order(serverSettings, ['title="This server’s work"', '<h2>More settings</h2>', 'label="Place and link speed"', '<OptionsSection place={admin.place} linkSpeed={admin.linkSpeed} />', 'label="Checking the computers"', '<PollPaceControl kind="system" />', 'label="Machine tab order"', '<MachineTabOrder />', 'title="Factory reset"'])
 	assert.match(serverSettings, /if \(!owner\) return null/)
 	assert.match(serverSettings, /label="MODC Cloud Connect"/)
 	assert.match(serverSettings, /openPage\('connect'\)/)
@@ -90,4 +96,11 @@ test('Settings has this server’s settings; System keeps status, opening things
 	assert.match(settings, /page === 'unraid'/)
 	assert.match(settings, /page === 'storage'/)
 	assert.match(server, /<StoragePage target="host" \/>/)
+})
+
+test('a fold starts closed and remembers being opened for this tab', () => {
+	const fold = read('../web/src/fold.tsx')
+	assert.match(fold, /useState\(\(\) => safeSession\.get\(KEY \+ id\) === '1'\)/)
+	assert.match(fold, /aria-expanded=\{open\}/)
+	assert.match(fold, /\{open && \(\n\t+<div className="fold-body"/)
 })
