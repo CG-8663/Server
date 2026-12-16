@@ -4,6 +4,16 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.164',
+		date: '2026-12-16',
+		title: 'Network boot after an update, and kernels that won’t start',
+		fixed: [
+			'After an update, your own images are shared again: disk sharing left running from before the restart is ended first.',
+			'A computer running one of your images starts its own kernel the way UEFI computers need. If that kernel still restarts the computer, the next start uses MODC’s kernel instead.',
+			'If the image’s start-up fails, its message stays on screen instead of restarting a minute later.',
+		],
+	},
+	{
 		version: '0.9.163',
 		date: '2026-12-15',
 		title: 'Omarchy starts over the network, and tidier Settings',
