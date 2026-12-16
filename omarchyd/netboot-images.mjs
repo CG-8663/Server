@@ -18,12 +18,13 @@
 //   A private disk is forwarded only to the address using it. The shared install image can be
 //   forwarded to every address that was given it. The export name is a random token, written only
 //   into the start script sent to that address. The loader can claim the token from a new address.
-// - HTTP (port 8069): the loader's kernel and start-up, that claim, and a one-time account bundle.
+// - HTTP (port 8069): the loader's kernel and start-up, that claim, a one-time account bundle, how a start went, and live images kept here.
 import {spawn, execFile} from 'node:child_process'
 import {createReadStream} from 'node:fs'
 import {createHash, randomBytes as rb} from 'node:crypto'
 import {mkdir, readFile, readdir, rename, rm, stat} from 'node:fs/promises'
 import http from 'node:http'
+import {createKept} from './netboot-keep.mjs'
 import net from 'node:net'
 import {join} from 'node:path'
 
@@ -42,9 +43,10 @@ const NAME = /^[\p{L}\p{N} ._'()+&-]{1,40}$/u
 export const LOADER = {
 	// 2: drivers uncompressed (1's network drivers didn't load on most real computers), and it says why
 	// when there's no network. 3: running an Arch-based image (Omarchy) no longer loops forever
-	// looking for its init.
-	release: 'netboot-loader-3',
-	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-3',
+	// looking for its init. 4: the image's own kernel starts with the file-based kexec (UEFI laptops
+	// restarted instead), shows its messages, and says how it went so the server can fall back.
+	release: 'netboot-loader-4',
+	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-4',
 	files: ['vmlinuz', 'loader.img'],
 	sha256: null,
 	maxBytes: 400 * 1024 * 1024,
@@ -94,13 +96,16 @@ export const menuLabel = (name) =>
  * The iPXE script that starts the loader for one image on one computer. mode is 'run' (its own layer
  * on this server) or 'install' (the image, read-only). args are the image's own kernel arguments.
  */
-export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name, id, label, firmware = 'efi', args = [], console: consoleArgs = 'console=tty0', join = ''}) {
+export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name, id, label, firmware = 'efi', args = [], console: consoleArgs = 'console=tty0', join = '', note = false, loaderKernel = false}) {
 	const base = `http://${serverIp}:${httpPort}/loader`
 	const hex = Buffer.from(args.join(' ').slice(0, 600)).toString('hex')
 	const words = ['initrd=loader.img', consoleArgs, 'quiet', `modc.mode=${mode}`, `modc.nbd=${serverIp}:${nbdPort}:${exportName}`, `modc.name=${name}`, `modc.id=${id}`, `modc.label=${menuLabel(label).replace(/ /g, '_')}`, `modc.fw=${firmware === 'bios' ? 'bios' : 'efi'}`, `modc.http=${serverIp}:${httpPort}`]
 	// The join id is a ticket. The username and password hash are fetched from this server, not put here.
 	if (/^[0-9a-f]{16,64}$/.test(join)) words.push(`modc.join=${join}`)
 	if (hex) words.push(`modc.args=${hex}`)
+	// Where the loader says how the start went, and whether to skip the image's own kernel.
+	if (note && /^[0-9a-f]{16}$/.test(id)) words.push(`modc.note=http://${serverIp}:${httpPort}/note/${id}`)
+	if (loaderKernel) words.push('modc.kernel=loader')
 	words.push('BOOTIF=01-${netX/mac:hexhyp}')
 	return [
 		'#!ipxe',
@@ -129,6 +134,9 @@ export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name
 }
 
 const GRANT_MS = 2 * 60 * 60 * 1000
+// A disk grant is only how long a quiet disk stays with one address. Copying the disk and booting
+// it comes after that, so the account ticket stays valid for a day and is then dropped.
+export const TICKET_MS = 24 * 60 * 60 * 1000
 
 function normalizeIp(ip) {
 	const s = String(ip ?? '').replace(/^::ffff:/, '')
@@ -226,10 +234,10 @@ export function moveJoinTicket(tickets, name, ip, joinId) {
 
 /**
  * This computer's unused join ticket, '' when a new one should be made, or null when too many are
- * still unfinished. Finished and expired tickets are dropped. An unfinished one is never dropped:
- * that computer is still booting, and an install retry asks for the same ticket.
+ * still unfinished. Finished tickets, and ones older than the install window, are dropped. An
+ * unfinished one inside that window is kept: that computer may still be copying the disk.
  */
-export function reserveJoinTicket(tickets, {mac, exportName, username, ip, now = Date.now(), ttl = GRANT_MS, limit = 64} = {}) {
+export function reserveJoinTicket(tickets, {mac, exportName, username, ip, now = Date.now(), ttl = TICKET_MS, limit = 64} = {}) {
 	const t = now()
 	for (const [id, ticket] of [...tickets]) {
 		if (ticket.used || t - ticket.at > ttl) tickets.delete(id)
@@ -245,6 +253,8 @@ export function reserveJoinTicket(tickets, {mac, exportName, username, ip, now =
 }
 
 const IHAVEOPT = Buffer.from('IHAVEOPT')
+// NBD_OPT_REPLY_MAGIC. Only the local list reply uses this; forwarded replies keep the disk server's bytes.
+const NBD_OPT_REPLY_MAGIC = 0x3e889045565a9n
 
 /**
  * The export name in an NBD client's handshake, or null while the handshake is still arriving.
@@ -272,7 +282,9 @@ export function nbdExportName(buf) {
 	return null
 }
 
-function byteReader(socket) {
+const streamClosed = (socket) => socket.destroyed || socket.readableEnded || socket.closed === true
+
+export function byteReader(socket) {
 	let buf = Buffer.alloc(0)
 	let pending = null
 	const onData = (b) => {
@@ -283,22 +295,32 @@ function byteReader(socket) {
 	return {
 		read(n) {
 			return new Promise((resolve, reject) => {
+				let settled = false
 				const onErr = (e) => done(() => reject(e))
 				const onClose = () => done(() => reject(new Error('closed')))
 				const done = (fn) => {
+					if (settled) return
+					settled = true
 					socket.off('error', onErr)
 					socket.off('close', onClose)
+					socket.off('end', onClose)
 					if (pending === take) pending = null
 					fn()
 				}
+				// Bytes already here are returned. A peer that has already ended does not emit close again,
+				// so a later read must fail now instead of waiting and holding the other side open.
 				const take = () => {
-					if (buf.length < n) return
-					const out = Buffer.from(buf.subarray(0, n))
-					buf = Buffer.from(buf.subarray(n))
-					done(() => resolve(out))
+					if (buf.length >= n) {
+						const out = Buffer.from(buf.subarray(0, n))
+						buf = Buffer.from(buf.subarray(n))
+						done(() => resolve(out))
+						return
+					}
+					if (streamClosed(socket)) done(() => reject(new Error('closed')))
 				}
 				socket.on('error', onErr)
 				socket.on('close', onClose)
+				socket.on('end', onClose)
 				pending = take
 				take()
 			})
@@ -357,7 +379,7 @@ export function createNbdGuard({port, host = '0.0.0.0', upstreamPort, allows}) {
 					const data = len ? await client.read(len) : Buffer.alloc(0)
 					if (opt === 3) {
 						const ack = Buffer.alloc(20)
-						ack.writeBigUInt64BE(0x3e8890457a1cn, 0)
+						ack.writeBigUInt64BE(NBD_OPT_REPLY_MAGIC, 0)
 						ack.writeUInt32BE(opt, 8)
 						ack.writeUInt32BE(1, 12)
 						socket.write(ack)
@@ -651,11 +673,16 @@ export function createNetbootImages({
 	loader = LOADER,
 	console: consoleArgs = 'console=tty0',
 	enroll = null, // async ({mac, name, username, serverIp}) => ({command, input})
+	kept: keptOptions = {},
+	procDir = '/proc',
+	killImpl = (pid, sig) => process.kill(pid, sig),
+	machineSink = null, // async ({name, firmware, file}) => the new machine: copies a disk into a new VM here
 }) {
 	const root = join(dataDir, 'netboot', 'images')
 	const disksDir = join(dataDir, 'netboot', 'disks')
 	const stateFile = join(dataDir, 'netboot', 'images.json')
 	const grantsFile = join(dataDir, 'netboot', 'grants.json')
+	const ticketsFile = join(dataDir, 'netboot', 'tickets.json')
 	const qmpPath = join(dataDir, 'netboot', 'disks.qmp')
 	const loaderDir = join(dataDir, 'netboot', 'loader')
 	let state = {images: [], disks: []}
@@ -695,6 +722,85 @@ export function createNetbootImages({
 	}
 	const grants = createShareGrants({now, onChange: rememberGrants})
 	const tickets = new Map()
+	let ticketsLoaded = false
+	let ticketsOpen = true
+	let ticketsSaved = Promise.resolve()
+	// The account ticket, including a connector command already handed out. Owner-only, and never logged.
+	function rememberTickets() {
+		if (!ticketsOpen) return
+		const rows = [...tickets.entries()].map(([id, t]) => ({
+			id,
+			ip: t.ip,
+			username: t.username,
+			hash: t.hash,
+			name: t.name ?? '',
+			serverIp: t.serverIp ?? '',
+			mac: t.mac,
+			exportName: t.exportName,
+			at: t.at,
+			used: t.used === true,
+			...(t.built ? {built: true, command: t.command ?? '', input: t.input ?? ''} : {}),
+		}))
+		ticketsSaved = ticketsSaved
+			.then(async () => {
+				await mkdir(join(dataDir, 'netboot'), {recursive: true, mode: 0o700})
+				await writeAtomic(ticketsFile, `${JSON.stringify(rows)}\n`, {mode: 0o600})
+			})
+			.catch((e) => log(`[netboot] tickets: ${e?.message ?? e}`))
+	}
+	function restoreTickets(rows) {
+		if (!Array.isArray(rows)) return
+		const t = now()
+		for (const row of rows) {
+			if (!row || typeof row.id !== 'string' || !/^[0-9a-f]{16,64}$/.test(row.id) || tickets.has(row.id)) continue
+			const ip = normalizeIp(row.ip)
+			if (!ip || typeof row.username !== 'string' || !/^[a-z_][a-z0-9_-]{0,31}$/.test(row.username)) continue
+			if (typeof row.hash !== 'string' || !row.hash.startsWith('$6$') || /[\r\n']/.test(row.hash)) continue
+			if (typeof row.mac !== 'string' || typeof row.exportName !== 'string' || !/^(run|img)-[0-9a-f]{32}$/.test(row.exportName)) continue
+			if (!Number.isFinite(row.at) || t - row.at > TICKET_MS) continue
+			const ticket = {ip, username: row.username, hash: row.hash, name: typeof row.name === 'string' ? row.name : '', serverIp: typeof row.serverIp === 'string' ? row.serverIp : '', mac: row.mac, exportName: row.exportName, at: row.at, used: row.used === true}
+			if (row.built === true) {
+				ticket.built = true
+				ticket.command = typeof row.command === 'string' ? row.command : ''
+				ticket.input = typeof row.input === 'string' ? row.input : ''
+			}
+			tickets.set(row.id, ticket)
+		}
+	}
+	async function recallTickets() {
+		if (ticketsLoaded) return
+		ticketsLoaded = true
+		const text = await readFile(ticketsFile, 'utf8').catch(() => '')
+		if (!text) return
+		try {
+			restoreTickets(JSON.parse(text))
+		} catch {
+			/* a damaged file is ignored; the next start script asks again */
+		}
+	}
+	// How each run went, by its id: kexec (about to start the image's own kernel), up (it came up),
+	// up-loader (started with the loader's kernel), failed. A computer that asks again after kexec or
+	// failed, without up, restarted under its own kernel: it gets the loader's kernel from then on.
+	const notes = new Map() // id → {last, at, ownBad}
+	const NOTE_STEPS = new Set(['kexec', 'up', 'up-loader', 'failed'])
+	function noteFrom(url) {
+		const m = /^\/note\/([0-9a-f]{16})\/([a-z-]{2,9})$/.exec(url)
+		if (!m || !NOTE_STEPS.has(m[2])) return false
+		const prev = notes.get(m[1]) ?? {ownBad: false}
+		notes.delete(m[1])
+		notes.set(m[1], {...prev, last: m[2], at: now(), ownBad: m[2] === 'up' ? false : prev.ownBad})
+		while (notes.size > 500) notes.delete(notes.keys().next().value)
+		if (m[2] === 'failed' || m[2] === 'up-loader') log(`[netboot] run ${m[1]}: ${m[2]}`)
+		return true
+	}
+	function ownKernelBad(id) {
+		const n = notes.get(id)
+		if (!n) return false
+		if (n.last === 'kexec' || n.last === 'failed') n.ownBad = true
+		return n.ownBad
+	}
+	// netboot.xyz's live images, kept here after their first download (netboot-keep.mjs).
+	const kept = createKept({dir: join(dataDir, 'netboot', 'kept'), fetchImpl, log, ...keptOptions})
 	let job = null // {imageId?, machineId, name, phase, percent, error, done}
 
 	const load = () =>
@@ -723,8 +829,48 @@ export function createNetbootImages({
 		return localPort
 	}
 
+	// The service keeps its programs running across its own restarts (KillMode=process), so disk sharing
+	// started before an update is still there holding its port. It's ours when it listens on our own
+	// control socket: end it before starting again. Anything else using the port is left alone.
+	const alive = (pid) => {
+		try {
+			killImpl(pid, 0)
+			return true
+		} catch {
+			return false
+		}
+	}
+	async function endStrays() {
+		const ours = `socket,id=qmp,path=${qmpPath},server=on,wait=off`
+		const found = []
+		for (const pid of await readdir(procDir).catch(() => [])) {
+			if (!/^\d+$/.test(pid) || Number(pid) === daemon?.pid) continue
+			const argv = (await readFile(join(procDir, pid, 'cmdline'), 'utf8').catch(() => '')).split('\0')
+			if (/(^|\/)qemu-storage-daemon$/.test(argv[0] ?? '') && argv.includes(ours)) found.push(Number(pid))
+		}
+		if (!found.length) return
+		for (const pid of found) {
+			try {
+				killImpl(pid, 'SIGTERM')
+			} catch {
+				/* already gone */
+			}
+		}
+		for (let i = 0; i < 30 && found.some(alive); i++) await sleep(100)
+		for (const pid of found.filter(alive)) {
+			try {
+				killImpl(pid, 'SIGKILL')
+			} catch {
+				/* already gone */
+			}
+		}
+		for (let i = 0; i < 20 && found.some(alive); i++) await sleep(100)
+		log(`[netboot] ended disk sharing left running from before (${found.join(', ')})`)
+	}
+
 	async function startDaemon() {
 		await mkdir(join(dataDir, 'netboot'), {recursive: true, mode: 0o700})
+		await endStrays()
 		await rm(qmpPath, {force: true})
 		const nbdPort = await localNbdPort()
 		// The daemon answers only on localhost. The public port is the guard in front of it.
@@ -744,6 +890,7 @@ export function createNetbootImages({
 		}
 		if (child.exitCode != null || child.signalCode || !(await stat(qmpPath).catch(() => null))) {
 			daemon = null
+			if (/Address already in use/i.test(errText)) throw new Error(`Something else on this server already uses port ${ports.nbd}, which disk sharing needs.`)
 			throw new Error(errText.trim().split('\n').pop() || 'The disk sharing service didn’t start')
 		}
 		qmp = createQmp(qmpPath)
@@ -804,6 +951,8 @@ export function createNetbootImages({
 		return new Promise((resolve, reject) => {
 			const server = http.createServer(async (req, res) => {
 				const url = (req.url ?? '').split('?')[0]
+				if (await kept.handle(req, res).catch(() => (res.headersSent ? res.destroy() : res.writeHead(500).end(), true))) return
+				if (url.startsWith('/note/')) return void res.writeHead(noteFrom(url) ? 204 : 404).end()
 				const claimPath = /^\/claim\/((?:run|img)-[0-9a-f]{32})(?:\/([0-9a-f]{16,64}))?$/.exec(url)
 				if (claimPath && req.method === 'GET') {
 					if (!claimExport(claimPath[1], req.socket.remoteAddress, claimPath[2])) return void res.writeHead(404, {'content-type': 'text/plain', 'cache-control': 'no-store'}).end('Not found\n')
@@ -816,7 +965,13 @@ export function createNetbootImages({
 						return null
 					})
 					if (!body) return void res.writeHead(404, {'content-type': 'text/plain', 'cache-control': 'no-store'}).end('Not found\n')
-					return void res.writeHead(200, {'content-type': 'text/plain', 'cache-control': 'no-store'}).end(body)
+					// The download may still be cut off. The ticket stays open until this reply has been sent.
+					if (req.destroyed || res.destroyed || req.socket?.destroyed) return
+					res.on('error', () => {})
+					res.on('finish', () => noteTicketDelivered(joinPath[1]))
+					res.writeHead(200, {'content-type': 'text/plain', 'cache-control': 'no-store'})
+					res.end(body)
+					return
 				}
 				const m = /^\/loader\/(vmlinuz|loader\.img)$/.exec(url)
 				if (!m || (req.method !== 'GET' && req.method !== 'HEAD')) {
@@ -844,7 +999,9 @@ export function createNetbootImages({
 	async function startServing() {
 		await load()
 		if (serving) return
+		ticketsOpen = true
 		await recallGrants()
+		await recallTickets()
 		stopping = false
 		serving = true
 		try {
@@ -869,13 +1026,19 @@ export function createNetbootImages({
 		if (daemon) {
 			const d = daemon
 			daemon = null
+			// Wait for it to go, so its port is free for the next start.
+			const gone = d.exitCode != null || d.signalCode ? Promise.resolve() : new Promise((r) => (d.once('exit', r), setTimeout(r, 3000).unref?.()))
 			d.kill('SIGTERM')
+			await gone
 		}
 		exported.clear()
 		grants.clear()
 		grantsLoaded = false
+		ticketsOpen = false
 		await grantsSaved
+		await ticketsSaved
 		tickets.clear()
+		ticketsLoaded = false
 		if (guard) {
 			const g = guard
 			guard = null
@@ -893,7 +1056,7 @@ export function createNetbootImages({
 	 * The start script for one computer: tftp name modc/run/<image>/<mac>.ipxe or
 	 * modc/install/<image>/<mac>.ipxe. `who` says whether that computer is answered and its name.
 	 */
-	function deliver({exportName, mode, host, id, label, firmware, args, ip, allowed, serverIp, mac}) {
+	function deliver({exportName, mode, host, id, label, firmware, args, ip, allowed, serverIp, mac, note = false, loaderKernel = false}) {
 		// A private disk follows this card when its learned address changes. The caller already checked that.
 		if (!grants.admit(exportName, ip, {shared: mode === 'install'}) && !grants.claim(exportName, ip)) return null
 		let join = ''
@@ -911,39 +1074,63 @@ export function createNetbootImages({
 					held.serverIp = serverIp
 				}
 			}
+			rememberTickets()
 		}
-		return imageScript({serverIp, httpPort: ports.http, nbdPort: ports.nbd, exportName, mode, name: host, id, label, firmware, args, console: consoleArgs, join})
+		return imageScript({serverIp, httpPort: ports.http, nbdPort: ports.nbd, exportName, mode, name: host, id, label, firmware, args, console: consoleArgs, join, note, loaderKernel})
 	}
 
 	function claimExport(name, ip, joinId) {
 		const from = normalizeIp(ip)
 		if (!from || !grants.claim(name, from)) return false
 		moveJoinTicket(tickets, name, from, joinId)
+		rememberTickets()
 		return true
+	}
+
+	function noteTicketDelivered(id) {
+		const t = tickets.get(id)
+		if (!t || t.used) return
+		t.used = true
+		rememberTickets()
+	}
+
+	// One account per ticket. A second fetch while the first is still being sent waits for that same
+	// account. It is marked used only after the reply has been fully sent.
+	function accountBody(t) {
+		if (t.script) return Promise.resolve(t.script)
+		if (t.preparing) return t.preparing
+		t.preparing = (async () => {
+			if (!t.built) {
+				let command = ''
+				let input = ''
+				if (typeof enroll === 'function') {
+					const got = await enroll({mac: t.mac, name: t.name, username: t.username, serverIp: t.serverIp})
+					command = typeof got?.command === 'string' ? got.command : ''
+					input = typeof got?.input === 'string' ? got.input : ''
+				}
+				t.command = command
+				t.input = input
+				t.built = true
+				rememberTickets()
+			}
+			t.script = joinScript({username: t.username, hash: t.hash, command: t.command ?? '', input: t.input ?? ''})
+			return t.script
+		})().catch((e) => {
+			t.preparing = null
+			throw e
+		})
+		return t.preparing
 	}
 
 	async function redeem(id, ip) {
 		const t = tickets.get(id)
 		const from = normalizeIp(ip)
-		if (!t || t.used || !from || from !== t.ip || now() - t.at > GRANT_MS) return null
-		t.used = true
-		let command = ''
-		let input = ''
-		if (typeof enroll === 'function') {
-			try {
-				const got = await enroll({mac: t.mac, name: t.name, username: t.username, serverIp: t.serverIp})
-				command = typeof got?.command === 'string' ? got.command : ''
-				input = typeof got?.input === 'string' ? got.input : ''
-			} catch (e) {
-				t.used = false
-				log(`[netboot] join: ${e?.message ?? e}`)
-				return null
-			}
-		}
+		if (!t || t.used || !from || from !== t.ip || now() - t.at > TICKET_MS) return null
 		try {
-			return joinScript({username: t.username, hash: t.hash, command, input})
+			const script = await accountBody(t)
+			await ticketsSaved
+			return script
 		} catch (e) {
-			t.used = false
 			log(`[netboot] join: ${e?.message ?? e}`)
 			return null
 		}
@@ -967,7 +1154,9 @@ export function createNetbootImages({
 		// The script carries the export name. Only the address this card asked from receives it.
 		if (!ip || ip !== normalizeIp(knownIp)) return null
 		try {
-			return await scriptFor({mode, img, machex, mac, host: hostName(allowed.name, mac), serverIp, ip, allowed})
+			const text = await scriptFor({mode, img, machex, mac, host: hostName(allowed.name, mac), serverIp, ip, allowed})
+			await ticketsSaved
+			return text
 		} catch (e) {
 			log(`[netboot] ${img.name} for ${mac}: ${e?.message ?? e}`)
 			return messageScript([`This server could not share ${menuLabel(img.name)}.`, 'In MODC, open Network boot to see why.'])
@@ -993,7 +1182,8 @@ export function createNetbootImages({
 		}
 		const v = img.versions.find((x) => x.v === d.v) ?? latest(img)
 		await addExport(diskExport(d), diskFile(d), true)
-		return deliver({exportName: diskExport(d), mode, host, id: d.token.slice(0, 16), label: img.name, firmware: img.firmware, args: v.args, ip, allowed, serverIp, mac})
+		const id = d.token.slice(0, 16)
+		return deliver({exportName: diskExport(d), mode, host, id, label: img.name, firmware: img.firmware, args: v.args, ip, allowed, serverIp, mac, note: true, loaderKernel: ownKernelBad(id)})
 	}
 
 	// ---- publishing ----
@@ -1027,7 +1217,7 @@ export function createNetbootImages({
 		if (liveLoader && (!want || !loader.base)) return
 		if (!loader.base) throw new Error('The network boot loader isn’t on this server')
 		const target = want ? join(loaderDir, want) : loaderDir
-		const job = download(target).then(async () => {
+		const fetching = download(target).then(async () => {
 			const old = liveLoader
 			liveLoader = target
 			if (want) await writeAtomic(join(loaderDir, 'RELEASE'), `${want}\n`, {mode: 0o644})
@@ -1035,8 +1225,8 @@ export function createNetbootImages({
 			if (old === loaderDir && target !== loaderDir) for (const f of [...loader.files, 'SHA256SUMS']) await rm(join(loaderDir, f), {force: true})
 			else if (old && old !== target) await rm(old, {recursive: true, force: true})
 		})
-		if (!liveLoader) return job
-		loaderUpgrade = job
+		if (!liveLoader) return fetching
+		loaderUpgrade = fetching
 			.catch((e) => log(`[netboot] keeping the loader already here: ${want} didn’t download (${e?.message ?? e})`))
 			.finally(() => (loaderUpgrade = null))
 	}
@@ -1207,6 +1397,55 @@ export function createNetbootImages({
 		return status()
 	}
 
+	// Save as a machine: a computer's disk on this server (it ran an image from here) becomes a new
+	// machine here, for keeps: use it on the server, change it, and push it to the network again.
+	// Its disk stops being shared while it's copied, so the copy is whole; then it's shared again.
+	let saving = null // {mac, imageId, name, phase, done, error}
+	async function saveDisk(input = {}) {
+		await load()
+		if (!machineSink) throw new RpcError('PRECONDITION_FAILED', 'Virtual machines aren’t available on this server')
+		if (saving && !saving.done) throw new RpcError('CONFLICT', 'A computer’s disk is already being saved')
+		const mac = String(input.mac ?? '')
+			.toLowerCase()
+			.replace(/[^0-9a-f]/g, '')
+		const d = state.disks.find((x) => x.mac === mac && x.imageId === input.imageId)
+		if (!d) throw new RpcError('NOT_FOUND', 'That computer has no disk on this server for that image')
+		const name = String(input.name ?? '').trim()
+		if (!name || [...name].length > 64) throw new RpcError('BAD_REQUEST', 'Give the machine a name of up to 64 characters')
+		const ticket = token()
+		saving = {ticket, mac: d.mac.match(/../g).join(':'), imageId: d.imageId, name, phase: 'copying', done: false, error: null}
+		const set = (patch) => saving?.ticket === ticket && Object.assign(saving, patch)
+		saveJob(d, name)
+			.then(() => set({phase: 'done', done: true}))
+			.catch((e) => {
+				set({phase: 'failed', done: true, error: String(e?.message ?? e)})
+				log(`[netboot] save ${d.mac} as ${name}: ${e?.message ?? e}`)
+			})
+		return status()
+	}
+	async function saveJob(d, name) {
+		const img = image(d.imageId)
+		const tmp = join(disksDir, `${d.mac}-${d.imageId}.save-${token().slice(0, 8)}.qcow2`)
+		const name_ = diskExport(d)
+		const shared = exported.has(name_)
+		try {
+			await dropExport(name_)
+			// Standalone: the image it was built on is folded in.
+			await run('qemu-img', ['convert', '-O', 'qcow2', diskFile(d), tmp], {timeout: 12 * 60 * 60_000})
+		} catch (e) {
+			await rm(tmp, {force: true}).catch(() => {})
+			throw e
+		} finally {
+			if (shared && serving && qmp) await addExport(name_, diskFile(d), true).catch((e) => log(`[netboot] disk ${d.mac}: ${e.message}`))
+		}
+		try {
+			await machineSink({name, firmware: img?.firmware ?? 'efi', file: tmp, like: img?.machineId ?? null})
+		} catch (e) {
+			await rm(tmp, {force: true}).catch(() => {})
+			throw e
+		}
+	}
+
 	async function rename_(input = {}) {
 		await load()
 		const img = image(String(input.imageId ?? ''))
@@ -1241,7 +1480,7 @@ export function createNetbootImages({
 			const img = image(d.imageId)
 			disks.push({mac: d.mac.match(/../g).join(':'), imageId: d.imageId, version: d.v, behind: img ? latest(img).v > d.v : false, at: d.at, bytes: await sizeOf(diskFile(d))})
 		}
-		return {images, disks, job: job && {...job, ticket: undefined}, serving, ports}
+		return {images, disks, job: job && {...job, ticket: undefined}, saving: saving && {...saving, ticket: undefined}, serving, ports, kept: await kept.status()}
 	}
 
 	/** Menu entries: id, label, firmware. */
@@ -1260,5 +1499,5 @@ export function createNetbootImages({
 		}
 	}
 
-	return {load, status, publish, remove, rename: rename_, resetDisk, startServing, stopServing, script, menuImages, sweep, ports, isServing: () => serving, loaderSettled: () => loaderUpgrade ?? Promise.resolve()}
+	return {load, status, publish, remove, rename: rename_, resetDisk, saveDisk, startServing, stopServing, script, menuImages, sweep, ports, isServing: () => serving, clearKept: async () => (await kept.clear(), status()), keptSettled: () => kept.settled(), loaderSettled: () => loaderUpgrade ?? Promise.resolve()}
 }

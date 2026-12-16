@@ -10,7 +10,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import net from 'node:net'
 
-import {createNetbootImages, createNbdGuard, createShareGrants, hostName, imageScript, joinScript, menuLabel, messageScript, moveJoinTicket, nbdExportName, parseSums, reserveJoinTicket, safeArgs} from '../omarchyd/netboot-images.mjs'
+import {byteReader, createNetbootImages, createNbdGuard, createShareGrants, hostName, imageScript, joinScript, menuLabel, messageScript, moveJoinTicket, nbdExportName, parseSums, reserveJoinTicket, safeArgs, TICKET_MS} from '../omarchyd/netboot-images.mjs'
 import {bootScript} from '../omarchyd/netboot.mjs'
 import {createHash} from 'node:crypto'
 import {mkdir} from 'node:fs/promises'
@@ -670,7 +670,7 @@ test('the disk guard does not list export names, and asking about one export doe
 				reject(new Error('the list request was not answered'))
 			}, 2000)
 		})
-		assert.equal(listed.readBigUInt64BE(0), 0x3e8890457a1cn)
+		assert.equal(listed.readBigUInt64BE(0), 0x3e889045565a9n, 'NBD_OPT_REPLY_MAGIC')
 		assert.equal(listed.readUInt32BE(8), 3)
 		assert.equal(listed.readUInt32BE(12), 1, 'a list is an empty acknowledgement')
 		await new Promise((r) => setTimeout(r, 30))
@@ -758,6 +758,54 @@ test('the join script creates the account and a one-time connector join', async 
 	})
 })
 
+test('Save as a machine: a computer’s disk on this server, made standalone, becomes a new machine here', {skip: !has('qemu-img')}, async () => {
+	await withDir(async (dataDir) => {
+		const nb = join(dataDir, 'netboot')
+		const base = join(nb, 'images', '0123456789', 'v1')
+		await mkdir(base, {recursive: true})
+		await mkdir(join(nb, 'disks'), {recursive: true})
+		execFileSync('qemu-img', ['create', '-q', '-f', 'qcow2', join(base, 'disk.qcow2'), '64M'])
+		execFileSync('qemu-io', ['-c', 'write -P 0x11 0 1M', join(base, 'disk.qcow2')], {stdio: 'ignore'})
+		const disk = join(nb, 'disks', 'aabbccddeeff-0123456789.qcow2')
+		execFileSync('qemu-img', ['create', '-q', '-f', 'qcow2', '-b', join(base, 'disk.qcow2'), '-F', 'qcow2', disk])
+		execFileSync('qemu-io', ['-c', 'write -P 0x22 2M 1M', disk], {stdio: 'ignore'})
+		const tok = 'a'.repeat(32)
+		await writeFile(join(nb, 'images.json'), JSON.stringify({images: [{id: '0123456789', name: 'Omarchy', machineId: 'vm1', os: 'Linux', firmware: 'efi', versions: [{v: 1, at: 1, token: tok, args: []}]}], disks: [{mac: 'aabbccddeeff', imageId: '0123456789', v: 1, token: tok, at: 1}]}))
+		const sunk = []
+		let refuse = null
+		const machineSink = async (spec) => {
+			if (refuse) throw new Error(refuse)
+			const info = JSON.parse(execFileSync('qemu-img', ['info', '--output=json', spec.file]).toString())
+			const check = (off, byte) => execFileSync('qemu-io', ['-c', `read -P ${byte} ${off} 1M`, spec.file]).toString()
+			sunk.push({...spec, backing: info['backing-filename'] ?? null, old: check('0', '0x11'), changed: check('2M', '0x22')})
+			await rm(spec.file) // the new machine takes the file, as machines.netbootSink does
+		}
+		const images = createNetbootImages({dataDir, machineSink, ports: {nbd: 1, http: 2}, loader: {files: [], base: null}, log: () => {}})
+		await assert.rejects(images.saveDisk({mac: 'aa:bb:cc:dd:ee:00', imageId: '0123456789', name: 'Laptop'}), /no disk on this server/)
+		await assert.rejects(images.saveDisk({mac: 'aa:bb:cc:dd:ee:ff', imageId: '0123456789', name: ''}), /name/)
+		await images.saveDisk({mac: 'aa:bb:cc:dd:ee:ff', imageId: '0123456789', name: 'Laptop (Omarchy)'})
+		let st
+		for (let i = 0; i < 200 && !(st = await images.status()).saving.done; i++) await new Promise((r) => setTimeout(r, 25))
+		assert.equal(st.saving.error, null)
+		assert.equal(st.saving.name, 'Laptop (Omarchy)')
+		assert.equal(sunk.length, 1)
+		assert.equal(sunk[0].name, 'Laptop (Omarchy)')
+		assert.equal(sunk[0].firmware, 'efi')
+		assert.equal(sunk[0].like, 'vm1', 'set up like the machine its image came from')
+		assert.equal(sunk[0].backing, null, 'standalone: the image is folded in')
+		assert.doesNotMatch(sunk[0].old, /Pattern verification failed/, 'the image’s own data came along')
+		assert.doesNotMatch(sunk[0].changed, /Pattern verification failed/, 'what the computer changed came along')
+		assert.ok((await stat(disk)).isFile(), 'the computer keeps its own disk here')
+		// A machine that can't be made: the copy is cleared away and the reason is shown.
+		refuse = 'A machine with that name already exists'
+		await images.saveDisk({mac: 'aa:bb:cc:dd:ee:ff', imageId: '0123456789', name: 'Laptop (Omarchy)'})
+		for (let i = 0; i < 200 && !(st = await images.status()).saving.done; i++) await new Promise((r) => setTimeout(r, 25))
+		assert.equal(st.saving.error, 'A machine with that name already exists')
+		const { readdir: rd } = await import('node:fs/promises')
+		assert.deepEqual((await rd(join(nb, 'disks'))).filter((f) => f.includes('.save-')), [], 'no copy left behind')
+	})
+})
+
 test('the loader finds paths inside a system whose /bin, /sbin and /lib are links into /usr (Arch, Omarchy), without calling itself forever', {skip: !has('dash')}, async () => {
 	await withDir(async (dir) => {
 		const init = await readFile(new URL('../netboot-loader/init', import.meta.url), 'utf8')
@@ -791,5 +839,366 @@ test('the loader finds paths inside a system whose /bin, /sbin and /lib are link
 		assert.equal(at('/'), '/')
 		assert.equal(at('/../../etc'), '/etc', 'never above the system’s root')
 		assert.match(at('/loop-a/x'), /^\/loop-[ab]\/x$/, 'a link loop ends')
+	})
+})
+
+test('a computer that restarted under its image’s own kernel gets the loader’s kernel next time', {skip: !has('qemu-storage-daemon') || !has('qemu-img')}, async () => {
+	await withDir(async (dataDir) => {
+		const nb = join(dataDir, 'netboot')
+		await mkdir(join(nb, 'loader'), {recursive: true})
+		const kernel = Buffer.from('k')
+		await writeFile(join(nb, 'loader', 'vmlinuz'), kernel)
+		await writeFile(join(nb, 'loader', 'loader.img'), 'img')
+		await writeFile(join(nb, 'loader', 'SHA256SUMS'), `${sha(kernel)}  vmlinuz\n${sha(Buffer.from('img'))}  loader.img\n`)
+		const base = join(nb, 'images', '0123456789', 'v1')
+		await mkdir(base, {recursive: true})
+		execFileSync('qemu-img', ['create', '-q', '-f', 'qcow2', join(base, 'disk.qcow2'), '16M'])
+		const tok = 'b'.repeat(32)
+		await writeFile(join(nb, 'images.json'), JSON.stringify({images: [{id: '0123456789', name: 'Omarchy', machineId: null, os: 'Linux', firmware: 'efi', versions: [{v: 1, at: 1, token: 'a'.repeat(32), args: []}]}], disks: []}))
+		const ports = {nbd: await freePort(), http: await freePort()}
+		const images = createNetbootImages({dataDir, ports, loader: {files: ['vmlinuz', 'loader.img'], base: null, sha256: null, maxBytes: 1e6}, log: () => {}})
+		await images.startServing()
+		try {
+			const who = () => ({name: 'laptop'})
+			const ask = () => images.script('modc/run/0123456789/aabbccddeeff.ipxe', {serverIp: '127.0.0.1', who, clientIp: '127.0.0.1', knownIp: '127.0.0.1'})
+			const first = await ask()
+			const id = /modc\.note=http:\/\/127\.0\.0\.1:\d+\/note\/([0-9a-f]{16})/.exec(first)?.[1]
+			assert.ok(id, 'the loader is told where to say how it went')
+			assert.doesNotMatch(first, /modc\.kernel=loader/, 'first: the image’s own kernel')
+			const note = (step) => fetch(`http://127.0.0.1:${ports.http}/note/${id}/${step}`).then((r) => r.status)
+			assert.equal(await note('kexec'), 204)
+			// It never said it came up, and asked again: it restarted.
+			assert.match(await ask(), /modc\.kernel=loader/)
+			assert.equal(await note('up-loader'), 204)
+			assert.match(await ask(), /modc\.kernel=loader/, 'stays on the loader’s kernel')
+			// Its own kernel came up (say after an update of the image): back to it.
+			assert.equal(await note('up'), 204)
+			assert.doesNotMatch(await ask(), /modc\.kernel=loader/)
+			assert.equal(await note('failed'), 204)
+			assert.match(await ask(), /modc\.kernel=loader/, 'its start-up failed under its own kernel')
+			for (const bad of [`/note/${id}/reboot`, '/note/xyz/up', `/note/${id}`, `/note/${id}/up/x`]) assert.equal((await fetch(`http://127.0.0.1:${ports.http}${bad}`)).status, 404, bad)
+		} finally {
+			await images.stopServing()
+		}
+	})
+})
+
+test('the loader starts the image’s kernel the file-based way first, shows its messages, and notes how it went', async () => {
+	const init = await readFile(new URL('../netboot-loader/init', import.meta.url), 'utf8')
+	const stage2 = await readFile(new URL('../netboot-loader/stage2-init', import.meta.url), 'utf8')
+	assert.match(init, /kexec -s -l \/run\/kernel --initrd=\/run\/s2\.img --command-line="\$KCMD" 2>\/dev\/null \|\| kexec -l \/run\/kernel --initrd=\/run\/s2\.img --command-line="\$KCMD"/)
+	assert.match(init, /KCMD="\$KARGS\$CONSOLES rdinit=\/init ro\$\{NOTE:\+ modc\.note=\$NOTE\}"/)
+	assert.ok(init.indexOf('note kexec') < init.indexOf('kexec -e'))
+	assert.match(init, /if \[ "\$KERNEL_PICK" = loader \]; then/)
+	assert.match(init, /note up-loader\n\texec switch_root/)
+	assert.match(stage2, /note up\nexec switch_root \/newroot/)
+	assert.match(stage2, /fail\(\) \{\n\tnote failed/)
+	assert.doesNotMatch(stage2, /read -r -t 60 _/, 'no restart a minute later')
+	for (const t of [init, stage2]) assert.match(t, /case "\$NOTE" in http:\/\/\[0-9\]\*:\[0-9\]\*\/note\/\[0-9a-f\]\*\) ;; \*\) NOTE="" ;; esac/)
+	const script = imageScript({serverIp: '192.168.25.80', httpPort: 8069, nbdPort: 10809, exportName: 'x', mode: 'run', name: 'n', id: 'abcdef0123456789', label: 'L', note: true, loaderKernel: true})
+	assert.match(script, / modc\.note=http:\/\/192\.168\.25\.80:8069\/note\/abcdef0123456789 modc\.kernel=loader BOOTIF=/)
+	assert.doesNotMatch(imageScript({serverIp: '192.168.25.80', httpPort: 8069, nbdPort: 10809, exportName: 'x', mode: 'install', name: 'n', id: 'zz', label: 'L', note: true}), /modc\.note/)
+})
+
+test('disk sharing left running from before a restart is ended, and something else on the port is named', {skip: !has('qemu-storage-daemon')}, async () => {
+	await withDir(async (dataDir) => {
+		const {spawn} = await import('node:child_process')
+		const nb = join(dataDir, 'netboot')
+		await mkdir(join(nb, 'loader'), {recursive: true})
+		const kernel = Buffer.from('k')
+		await writeFile(join(nb, 'loader', 'vmlinuz'), kernel)
+		await writeFile(join(nb, 'loader', 'loader.img'), 'img')
+		await writeFile(join(nb, 'loader', 'SHA256SUMS'), `${sha(kernel)}  vmlinuz\n${sha(Buffer.from('img'))}  loader.img\n`)
+		const loader = {files: ['vmlinuz', 'loader.img'], base: null, sha256: null, maxBytes: 1e6}
+		const ports = {nbd: await freePort(), http: await freePort()}
+		const qmpPath = join(nb, 'disks.qmp')
+		// What an earlier start of the service left running: its own control socket, its port.
+		const stray = spawn('qemu-storage-daemon', ['--nbd-server', `addr.type=inet,addr.host=0.0.0.0,addr.port=${ports.nbd},max-connections=128`, '--chardev', `socket,id=qmp,path=${qmpPath},server=on,wait=off`, '--monitor', 'chardev=qmp'], {stdio: 'ignore', detached: true})
+		stray.unref()
+		const strayExit = new Promise((r) => stray.once('exit', r))
+		for (let i = 0; i < 50 && !(await stat(qmpPath).catch(() => null)); i++) await new Promise((r) => setTimeout(r, 100))
+		const logs = []
+		const images = createNetbootImages({dataDir, ports, loader, log: (m) => logs.push(m)})
+		try {
+			await images.startServing()
+			await strayExit
+			assert.ok(logs.some((l) => l.includes(`ended disk sharing left running from before (${stray.pid})`)))
+			assert.equal(images.isServing(), true)
+		} finally {
+			await images.stopServing()
+			try {
+				process.kill(stray.pid, 'SIGKILL')
+			} catch {
+				/* gone */
+			}
+		}
+		// Something that isn't ours on the port is left alone, and named.
+		const other = net.createServer().listen(ports.nbd, '0.0.0.0')
+		await new Promise((r) => other.once('listening', r))
+		try {
+			const again = createNetbootImages({dataDir, ports: {...ports, http: await freePort()}, loader, log: () => {}})
+			await assert.rejects(again.startServing(), new RegExp(`Something else on this server already uses port ${ports.nbd}`))
+		} finally {
+			other.close()
+		}
+	})
+})
+
+test('an install ticket outlives the two-hour disk grant and is dropped after a day', () => {
+	assert.equal(TICKET_MS, 24 * 60 * 60 * 1000)
+	const grant = 2 * 60 * 60 * 1000
+	const exportName = `run-${'a'.repeat(32)}`
+	const fields = {used: false, mac: 'm', exportName, username: 'ada', ip: '192.168.1.10', at: 0}
+	const live = new Map([['aa', {...fields}]])
+	assert.equal(reserveJoinTicket(live, {mac: 'm', exportName, username: 'ada', ip: '192.168.1.11', now: () => grant + 1}), 'aa')
+	assert.equal(live.get('aa').ip, '192.168.1.11', 'still the same ticket after the disk grant would have expired')
+	const stale = new Map([['aa', {...fields}]])
+	assert.equal(reserveJoinTicket(stale, {mac: 'fresh', exportName: `run-${'b'.repeat(32)}`, username: 'bea', ip: '192.168.1.20', now: () => TICKET_MS + 1}), '')
+	assert.equal(stale.has('aa'), false, 'a day later the unfinished ticket is dropped')
+})
+
+test('a socket which ended before read() does not hang', async () => {
+	const server = net.createServer((socket) => socket.end())
+	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+	const socket = net.connect(server.address().port, '127.0.0.1')
+	try {
+		await new Promise((resolve, reject) => {
+			socket.once('end', resolve)
+			socket.once('error', reject)
+		})
+		assert.equal(socket.readableEnded, true)
+		const result = await Promise.race([
+			byteReader(socket).read(4).then(
+				() => 'resolved',
+				(e) => e,
+			),
+			new Promise((resolve) => setTimeout(() => resolve('hung'), 500)),
+		])
+		assert.ok(result instanceof Error, 'the read fails instead of waiting')
+		assert.match(result.message, /closed/)
+	} finally {
+		socket.destroy()
+		await new Promise((resolve) => server.close(resolve))
+	}
+})
+
+test('a closed handshake does not leave the disk connection open', async () => {
+	let upstreamClosed = false
+	const upstream = net.createServer((socket) => {
+		socket.on('close', () => {
+			upstreamClosed = true
+		})
+		socket.end(Buffer.concat([Buffer.from('NBDMAGICIHAVEOPT'), Buffer.from([0, 1])]))
+	})
+	await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve))
+	const port = await freePort()
+	const guard = await createNbdGuard({port, host: '127.0.0.1', upstreamPort: upstream.address().port, allows: () => true})
+	const client = net.connect(port, '127.0.0.1')
+	try {
+		await new Promise((resolve, reject) => {
+			client.once('data', () => {
+				client.end(Buffer.alloc(4))
+				resolve()
+			})
+			client.once('error', reject)
+			setTimeout(() => reject(new Error('the guard sent no greeting')), 1000)
+		})
+		const result = await Promise.race([
+			new Promise((resolve) => {
+				const check = setInterval(() => {
+					if (upstreamClosed) {
+						clearInterval(check)
+						resolve('closed')
+					}
+				}, 20)
+			}),
+			new Promise((resolve) => setTimeout(() => resolve('hung'), 1000)),
+		])
+		assert.equal(result, 'closed')
+	} finally {
+		client.destroy()
+		await guard.close()
+		await new Promise((resolve) => upstream.close(resolve))
+	}
+})
+
+const HASH = '$6$rounds=1$salt$hashed'
+const COMMAND = 'echo ticket-secret-token'
+const INPUT = 'CERTDATA'
+const qemuShare = has('qemu-storage-daemon') && has('qemu-img')
+
+async function shareImages(dataDir, opts) {
+	const nb = join(dataDir, 'netboot')
+	await mkdir(join(nb, 'loader'), {recursive: true})
+	const kernel = Buffer.from('k')
+	await writeFile(join(nb, 'loader', 'vmlinuz'), kernel)
+	await writeFile(join(nb, 'loader', 'loader.img'), 'img')
+	await writeFile(join(nb, 'loader', 'SHA256SUMS'), `${sha(kernel)}  vmlinuz\n${sha(Buffer.from('img'))}  loader.img\n`)
+	const base = join(nb, 'images', '0123456789', 'v1')
+	await mkdir(base, {recursive: true})
+	if (!(await stat(join(base, 'disk.qcow2')).catch(() => null))) execFileSync('qemu-img', ['create', '-q', '-f', 'qcow2', join(base, 'disk.qcow2'), '16M'])
+	const state = join(nb, 'images.json')
+	if (!(await stat(state).catch(() => null))) await writeFile(state, JSON.stringify({images: [{id: '0123456789', name: 'Omarchy', machineId: null, os: 'Linux', firmware: 'efi', versions: [{v: 1, at: 1, token: 'a'.repeat(32), args: []}]}], disks: []}))
+	const ports = {nbd: await freePort(), http: await freePort()}
+	const loader = {files: ['vmlinuz', 'loader.img'], base: null, sha256: null, maxBytes: 1e6}
+	const images = createNetbootImages({dataDir, ports, loader, ...opts})
+	await images.startServing()
+	return {images, ports}
+}
+
+test('an install account outlives the disk grant and is still redeemed after a restart', {skip: !qemuShare}, async () => {
+	await withDir(async (dataDir) => {
+		let now = 1_000_000_000
+		const logs = []
+		let enrolls = 0
+		const enroll = async () => {
+			enrolls += 1
+			return {command: COMMAND, input: INPUT}
+		}
+		const opts = {now: () => now, enroll, log: (m) => logs.push(String(m))}
+		const who = (mac) => {
+			if (mac === 'aa:bb:cc:00:11:22') return {name: 'Ada', account: {username: 'ada', hash: HASH}}
+			if (mac === 'aa:bb:cc:00:11:33') return {name: 'Bea', account: {username: 'bea', hash: HASH}}
+			return null
+		}
+		const ask = (images, hex) => images.script(`modc/run/0123456789/${hex}.ipxe`, {serverIp: '127.0.0.1', who, clientIp: '127.0.0.1', knownIp: '127.0.0.1'})
+		const first = await shareImages(dataDir, opts)
+		try {
+			const ada = await ask(first.images, 'aabbcc001122')
+			const adaId = /modc\.join=([0-9a-f]+)/.exec(ada)[1]
+			assert.equal((await stat(join(dataDir, 'netboot', 'tickets.json'))).mode & 0o777, 0o600)
+			now += 2 * 60 * 60 * 1000 + 1
+			const late = await fetch(`http://127.0.0.1:${first.ports.http}/join/${adaId}`)
+			assert.equal(late.status, 200, 'past the two-hour disk grant, the account is still issued')
+			await late.text()
+			assert.equal(enrolls, 1)
+			const bea = await ask(first.images, 'aabbcc001133')
+			const beaId = /modc\.join=([0-9a-f]+)/.exec(bea)[1]
+			const issued = now
+			now = issued + TICKET_MS + 1
+			assert.equal((await fetch(`http://127.0.0.1:${first.ports.http}/join/${beaId}`)).status, 404, 'a day later the ticket is no longer accepted')
+			assert.equal(enrolls, 1, 'an expired ticket does not create an account')
+		} finally {
+			await first.images.stopServing()
+		}
+		assert.equal(logs.some((l) => l.includes(HASH) || l.includes(COMMAND) || l.includes(INPUT)), false, 'ticket secrets are not logged')
+		now = 2_000_000_000
+		enrolls = 0
+		const second = await shareImages(dataDir, opts)
+		let id = ''
+		try {
+			const text = await ask(second.images, 'aabbcc001122')
+			id = /modc\.join=([0-9a-f]+)/.exec(text)[1]
+		} finally {
+			await second.images.stopServing()
+		}
+		const third = await shareImages(dataDir, opts)
+		try {
+			const res = await fetch(`http://127.0.0.1:${third.ports.http}/join/${id}`)
+			assert.equal(res.status, 200)
+			assert.equal(enrolls, 1)
+			assert.equal(await res.text(), joinScript({username: 'ada', hash: HASH, command: COMMAND, input: INPUT}))
+			assert.equal((await fetch(`http://127.0.0.1:${third.ports.http}/join/${id}`)).status, 404, 'a delivered account is not issued again')
+		} finally {
+			await third.images.stopServing()
+		}
+		const fourth = await shareImages(dataDir, opts)
+		try {
+			assert.equal((await fetch(`http://127.0.0.1:${fourth.ports.http}/join/${id}`)).status, 404, 'a restart keeps the account marked delivered')
+			assert.equal(enrolls, 1)
+		} finally {
+			await fourth.images.stopServing()
+		}
+	})
+})
+
+test('a cut-off join can be retried, and a second fetch does not create another account', {skip: !qemuShare}, async () => {
+	await withDir(async (dataDir) => {
+		let enrolls = 0
+		let release
+		let mark
+		const arm = () => {
+			const hold = new Promise((resolve) => {
+				release = resolve
+			})
+			const started = new Promise((resolve) => {
+				mark = resolve
+			})
+			return {hold, started}
+		}
+		let hold = Promise.resolve()
+		const enroll = async () => {
+			enrolls += 1
+			mark?.()
+			await hold
+			return {command: COMMAND, input: INPUT}
+		}
+		const who = (mac) => (mac === 'aa:bb:cc:00:11:22' || mac === 'aa:bb:cc:00:11:44' ? {name: 'Ada', account: {username: 'ada', hash: HASH}} : null)
+		const {images, ports} = await shareImages(dataDir, {enroll, log: () => {}})
+		const url = () => `http://127.0.0.1:${ports.http}/join/`
+		try {
+			const text = await images.script('modc/run/0123456789/aabbcc001122.ipxe', {serverIp: '127.0.0.1', who, clientIp: '127.0.0.1', knownIp: '127.0.0.1'})
+			const id = /modc\.join=([0-9a-f]+)/.exec(text)[1]
+			;({hold} = {hold: (await Promise.resolve(arm())).hold})
+			const gate = arm()
+			hold = gate.hold
+			const first = fetch(`${url()}${id}`)
+			const second = fetch(`${url()}${id}`)
+			await gate.started
+			await new Promise((r) => setTimeout(r, 30))
+			assert.equal(enrolls, 1, 'the overlapping fetch does not create a second account')
+			gate.release?.()
+			release()
+			const [a, b] = await Promise.all([first, second])
+			assert.equal(a.status, 200)
+			assert.equal(b.status, 200)
+			assert.equal(await a.text(), await b.text())
+			assert.equal((await fetch(`${url()}${id}`)).status, 404)
+		} finally {
+			release?.()
+			await images.stopServing()
+		}
+		enrolls = 0
+		const next = await shareImages(dataDir, {enroll, log: () => {}})
+		const nextUrl = `http://127.0.0.1:${next.ports.http}/join/`
+		try {
+			const text = await next.images.script('modc/run/0123456789/aabbcc001144.ipxe', {serverIp: '127.0.0.1', who, clientIp: '127.0.0.1', knownIp: '127.0.0.1'})
+			const id = /modc\.join=([0-9a-f]+)/.exec(text)[1]
+			const gate = arm()
+			hold = gate.hold
+			const ac = new AbortController()
+			const pending = fetch(`${nextUrl}${id}`, {signal: ac.signal})
+			await gate.started
+			ac.abort()
+			await pending.catch(() => {})
+			await new Promise((r) => setTimeout(r, 30))
+			release()
+			let saved = false
+			const file = join(dataDir, 'netboot', 'tickets.json')
+			for (let i = 0; i < 50; i++) {
+				const raw = await readFile(file, 'utf8').catch(() => '')
+				if (raw.includes(`"${id}"`) && raw.includes('"built":true')) {
+					saved = true
+					break
+				}
+				await new Promise((r) => setTimeout(r, 20))
+			}
+			assert.equal(saved, true, 'the account is stored before the reply is finished')
+			assert.equal(enrolls, 1)
+		} finally {
+			release?.()
+			await next.images.stopServing()
+		}
+		const idFile = join(dataDir, 'netboot', 'tickets.json')
+		const savedId = /"id":"([0-9a-f]+)"/.exec(await readFile(idFile, 'utf8'))[1]
+		const restarted = await shareImages(dataDir, {enroll, log: () => {}})
+		try {
+			const res = await fetch(`http://127.0.0.1:${restarted.ports.http}/join/${savedId}`)
+			assert.equal(res.status, 200, 'a restart still redeems the account that was already given')
+			assert.equal(enrolls, 1, 'the restarted redeem does not create another account')
+			assert.equal(await res.text(), joinScript({username: 'ada', hash: HASH, command: COMMAND, input: INPUT}))
+		} finally {
+			await restarted.images.stopServing()
+		}
 	})
 })

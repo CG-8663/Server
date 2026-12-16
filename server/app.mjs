@@ -30,7 +30,7 @@ import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 import {allowUploadBody} from '../omarchyd/upload-body.mjs'
 
-export const VERSION = '0.9.162'
+export const VERSION = '0.9.164'
 
 /** Close codes the browser may see. 1011 carries why a console was refused. */
 export function relayCloseCode(code) {
@@ -480,6 +480,8 @@ export const ALLOWED = {
 	'netboot.renameImage': 'mutation',
 	'netboot.removeImage': 'mutation',
 	'netboot.resetDisk': 'mutation',
+	'netboot.saveDisk': 'mutation',
+	'netboot.clearKept': 'mutation',
 	'branding.icon': 'query',
 	'branding.setIcon': 'mutation',
 	'system.endProcesses': 'mutation',

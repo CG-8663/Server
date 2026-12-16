@@ -63,6 +63,7 @@ export const IMAGE_PICK = /^(run|install):([0-9a-f]{10})$/
 export const DEFAULT_CHOSEN = ['live-omarchy', 'live-ubuntu', 'ubuntu', 'debian', 'proxmox', 'clonezilla', 'tools']
 const TIMEOUTS = [0, 5, 10, 30, 60, 300]
 const NBX = 'https://boot.netboot.xyz'
+const LIVE_ENDPOINT = /^http:\/\/\d{1,3}(\.\d{1,3}){3}:\d{1,5}\/nbx$/
 
 // The start programs, from fixed release addresses, checked against these SHA-256 sums.
 // iPXE 2.0.0's release (ipxeboot.tar.gz) has iPXE's shim, signed for Secure Boot, and iPXE signed for
@@ -323,7 +324,7 @@ function itemLine(c) {
  * The menu, or (with `pick`) one computer's start that goes straight to that entry. Plain ASCII:
  * a computer's text screen may not show anything else.
  */
-export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeoutSeconds = 10, pick = null, title = 'My Own Data Center', images = []} = {}) {
+export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeoutSeconds = 10, pick = null, title = 'My Own Data Center', images = [], liveEndpoint = null} = {}) {
 	const items = CATALOG.filter((c) => chosen.includes(c.id))
 	// Your own images: run from this server (any 64-bit PC), or install (the same firmware as the
 	// machine it was made on). Ids are checked hex; names come cleaned (netboot-images menuLabel).
@@ -353,6 +354,8 @@ export function bootScript({chosen = DEFAULT_CHOSEN, defaultEntry = LOCAL, timeo
 	if (pick === LOCAL) lines.push('goto modc_local')
 	if (imagePick) lines.push(`set modc_pick ${pick}`, 'goto modc_go')
 	lines.push('echo Loading the netboot.xyz settings...', 'chain --autofree ${modc_nbx}/boot.cfg || echo Could not reach netboot.xyz. This computer needs internet access for the images.')
+	// Live images through this server, which keeps them after their first download (netboot-keep.mjs).
+	if (LIVE_ENDPOINT.test(liveEndpoint ?? '')) lines.push(`set live_endpoint ${liveEndpoint}`)
 	if (pick && !imagePick) lines.push(`set modc_pick ${pick}`, 'goto modc_go')
 	lines.push(
 		':modc_menu',
@@ -804,12 +807,19 @@ export function createNetboot({
 		return {name: m?.name ?? '', account: m?.account ?? null}
 	}
 	const ownImages = () => images?.menuImages?.() ?? []
+	// Where computers get netboot.xyz's live images: this server, while it's sharing (it keeps them).
+	const liveFor = (from) => {
+		if (!images?.isServing?.()) return null
+		const ip = addressFor(from?.address ?? null)
+		return ip ? `http://${ip}:${images.ports.http}/nbx` : null
+	}
 
 	async function lookup(name, from) {
 		const lower = name.toLowerCase()
 		for (const n of bootFiles) if (n.toLowerCase() === lower && files.has(n)) return {data: files.get(n)}
 		if (lower === 'local-vars.ipxe') return {data: Buffer.from(LOCAL_VARS)}
-		if (lower === 'menu.ipxe') return {data: Buffer.from(bootScript({...state, title: serverName(), images: ownImages()}))}
+		const liveEndpoint = liveFor(from)
+		if (lower === 'menu.ipxe') return {data: Buffer.from(bootScript({...state, title: serverName(), images: ownImages(), liveEndpoint}))}
 		if (lower.startsWith('modc/') && images) {
 			// The name is the card's address. Answer only the address that card asked from, so knowing
 			// the name is not enough to read the image.
@@ -824,7 +834,7 @@ export function createNetboot({
 		if (m) {
 			const pick = m.next.pick
 			return {
-				data: Buffer.from(bootScript({...state, pick, title: serverName(), images: ownImages()})),
+				data: Buffer.from(bootScript({...state, pick, title: serverName(), images: ownImages(), liveEndpoint})),
 				done: () => {
 					m.lastBoot = {pick, at: now()}
 					if (m.next?.once) m.next = null

@@ -68,7 +68,7 @@ import {viewerBackpressure} from './backpressure.mjs'
 import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
 import {isNixosOs, writeCacheFragment} from './nixos-config.mjs'
 
-export const OMARCHYD_VERSION = '0.9.162'
+export const OMARCHYD_VERSION = '0.9.164'
 // Written by install.sh when the owner turns on unattended boot: the disk then unlocks itself at boot.
 export const UNATTENDED_BOOT_CONF = '/etc/mkinitcpio.conf.d/zz-modc-unattended.conf'
 
@@ -184,6 +184,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const netbootImages = createNetbootImages({
 		dataDir,
 		machineSource: (id) => machines.netbootSource(id),
+		machineSink: (spec) => machines.netbootSink(spec),
 		// First boot of a published image creates the account and enrolls the connector. The pairing
 		// lasts long enough for the computer to reboot onto that disk.
 		enroll: async (info) => {
@@ -651,6 +652,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'netboot.renameImage': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'rename an image'), netbootImages.rename(input ?? {}))},
 		'netboot.removeImage': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'delete an image'), netbootImages.remove(input ?? {}))},
 		'netboot.resetDisk': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'reset a computer’s disk'), netbootImages.resetDisk(input ?? {}))},
+		'netboot.saveDisk': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'save a computer as a machine'), netbootImages.saveDisk(input ?? {}))},
+		'netboot.clearKept': {kind: 'mutation', run: async (_input, {auth}) => (ownerOnly(auth, 'clear kept downloads'), netbootImages.clearKept())},
 		'branding.icon': {kind: 'query', run: async () => ({version: await looks.icon()})},
 		'branding.setIcon': {
 			kind: 'mutation',

@@ -4248,6 +4248,60 @@ function domainXml(m, kvm, uuid = '') {
 				start: () => virsh('start', domain(m.id)),
 			}
 		},
+		// Network boot's Save as a machine: a computer's disk (already a standalone qcow2, made by
+		// netboot-images.mjs, which hands it over) becomes a new machine here, set up like the machine its
+		// image came from when that one is still here.
+		async netbootSink({name, firmware, file, like}) {
+			await ready
+			const caps = await capabilities()
+			if (!caps.libvirtAvailable) throw new RpcError('PRECONDITION_FAILED', 'Virtual machines need libvirt and QEMU')
+			const clean = String(name ?? '').trim()
+			if (!clean || [...clean].length > 64 || !xmlChars(clean)) throw new RpcError('BAD_REQUEST', 'Enter a name up to 64 characters')
+			return lock(`create:${clean.toLowerCase()}`, async () => {
+				if (machines.some((m) => m.name.toLowerCase() === clean.toLowerCase())) throw new RpcError('CONFLICT', 'A machine with that name already exists')
+				const base = like ? machines.find((m) => m.id === like) : null
+				const baseDisk = base?.layout?.disks?.find((d) => d.device === 'disk' && d.role !== 'seed')
+				const {virtualGb} = await diskInfo(file)
+				const sizeGb = Math.max(1, Math.ceil(virtualGb ?? base?.diskSizeGb ?? 1))
+				const memoryMb = base?.memoryMb ?? 4096
+				const source = {
+					name: clean,
+					osId: base?.osId ?? 'imported',
+					cores: base?.cores ?? 2,
+					memoryMb,
+					memoryGb: Math.max(1, Math.round(memoryMb / 1024)),
+					diskSizeGb: sizeGb,
+					options: {agent: base?.options?.agent ?? false},
+					layout: {
+						firmware: firmware === 'bios' ? 'bios' : 'efi',
+						machineType: base?.layout?.machineType ?? 'q35',
+						nic: base?.layout?.nic ?? 'virtio',
+						video: base?.layout?.video ?? 'vga',
+						disks: [{id: 'disk0', file, device: 'disk', bus: baseDisk?.bus ?? 'virtio', format: 'qcow2', sizeGb}],
+					},
+				}
+				return adopt(source, {
+					name: clean,
+					keepIds: false,
+					taskType: 'import',
+					copyDisk: async (d, dst) => {
+						try {
+							await rename(d.file, dst)
+						} catch {
+							// Another disk: copy it over, then drop the handed-over file.
+							const part = `${dst}.part`
+							try {
+								await run('qemu-img', ['convert', '-O', 'qcow2', d.file, part], {timeout: 12 * 60 * 60_000})
+								await rename(part, dst)
+							} finally {
+								await rm(part, {force: true}).catch(() => {})
+							}
+							await rm(d.file, {force: true}).catch(() => {})
+						}
+					},
+				})
+			})
+		},
 		uninstallAll,
 		importVm,
 		importedVm(name) {
