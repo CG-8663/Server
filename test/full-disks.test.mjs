@@ -12,7 +12,7 @@ import WebSocket from 'ws'
 
 import {createConnector} from '../omarchyd/connector.mjs'
 import {createFullDisks} from '../omarchyd/full-disks.mjs'
-import {expectedFull, fullDiskKey, saveFullDisk} from '../omarchyd/full-disk.mjs'
+import {expectedFull, fullDiskKey, pruneFullDisks, saveFullDisk} from '../omarchyd/full-disk.mjs'
 
 test('a disk is remembered by its computer and its mount', () => {
 	const key = fullDiskKey('94a158864b0e', '/mnt/kiwix')
@@ -65,6 +65,20 @@ test('damaged entries are dropped instead of being trusted', () => {
 	assert.deepEqual(Object.keys(kept), [fullDiskKey('m2', '/b')])
 })
 
+test('pruning drops disks that are no longer live or removed, leaving live ones alone', () => {
+	const live = fullDiskKey('m1', '/mnt/archive')
+	const gone = fullDiskKey('m1', '/mnt/gone')
+	const removed = fullDiskKey('m2', '/')
+	const current = {
+		[live]: {atPercent: 99, at: 1},
+		[gone]: {atPercent: 95, at: 2},
+		[removed]: {atPercent: 92, at: 3},
+	}
+	assert.deepEqual(pruneFullDisks(current, new Set([live])), {[live]: {atPercent: 99, at: 1}})
+	assert.equal(pruneFullDisks(current, new Set()), null)
+	assert.deepEqual(pruneFullDisks({...current, [live]: {atPercent: 'bad'}}, new Set([live])), null)
+})
+
 test('the store keeps an accepted disk across a restart, and silences only that disk', async () => {
 	const dir = await mkdtemp(join(tmpdir(), 'full-disks-'))
 	// The same two steps the connector takes before it raises a disk alert.
@@ -85,6 +99,11 @@ test('the store keeps an accepted disk across a restart, and silences only that 
 		const saved = JSON.parse(await readFile(join(dir, 'full-disks.json'), 'utf8'))
 		assert.deepEqual(Object.keys(saved), ['disks'])
 
+		await reopened.set({machineId: 'm1', mount: '/mnt/kiwix', percent: 99})
+		await reopened.prune(new Set([fullDiskKey('m1', '/mnt/kiwix')]))
+		assert.equal(await quiet(reopened, 'm1', '/mnt/kiwix', 99), true)
+		await reopened.prune(new Set())
+		assert.deepEqual(await reopened.list(), {})
 		await reopened.set({machineId: 'm1', mount: '/mnt/kiwix', percent: null})
 		assert.equal(await quiet(reopened, 'm1', '/mnt/kiwix', 99), false)
 	} finally {
@@ -138,7 +157,7 @@ async function withConnectedAgent(disks, run) {
 		await new Promise((resolve, reject) => (ws.once('open', resolve), ws.once('error', reject)))
 		const live = await until(async () => (await c.getAlerts(), true))
 		assert.ok(live)
-		await run({c, fullDisks, id})
+		await run({c, fullDisks, id, ws, until})
 	} finally {
 		ws.terminate()
 		c.close()
@@ -180,5 +199,28 @@ test('clearing the acceptance brings the alert back', async () => {
 		assert.equal((await c.getAlerts()).filter((a) => a.kind === 'disk').length, 0)
 		await fullDisks.set({machineId: id, mount: '/mnt/archive', percent: null})
 		assert.equal((await c.getAlerts()).filter((a) => a.kind === 'disk').length, 1)
+	})
+})
+
+test('a disk that drops below the alert line clears its acceptance, and removed computers are pruned', async () => {
+	await withConnectedAgent([{mount: '/mnt/archive', total: 1000, used: 990}], async ({c, fullDisks, id, ws, until}) => {
+		await fullDisks.set({machineId: id, mount: '/mnt/archive', percent: 99})
+		await fullDisks.set({machineId: 'removed-machine', mount: '/mnt/old', percent: 96})
+		assert.equal(Object.keys(await fullDisks.list()).length, 2)
+		const metrics = (used) => ({at: 2, cpu: 5, cores: 4, mem: {total: 1000, used: 100}, swap: {total: 0, used: 0}, disks: [{mount: '/mnt/archive', total: 1000, used}], net: {rx: 0, tx: 0}, uptime: 10})
+		ws.send(JSON.stringify({op: 'metrics', metrics: metrics(800)}))
+		await until(async () => {
+			const list = await c.procedures['swarm.list'].run()
+			return list.find((a) => a.id === id)?.metrics?.disks?.[0]?.used === 800
+		})
+		assert.equal((await c.getAlerts()).filter((a) => a.kind === 'disk').length, 0)
+		assert.deepEqual(await fullDisks.list(), {}, 'below the alert line and removed computers leave nothing behind')
+		ws.send(JSON.stringify({op: 'metrics', metrics: metrics(990)}))
+		await until(async () => {
+			const list = await c.procedures['swarm.list'].run()
+			return list.find((a) => a.id === id)?.metrics?.disks?.[0]?.used === 990
+		})
+		const alerts = (await c.getAlerts()).filter((a) => a.kind === 'disk')
+		assert.equal(alerts.length, 1, 'growing again after dropping below the line alerts normally')
 	})
 })

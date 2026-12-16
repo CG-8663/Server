@@ -53,6 +53,7 @@ import {useOpenedSection} from '../machines/page/openScroll'
 import {AddressList, AgentHourly} from '../machines/page/HourlyCharts'
 import {ProcessesRow} from '../fleet/Processes'
 import {ExtraDisks, LiveBand, LiveFacts} from '../machines/page/liveBand'
+import {ExpectedFullDisks} from './ExpectedFullDisks'
 import {usePhoneStack} from '../machines/page/PhoneStack'
 import {useSectionPlace} from '../machines/page/sectionPlace'
 import {useDesktop} from '../desktop/context'
@@ -659,6 +660,7 @@ export function ComputerMachinePage({
 			body:
 				a.online && may(a, 'storage') ? (
 					<>
+						{owner && <ExpectedFullDisks machineId={a.id} disks={m?.disks} />}
 						<ExtraDisks disks={m?.disks} />
 						<StoragePage target={{agentId: a.id, name: a.name}} />
 					</>

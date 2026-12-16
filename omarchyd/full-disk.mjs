@@ -61,3 +61,21 @@ export function saveFullDisk(current, {machineId, mount, percent, at = 0} = {}) 
 	}
 	return Object.keys(next).length ? next : null
 }
+
+/** Keep only the accepted disks that are still live; a disk that dropped below the
+ * alert line, disappeared, or belongs to a removed computer leaves nothing behind. */
+export function pruneFullDisks(current, keepKeys) {
+	const keep = keepKeys instanceof Set ? keepKeys : new Set(Array.isArray(keepKeys) ? keepKeys : [])
+	const next = {}
+	if (current && typeof current === 'object' && !Array.isArray(current)) {
+		for (const [key, row] of Object.entries(current)) {
+			if (!keep.has(key)) continue
+			if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+			if (!cleanText(key, 4096)) continue
+			const accepted = cleanPercent(row.atPercent)
+			if (accepted == null) continue
+			next[key] = {atPercent: accepted, at: Number.isFinite(row.at) ? row.at : 0}
+		}
+	}
+	return Object.keys(next).length ? next : null
+}

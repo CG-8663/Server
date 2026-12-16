@@ -885,11 +885,17 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		// A disk the owner has said is meant to be full stays quiet until it gets fuller than it
 		// was when they said so.
 		const acceptedFull = fullDisks ? await fullDisks.list() : {}
+		const keepAccepted = new Set()
+		const preserve = (id) => {
+			const prefix = `${id}\u0000`
+			for (const key of Object.keys(acceptedFull)) if (key.startsWith(prefix)) keepAccepted.add(key)
+		}
 		for (const a of state.agents) {
 			// A guest or container connector belongs to that machine. Its card carries the status.
 			if (guestOf(a) || containerOf(a)) continue
 			const v = view(a)
 			if (!v.online) {
+				preserve(a.id)
 				if (a.lastSeen && t - a.lastSeen > 120_000) {
 					const mins = Math.max(2, Math.round((t - a.lastSeen) / 60_000))
 					out.push({id: `${a.id}:offline`, agentId: a.id, name: a.name, kind: 'offline', severity: 'warning', message: `${a.name} has been offline for ${mins >= 60 ? `${Math.round(mins / 60)}h` : `${mins}m`}`})
@@ -901,8 +907,12 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				for (const d of m.disks ?? []) {
 					if (d.total > 0 && d.used != null) {
 						const p = Math.round((100 * d.used) / d.total)
-						if (p >= DISK_ALERT_PERCENT && !expectedFull(acceptedFull[fullDiskKey(a.id, d.mount)], p)) {
-							out.push({id: `${a.id}:disk:${d.mount}`, agentId: a.id, name: a.name, kind: 'disk', severity: p >= DISK_ALERT_CRITICAL_PERCENT ? 'critical' : 'warning', message: `${a.name} disk ${d.mount} is ${p}% full`})
+						const key = fullDiskKey(a.id, d.mount)
+						if (p >= DISK_ALERT_PERCENT) {
+							if (acceptedFull[key]) keepAccepted.add(key)
+							if (!expectedFull(acceptedFull[key], p)) {
+								out.push({id: `${a.id}:disk:${d.mount}`, agentId: a.id, name: a.name, kind: 'disk', severity: p >= DISK_ALERT_CRITICAL_PERCENT ? 'critical' : 'warning', message: `${a.name} disk ${d.mount} is ${p}% full`})
+							}
 						}
 					}
 				}
@@ -912,6 +922,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				if (typeof m.updates === 'number' && m.updates > 0) {
 					out.push({id: `${a.id}:updates`, agentId: a.id, name: a.name, kind: 'updates', severity: 'info', message: `${a.name} has ${m.updates} update${m.updates === 1 ? '' : 's'} waiting`})
 				}
+			} else {
+				preserve(a.id)
 			}
 			if (v.updateAvailable) {
 				out.push({id: `${a.id}:connector`, agentId: a.id, name: a.name, kind: 'connector-update', severity: 'info', message: `Connector update available for ${a.name}`})
@@ -926,6 +938,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 			if (typeof posture?.failedUnits === 'number' && posture.failedUnits > 0) {
 				out.push({id: `${a.id}:failed-units`, agentId: a.id, name: a.name, kind: 'failed-units', severity: 'warning', message: `${a.name} has ${posture.failedUnits} failed system service${posture.failedUnits === 1 ? '' : 's'}`})
 			}
+		}
+		if (fullDisks && Object.keys(acceptedFull).length && Object.keys(acceptedFull).some((key) => !keepAccepted.has(key))) {
+			await fullDisks.prune(keepAccepted).catch(() => {})
 		}
 		return out
 	}
