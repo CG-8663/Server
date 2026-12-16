@@ -184,6 +184,20 @@
       "minDiskGb": 40
     },
     {
+      "id": "up-0.3.0-amd64",
+      "familyId": "up",
+      "name": "Up Linux",
+      "version": "0.3.0",
+      "arch": "amd64",
+      "kind": "cloud",
+      "firmware": "efi",
+      "url": "https://github.com/calledtoconstruct/up/releases/download/0.3.0/up-0.3.0-amd64.qcow2",
+      "sha256": "7365b49ec4680aa5e50878d65da468737ab9d60c05efcbe62fdceca242d229cd",
+      "sizeMb": 1967,
+      "adminGroup": "wheel",
+      "minDiskGb": 40
+    },
+    {
       "id": "alpine-3.25.0-amd64",
       "familyId": "alpine",
       "name": "Alpine Linux",
