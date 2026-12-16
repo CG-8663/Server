@@ -1,5 +1,5 @@
 // This server's own settings, in Settings: where it is and its link, how often it checks other
-// computers, its work (Cloud Connect, Unraid, network boot, alerts, starting after a restart), and
+// computers, network boot, its work (Cloud Connect, Unraid, alerts, starting after a restart), and
 // factory reset. Owner only. The System tab keeps how the server is doing, opening things, and power.
 import {useEffect, useState, type CSSProperties} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
@@ -53,10 +53,12 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 			</div>
 			<OptionsSection place={admin.place} linkSpeed={admin.linkSpeed} />
 			<PollPaceControl kind="system" />
+			<Group title="Network boot" footer="To put one of your virtual machines on the network, open it and use Options → Push to network.">
+				<Row icon="network" color="var(--teal)" label="Network boot" sub="Start computers on your network from a menu of images" value={netbootSummary(netboot.data)} onClick={() => openPage('netboot')} />
+			</Group>
 			<Group title="This server’s work">
 				<Row icon="link" color="var(--accent)" label="MODC Cloud Connect" sub="Reach this server from anywhere, at your own address" value={connectShown ? connectSummary(connect.data) : 'Set up'} onClick={() => openPage('connect')} />
 				<Row icon="move" color="var(--orange, #f59e0b)" label="Move from Unraid" onClick={() => openPage('unraid')} />
-				<Row icon="network" color="var(--teal)" label="Network boot" sub="Start computers on your network from a menu of images" value={netbootSummary(netboot.data)} onClick={() => openPage('netboot')} />
 				<AlertsOut />
 				{diskWaits && (
 					<div className="row static update-error" role="alert">
