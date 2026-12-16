@@ -1025,6 +1025,8 @@ test('a second machine waits when the catalog pin changes during a download', as
 				return ''
 			}
 			if (cmd === 'qemu-img' && args[0] === 'convert') {
+				// Yield first. Without a hold on the cache, the second create replaces it before this read.
+				await new Promise((r) => setTimeout(r, 40))
 				const copied = readFileSync(args.at(-2))
 				await writeFile(args.at(-1), copied)
 				return ''

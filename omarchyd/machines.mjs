@@ -174,7 +174,31 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	const busy = new Map() // id -> {state, progress, settling}
 	const lock = createKeyedLock()
 	const isBusy = (id) => busy.has(id) && !busy.get(id).settling
-	const downloads = new Map() // imageId -> {progress, listeners, promise}
+	const downloads = new Map() // imageId -> {progress, listeners, promise, pin}
+	// A create that is copying the cached file, or starting from it, holds the path. A newer pin
+	// waits for that read to finish before replacing the file.
+	const imageReaders = new Map()
+	const imageIdle = new Map()
+	const beginImageRead = (path) => imageReaders.set(path, (imageReaders.get(path) ?? 0) + 1)
+	const endImageRead = (path) => {
+		const left = (imageReaders.get(path) ?? 1) - 1
+		if (left > 0) {
+			imageReaders.set(path, left)
+			return
+		}
+		imageReaders.delete(path)
+		const waiters = imageIdle.get(path) ?? []
+		imageIdle.delete(path)
+		for (const resolve of waiters) resolve()
+	}
+	const waitUntilImageIdle = (path) => {
+		if ((imageReaders.get(path) ?? 0) === 0) return
+		return new Promise((resolve) => {
+			const waiters = imageIdle.get(path) ?? []
+			waiters.push(resolve)
+			imageIdle.set(path, waiters)
+		})
+	}
 	const failedImages = new Map() // imageId -> message
 	let catalog = {at: 0, images: null}
 
@@ -305,6 +329,10 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			const target = imagePath(img)
 			if (await exists(target)) {
 				if (!pinned || (await cachedPinMatches(target, pinned))) return target
+				// The earlier create still has this path. Wait until it has finished reading,
+				// then look again: it may have been replaced already.
+				await waitUntilImageIdle(target)
+				if (await exists(target) && (!pinned || (await cachedPinMatches(target, pinned)))) return target
 				await rm(target, {force: true})
 				await rm(`${target}.sha256`, {force: true})
 			}
@@ -1337,25 +1365,44 @@ function domainXml(m, kvm, uuid = '') {
 					// Write beside the final name. A crash while qemu-img is writing must not leave a bootable disk.qcow2.
 					const part = join(dir, 'disk.qcow2.part')
 					const disk = join(dir, 'disk.qcow2')
-					if (kind === 'cloud') {
-						const src = await ensureImage(img, (p) => step(5 + Math.floor(p * 0.75)))
-						step(82)
-						await run('qemu-img', ['convert', '-O', 'qcow2', src, part], {timeout: 30 * 60_000})
-						await run('qemu-img', ['resize', part, `${diskSizeGb}G`])
-						await rename(part, disk)
-					} else {
-						// Installer ISOs: a blank disk, booted from the installer until something is on it.
-						const iso = img ? await ensureImage(img, (p) => step(5 + Math.floor(p * 0.8))) : local.real
-						step(88)
-						await run('qemu-img', ['create', '-f', 'qcow2', part, `${diskSizeGb}G`])
-						await rename(part, disk)
-						m.layout.disks.splice(1, 0, {id: 'cd0', file: iso, device: 'cdrom', bus: 'sata', format: 'raw'})
-						m.boot = ['disk0', 'cd0']
+					let releaseImage = () => {}
+					const finishImage = () => {
+						releaseImage()
+						releaseImage = () => {}
 					}
-					step(92)
-					await define(m)
-					step(97)
-					await virsh('start', domain(id))
+					try {
+						if (kind === 'cloud') {
+							const src = await ensureImage(img, (p) => step(5 + Math.floor(p * 0.75)))
+							beginImageRead(src)
+							releaseImage = () => endImageRead(src)
+							step(82)
+							await run('qemu-img', ['convert', '-O', 'qcow2', src, part], {timeout: 30 * 60_000})
+							await run('qemu-img', ['resize', part, `${diskSizeGb}G`])
+							await rename(part, disk)
+							// The machine has its own copy now. A newer pin may replace the cache.
+							finishImage()
+						} else {
+							// Installer ISOs: a blank disk, booted from the installer until something is on it.
+							// The domain keeps the cache path, so hold it through start. QEMU then has the
+							// file open, and a later pin change does not swap the installer out from under it.
+							const iso = img ? await ensureImage(img, (p) => step(5 + Math.floor(p * 0.8))) : local.real
+							if (img) {
+								beginImageRead(iso)
+								releaseImage = () => endImageRead(iso)
+							}
+							step(88)
+							await run('qemu-img', ['create', '-f', 'qcow2', part, `${diskSizeGb}G`])
+							await rename(part, disk)
+							m.layout.disks.splice(1, 0, {id: 'cd0', file: iso, device: 'cdrom', bus: 'sata', format: 'raw'})
+							m.boot = ['disk0', 'cd0']
+						}
+						step(92)
+						await define(m)
+						step(97)
+						await virsh('start', domain(id))
+					} finally {
+						finishImage()
+					}
 					m.liveForwards = (m.portForwards ?? []).map(forwardKey)
 					delete m.state
 					delete m.errorMessage
