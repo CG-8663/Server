@@ -4,7 +4,7 @@ import {mkdir} from 'node:fs/promises'
 import {join} from 'node:path'
 
 import {readJsonState, writeAtomic} from './atomic.mjs'
-import {pruneFullDisks, saveFullDisk} from './full-disk.mjs'
+import {dropUnchanged, saveFullDisk} from './full-disk.mjs'
 
 function validFile(value) {
 	if (!value || typeof value !== 'object' || Array.isArray(value)) return false
@@ -46,16 +46,16 @@ export function createFullDisks({dataDir} = {}) {
 			return saved ?? {}
 		})
 	}
-	async function prune(keepKeys) {
+	async function drop(observed) {
 		return exclusive(async () => {
 			const current = await load()
 			if (!current) return {}
-			const saved = pruneFullDisks(current, keepKeys)
+			const saved = dropUnchanged(current, observed)
 			if (JSON.stringify(saved ?? {}) === JSON.stringify(current)) return current
 			await mkdir(dataDir, {recursive: true, mode: 0o700})
 			await writeAtomic(file, JSON.stringify({disks: saved ?? {}}, null, '\t'))
 			return saved ?? {}
 		})
 	}
-	return {list, set, prune}
+	return {list, set, drop}
 }

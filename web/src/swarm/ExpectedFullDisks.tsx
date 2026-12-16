@@ -3,7 +3,7 @@ import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {mutate, query} from '../api'
 import {Group, Row, bytes, haptic, useToast} from '../ui'
-import {expectedFullRows, type ExpectedFullMap} from './expectedFull'
+import {expectedFullRows, fullDiskKey, type ExpectedFullMap} from './expectedFull'
 import type {SwarmDisk} from './gauges'
 
 // Owner-only control on a joined computer's Storage tab: accept a full disk so its full-disk
@@ -27,8 +27,9 @@ export function ExpectedFullDisks({machineId, disks}: {machineId: string; disks?
 		setBusy(key)
 		haptic(6)
 		try {
-			await mutate('swarm.setExpectedFullDisk', {machineId, mount, percent})
-			toast(percent == null ? `${mount} will alert normally again.` : `${mount} stays quiet until it is fuller than ${percent}%.`)
+			const saved = await mutate<ExpectedFullMap>('swarm.setExpectedFullDisk', {machineId, mount, percent})
+			const stored = percent == null ? null : saved?.[fullDiskKey(machineId, mount)]?.atPercent
+			toast(percent == null ? `${mount} will alert normally again.` : `${mount} stays quiet until it is fuller than ${stored ?? percent}%.`)
 			await Promise.all([qc.invalidateQueries({queryKey: ['swarm.expectedFullDisks']}), qc.invalidateQueries({queryKey: ['swarm.alerts']})])
 		} catch (error) {
 			toast(error instanceof Error ? error.message : 'Couldn’t save that disk.', true)

@@ -12,7 +12,7 @@ import WebSocket from 'ws'
 
 import {createConnector} from '../omarchyd/connector.mjs'
 import {createFullDisks} from '../omarchyd/full-disks.mjs'
-import {expectedFull, fullDiskKey, pruneFullDisks, saveFullDisk} from '../omarchyd/full-disk.mjs'
+import {diskReadingPercent, dropUnchanged, expectedFull, fullDiskKey, saveFullDisk} from '../omarchyd/full-disk.mjs'
 
 test('a disk is remembered by its computer and its mount', () => {
 	const key = fullDiskKey('94a158864b0e', '/mnt/kiwix')
@@ -65,18 +65,26 @@ test('damaged entries are dropped instead of being trusted', () => {
 	assert.deepEqual(Object.keys(kept), [fullDiskKey('m2', '/b')])
 })
 
-test('pruning drops disks that are no longer live or removed, leaving live ones alone', () => {
+test('a drop removes only the row that was read, so a newer acceptance stays', () => {
 	const live = fullDiskKey('m1', '/mnt/archive')
-	const gone = fullDiskKey('m1', '/mnt/gone')
-	const removed = fullDiskKey('m2', '/')
+	const other = fullDiskKey('m1', '/mnt/other')
 	const current = {
 		[live]: {atPercent: 99, at: 1},
-		[gone]: {atPercent: 95, at: 2},
-		[removed]: {atPercent: 92, at: 3},
+		[other]: {atPercent: 95, at: 2},
 	}
-	assert.deepEqual(pruneFullDisks(current, new Set([live])), {[live]: {atPercent: 99, at: 1}})
-	assert.equal(pruneFullDisks(current, new Set()), null)
-	assert.deepEqual(pruneFullDisks({...current, [live]: {atPercent: 'bad'}}, new Set([live])), null)
+	assert.deepEqual(dropUnchanged(current, {[live]: 1}), {[other]: {atPercent: 95, at: 2}})
+	assert.deepEqual(dropUnchanged(current, {}), current)
+	const newer = {...current, [live]: {atPercent: 99, at: 9}}
+	assert.deepEqual(dropUnchanged(newer, {[live]: 1}), newer, 'saved again after the read')
+	assert.equal(dropUnchanged({[live]: {atPercent: 'bad', at: 1}}, {[live]: 1}), null)
+})
+
+test('a reading above the live disk is not a fullness the server can store', () => {
+	assert.equal(diskReadingPercent({total: 1000, used: 910}), 91)
+	assert.equal(diskReadingPercent({total: 1000, used: 1000}), 100)
+	assert.equal(diskReadingPercent({total: 1000, used: null}), null)
+	assert.equal(diskReadingPercent({total: 0, used: 0}), null)
+	assert.equal(diskReadingPercent(null), null)
 })
 
 test('the store keeps an accepted disk across a restart, and silences only that disk', async () => {
@@ -100,9 +108,11 @@ test('the store keeps an accepted disk across a restart, and silences only that 
 		assert.deepEqual(Object.keys(saved), ['disks'])
 
 		await reopened.set({machineId: 'm1', mount: '/mnt/kiwix', percent: 99})
-		await reopened.prune(new Set([fullDiskKey('m1', '/mnt/kiwix')]))
+		await reopened.drop({})
 		assert.equal(await quiet(reopened, 'm1', '/mnt/kiwix', 99), true)
-		await reopened.prune(new Set())
+		const listed = await reopened.list()
+		const observed = Object.fromEntries(Object.entries(listed).map(([key, row]) => [key, row.at]))
+		await reopened.drop(observed)
 		assert.deepEqual(await reopened.list(), {})
 		await reopened.set({machineId: 'm1', mount: '/mnt/kiwix', percent: null})
 		assert.equal(await quiet(reopened, 'm1', '/mnt/kiwix', 99), false)
@@ -222,5 +232,47 @@ test('a disk that drops below the alert line clears its acceptance, and removed 
 		})
 		const alerts = (await c.getAlerts()).filter((a) => a.kind === 'disk')
 		assert.equal(alerts.length, 1, 'growing again after dropping below the line alerts normally')
+	})
+})
+
+test('an empty sample or a sample that omits the disk keeps the acceptance', async () => {
+	await withConnectedAgent([{mount: '/mnt/archive', total: 1000, used: 990}], async ({c, fullDisks, id, ws, until}) => {
+		await fullDisks.set({machineId: id, mount: '/mnt/archive', percent: 99})
+		const key = fullDiskKey(id, '/mnt/archive')
+		const send = async (disks) => {
+			ws.send(JSON.stringify({op: 'metrics', metrics: {at: 2, cpu: 5, cores: 4, mem: {total: 1000, used: 100}, swap: {total: 0, used: 0}, disks, net: {rx: 0, tx: 0}, uptime: 10}}))
+			await until(async () => {
+				const row = (await c.procedures['swarm.list'].run()).find((a) => a.id === id)
+				const mounts = (row?.metrics?.disks ?? []).map((d) => d.mount).join(',')
+				return mounts === disks.map((d) => d.mount).join(',')
+			})
+		}
+		await send([])
+		await c.getAlerts()
+		assert.ok((await fullDisks.list())[key], 'a cold sample with no disks is not a reason to forget the disk')
+		await send([{mount: '/', total: 1000, used: 500}])
+		await c.getAlerts()
+		assert.equal((await fullDisks.list())[key].atPercent, 99, 'a sample that does not show this mount leaves it accepted')
+	})
+})
+
+test('accepting stores the live reading, and a newer save survives a drop of the old row', async () => {
+	await withConnectedAgent([{mount: '/mnt/archive', total: 1000, used: 910}], async ({c, fullDisks, id, ws, until}) => {
+		await c.setExpectedFull({machineId: id, mount: '/mnt/archive', percent: 100})
+		const key = fullDiskKey(id, '/mnt/archive')
+		assert.equal((await fullDisks.list())[key].atPercent, 91, 'the caller asked for 100; the disk is 91')
+		assert.equal((await c.getAlerts()).filter((a) => a.kind === 'disk').length, 0)
+		const stale = (await fullDisks.list())[key].at
+		await new Promise((r) => setTimeout(r, 5))
+		await c.setExpectedFull({machineId: id, mount: '/mnt/archive', percent: 100})
+		await fullDisks.drop({[key]: stale})
+		assert.notEqual((await fullDisks.list())[key].at, stale, 'the acceptance saved after the read stays')
+		await assert.rejects(() => c.setExpectedFull({machineId: id, mount: '/missing', percent: 95}), /no reading/)
+		ws.send(JSON.stringify({op: 'metrics', metrics: {at: 3, cpu: 1, cores: 1, mem: {total: 1, used: 0}, swap: {total: 0, used: 0}, disks: [{mount: '/mnt/archive', total: 1000, used: null}], net: {rx: 0, tx: 0}, uptime: 1}}))
+		await until(async () => (await c.procedures['swarm.list'].run()).find((a) => a.id === id)?.metrics?.disks?.[0]?.used == null)
+		await assert.rejects(() => c.setExpectedFull({machineId: id, mount: '/mnt/archive', percent: 91}), /no reading/)
+		ws.terminate()
+		await until(async () => (await c.procedures['swarm.list'].run()).find((a) => a.id === id)?.online === false)
+		await assert.rejects(() => c.setExpectedFull({machineId: id, mount: '/mnt/archive', percent: 91}), /offline/)
 	})
 })

@@ -1347,11 +1347,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 			kind: 'mutation',
 			run: async (input, {auth}) => {
 				ownerOnly(auth, 'say a disk is meant to be full')
-				const percent = input?.percent
-				if (percent !== null && (typeof percent !== 'number' || !Number.isInteger(percent) || percent < 0 || percent > 100)) {
-					throw new RpcError('BAD_REQUEST', 'Give how full the disk is as a whole percent from 0 to 100, or empty to clear it.')
-				}
-				return fullDisks.set({machineId: input?.machineId, mount: input?.mount, percent})
+				return connector.setExpectedFull(input)
 			},
 		},
 		'files.transfer': {

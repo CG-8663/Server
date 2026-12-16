@@ -21,7 +21,7 @@ import {basename, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {WebSocketServer} from 'ws'
 
-import {DISK_ALERT_CRITICAL_PERCENT, DISK_ALERT_PERCENT, expectedFull, fullDiskKey} from './full-disk.mjs'
+import {DISK_ALERT_CRITICAL_PERCENT, DISK_ALERT_PERCENT, diskReadingPercent, expectedFull, fullDiskKey} from './full-disk.mjs'
 import {gateForwardedCompose} from './apps.mjs'
 import {containerPaceId} from './poll-pace.mjs'
 import {readJsonState, writeAtomic} from './atomic.mjs'
@@ -877,25 +877,50 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		const src = range === '24h' && (ring?.coarse?.length ?? 0) >= 2 ? ring.coarse : (ring?.fine ?? [])
 		return {id: a.id, range, points: src.filter((p) => p.at >= cutoff)}
 	}
+	// The stored fullness is this computer's current reading. A percent in the request is not stored:
+	// a higher number would keep the alert quiet while the disk fills up to it.
+	async function setExpectedFull(input = {}) {
+		await loaded
+		if (!fullDisks) throw new RpcError('PRECONDITION_FAILED', 'Disks that are meant to be full are not available.')
+		const percent = input?.percent
+		if (percent !== null && percent !== undefined && (typeof percent !== 'number' || !Number.isInteger(percent) || percent < 0 || percent > 100)) {
+			throw new RpcError('BAD_REQUEST', 'Give how full the disk is as a whole percent from 0 to 100, or empty to clear it.')
+		}
+		const machineId = typeof input?.machineId === 'string' ? input.machineId.trim() : ''
+		const mount = typeof input?.mount === 'string' ? input.mount.trim() : ''
+		if (!fullDiskKey(machineId, mount)) throw new RpcError('BAD_REQUEST', 'Name the computer and the disk.')
+		if (percent === null) return fullDisks.set({machineId, mount, percent: null})
+		const a = find(machineId)
+		if (!a || guestOf(a) || containerOf(a)) throw new RpcError('NOT_FOUND', 'That computer isn’t in your swarm')
+		if (!live.get(a.id)) throw new RpcError('PRECONDITION_FAILED', 'That computer is offline, so its disk cannot be accepted yet.')
+		const disks = live.get(a.id)?.metrics?.disks ?? a.metrics?.disks ?? []
+		const disk = disks.find((d) => d && d.mount === mount)
+		const livePercent = diskReadingPercent(disk)
+		if (livePercent == null) throw new RpcError('PRECONDITION_FAILED', 'That disk has no reading yet.')
+		return fullDisks.set({machineId: a.id, mount, percent: livePercent})
+	}
 	async function getAlerts() {
 		await loaded
 		await refreshBundledShas()
 		const t = now()
 		const out = []
 		// A disk the owner has said is meant to be full stays quiet until it gets fuller than it
-		// was when they said so.
+		// was when they said so. Drop an acceptance only when this sample shows that mount under
+		// the alert line, or the computer is gone. A sample that omits the disk leaves it alone.
 		const acceptedFull = fullDisks ? await fullDisks.list() : {}
-		const keepAccepted = new Set()
-		const preserve = (id) => {
-			const prefix = `${id}\u0000`
-			for (const key of Object.keys(acceptedFull)) if (key.startsWith(prefix)) keepAccepted.add(key)
+		const dropAccepted = {}
+		const joined = new Set()
+		for (const a of state.agents) {
+			if (!guestOf(a) && !containerOf(a)) joined.add(a.id)
+		}
+		for (const [key, row] of Object.entries(acceptedFull)) {
+			if (!joined.has(key.split('\u0000')[0])) dropAccepted[key] = row?.at
 		}
 		for (const a of state.agents) {
 			// A guest or container connector belongs to that machine. Its card carries the status.
 			if (guestOf(a) || containerOf(a)) continue
 			const v = view(a)
 			if (!v.online) {
-				preserve(a.id)
 				if (a.lastSeen && t - a.lastSeen > 120_000) {
 					const mins = Math.max(2, Math.round((t - a.lastSeen) / 60_000))
 					out.push({id: `${a.id}:offline`, agentId: a.id, name: a.name, kind: 'offline', severity: 'warning', message: `${a.name} has been offline for ${mins >= 60 ? `${Math.round(mins / 60)}h` : `${mins}m`}`})
@@ -909,10 +934,11 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 						const p = Math.round((100 * d.used) / d.total)
 						const key = fullDiskKey(a.id, d.mount)
 						if (p >= DISK_ALERT_PERCENT) {
-							if (acceptedFull[key]) keepAccepted.add(key)
 							if (!expectedFull(acceptedFull[key], p)) {
 								out.push({id: `${a.id}:disk:${d.mount}`, agentId: a.id, name: a.name, kind: 'disk', severity: p >= DISK_ALERT_CRITICAL_PERCENT ? 'critical' : 'warning', message: `${a.name} disk ${d.mount} is ${p}% full`})
 							}
+						} else if (acceptedFull[key]) {
+							dropAccepted[key] = acceptedFull[key].at
 						}
 					}
 				}
@@ -922,8 +948,6 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				if (typeof m.updates === 'number' && m.updates > 0) {
 					out.push({id: `${a.id}:updates`, agentId: a.id, name: a.name, kind: 'updates', severity: 'info', message: `${a.name} has ${m.updates} update${m.updates === 1 ? '' : 's'} waiting`})
 				}
-			} else {
-				preserve(a.id)
 			}
 			if (v.updateAvailable) {
 				out.push({id: `${a.id}:connector`, agentId: a.id, name: a.name, kind: 'connector-update', severity: 'info', message: `Connector update available for ${a.name}`})
@@ -939,8 +963,8 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				out.push({id: `${a.id}:failed-units`, agentId: a.id, name: a.name, kind: 'failed-units', severity: 'warning', message: `${a.name} has ${posture.failedUnits} failed system service${posture.failedUnits === 1 ? '' : 's'}`})
 			}
 		}
-		if (fullDisks && Object.keys(acceptedFull).length && Object.keys(acceptedFull).some((key) => !keepAccepted.has(key))) {
-			await fullDisks.prune(keepAccepted).catch(() => {})
+		if (fullDisks && Object.keys(dropAccepted).length) {
+			await fullDisks.drop(dropAccepted).catch(() => {})
 		}
 		return out
 	}
@@ -2217,6 +2241,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		progress: (id) => live.get(id)?.progress ?? null,
 		// The alerts this server already raises. Callers send them on; the rules stay here.
 		getAlerts,
+		setExpectedFull,
 		procedures: {
 			'swarm.list': {kind: 'query', run: list},
 			'swarm.history': {kind: 'query', run: getHistory},

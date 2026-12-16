@@ -29,6 +29,14 @@ export function fullDiskKey(machineId, mount) {
 	return `${id}\u0000${path}`
 }
 
+/** Whole percent from a live disk reading, or null when the reading cannot be used. */
+export function diskReadingPercent(disk) {
+	if (!disk || typeof disk !== 'object' || Array.isArray(disk)) return null
+	const {total, used} = disk
+	if (typeof total !== 'number' || !(total > 0) || typeof used !== 'number' || !Number.isFinite(used)) return null
+	return cleanPercent(Math.round((100 * used) / total))
+}
+
 /** True when the owner already accepted this disk at this fullness or fuller. */
 export function expectedFull(acknowledged, percent) {
 	const accepted = cleanPercent(acknowledged?.atPercent)
@@ -62,19 +70,23 @@ export function saveFullDisk(current, {machineId, mount, percent, at = 0} = {}) 
 	return Object.keys(next).length ? next : null
 }
 
-/** Keep only the accepted disks that are still live; a disk that dropped below the
- * alert line, disappeared, or belongs to a removed computer leaves nothing behind. */
-export function pruneFullDisks(current, keepKeys) {
-	const keep = keepKeys instanceof Set ? keepKeys : new Set(Array.isArray(keepKeys) ? keepKeys : [])
+/**
+ * Drop accepted disks whose stored `at` is still the one the caller observed.
+ * A row saved after that read has a newer `at` and stays. Keys the caller did not name stay.
+ * A mount the latest sample did not show is not named, so an empty sample cannot clear it.
+ */
+export function dropUnchanged(current, observed) {
+	const seen = observed && typeof observed === 'object' && !Array.isArray(observed) ? observed : {}
 	const next = {}
 	if (current && typeof current === 'object' && !Array.isArray(current)) {
 		for (const [key, row] of Object.entries(current)) {
-			if (!keep.has(key)) continue
 			if (!row || typeof row !== 'object' || Array.isArray(row)) continue
 			if (!cleanText(key, 4096)) continue
 			const accepted = cleanPercent(row.atPercent)
 			if (accepted == null) continue
-			next[key] = {atPercent: accepted, at: Number.isFinite(row.at) ? row.at : 0}
+			const at = Number.isFinite(row.at) ? row.at : 0
+			if (Object.prototype.hasOwnProperty.call(seen, key) && seen[key] === at) continue
+			next[key] = {atPercent: accepted, at}
 		}
 	}
 	return Object.keys(next).length ? next : null
