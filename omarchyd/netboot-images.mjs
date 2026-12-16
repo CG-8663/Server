@@ -102,10 +102,21 @@ export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name
 		`echo Loading ${menuLabel(label)} from ${serverIp}...`,
 		`kernel ${base}/vmlinuz ${words.join(' ')} || goto failed`,
 		`initrd ${base}/loader.img || goto failed`,
-		'boot || goto failed',
+		'boot || goto refused',
 		':failed',
 		'echo This server did not send the loader. Check that network boot is on.',
-		'prompt --timeout 15000 Press any key to go back ||',
+		'goto back',
+		// Downloaded, then the computer wouldn't start it: on UEFI that's Secure Boot (the loader isn't signed).
+		':refused',
+		...(firmware === 'bios'
+			? ['echo This computer would not start the loader.']
+			: [
+					'echo This computer would not start the loader. Secure Boot is probably on.',
+					'echo The menu starts with Secure Boot on, but this image needs it off:',
+					'echo Turn Secure Boot off in the firmware settings of this computer, then start from the network again.',
+				]),
+		':back',
+		'prompt --timeout 30000 Press any key to go back ||',
 		'exit 1',
 		'',
 	].join('\n')

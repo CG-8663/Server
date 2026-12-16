@@ -95,6 +95,14 @@ test('the start script boots the loader with where the image is, and the imageâ€
 		`kernel http://192.168.25.80:8069/loader/vmlinuz initrd=loader.img console=tty0 quiet modc.mode=run modc.nbd=192.168.25.80:10809:run-aa modc.name=desk-one modc.id=f00d modc.label=Lab_x_desktop modc.fw=efi modc.args=${Buffer.from('quiet nvidia-drm.modeset=1').toString('hex')} BOOTIF=01-\${netX/mac:hexhyp} || goto failed`,
 	)
 	assert.match(run, /^initrd http:\/\/192\.168\.25\.80:8069\/loader\/loader\.img \|\| goto failed$/m)
+	// Not sent and not started are told apart: a refused start on UEFI is Secure Boot, not network boot being off.
+	assert.match(run, /^boot \|\| goto refused$/m)
+	assert.match(run, /:failed\necho This server did not send the loader\. Check that network boot is on\.\ngoto back\n/)
+	assert.match(run, /:refused\necho This computer would not start the loader\. Secure Boot is probably on\.\n[\s\S]*?Turn Secure Boot off[^\n]*\n:back\n/)
+	const bios = imageScript({...common, mode: 'install', exportName: 'img-bb', firmware: 'bios', args: []})
+	assert.match(bios, /:refused\necho This computer would not start the loader\.\n:back\n/)
+	assert.doesNotMatch(bios, /Secure Boot/)
+	for (const line of run.split('\n').filter((l) => l.startsWith('echo '))) assert.doesNotMatch(line, /['"$\\]/, 'nothing iPXE would read as quoting or a setting')
 	assert.match(imageScript({...common, mode: 'install', exportName: 'img-bb', firmware: 'bios', args: []}), /modc\.mode=install modc\.nbd=192\.168\.25\.80:10809:img-bb .*modc\.fw=bios BOOTIF/)
 	// On the menu: run on any 64-bit PC, install only where the firmware matches.
 	const menu = bootScript({images: [{id: '0123456789', name: 'Lab desktop', firmware: 'bios'}]})
