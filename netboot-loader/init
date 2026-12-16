@@ -219,23 +219,31 @@ is_root() { [ -e "$1/etc/os-release" ] || [ -e "$1/usr/lib/os-release" ] || [ -e
 
 # Inside the system: a path with its symlinks resolved against the system's root, not ours.
 inroot() {
-	r="$1"; p="$2"; n=0
-	while [ $n -lt 40 ]; do
-		if [ -L "$r$p" ]; then
-			t="$(readlink "$r$p")"
-			case "$t" in /*) p="$t" ;; *) p="$(dirname "$p")/$t" ;; esac
+	# Walk the path a part at a time, following each symlink inside the system (at most 40), and
+	# tidying //, . and .. as it goes. No recursion: busybox's dirname keeps "//", which made the old
+	# one call itself forever on systems whose /bin, /sbin and /lib are links into /usr (Arch, Omarchy).
+	r="$1"; rest="$2"; out=""; n=0
+	while :; do
+		while :; do case "$rest" in /*) rest="${rest#/}" ;; *) break ;; esac; done
+		[ -n "$rest" ] || break
+		case "$rest" in
+			*/*) c="${rest%%/*}"; rest="${rest#*/}" ;;
+			*) c="$rest"; rest="" ;;
+		esac
+		case "$c" in
+			.) continue ;;
+			..) out="${out%/*}"; continue ;;
+		esac
+		if [ $n -lt 40 ] && [ -L "$r$out/$c" ]; then
+			t="$(readlink "$r$out/$c")"
 			n=$((n + 1))
+			case "$t" in /*) out="" ;; esac
+			rest="$t/$rest"
 			continue
 		fi
-		d="$(dirname "$p")"
-		if [ "$d" != / ] && [ "$d" != . ]; then
-			rd="$(inroot "$r" "$d")"
-			[ "$rd" != "$d" ] && { p="$rd/$(basename "$p")"; n=$((n + 1)); continue; }
-		fi
-		echo "$p"
-		return 0
+		out="$out/$c"
 	done
-	echo "$p"
+	echo "${out:-/}"
 }
 
 # Its own machine id, SSH host keys and name, once per copy ($1: id).
