@@ -14342,3 +14342,10 @@ button.hw-card {
 .radar-credit a {
 	color: inherit;
 }
+
+/* Fold (fold.tsx): a row that opens to show its settings under it. */
+.fold + .fold { margin-top: 12px; }
+.fold-body { margin-top: 4px; }
+.fold-row .fold-chevron { display: inline-flex; color: var(--muted, #8e8e93); margin-left: 6px; }
+.fold-section .fold-body > section:first-child .section-head,
+.fold-section .fold-body > div > section:first-child .section-head { margin-top: 10px; }
