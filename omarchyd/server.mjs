@@ -60,6 +60,7 @@ import {createSampler} from './stats.mjs'
 import {createOsInfo} from './os-info.mjs'
 import {createPosture} from './posture.mjs'
 import {liveUpdateReady} from './updateReady.mjs'
+import {createKeyboardLayout} from './keyboard-layout.mjs'
 import {createMachineTabs} from './machineTabs.mjs'
 import {classifyTarget, containerPaceId, createPollPace, paceIdShape} from './poll-pace.mjs'
 import {WebSocketServer} from 'ws'
@@ -83,7 +84,7 @@ function explicitIssuerHosts(settings, security, extra) {
 	return names
 }
 
-export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
+export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, tlsDir: sharedTlsDir = null, home = os.homedir(), webPort = 7780, machineOptions = {}, containerOptions = {}, appOptions = {}, storageOptions = {}, updaterOptions = {}, pluginOptions = {}, themeOptions = {}, assistantOptions = {}, usbOptions = {}, netbootOptions = {}, backupOptions = {}, unraidOptions = {}, tailscaleOptions = {}, oidcOptions = {}, connectOptions = {}, hyprlandOptions = {}, keyboardOptions = {}, terminalTmux = process.env.NODE_TEST_CONTEXT ? null : undefined, desktopVncPort = 5900, viewerStallMs = undefined, desktopVncSocket = join(process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? ''}`, 'omarchy-server', 'desktop-vnc.sock')}) {
 	const sourceDir = localGitDir('OMARCHY_SERVER_SOURCE', process.env.OMARCHY_SERVER_SOURCE)
 	const storeDir = localGitDir('OMARCHY_SERVER_APP_STORE', process.env.OMARCHY_SERVER_APP_STORE)
 	const appDir = fileURLToPath(new URL('..', import.meta.url))
@@ -137,6 +138,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	await pace.load()
 	const machineTabs = createMachineTabs({file: join(dataDir, 'machine-tabs.json')})
 	await machineTabs.load()
+	const keyboard = createKeyboardLayout({file: join(dataDir, 'keyboard-layout.json'), dir: join(dataDir, 'keyboard-layout'), ...keyboardOptions})
+	await keyboard.load()
 	const machines = createMachines({
 		dataDir,
 		taskActor: () => taskAsker.getStore() ?? null,
@@ -556,6 +559,16 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'system.pollPace': {kind: 'query', run: () => pace.snapshot()},
 		// Any signed-in account reads the tab order. Only the owner changes it. It is one list for the whole server.
 		'system.machineTabs': {kind: 'query', run: () => machineTabs.snapshot()},
+		// Any signed-in account reads the Desktop keyboard layout, for phone typing. Only the owner changes it.
+		'system.keyboardLayout': {kind: 'query', run: () => keyboard.snapshot()},
+		'system.keyboardLayouts': {kind: 'query', run: () => keyboard.layouts()},
+		'system.setKeyboardLayout': {
+			kind: 'mutation',
+			run: (input, {auth}) => {
+				ownerOnly(auth, 'change the Desktop keyboard layout')
+				return keyboard.set(input?.layout)
+			},
+		},
 		'system.setMachineTabs': {
 			kind: 'mutation',
 			run: (input, {auth}) => {
@@ -1383,6 +1396,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		home,
 		wayvncCtlPath: join(dirname(desktopVncSocket), 'wayvncctl'),
 		onRemoteUnlock: markRemoteSignIn,
+		keymapFile: () => keyboard.keymapPath(),
 		...hyprlandOptions,
 	})
 	clipboardWrite.run = (text) => hyprland.procedures['hyprland.clipboardWrite'].run({text})

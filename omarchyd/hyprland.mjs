@@ -317,6 +317,8 @@ export function createHyprland({
 	systemdRunBin = '/usr/bin/systemd-run',
 	wayvncCtlPath = null,
 	clipboardWatchSpawn = undefined,
+	// The keymap file for the virtual keyboard that types into the Desktop. Null: the built-in US keymap.
+	keymapFile = () => null,
 	now = () => Date.now(),
 } = {}) {
 	const activeStreams = new Set()
@@ -451,6 +453,16 @@ export function createHyprland({
 			...(wayland ? {WAYLAND_DISPLAY: wayland} : {}),
 			...(sig ? {HYPRLAND_INSTANCE_SIGNATURE: sig} : {}),
 		}
+	}
+
+	// The environment for a capture engine. The keyboard layout is the product's setting, so an
+	// OMARCHY_SERVER_XKB_KEYMAP left in this process's environment does not decide it.
+	async function streamEnv() {
+		const env = await discoverEnv()
+		if (!env) return env
+		const {OMARCHY_SERVER_XKB_KEYMAP: _outside, ...rest} = env
+		const keymap = await Promise.resolve(keymapFile()).catch(() => null)
+		return keymap ? {...rest, OMARCHY_SERVER_XKB_KEYMAP: keymap} : rest
 	}
 
 	async function hyprctl(args) {
@@ -2780,7 +2792,7 @@ export function createHyprland({
 				ws.close(1008, 'Invalid window address')
 				return
 			}
-			const env = await discoverEnv()
+			const env = await streamEnv()
 			if (closedEarly || ws.readyState !== ws.OPEN) return
 			if (!env?.WAYLAND_DISPLAY) {
 				ws.close(1011, 'Hyprland desktop session is not active')

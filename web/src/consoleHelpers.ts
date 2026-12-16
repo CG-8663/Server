@@ -407,9 +407,18 @@ const EVDEV_NAMED: Record<string, number> = {
 	ArrowUp: 103, ArrowDown: 108, ArrowLeft: 105, ArrowRight: 106,
 }
 
-export function evdevOfChar(ch: string): {code: number; mods: number} | null {
+// The characters of the server's Desktop keyboard layout, when it is not US: [evdev code, mods, key to
+// press next]. Mods bit 0 is Shift and bit 7 is AltGr. The third is the key that finishes a dead key.
+export type LayoutKeys = Record<string, number[]> | null | undefined
+type EvdevStep = {code: number; mods: number; then?: number}
+
+export function evdevOfChar(ch: string, layoutKeys?: LayoutKeys): EvdevStep | null {
 	if (ch === '\n') return {code: EVDEV_NAMED.Enter, mods: 0}
 	if (ch === '\t') return {code: EVDEV_NAMED.Tab, mods: 0}
+	if (layoutKeys) {
+		const key = Object.hasOwn(layoutKeys, ch) ? layoutKeys[ch] : null
+		return key ? {code: key[0], mods: key[1], ...(key[2] ? {then: key[2]} : {})} : null
+	}
 	const plain = EVDEV_UNSHIFTED[ch]
 	if (plain) return {code: plain, mods: 0}
 	if (ch.length === 1 && ch >= 'A' && ch <= 'Z') {
