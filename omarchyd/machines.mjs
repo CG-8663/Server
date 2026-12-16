@@ -16,7 +16,7 @@ import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
 import {createKeyedLock} from './locks.mjs'
 import {execFile} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
-import {constants, createWriteStream} from 'node:fs'
+import {constants, createReadStream, createWriteStream} from 'node:fs'
 import {access, copyFile, mkdir, open, readFile, readdir, rename, rm, statfs, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {basename, join} from 'node:path'
@@ -49,6 +49,22 @@ export const PORT_MIN = 40_000
 export const PORT_MAX = 49_999
 const LIBVIRT = 'qemu:///session'
 const ID = /^[a-f0-9]{8}$/
+
+// A pinned image stays cached only while it is still the disk the catalog names. The stamp is
+// written after a download checks out. An image saved before stamps existed is hashed once.
+// A different pin means the publisher replaced that disk, so the old file is not used.
+async function cachedPinMatches(target, expected) {
+	const stamp = `${target}.sha256`
+	const stamped = await readFile(stamp, 'utf8').then((text) => text.trim().toLowerCase(), () => '')
+	if (stamped === expected) return true
+	if (stamped) return false
+	const hash = createHash('sha256')
+	await pipeline(createReadStream(target), hash)
+	const got = hash.digest('hex')
+	if (got !== expected) return false
+	await writeFile(stamp, `${got}\n`, {mode: 0o600})
+	return true
+}
 
 function execP(cmd, args, {input, cwd, timeout = 120_000} = {}) {
 	return new Promise((resolve, reject) => {
@@ -269,6 +285,8 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	}
 
 	// Download an image once (concurrent callers share it) and verify it against the publisher.
+	// A new pin for the same id downloads again. Callers that share an in-progress download
+	// still follow that one download.
 	function ensureImage(img, onProgress = () => {}) {
 		const running = downloads.get(img.id)
 		if (running) {
@@ -280,9 +298,14 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		const entry = {progress: 0, listeners: [onProgress], promise: null}
 		entry.promise = (async () => {
 			const target = imagePath(img)
-			if (await exists(target)) return target
+			const pinned = img.sha256?.toLowerCase() ?? null
+			if (await exists(target)) {
+				if (!pinned || (await cachedPinMatches(target, pinned))) return target
+				await rm(target, {force: true})
+				await rm(`${target}.sha256`, {force: true})
+			}
 			// Either a checksum pinned in the catalog, or the publisher's own checksum list.
-			let expected = img.sha256?.toLowerCase() ?? null
+			let expected = pinned
 			const algorithm = expected ? 'sha256' : img.checksums.algorithm
 			if (!expected) {
 				let sums
@@ -319,6 +342,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				await pipeline(body, createWriteStream(part, {mode: 0o600}))
 				if (hash.digest('hex') !== expected) throw new Error(`${img.name} didn’t match its publisher’s checksum, so it was discarded. Try again later.`)
 				await rename(part, target)
+				if (pinned) await writeFile(`${target}.sha256`, `${expected}\n`, {mode: 0o600})
 			} catch (error) {
 				await rm(part, {force: true})
 				if (isNetworkError(error)) throw new Error(fetchErrorMessage(img.name, error))

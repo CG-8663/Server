@@ -912,6 +912,7 @@ async function cloudCreate({root, run}) {
 	await machines.ready
 	await mkdir(join(dataDir, 'machines', 'images'), {recursive: true})
 	await writeFile(join(dataDir, 'machines', 'images', 'testos-amd64.qcow2'), 'cloud-image-bytes')
+	await writeFile(join(dataDir, 'machines', 'images', 'testos-amd64.qcow2.sha256'), `${'a'.repeat(64)}\n`)
 	return machines
 }
 
@@ -924,6 +925,92 @@ const untilMachine = async (machines, id, state) => {
 		await new Promise((r) => setTimeout(r, 20))
 	}
 }
+
+// A create that reaches "running" with libvirt, qemu-img, and the seed ISO simulated.
+async function createFromCatalog({root, bytes, sha, fetchImpl}) {
+	const dataDir = join(root, 'data')
+	const catalog = join(root, 'catalog.json')
+	await writeFile(
+		catalog,
+		JSON.stringify({
+			version: 1,
+			images: [{id: 'testos-amd64', name: 'TestOS', version: '1', arch: 'amd64', kind: 'cloud', url: 'https://example.test/test.qcow2', sha256: sha, sizeMb: 1, adminGroup: 'sudo'}],
+		}),
+	)
+	const kvmDevice = join(root, 'kvm')
+	await writeFile(kvmDevice, '')
+	const image = join(dataDir, 'machines', 'images', 'testos-amd64.qcow2')
+	await mkdir(join(dataDir, 'machines', 'images'), {recursive: true})
+	await writeFile(image, bytes)
+	let libvirt = 'shut off'
+	let name = ''
+	const run = async (cmd, args, opts = {}) => {
+		if (cmd === 'openssl') return execFileSync('openssl', args, {input: opts.input}).toString()
+		if (cmd === 'xorriso') {
+			await writeFile(args[args.indexOf('-output') + 1], 'iso')
+			return ''
+		}
+		if (cmd === 'qemu-img' && args[0] === 'convert') {
+			await writeFile(args.at(-1), 'disk')
+			return ''
+		}
+		if (cmd === 'virsh') {
+			const a = args[0] === '-c' ? args.slice(2) : args
+			if (a[0] === 'define') name = /<name>([^<]+)<\/name>/.exec(await readFile(a[1], 'utf8'))[1]
+			if (a[0] === 'start') libvirt = 'running'
+			if (a[0] === 'list') return ` Id   Name   State\n------------------\n${name ? ` -    ${name}   ${libvirt}\n` : ''}`
+		}
+		return ''
+	}
+	const machines = createMachines({dataDir, catalogUrl: `file://${catalog}`, fetchImpl, run, kvmDevice})
+	await machines.ready
+	const {id} = await machines.procedures['machines.create'].run({name: 'Repin', osId: 'testos-amd64', cores: 1, memoryGb: 1, diskSizeGb: 10, username: 'chris', password: 'hunter2'})
+	await untilMachine(machines, id, 'running')
+	return image
+}
+
+test('a cached image is downloaded again when the catalog pin no longer matches it', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-repin-'))
+	try {
+		const newBytes = Buffer.from('new-up-image')
+		const newSha = createHash('sha256').update(newBytes).digest('hex')
+		let fetches = 0
+		const image = await createFromCatalog({
+			root,
+			bytes: Buffer.from('old-up-image'),
+			sha: newSha,
+			fetchImpl: async () => {
+				fetches += 1
+				return new Response(newBytes, {headers: {'content-length': String(newBytes.length)}})
+			},
+		})
+		assert.equal(fetches, 1)
+		assert.equal(await readFile(image, 'utf8'), 'new-up-image')
+		assert.equal((await readFile(`${image}.sha256`, 'utf8')).trim(), newSha)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a cached image that still matches its pin is kept, and stamped once', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-stamp-'))
+	try {
+		const bytes = Buffer.from('same-image')
+		const sha = createHash('sha256').update(bytes).digest('hex')
+		const image = await createFromCatalog({
+			root,
+			bytes,
+			sha,
+			fetchImpl: async () => {
+				throw new Error('the matching image should stay on disk')
+			},
+		})
+		assert.equal(await readFile(image, 'utf8'), 'same-image')
+		assert.equal((await readFile(`${image}.sha256`, 'utf8')).trim(), sha)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
 
 test('qemu-img convert failure keeps a partial disk off disk.qcow2', async () => {
 	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-conv-'))
@@ -1742,7 +1829,8 @@ test('an x86 server’s machines are unchanged', async () => {
 	assert.equal(up.firmware, 'efi')
 	assert.equal(up.adminGroup, 'wheel')
 	assert.equal(up.minDiskGb, 40)
-	assert.match(up.sha256, /^[a-f0-9]{64}$/)
+	assert.equal(up.sha256, 'c84bc629c344caf62e6bcbf252af22bc8e59b4a6fe86eae7e99063370599dc42')
+	assert.equal(up.sizeMb, 1970)
 	assert.match(up.url, /^https:\/\/github\.com\/calledtoconstruct\/up\/releases\/download\/0\.2\.0-dev\//)
 	const cachy = catalog.images.find((i) => i.id === 'cachyos-desktop-261123-amd64')
 	assert.equal(cachy.version, '261123')
