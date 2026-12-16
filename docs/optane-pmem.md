@@ -48,18 +48,38 @@ It was also run for real on a Proxmox host with four 256 GB Optane PMem 200 modu
 
 Formatting it through `storage.format`, mounting through `storage.mount` (which added `dax=always`), and unmounting through `storage.unmount` all worked.
 
+It was also run on the host itself, where the module is real: the backend reported the drive as
+
+```json
+{
+  "name": "pmem0",
+  "model": "Intel Optane DC persistent memory 200 Series",
+  "serial": "8089-a2-2214-00005529",
+  "kind": "pmem",
+  "size": 267409948672,
+  "mounted": true,
+  "health": {"passed": true, "temperature": 42}
+}
+```
+
+matching `ndctl list -DH` on the same box (all four modules: health ok, 37-42 C, 100% spares). Note: health comes from the physical module, so a virtual pmem device inside a VM reports "Not available" until MODC runs on the machine that owns the modules.
+
 ## Measured performance
 
-fio 3.39, libaio, O_DIRECT, 15 s runs. `host` is the Proxmox host itself on the fsdax namespace (dax=always). `VM pmem` is the 128 GiB device inside the MODC test VM, backed by the same module. `VM SSD` is the VM's ordinary virtio system disk. Random reads were measured against written data (populate first), not sparse zeros.
+fio 3.39, libaio, O_DIRECT. All three targets on the same machine (homelon, Proxmox VE 9.1.1, 2x Xeon Gold 5318Y, 4x 32 GB DDR4-3200, 4x 256 GB Optane PMem 200): the PMem module as an ext4 fsdax filesystem (dax=always), the boot Intel SATA SSD (pve-root), and the 2x 14 TB Seagate Exos mirror (ZFS). Random reads ran against written data (populate first). 2 GiB files, 10 s runs; the 8 GiB sequential read is listed separately.
 
-| Test | Host PMem | VM pmem (raw) | VM pmem (ext4 + dax) | VM virtio SSD |
-| --- | --- | --- | --- | --- |
-| Sequential read 1M | 4.83 GB/s | 3.75 GB/s | 8.98 GB/s | 0.53 GB/s |
-| Sequential write 1M | 0.90 GB/s | 1.73 GB/s | 0.78 GB/s | 0.47 GB/s |
-| Random read 4K, qd1 | 1.13M IOPS, 3.3 us | 1.11M IOPS, 3.3 us | 0.92M IOPS, 4.0 us | 23K IOPS, 172 us |
-| Random write 4K, qd1 | 0.56M IOPS, 6.9 us | 0.77M IOPS, 4.9 us | 27K IOPS, 147 us | 34K IOPS, 119 us |
+| Test | Optane PMem 200 | Intel SATA SSD | 2x HDD mirror |
+| --- | --- | --- | --- |
+| Sequential read 1M | 8.53 GB/s (8 GiB file) | 467 MB/s | 205 MB/s |
+| Sequential write 1M | 1.10 GB/s | 515 MB/s | 115 MB/s |
+| Random read 4K, qd1 | 1.23M IOPS, 3.0 us | 33.4K IOPS, 119.5 us | 413 IOPS, 9.7 ms |
+| Random read 4K, qd32 | 1.21M IOPS, 105.8 us | 86.1K IOPS, 1.49 ms | 422 IOPS, 299 ms |
+| Random write 4K, qd1 | 575K IOPS, 6.7 us | 56.0K IOPS, 71.0 us | 3.6K IOPS, 1.1 ms |
+| Random write 4K, qd32 | 575K IOPS, 222.3 us | 82.5K IOPS, 1.55 ms | 38.5K IOPS, 3.3 ms |
 
-Notes: the ext4 sequential read of a fresh file (8.98 GB/s) reads unwritten regions at memory speed; after writing the data first it is 3.75 GB/s, matching the media. The ext4 random write number is first-write cost (extent allocation and journal on a fresh file); it is not a steady-state number. The 1.13M IOPS random reads are the real byte-addressable Optane behaviour: 4K in about 3 us, roughly 50x the SSD's latency.
+Against the SSD: about 18x sequential read bandwidth, 37x random-read IOPS at 40x lower latency, 10x random-write IOPS. Against the HDD mirror: roughly 42x sequential reads, 3,000x random-read IOPS, and 160x random-write IOPS.
+
+The same module through the VM (128 GiB virtio-pmem device passed to a test VM) kept nearly all of it: 3.75 GB/s sequential read, 1.11M random-read IOPS at 3.3 us, 0.77M random-write IOPS, versus 23K IOPS at 172 us for the VM's virtio SSD.
 
 ## Specs: Intel Optane PMem 200 series
 
