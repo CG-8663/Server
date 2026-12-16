@@ -35,6 +35,7 @@ import {createClips} from './clips.mjs'
 import {bindAccountNotice, createToasts} from './toasts.mjs'
 import {createTransfers} from './transfers.mjs'
 import {closeReason, connectorScriptName, createConnector, sendWolPacket, terminalUpgradePlan} from './connector.mjs'
+import {createFullDisks} from './full-disks.mjs'
 import {createNetboot} from './netboot.mjs'
 import {createNetbootImages} from './netboot-images.mjs'
 import {shapeFleetAddresses} from './fleet-addresses.mjs'
@@ -1071,7 +1072,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const omarchyTheme = createOmarchyTheme({home, ...themeOptions})
 	const omarchyPlugins = createOmarchyPlugins({home, theme: omarchyTheme, stateFile: join(dataDir, 'omarchy-plugins.json'), ...pluginOptions})
 	// Local swarm: other Linux computers joined through the connector (see connector.mjs).
-	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace, onJoined: (id, look) => looks.set('computer', id, look).catch(() => {})})
+	const fullDisks = createFullDisks({dataDir})
+	connector = createConnector({dataDir, tlsDir, connectorDir: join(appDir, 'connector'), plugins: omarchyPlugins, files, source: () => updater.source(), webPort, onOnline: (id) => machines.bootRemote(id), pace, onJoined: (id, look) => looks.set('computer', id, look).catch(() => {}), fullDisks})
 	const alertRelay = createAlertRelay({dataDir, alerts: () => connector.getAlerts(), serverName: () => settings.hostname})
 	for (const [name, p] of Object.entries(alertRelay.procedures)) procedures[name] = {kind: p.kind, run: (input, {auth}) => (ownerOnly(auth, p.kind === 'query' ? 'see where alerts go' : 'change where alerts go'), p.run(input))}
 	alertRelay.start(60_000)
@@ -1332,6 +1334,24 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 					throw new RpcError('BAD_REQUEST', 'Link speed is a whole number of megabits, or empty to clear it.')
 				}
 				return linkSpeedStore.set({machineId: input?.machineId, megabits})
+			},
+		},
+		'swarm.expectedFullDisks': {
+			kind: 'query',
+			run: async (_input, {auth}) => {
+				ownerOnly(auth, 'see disks that are meant to be full')
+				return fullDisks.list()
+			},
+		},
+		'swarm.setExpectedFullDisk': {
+			kind: 'mutation',
+			run: async (input, {auth}) => {
+				ownerOnly(auth, 'say a disk is meant to be full')
+				const percent = input?.percent
+				if (percent !== null && (typeof percent !== 'number' || !Number.isInteger(percent) || percent < 0 || percent > 100)) {
+					throw new RpcError('BAD_REQUEST', 'Give how full the disk is as a whole percent from 0 to 100, or empty to clear it.')
+				}
+				return fullDisks.set({machineId: input?.machineId, mount: input?.mount, percent})
 			},
 		},
 		'files.transfer': {

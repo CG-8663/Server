@@ -21,6 +21,7 @@ import {basename, join} from 'node:path'
 import {fileURLToPath} from 'node:url'
 import {WebSocketServer} from 'ws'
 
+import {DISK_ALERT_CRITICAL_PERCENT, DISK_ALERT_PERCENT, expectedFull, fullDiskKey} from './full-disk.mjs'
 import {gateForwardedCompose} from './apps.mjs'
 import {containerPaceId} from './poll-pace.mjs'
 import {readJsonState, writeAtomic} from './atomic.mjs'
@@ -380,7 +381,7 @@ function endReplaced(ws) {
 	setTimeout(() => ws.terminate(), 1000).unref?.()
 }
 
-export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null}) {
+export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(new URL('../connector', import.meta.url)), plugins = null, files = null, webPort = 7780, now = () => Date.now(), pingInterval = 25_000, sendWol = sendWolPacket, onOnline = null, pace = null, onJoined = null, fullDisks = null}) {
 	const file = join(dataDir, 'swarm.json')
 	let state = {agents: []}
 	// Set when swarm.json exists but cannot be used. Nothing may write it until the owner repairs it.
@@ -881,6 +882,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		await refreshBundledShas()
 		const t = now()
 		const out = []
+		// A disk the owner has said is meant to be full stays quiet until it gets fuller than it
+		// was when they said so.
+		const acceptedFull = fullDisks ? await fullDisks.list() : {}
 		for (const a of state.agents) {
 			// A guest or container connector belongs to that machine. Its card carries the status.
 			if (guestOf(a) || containerOf(a)) continue
@@ -897,7 +901,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 				for (const d of m.disks ?? []) {
 					if (d.total > 0 && d.used != null) {
 						const p = Math.round((100 * d.used) / d.total)
-						if (p >= 90) out.push({id: `${a.id}:disk:${d.mount}`, agentId: a.id, name: a.name, kind: 'disk', severity: p >= 95 ? 'critical' : 'warning', message: `${a.name} disk ${d.mount} is ${p}% full`})
+						if (p >= DISK_ALERT_PERCENT && !expectedFull(acceptedFull[fullDiskKey(a.id, d.mount)], p)) {
+							out.push({id: `${a.id}:disk:${d.mount}`, agentId: a.id, name: a.name, kind: 'disk', severity: p >= DISK_ALERT_CRITICAL_PERCENT ? 'critical' : 'warning', message: `${a.name} disk ${d.mount} is ${p}% full`})
+						}
 					}
 				}
 				if (typeof m.temp === 'number' && m.temp >= 85) {
