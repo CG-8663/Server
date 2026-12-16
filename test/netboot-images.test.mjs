@@ -412,6 +412,8 @@ test('Save as a machine: a computer’s disk on this server, made standalone, be
 		assert.equal(st.saving.error, 'A machine with that name already exists')
 		const { readdir: rd } = await import('node:fs/promises')
 		assert.deepEqual((await rd(join(nb, 'disks'))).filter((f) => f.includes('.save-')), [], 'no copy left behind')
+	})
+})
 
 test('the loader finds paths inside a system whose /bin, /sbin and /lib are links into /usr (Arch, Omarchy), without calling itself forever', {skip: !has('dash')}, async () => {
 	await withDir(async (dir) => {
