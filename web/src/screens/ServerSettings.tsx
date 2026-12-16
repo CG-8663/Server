@@ -1,13 +1,13 @@
 // This server's own settings, in Settings: where it is and its link, how often it checks other
-// computers, network boot, its work (Cloud Connect, Unraid, alerts, starting after a restart), and
-// factory reset. Owner only. The System tab keeps how the server is doing, opening things, and power.
+// computers, its work (Cloud Connect, Unraid, alerts, starting after a restart), and
+// factory reset. Owner only. The System tab keeps how the server is doing, opening things (network
+// boot among them), and power.
 import {useEffect, useState, type CSSProperties} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
 import {logout, query} from '../api'
 import {PollPaceControl} from '../PollPaceControl'
 import {connectSummary, useConnectStatus} from './Connect'
-import {netbootSummary, useNetboot} from './NetBoot'
 import {useSave} from './formSheet'
 import {resetAssistantTurn} from '../assistantTurn'
 import {resetDeskConfig} from '../desktop/config'
@@ -22,7 +22,7 @@ import {Field, Group, Row, Segmented, Sheet, SheetHeader, Switch} from '../ui'
 import {FactoryReset} from './machineHost'
 
 /** openPage: a page of Settings (it opens inside Settings, with Back). */
-export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void; openPage: (page: 'connect' | 'unraid' | 'netboot') => void}) {
+export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void; openPage: (page: 'connect' | 'unraid') => void}) {
 	const user = useUser()
 	const owner = isOwner(user.data)
 	const qc = useQueryClient()
@@ -36,7 +36,6 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 	})
 	const connectShown = owner && prealpha.data?.on === true
 	const connect = useConnectStatus(connectShown)
-	const netboot = useNetboot(owner)
 	const bootStart = useQuery({
 		queryKey: ['system.bootStart'],
 		queryFn: () => query<{startsAtBoot: boolean | null; diskLock?: {encrypted: boolean; unlocksItself: boolean} | null}>('system.bootStart'),
@@ -53,9 +52,6 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 			</div>
 			<OptionsSection place={admin.place} linkSpeed={admin.linkSpeed} />
 			<PollPaceControl kind="system" />
-			<Group title="Network boot" footer="To put one of your virtual machines on the network, open it and use Options → Push to network.">
-				<Row icon="network" color="var(--teal)" label="Network boot" sub="Start computers on your network from a menu of images" value={netbootSummary(netboot.data)} onClick={() => openPage('netboot')} />
-			</Group>
 			<Group title="This server’s work">
 				<Row icon="link" color="var(--accent)" label="MODC Cloud Connect" sub="Reach this server from anywhere, at your own address" value={connectShown ? connectSummary(connect.data) : 'Set up'} onClick={() => openPage('connect')} />
 				<Row icon="move" color="var(--orange, #f59e0b)" label="Move from Unraid" onClick={() => openPage('unraid')} />
