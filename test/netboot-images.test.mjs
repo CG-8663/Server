@@ -366,3 +366,51 @@ test('the loader’s scripts are plain sh, and installing asks for the disk and 
 	assert.match(init, /Missing firmware: \$fw/)
 	assert.match(init, /\*\.ko\.zst\) zstd -q -d --rm "\/run\/s2\$rel"/, 'the image’s own drivers too, in stage 2')
 })
+
+test('Save as a machine: a computer’s disk on this server, made standalone, becomes a new machine here', {skip: !has('qemu-img')}, async () => {
+	await withDir(async (dataDir) => {
+		const nb = join(dataDir, 'netboot')
+		const base = join(nb, 'images', '0123456789', 'v1')
+		await mkdir(base, {recursive: true})
+		await mkdir(join(nb, 'disks'), {recursive: true})
+		execFileSync('qemu-img', ['create', '-q', '-f', 'qcow2', join(base, 'disk.qcow2'), '64M'])
+		execFileSync('qemu-io', ['-c', 'write -P 0x11 0 1M', join(base, 'disk.qcow2')], {stdio: 'ignore'})
+		const disk = join(nb, 'disks', 'aabbccddeeff-0123456789.qcow2')
+		execFileSync('qemu-img', ['create', '-q', '-f', 'qcow2', '-b', join(base, 'disk.qcow2'), '-F', 'qcow2', disk])
+		execFileSync('qemu-io', ['-c', 'write -P 0x22 2M 1M', disk], {stdio: 'ignore'})
+		const tok = 'a'.repeat(32)
+		await writeFile(join(nb, 'images.json'), JSON.stringify({images: [{id: '0123456789', name: 'Omarchy', machineId: 'vm1', os: 'Linux', firmware: 'efi', versions: [{v: 1, at: 1, token: tok, args: []}]}], disks: [{mac: 'aabbccddeeff', imageId: '0123456789', v: 1, token: tok, at: 1}]}))
+		const sunk = []
+		let refuse = null
+		const machineSink = async (spec) => {
+			if (refuse) throw new Error(refuse)
+			const info = JSON.parse(execFileSync('qemu-img', ['info', '--output=json', spec.file]).toString())
+			const check = (off, byte) => execFileSync('qemu-io', ['-c', `read -P ${byte} ${off} 1M`, spec.file]).toString()
+			sunk.push({...spec, backing: info['backing-filename'] ?? null, old: check('0', '0x11'), changed: check('2M', '0x22')})
+			await rm(spec.file) // the new machine takes the file, as machines.netbootSink does
+		}
+		const images = createNetbootImages({dataDir, machineSink, ports: {nbd: 1, http: 2}, loader: {files: [], base: null}, log: () => {}})
+		await assert.rejects(images.saveDisk({mac: 'aa:bb:cc:dd:ee:00', imageId: '0123456789', name: 'Laptop'}), /no disk on this server/)
+		await assert.rejects(images.saveDisk({mac: 'aa:bb:cc:dd:ee:ff', imageId: '0123456789', name: ''}), /name/)
+		await images.saveDisk({mac: 'aa:bb:cc:dd:ee:ff', imageId: '0123456789', name: 'Laptop (Omarchy)'})
+		let st
+		for (let i = 0; i < 200 && !(st = await images.status()).saving.done; i++) await new Promise((r) => setTimeout(r, 25))
+		assert.equal(st.saving.error, null)
+		assert.equal(st.saving.name, 'Laptop (Omarchy)')
+		assert.equal(sunk.length, 1)
+		assert.equal(sunk[0].name, 'Laptop (Omarchy)')
+		assert.equal(sunk[0].firmware, 'efi')
+		assert.equal(sunk[0].like, 'vm1', 'set up like the machine its image came from')
+		assert.equal(sunk[0].backing, null, 'standalone: the image is folded in')
+		assert.doesNotMatch(sunk[0].old, /Pattern verification failed/, 'the image’s own data came along')
+		assert.doesNotMatch(sunk[0].changed, /Pattern verification failed/, 'what the computer changed came along')
+		assert.ok((await stat(disk)).isFile(), 'the computer keeps its own disk here')
+		// A machine that can't be made: the copy is cleared away and the reason is shown.
+		refuse = 'A machine with that name already exists'
+		await images.saveDisk({mac: 'aa:bb:cc:dd:ee:ff', imageId: '0123456789', name: 'Laptop (Omarchy)'})
+		for (let i = 0; i < 200 && !(st = await images.status()).saving.done; i++) await new Promise((r) => setTimeout(r, 25))
+		assert.equal(st.saving.error, 'A machine with that name already exists')
+		const { readdir: rd } = await import('node:fs/promises')
+		assert.deepEqual((await rd(join(nb, 'disks'))).filter((f) => f.includes('.save-')), [], 'no copy left behind')
+	})
+})
