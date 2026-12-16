@@ -10,6 +10,8 @@
 // a bundled copy as fallback). Images are cloud images: downloaded from the publisher, checked
 // against the publisher's checksum file, then copied per machine. cloud-init sets up the account
 // on first boot; only a SHA-512 crypt hash of the password is written, never the password.
+// An Omarchy image marked requiresDiskEncryption (4.6) also needs a disk passphrase typed at
+// install time. That passphrase is written only into the cidata seed, not the catalog or the machine.
 import {writeAtomic} from './atomic.mjs'
 import {accountNotice} from './toasts.mjs'
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
@@ -26,7 +28,7 @@ import {fileURLToPath} from 'node:url'
 
 import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fetch-error.mjs'
 import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand, readUntilGateway} from './guest-install.mjs'
-import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchyConfiguration, omarchyCredentials, windowsAnswerFile} from './machine-media.mjs'
+import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchySeedFiles, windowsAnswerFile} from './machine-media.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
 import {RpcError} from './rpc.mjs'
@@ -147,6 +149,20 @@ function catalogInstallKind(img) {
 	if (img?.kind === 'windows') return 'windows'
 	if (img?.kind === 'iso') return img.install === 'omarchy' ? 'omarchy' : 'manual'
 	return 'cloud'
+}
+
+// Only an image explicitly marked requiresDiskEncryption (Omarchy 4.6). A version string, or any
+// other catalog value, is not a passphrase and does not turn encryption on. 4.5 stays unencrypted.
+function diskEncryptionRequired(img, kind) {
+	return kind === 'omarchy' && img?.requiresDiskEncryption === true
+}
+
+// Same limits as the account password, and not trimmed: a LUKS passphrase is exact. The message
+// does not include what was typed.
+function requireDiskEncryptionPassword(input) {
+	const password = String(input?.encryptionPassword ?? '')
+	if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Enter a disk encryption password')
+	return password
 }
 
 // A published disk that already fills its virtual size cannot be shrunk. The catalog sets minDiskGb.
@@ -299,6 +315,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				arch: img.arch,
 				platform: 'linux',
 				requiresCredentials: img.install !== 'manual',
+				...(img.requiresDiskEncryption === true ? {requiresDiskEncryption: true} : {}),
 				...(img.install === 'omarchy' ? {manualSetup: false} : {}),
 				...(img.install === 'manual' ? {manualSetup: true} : {}),
 				state,
@@ -1139,6 +1156,7 @@ function domainXml(m, kvm, uuid = '') {
 				if (!userOk) throw new RpcError('BAD_REQUEST', kind === 'windows' ? 'Use a username of letters, numbers, - and _ (up to 20)' : 'Use a lower-case username: letters, numbers, - and _ (not root)')
 				if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Enter a password for the machine')
 			}
+			const encryptionPassword = diskEncryptionRequired(img, kind) ? requireDiskEncryptionPassword(input) : ''
 			const freeGb = Number(status.freeGb) || 0
 			const needGb = ((Number(img.sizeMb) || 1024) * 3) / 1024 + 2
 			if (freeGb < needGb) throw new RpcError('PRECONDITION_FAILED', `Not enough free space: about ${Math.ceil(needGb)} GB is needed to set it up`)
@@ -1206,10 +1224,7 @@ function domainXml(m, kvm, uuid = '') {
 							guestId: id,
 							name: 'seed',
 							label: 'cidata',
-							files: {
-								'user_configuration.json': JSON.stringify(omarchyConfiguration({host, diskSizeGb})),
-								'user_credentials.json': JSON.stringify(omarchyCredentials({username, hash})),
-							},
+							files: omarchySeedFiles({host, diskSizeGb, username, hash, encryptionPassword}),
 						})
 						step(5)
 						await hostCall(hostId, id, 'vm-fetch', {imageId: img.id, catalogUrl})
@@ -1317,6 +1332,7 @@ function domainXml(m, kvm, uuid = '') {
 				if (!userOk) throw new RpcError('BAD_REQUEST', kind === 'windows' ? 'Use a username of letters, numbers, - and _ (up to 20)' : 'Use a lower-case username: letters, numbers, - and _ (not root)')
 				if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Enter a password for the machine')
 			}
+			const encryptionPassword = diskEncryptionRequired(img, kind) ? requireDiskEncryptionPassword(input) : ''
 			const fs = await statfs(base)
 			const freeGb = (fs.bavail * fs.bsize) / 1024 ** 3
 			const needGb = img ? ((Number(img.sizeMb) || 1024) * 3) / 1024 + 2 : 4
@@ -1346,15 +1362,13 @@ function domainXml(m, kvm, uuid = '') {
 			;(async () => {
 				try {
 					await mkdir(dir, {recursive: true, mode: 0o700})
-					// Account first, so the password isn't held while downloading. Only hashes (or, for
-					// Windows, its own answer-file encoding) are written.
+					// Account first, so the password isn't held while downloading. The account password is
+					// written only as a hash (Windows uses its own answer-file encoding). A disk passphrase,
+					// when this image requires one, is written only into the cidata seed, not the machine record.
 					if (kind === 'cloud') await seed(m, img, {username, password})
 					else if (kind === 'omarchy') {
 						const hash = await hashPassword(password)
-						const seedIso = await mediaIso(m, 'seed', 'cidata', {
-							'user_configuration.json': JSON.stringify(omarchyConfiguration({host, diskSizeGb})),
-							'user_credentials.json': JSON.stringify(omarchyCredentials({username, hash})),
-						})
+						const seedIso = await mediaIso(m, 'seed', 'cidata', omarchySeedFiles({host, diskSizeGb, username, hash, encryptionPassword}))
 						m.layout.disks.push({id: 'seed', role: 'seed', file: seedIso, device: 'cdrom', bus: 'sata', format: 'raw'})
 					} else if (kind === 'windows') {
 						const answer = await mediaIso(m, 'answer', 'OMARCHY_ANSWER', {'autounattend.xml': windowsAnswerFile({computerName: host.toUpperCase(), username, password})})
