@@ -1,7 +1,7 @@
-// This server's own settings, in Settings: where it is and its link, how often it checks other
-// computers, its work (Cloud Connect, Unraid, alerts, starting after a restart), and
-// factory reset. Owner only. The System tab keeps how the server is doing, opening things (network
-// boot among them), and power.
+// This server's own settings, in Settings: its work (Cloud Connect, Unraid, alerts, starting after a
+// restart), then More settings, closed until wanted (place and link speed, how often computers are
+// checked, machine tab order), and factory reset. Owner only. The System tab keeps how the server is
+// doing, opening things (network boot among them), and power.
 import {useEffect, useState, type CSSProperties} from 'react'
 import {useQuery, useQueryClient} from '@tanstack/react-query'
 
@@ -18,6 +18,8 @@ import {SERVER_FLEET_ID} from '../fleet/list'
 import {isOwner} from '../isOwner'
 import {useMachineAdmin} from '../machines/page/machineAdmin'
 import {OptionsSection} from '../machines/page/OptionsSection'
+import {MachineTabOrder} from '../machines/page/MachineTabOrder'
+import {Fold} from '../fold'
 import {Field, Group, Row, Segmented, Sheet, SheetHeader, Switch} from '../ui'
 import {FactoryReset} from './machineHost'
 
@@ -47,11 +49,6 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 	if (!owner) return null
 	return (
 		<>
-			<div className="section-head">
-				<h2>Place and link</h2>
-			</div>
-			<OptionsSection place={admin.place} linkSpeed={admin.linkSpeed} />
-			<PollPaceControl kind="system" />
 			<Group title="This server’s work">
 				<Row icon="link" color="var(--accent)" label="MODC Cloud Connect" sub="Reach this server from anywhere, at your own address" value={connectShown ? connectSummary(connect.data) : 'Set up'} onClick={() => openPage('connect')} />
 				<Row icon="move" color="var(--orange, #f59e0b)" label="Move from Unraid" onClick={() => openPage('unraid')} />
@@ -90,6 +87,21 @@ export function ServerSettings({onSignedOut, openPage}: {onSignedOut: () => void
 					<Row icon="power" color="var(--green)" label="Starts after a restart" value="On" />
 				) : null}
 			</Group>
+			{/* Set once and rarely changed: closed until wanted. */}
+			<section className="fold-section">
+				<div className="section-head">
+					<h2>More settings</h2>
+				</div>
+				<Fold id="settings-place" icon="pin" color="var(--blue)" label="Place and link speed" value={[admin.place.name, admin.linkSpeed.megabits ? `${admin.linkSpeed.megabits} Mb/s` : ''].filter(Boolean).join(' · ')}>
+					<OptionsSection place={admin.place} linkSpeed={admin.linkSpeed} />
+				</Fold>
+				<Fold id="settings-pace" icon="clock" color="var(--teal)" label="Checking the computers" sub="How often computers are checked">
+					<PollPaceControl kind="system" />
+				</Fold>
+				<Fold id="settings-tabs" icon="list" color="var(--mauve)" label="Machine tab order">
+					<MachineTabOrder />
+				</Fold>
+			</section>
 			<Group title="Factory reset">
 				<FactoryReset
 					onDone={async () => {
