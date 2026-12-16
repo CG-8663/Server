@@ -9,7 +9,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import net from 'node:net'
 
-import {createNetbootImages, hostName, imageScript, menuLabel, parseSums, safeArgs} from '../omarchyd/netboot-images.mjs'
+import {createNetbootImages, hostName, imageScript, menuLabel, messageScript, parseSums, safeArgs} from '../omarchyd/netboot-images.mjs'
 import {bootScript} from '../omarchyd/netboot.mjs'
 import {createHash} from 'node:crypto'
 import {mkdir} from 'node:fs/promises'
@@ -199,15 +199,17 @@ test('the loader is downloaded once and must match its checksums', async () => {
 	})
 })
 
-test('a new loader release replaces the one a server holds; if it can’t download, the old one keeps working', async () => {
+test('a new loader release downloads while the one here keeps working, then replaces it; if it can’t download, the old one stays', async () => {
 	await withDir(async (dataDir) => {
 		const rel = {r1: {vmlinuz: Buffer.from('kernel one'), 'loader.img': Buffer.alloc(100, 1)}, r2: {vmlinuz: Buffer.from('kernel two'), 'loader.img': Buffer.alloc(100, 2)}}
 		const fetched = []
 		let down = false
+		let gate = null
 		const fetchImpl = async (url) => {
 			const [r, name] = url.split('/').slice(-2)
 			fetched.push(`${r}/${name}`)
-			if (down) return {ok: false, status: 503, arrayBuffer: async () => Buffer.alloc(0)}
+			if (gate) await gate
+			if (down || !rel[r]) return {ok: false, status: 503, arrayBuffer: async () => Buffer.alloc(0)}
 			const files = rel[r]
 			const body = name === 'SHA256SUMS' ? Buffer.from(`${sha(files.vmlinuz)}  vmlinuz\n${sha(files['loader.img'])}  loader.img\n`) : files[name]
 			return {ok: true, status: 200, arrayBuffer: async () => body}
@@ -215,24 +217,51 @@ test('a new loader release replaces the one a server holds; if it can’t downlo
 		const ports = {nbd: await freePort(), http: await freePort()}
 		const at = (r) => createNetbootImages({dataDir, fetchImpl, ports, loader: {release: r, files: ['vmlinuz', 'loader.img'], base: `https://example.test/${r}`, sha256: null, maxBytes: 1e6}, spawnImpl: () => ({once() {}, stderr: null, exitCode: 1, kill() {}}), log: () => {}})
 		const dir = join(dataDir, 'netboot', 'loader')
-		// A server from before releases were noted: loader 1's files, no RELEASE.
+		// A server from before releases were noted: loader 1's files in the loader folder, no RELEASE.
 		await mkdir(dir, {recursive: true})
 		for (const [f, b] of Object.entries(rel.r1)) await writeFile(join(dir, f), b)
 		await writeFile(join(dir, 'SHA256SUMS'), `${sha(rel.r1.vmlinuz)}  vmlinuz\n${sha(rel.r1['loader.img'])}  loader.img\n`)
-		await assert.rejects(at('r2').startServing(), /disk sharing/i)
+		// Starting doesn't wait for the download: it goes on (to disk sharing, which needs QEMU here).
+		let release
+		gate = new Promise((r) => (release = r))
+		const two = at('r2')
+		await assert.rejects(two.startServing(), /disk sharing/i)
+		assert.deepEqual(await readFile(join(dir, 'vmlinuz')), rel.r1.vmlinuz, 'loader 1 is still here while 2 downloads')
+		release()
+		gate = null
+		await two.loaderSettled()
 		assert.deepEqual(fetched, ['r2/SHA256SUMS', 'r2/vmlinuz', 'r2/loader.img'])
-		assert.deepEqual(await readFile(join(dir, 'vmlinuz')), rel.r2.vmlinuz)
+		assert.deepEqual(await readFile(join(dir, 'r2', 'vmlinuz')), rel.r2.vmlinuz)
 		assert.equal((await readFile(join(dir, 'RELEASE'), 'utf8')).trim(), 'r2')
+		await assert.rejects(readFile(join(dir, 'vmlinuz')), /ENOENT/, 'the old loader is cleared away once 2 is ready')
 		await assert.rejects(at('r2').startServing(), /disk sharing/i)
 		assert.equal(fetched.length, 3, 'the release it holds isn’t downloaded again')
 		// A newer release that can't download: the one it has keeps working.
 		down = true
-		await assert.rejects(at('r3').startServing(), /disk sharing/i, 'it went on to start, with loader r2')
+		const three = at('r3')
+		await assert.rejects(three.startServing(), /disk sharing/i)
+		await three.loaderSettled()
 		assert.deepEqual(fetched.slice(3), ['r3/SHA256SUMS'])
-		assert.deepEqual(await readFile(join(dir, 'vmlinuz')), rel.r2.vmlinuz)
-		// With nothing to fall back on, it says so.
-		await rm(join(dir, 'vmlinuz'))
+		assert.equal((await readFile(join(dir, 'RELEASE'), 'utf8')).trim(), 'r2')
+		assert.deepEqual(await readFile(join(dir, 'r2', 'vmlinuz')), rel.r2.vmlinuz)
+		// With nothing to start computers with, it waits for the download, and says when it fails.
+		await rm(join(dir, 'r2'), {recursive: true})
 		await assert.rejects(at('r3').startServing(), /didn’t download \(503\)/)
+	})
+})
+
+test('a computer asking before sharing is ready is told so, not “Not found”', async () => {
+	await withDir(async (dataDir) => {
+		const images = createNetbootImages({dataDir, ports: {nbd: 1, http: 2}, loader: {files: [], base: null}, log: () => {}})
+		await mkdir(join(dataDir, 'netboot'), {recursive: true})
+		await writeFile(join(dataDir, 'netboot', 'images.json'), JSON.stringify({images: [{id: '0123456789', name: 'Omarchy', machineId: null, os: 'Linux', firmware: 'efi', versions: [{v: 1, at: 1, token: 'a'.repeat(32), args: []}]}], disks: []}))
+		const who = () => ({name: 'laptop'})
+		const text = await images.script('modc/run/0123456789/aabbccddeeff.ipxe', {serverIp: '192.168.25.80', who})
+		assert.match(text, /^#!ipxe\necho Your own images are not being shared by this server right now\.\n/)
+		assert.match(text, /prompt --timeout 30000 Press any key to go back \|\|\nexit 1\n$/)
+		assert.equal(await images.script('modc/run/9999999999/aabbccddeeff.ipxe', {serverIp: '192.168.25.80', who}), null, 'an image that isn’t here')
+		assert.equal(await images.script('modc/run/0123456789/aabbccddeeff.ipxe', {serverIp: '192.168.25.80', who: () => null}), null, 'a computer that isn’t answered')
+		for (const line of messageScript(['It’s ${x} "q"', 'plain']).split('\n').filter((l) => l.startsWith('echo '))) assert.doesNotMatch(line, /[^\x20-\x7e]|['"$\\{}]/)
 	})
 })
 

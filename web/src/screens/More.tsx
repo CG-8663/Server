@@ -3,7 +3,8 @@ import {serverPower} from '../power'
 import {useQueryClient} from '@tanstack/react-query'
 
 import {diskAll, logout, type Wallpaper} from '../api'
-import {SETTINGS_PAGE_STORAGE_KEY} from '../desktop/settingsPage'
+import {SETTINGS_PAGE_STORAGE_KEY, openSettingsPage} from '../desktop/settingsPage'
+import {netbootSummary, useNetboot} from './NetBoot'
 import {safeSession} from '../safeStorage'
 import {resetAssistantTurn} from '../assistantTurn'
 import {resetDeskConfig} from '../desktop/config'
@@ -102,6 +103,7 @@ export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setP
 	const toast = useToast()
 	const qc = useQueryClient()
 	const owner = isOwner(user.data)
+	const netboot = useNetboot(owner)
 
 	const power = async (kind: 'restart' | 'shutdown') => {
 		await serverPower(kind, confirm, toast)
@@ -170,6 +172,7 @@ export function More({prefs, setPrefs, onSignedOut, onOpen}: {prefs: Prefs; setP
 				<Group title="Open">
 					<Row icon="clipboard" color="var(--teal)" label="Clip book" onClick={() => onOpen('clips')} />
 					{owner && <Row icon="terminals" color="var(--green)" label="Orchestrator" onClick={() => onOpen('terminals')} />}
+					{owner && <Row icon="network" color="var(--teal)" label="Network boot" value={netbootSummary(netboot.data)} onClick={() => openSettingsPage('netboot')} />}
 					<Row
 						icon="settings"
 						color="#8e8e93"

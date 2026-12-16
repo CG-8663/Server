@@ -45,14 +45,12 @@ test('Push to network publishes this machine, or a new version of its image, and
 	assert.match(push, /disabled=\{jobRunning \|\| act\.isPending/, 'one image at a time, as the server allows')
 })
 
-test('Settings has its own Network boot group, opening the network boot page in Settings', () => {
-	const server = read('screens/ServerSettings.tsx')
-	assert.match(server, /<Group title="Network boot"[^>]*>\s*<Row icon="network"[^\n]*onClick=\{\(\) => openPage\('netboot'\)\} \/>\s*<\/Group>/)
+test('the network boot page opens in Settings from anywhere (System → Open, a machine, the popup), on the desktop too', () => {
 	const settings = read('screens/Settings.tsx')
 	assert.match(settings, /if \(page === 'netboot' && owner\) return <NetBootPage onBack=\{nestedBack\} \/>/)
-	assert.match(settings, /\{owner && <ServerSettings onSignedOut=\{onSignedOut\} openPage=\{openPage\} \/>\}/)
 	// The desktop's Settings window opens straight to a named page; network boot is one.
 	const nav = read('navStack.ts')
 	assert.match(nav, /const SETTINGS_PAGES[^\n]*'netboot'/)
 	assert.match(read('desktop/Desktop.tsx'), /window\.addEventListener\(OPEN_SETTINGS, onOpen\)/)
+	assert.match(read('screens/More.tsx'), /openSettingsPage\('netboot'\)/)
 })

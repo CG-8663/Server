@@ -46,7 +46,7 @@ test('Settings groups run You, Appearance, Assistant, Sign-in, Connection, this 
 test('Settings has this server’s settings; System keeps status, opening things and power', () => {
 	const screen = more.slice(more.indexOf('export function More'))
 	order(screen, ['<h2>This server</h2>', '<h2>How it’s doing</h2>', 'title="Open"', 'title="This device"', 'title="Power"'])
-	for (const moved of ['Place and link', 'PollPaceControl', 'This server’s work', 'MODC Cloud Connect', 'Move from Unraid', 'Network boot', 'AlertsOut', 'Factory reset', 'FactoryReset', 'system.enableBootStart']) {
+	for (const moved of ['Place and link', 'PollPaceControl', 'This server’s work', 'MODC Cloud Connect', 'Move from Unraid', 'AlertsOut', 'Factory reset', 'FactoryReset', 'system.enableBootStart']) {
 		assert.equal(screen.includes(moved), false, `${moved} moved to Settings`)
 	}
 	order(serverSettings, ['<h2>Place and link</h2>', '<PollPaceControl kind="system" />', 'title="This server’s work"', 'title="Factory reset"'])
@@ -55,7 +55,12 @@ test('Settings has this server’s settings; System keeps status, opening things
 	assert.match(serverSettings, /openPage\('connect'\)/)
 	assert.match(serverSettings, /label="Move from Unraid"/)
 	assert.match(serverSettings, /openPage\('unraid'\)/)
-	assert.match(serverSettings, /openPage\('netboot'\)/)
+	// Network boot is in System → Open (owner), and opens its page in Settings.
+	assert.doesNotMatch(serverSettings, /netboot|Network boot/)
+	const open = screen.slice(screen.indexOf('title="Open"'), screen.indexOf('title="This device"'))
+	order(open, ['label="Clip book"', 'label="Orchestrator"', 'label="Network boot"', 'label="Settings"'])
+	assert.match(open, /\{owner && <Row icon="network" color="var\(--teal\)" label="Network boot" value=\{netbootSummary\(netboot\.data\)\} onClick=\{\(\) => openSettingsPage\('netboot'\)\} \/>\}/)
+	assert.match(screen, /const netboot = useNetboot\(owner\)/)
 	assert.doesNotMatch(serverSettings, /openSettingsPage/, 'inside Settings, pages open with Back')
 	const work = serverSettings.slice(serverSettings.indexOf('title="This server’s work"'), serverSettings.indexOf('title="Factory reset"'))
 	order(work, ['label="Move from Unraid"', '<AlertsOut />', 'Waits for the disk password'])
