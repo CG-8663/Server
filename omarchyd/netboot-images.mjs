@@ -42,9 +42,10 @@ const NAME = /^[\p{L}\p{N} ._'()+&-]{1,40}$/u
 export const LOADER = {
 	// 2: drivers uncompressed (1's network drivers didn't load on most real computers), and it says why
 	// when there's no network. 3: running an Arch-based image (Omarchy) no longer loops forever
-	// looking for its init.
-	release: 'netboot-loader-3',
-	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-3',
+	// looking for its init. 4: the image's own kernel starts with the file-based kexec (UEFI laptops
+	// restarted instead), shows its messages, and says how it went so the server can fall back.
+	release: 'netboot-loader-4',
+	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-4',
 	files: ['vmlinuz', 'loader.img'],
 	sha256: null,
 	maxBytes: 400 * 1024 * 1024,
@@ -94,11 +95,14 @@ export const menuLabel = (name) =>
  * The iPXE script that starts the loader for one image on one computer. mode is 'run' (its own layer
  * on this server) or 'install' (the image, read-only). args are the image's own kernel arguments.
  */
-export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name, id, label, firmware = 'efi', args = [], console: consoleArgs = 'console=tty0'}) {
+export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name, id, label, firmware = 'efi', args = [], console: consoleArgs = 'console=tty0', note = false, loaderKernel = false}) {
 	const base = `http://${serverIp}:${httpPort}/loader`
 	const hex = Buffer.from(args.join(' ').slice(0, 600)).toString('hex')
 	const words = ['initrd=loader.img', consoleArgs, 'quiet', `modc.mode=${mode}`, `modc.nbd=${serverIp}:${nbdPort}:${exportName}`, `modc.name=${name}`, `modc.id=${id}`, `modc.label=${menuLabel(label).replace(/ /g, '_')}`, `modc.fw=${firmware === 'bios' ? 'bios' : 'efi'}`]
 	if (hex) words.push(`modc.args=${hex}`)
+	// Where the loader says how the start went, and whether to skip the image's own kernel.
+	if (note && /^[0-9a-f]{16}$/.test(id)) words.push(`modc.note=http://${serverIp}:${httpPort}/note/${id}`)
+	if (loaderKernel) words.push('modc.kernel=loader')
 	words.push('BOOTIF=01-${netX/mac:hexhyp}')
 	return [
 		'#!ipxe',
@@ -275,6 +279,27 @@ export function createNetbootImages({
 	let loaderUpgrade = null // a newer loader downloading while the one here keeps working
 	let stopping = false
 	const exported = new Set()
+	// How each run went, by its id: kexec (about to start the image's own kernel), up (it came up),
+	// up-loader (started with the loader's kernel), failed. A computer that asks again after kexec or
+	// failed, without up, restarted under its own kernel: it gets the loader's kernel from then on.
+	const notes = new Map() // id → {last, at, ownBad}
+	const NOTE_STEPS = new Set(['kexec', 'up', 'up-loader', 'failed'])
+	function noteFrom(url) {
+		const m = /^\/note\/([0-9a-f]{16})\/([a-z-]{2,9})$/.exec(url)
+		if (!m || !NOTE_STEPS.has(m[2])) return false
+		const prev = notes.get(m[1]) ?? {ownBad: false}
+		notes.delete(m[1])
+		notes.set(m[1], {...prev, last: m[2], at: now(), ownBad: m[2] === 'up' ? false : prev.ownBad})
+		while (notes.size > 500) notes.delete(notes.keys().next().value)
+		if (m[2] === 'failed' || m[2] === 'up-loader') log(`[netboot] run ${m[1]}: ${m[2]}`)
+		return true
+	}
+	function ownKernelBad(id) {
+		const n = notes.get(id)
+		if (!n) return false
+		if (n.last === 'kexec' || n.last === 'failed') n.ownBad = true
+		return n.ownBad
+	}
 	// netboot.xyz's live images, kept here after their first download (netboot-keep.mjs).
 	const kept = createKept({dir: join(dataDir, 'netboot', 'kept'), fetchImpl, log, ...keptOptions})
 	let job = null // {imageId?, machineId, name, phase, percent, error, done}
@@ -404,6 +429,7 @@ export function createNetbootImages({
 		return new Promise((resolve, reject) => {
 			const server = http.createServer(async (req, res) => {
 				if (await kept.handle(req, res).catch(() => (res.headersSent ? res.destroy() : res.writeHead(500).end(), true))) return
+				if ((req.url ?? '').startsWith('/note/')) return void res.writeHead(noteFrom(req.url) ? 204 : 404).end()
 				const m = /^\/loader\/(vmlinuz|loader\.img)$/.exec(req.url ?? '')
 				if (!m || (req.method !== 'GET' && req.method !== 'HEAD')) {
 					res.writeHead(404, {'content-type': 'text/plain'}).end('Not found\n')
@@ -512,7 +538,8 @@ export function createNetbootImages({
 		}
 		const v = img.versions.find((x) => x.v === d.v) ?? latest(img)
 		await addExport(diskExport(d), diskFile(d), true)
-		return imageScript({serverIp, httpPort: ports.http, nbdPort: ports.nbd, exportName: diskExport(d), mode, name: host, id: d.token.slice(0, 16), label: img.name, firmware: img.firmware, args: v.args, console: consoleArgs})
+		const id = d.token.slice(0, 16)
+		return imageScript({serverIp, httpPort: ports.http, nbdPort: ports.nbd, exportName: diskExport(d), mode, name: host, id, label: img.name, firmware: img.firmware, args: v.args, console: consoleArgs, note: true, loaderKernel: ownKernelBad(id)})
 	}
 
 	// ---- publishing ----
