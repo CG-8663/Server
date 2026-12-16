@@ -180,7 +180,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 	const storage = createStorage({dataDir, home, files, ...storageOptions})
 	// Network boot (omarchyd/netboot.mjs): off until the owner turns it on in Settings.
 	// Your own images for network boot, published from machines here (omarchyd/netboot-images.mjs).
-	const netbootImages = createNetbootImages({dataDir, machineSource: (id) => machines.netbootSource(id), ...netbootOptions.images})
+	const netbootImages = createNetbootImages({dataDir, machineSource: (id) => machines.netbootSource(id), machineSink: (spec) => machines.netbootSink(spec), ...netbootOptions.images})
 	const netboot = createNetboot({
 		dataDir,
 		firewall: process.env.NODE_TEST_CONTEXT && netbootOptions.firewall == null ? null : storage.firewall,
@@ -624,6 +624,8 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		'netboot.renameImage': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'rename an image'), netbootImages.rename(input ?? {}))},
 		'netboot.removeImage': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'delete an image'), netbootImages.remove(input ?? {}))},
 		'netboot.resetDisk': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'reset a computer’s disk'), netbootImages.resetDisk(input ?? {}))},
+		'netboot.saveDisk': {kind: 'mutation', run: async (input, {auth}) => (ownerOnly(auth, 'save a computer as a machine'), netbootImages.saveDisk(input ?? {}))},
+		'netboot.clearKept': {kind: 'mutation', run: async (_input, {auth}) => (ownerOnly(auth, 'clear kept downloads'), netbootImages.clearKept())},
 		'branding.icon': {kind: 'query', run: async () => ({version: await looks.icon()})},
 		'branding.setIcon': {
 			kind: 'mutation',

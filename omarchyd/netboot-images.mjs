@@ -23,6 +23,7 @@ import {createReadStream} from 'node:fs'
 import {createHash, randomBytes as rb} from 'node:crypto'
 import {mkdir, readFile, readdir, rename, rm, stat} from 'node:fs/promises'
 import http from 'node:http'
+import {createKept} from './netboot-keep.mjs'
 import net from 'node:net'
 import {join} from 'node:path'
 
@@ -253,6 +254,8 @@ export function createNetbootImages({
 	fetchImpl = globalThis.fetch,
 	loader = LOADER,
 	console: consoleArgs = 'console=tty0',
+	kept: keptOptions = {},
+	machineSink = null, // async ({name, firmware, file}) => the new machine: copies a disk into a new VM here
 }) {
 	const root = join(dataDir, 'netboot', 'images')
 	const disksDir = join(dataDir, 'netboot', 'disks')
@@ -270,6 +273,8 @@ export function createNetbootImages({
 	let loaderUpgrade = null // a newer loader downloading while the one here keeps working
 	let stopping = false
 	const exported = new Set()
+	// netboot.xyz's live images, kept here after their first download (netboot-keep.mjs).
+	const kept = createKept({dir: join(dataDir, 'netboot', 'kept'), fetchImpl, log, ...keptOptions})
 	let job = null // {imageId?, machineId, name, phase, percent, error, done}
 
 	const load = () =>
@@ -355,6 +360,7 @@ export function createNetbootImages({
 	function startHttp() {
 		return new Promise((resolve, reject) => {
 			const server = http.createServer(async (req, res) => {
+				if (await kept.handle(req, res).catch(() => (res.headersSent ? res.destroy() : res.writeHead(500).end(), true))) return
 				const m = /^\/loader\/(vmlinuz|loader\.img)$/.exec(req.url ?? '')
 				if (!m || (req.method !== 'GET' && req.method !== 'HEAD')) {
 					res.writeHead(404, {'content-type': 'text/plain'}).end('Not found\n')
@@ -494,7 +500,7 @@ export function createNetbootImages({
 		if (liveLoader && (!want || !loader.base)) return
 		if (!loader.base) throw new Error('The network boot loader isn’t on this server')
 		const target = want ? join(loaderDir, want) : loaderDir
-		const job = download(target).then(async () => {
+		const fetching = download(target).then(async () => {
 			const old = liveLoader
 			liveLoader = target
 			if (want) await writeAtomic(join(loaderDir, 'RELEASE'), `${want}\n`, {mode: 0o644})
@@ -502,8 +508,8 @@ export function createNetbootImages({
 			if (old === loaderDir && target !== loaderDir) for (const f of [...loader.files, 'SHA256SUMS']) await rm(join(loaderDir, f), {force: true})
 			else if (old && old !== target) await rm(old, {recursive: true, force: true})
 		})
-		if (!liveLoader) return job
-		loaderUpgrade = job
+		if (!liveLoader) return fetching
+		loaderUpgrade = fetching
 			.catch((e) => log(`[netboot] keeping the loader already here: ${want} didn’t download (${e?.message ?? e})`))
 			.finally(() => (loaderUpgrade = null))
 	}
@@ -674,6 +680,55 @@ export function createNetbootImages({
 		return status()
 	}
 
+	// Save as a machine: a computer's disk on this server (it ran an image from here) becomes a new
+	// machine here, for keeps: use it on the server, change it, and push it to the network again.
+	// Its disk stops being shared while it's copied, so the copy is whole; then it's shared again.
+	let saving = null // {mac, imageId, name, phase, done, error}
+	async function saveDisk(input = {}) {
+		await load()
+		if (!machineSink) throw new RpcError('PRECONDITION_FAILED', 'Virtual machines aren’t available on this server')
+		if (saving && !saving.done) throw new RpcError('CONFLICT', 'A computer’s disk is already being saved')
+		const mac = String(input.mac ?? '')
+			.toLowerCase()
+			.replace(/[^0-9a-f]/g, '')
+		const d = state.disks.find((x) => x.mac === mac && x.imageId === input.imageId)
+		if (!d) throw new RpcError('NOT_FOUND', 'That computer has no disk on this server for that image')
+		const name = String(input.name ?? '').trim()
+		if (!name || [...name].length > 64) throw new RpcError('BAD_REQUEST', 'Give the machine a name of up to 64 characters')
+		const ticket = token()
+		saving = {ticket, mac: d.mac.match(/../g).join(':'), imageId: d.imageId, name, phase: 'copying', done: false, error: null}
+		const set = (patch) => saving?.ticket === ticket && Object.assign(saving, patch)
+		saveJob(d, name)
+			.then(() => set({phase: 'done', done: true}))
+			.catch((e) => {
+				set({phase: 'failed', done: true, error: String(e?.message ?? e)})
+				log(`[netboot] save ${d.mac} as ${name}: ${e?.message ?? e}`)
+			})
+		return status()
+	}
+	async function saveJob(d, name) {
+		const img = image(d.imageId)
+		const tmp = join(disksDir, `${d.mac}-${d.imageId}.save-${token().slice(0, 8)}.qcow2`)
+		const name_ = diskExport(d)
+		const shared = exported.has(name_)
+		try {
+			await dropExport(name_)
+			// Standalone: the image it was built on is folded in.
+			await run('qemu-img', ['convert', '-O', 'qcow2', diskFile(d), tmp], {timeout: 12 * 60 * 60_000})
+		} catch (e) {
+			await rm(tmp, {force: true}).catch(() => {})
+			throw e
+		} finally {
+			if (shared && serving && qmp) await addExport(name_, diskFile(d), true).catch((e) => log(`[netboot] disk ${d.mac}: ${e.message}`))
+		}
+		try {
+			await machineSink({name, firmware: img?.firmware ?? 'efi', file: tmp, like: img?.machineId ?? null})
+		} catch (e) {
+			await rm(tmp, {force: true}).catch(() => {})
+			throw e
+		}
+	}
+
 	async function rename_(input = {}) {
 		await load()
 		const img = image(String(input.imageId ?? ''))
@@ -708,7 +763,7 @@ export function createNetbootImages({
 			const img = image(d.imageId)
 			disks.push({mac: d.mac.match(/../g).join(':'), imageId: d.imageId, version: d.v, behind: img ? latest(img).v > d.v : false, at: d.at, bytes: await sizeOf(diskFile(d))})
 		}
-		return {images, disks, job: job && {...job, ticket: undefined}, serving, ports}
+		return {images, disks, job: job && {...job, ticket: undefined}, saving: saving && {...saving, ticket: undefined}, serving, ports, kept: await kept.status()}
 	}
 
 	/** Menu entries: id, label, firmware. */
@@ -727,5 +782,5 @@ export function createNetbootImages({
 		}
 	}
 
-	return {load, status, publish, remove, rename: rename_, resetDisk, startServing, stopServing, script, menuImages, sweep, ports, isServing: () => serving, loaderSettled: () => loaderUpgrade ?? Promise.resolve()}
+	return {load, status, publish, remove, rename: rename_, resetDisk, saveDisk, startServing, stopServing, script, menuImages, sweep, ports, isServing: () => serving, clearKept: async () => (await kept.clear(), status()), keptSettled: () => kept.settled(), loaderSettled: () => loaderUpgrade ?? Promise.resolve()}
 }
