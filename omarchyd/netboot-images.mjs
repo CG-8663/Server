@@ -39,8 +39,10 @@ const NAME = /^[\p{L}\p{N} ._'()+&-]{1,40}$/u
  * SHA256SUMS from the same release (and against `sha256` here once a release is pinned).
  */
 export const LOADER = {
-	release: 'netboot-loader-1',
-	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-1',
+	// 2: drivers uncompressed (1's network drivers didn't load on most real computers), and it says why
+	// when there's no network.
+	release: 'netboot-loader-2',
+	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-2',
 	files: ['vmlinuz', 'loader.img'],
 	sha256: null,
 	maxBytes: 400 * 1024 * 1024,
@@ -437,7 +439,8 @@ export function createNetbootImages({
 
 	// ---- publishing ----
 
-	// The loader's kernel and start-up: downloaded once, checked, kept.
+	// The loader's kernel and start-up: downloaded once per release, checked, kept. A server that
+	// holds an older release gets the new one; if that download fails it keeps starting the old one.
 	async function ensureLoader() {
 		await mkdir(loaderDir, {recursive: true, mode: 0o755})
 		const local = parseSums(await readFile(join(loaderDir, 'SHA256SUMS'), 'utf8').catch(() => ''))
@@ -447,8 +450,15 @@ export function createNetbootImages({
 			const buf = want ? await readFile(join(loaderDir, f)).catch(() => null) : null
 			if (!buf || sha256(buf) !== want) ok = false
 		}
-		if (ok) return
+		const held = (await readFile(join(loaderDir, 'RELEASE'), 'utf8').catch(() => '')).trim()
+		const current = !loader.release || !loader.base || held === loader.release
+		if (ok && current) return
 		if (!loader.base) throw new Error('The network boot loader isn’t on this server')
+		if (ok)
+			return download().catch((e) => log(`[netboot] keeping loader ${held || 'already here'}: ${loader.release} didn’t download (${e?.message ?? e})`))
+		return download()
+	}
+	async function download() {
 		const get = async (name) => {
 			const res = await fetchImpl(`${loader.base}/${name}`, {redirect: 'follow', signal: AbortSignal.timeout(10 * 60_000)})
 			if (!res.ok) throw new Error(`The network boot loader didn’t download (${res.status})`)
@@ -466,6 +476,7 @@ export function createNetbootImages({
 			await writeAtomic(join(loaderDir, f), buf, {mode: 0o644})
 		}
 		await writeAtomic(join(loaderDir, 'SHA256SUMS'), sumsText, {mode: 0o644})
+		if (loader.release) await writeAtomic(join(loaderDir, 'RELEASE'), `${loader.release}\n`, {mode: 0o644})
 	}
 
 	// The machine's own kernel arguments, when its guest agent can say (nice to have, not needed).

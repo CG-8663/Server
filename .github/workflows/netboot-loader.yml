@@ -34,8 +34,13 @@ jobs:
       - name: Check the start-up is complete
         run: |
           mkdir x && cd x && zstd -dc ../out/loader.img | cpio -id --quiet
-          for f in init stage2/init usr/bin/dash usr/sbin/nbd-client usr/bin/qemu-img usr/sbin/kexec usr/bin/kmod; do test -e "$f" || { echo "missing $f"; exit 1; }; done
+          for f in init stage2/init usr/bin/dash usr/sbin/nbd-client usr/bin/qemu-img usr/sbin/kexec usr/bin/kmod usr/bin/zstd; do test -e "$f" || { echo "missing $f"; exit 1; }; done
           ls lib/modules/*/kernel/drivers/block/nbd.ko*
+          # Wired network drivers, uncompressed (compressed ones were refused when loaded at start).
+          for m in intel/e1000e/e1000e intel/igc/igc intel/igb/igb realtek/r8169; do ls lib/modules/*/kernel/drivers/net/ethernet/$m.ko; done
+          ls lib/modules/*/kernel/drivers/net/usb/r8152.ko
+          if find lib/modules -name '*.ko.zst' -o -name '*.ko.xz' | grep -q .; then echo "compressed drivers left"; exit 1; fi
+          grep -q 'e1000e.ko:' lib/modules/*/modules.dep
           cat ../out/SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:

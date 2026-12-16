@@ -54,7 +54,7 @@ busybox_into "$O"
 for b in /usr/sbin/nbd-client /usr/bin/qemu-img /usr/sbin/sgdisk /usr/sbin/sfdisk /usr/sbin/blkid /usr/bin/lsblk /usr/bin/findmnt \
 	/usr/bin/partx /usr/sbin/wipefs /usr/sbin/blkdiscard /usr/bin/flock /usr/sbin/e2fsck /usr/sbin/resize2fs /usr/sbin/xfs_growfs \
 	/usr/bin/btrfs /usr/sbin/lvm /usr/sbin/cryptsetup /usr/bin/efibootmgr /usr/sbin/kexec /usr/bin/kmod /usr/bin/growpart \
-	/usr/bin/stty /usr/bin/dd /usr/bin/dash; do
+	/usr/bin/stty /usr/bin/dd /usr/bin/dash /usr/bin/zstd; do
 	copy_bin "$b" "$O"
 done
 # Their usual names, ahead of busybox's smaller versions.
@@ -75,6 +75,11 @@ cp "$M"/modules.order "$M"/modules.builtin "$M"/modules.builtin.modinfo "$O/lib/
 	! -path 'kernel/drivers/comedi/*' ! -path 'kernel/drivers/isdn/*' ! -path 'kernel/drivers/w1/*' \
 	! -path 'kernel/drivers/net/can/*' ! -path 'kernel/drivers/input/joystick/*' ! -path 'kernel/drivers/input/touchscreen/*' \
 	| cpio -pdm --quiet "$O/lib/modules/$KV")
+# Drivers are kept uncompressed. Loaded in a batch at start (every driver this computer's hardware
+# asks for), compressed ones were refused as "invalid module format", network cards included, so a
+# computer whose card isn't built into the kernel got no network. loader.img is compressed whole.
+find "$O/lib/modules/$KV" -name '*.ko.zst' -exec zstd -q -d --rm {} +
+find "$O/lib/modules/$KV" -name '*.ko.xz' -exec xz -q -d {} +
 mkdir -p "$ROOT/mnt/modc-o"
 mount --bind "$O" "$ROOT/mnt/modc-o"
 chroot "$ROOT" depmod -b /mnt/modc-o "$KV"

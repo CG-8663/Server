@@ -199,6 +199,43 @@ test('the loader is downloaded once and must match its checksums', async () => {
 	})
 })
 
+test('a new loader release replaces the one a server holds; if it can’t download, the old one keeps working', async () => {
+	await withDir(async (dataDir) => {
+		const rel = {r1: {vmlinuz: Buffer.from('kernel one'), 'loader.img': Buffer.alloc(100, 1)}, r2: {vmlinuz: Buffer.from('kernel two'), 'loader.img': Buffer.alloc(100, 2)}}
+		const fetched = []
+		let down = false
+		const fetchImpl = async (url) => {
+			const [r, name] = url.split('/').slice(-2)
+			fetched.push(`${r}/${name}`)
+			if (down) return {ok: false, status: 503, arrayBuffer: async () => Buffer.alloc(0)}
+			const files = rel[r]
+			const body = name === 'SHA256SUMS' ? Buffer.from(`${sha(files.vmlinuz)}  vmlinuz\n${sha(files['loader.img'])}  loader.img\n`) : files[name]
+			return {ok: true, status: 200, arrayBuffer: async () => body}
+		}
+		const ports = {nbd: await freePort(), http: await freePort()}
+		const at = (r) => createNetbootImages({dataDir, fetchImpl, ports, loader: {release: r, files: ['vmlinuz', 'loader.img'], base: `https://example.test/${r}`, sha256: null, maxBytes: 1e6}, spawnImpl: () => ({once() {}, stderr: null, exitCode: 1, kill() {}}), log: () => {}})
+		const dir = join(dataDir, 'netboot', 'loader')
+		// A server from before releases were noted: loader 1's files, no RELEASE.
+		await mkdir(dir, {recursive: true})
+		for (const [f, b] of Object.entries(rel.r1)) await writeFile(join(dir, f), b)
+		await writeFile(join(dir, 'SHA256SUMS'), `${sha(rel.r1.vmlinuz)}  vmlinuz\n${sha(rel.r1['loader.img'])}  loader.img\n`)
+		await assert.rejects(at('r2').startServing(), /disk sharing/i)
+		assert.deepEqual(fetched, ['r2/SHA256SUMS', 'r2/vmlinuz', 'r2/loader.img'])
+		assert.deepEqual(await readFile(join(dir, 'vmlinuz')), rel.r2.vmlinuz)
+		assert.equal((await readFile(join(dir, 'RELEASE'), 'utf8')).trim(), 'r2')
+		await assert.rejects(at('r2').startServing(), /disk sharing/i)
+		assert.equal(fetched.length, 3, 'the release it holds isn’t downloaded again')
+		// A newer release that can't download: the one it has keeps working.
+		down = true
+		await assert.rejects(at('r3').startServing(), /disk sharing/i, 'it went on to start, with loader r2')
+		assert.deepEqual(fetched.slice(3), ['r3/SHA256SUMS'])
+		assert.deepEqual(await readFile(join(dir, 'vmlinuz')), rel.r2.vmlinuz)
+		// With nothing to fall back on, it says so.
+		await rm(join(dir, 'vmlinuz'))
+		await assert.rejects(at('r3').startServing(), /didn’t download \(503\)/)
+	})
+})
+
 const freePort = () =>
 	new Promise((resolve) => {
 		const s = net.createServer().listen(0, '127.0.0.1', () => {
@@ -288,4 +325,15 @@ test('the loader’s scripts are plain sh, and installing asks for the disk and 
 	assert.match(init, /Cancelled\. Nothing was changed\./)
 	const build = await readFile(new URL('../scripts/build-netboot-loader.sh', import.meta.url), 'utf8')
 	execFileSync('sh', ['-n'], {input: build})
+	// Network: drivers kept uncompressed (compressed ones were refused when loaded in a batch at start,
+	// network cards included), looked for again each round, and a report when there's still none.
+	assert.ok(build.indexOf("-name '*.ko.zst' -exec zstd -q -d --rm") > 0 && build.indexOf("-name '*.ko.zst' -exec zstd") < build.indexOf('depmod -b /mnt/modc-o'))
+	assert.match(build, /\/usr\/bin\/zstd; do/)
+	const net = init.slice(init.indexOf('for round in'), init.indexOf('net_report() {'))
+	assert.match(net, /link_up "\$i" \|\| continue/)
+	assert.match(net, /xargs -r modprobe -q -b -a/)
+	assert.match(init, /net_report\n\tdie "Take a photo of this screen for help/)
+	assert.match(init, /A network card with no driver here/)
+	assert.match(init, /Missing firmware: \$fw/)
+	assert.match(init, /\*\.ko\.zst\) zstd -q -d --rm "\/run\/s2\$rel"/, 'the image’s own drivers too, in stage 2')
 })
