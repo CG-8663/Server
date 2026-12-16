@@ -98,6 +98,21 @@ Sources: [Intel Optane PMem 200 series product brief](https://www.intel.com/cont
 - Endurance: PMem is rated for continuous full-capacity writes; no flash wear curve to watch.
 - MODC turns it into something usable from the browser: it is listed with its health, formats, mounts with DAX, and joins Btrfs or ZFS pools like any other drive.
 
+## Getting the most out of the modules
+
+Based on Intel's support article, the [PMem 200 series product brief](https://colfax-intl.com/downloads/intel-optane-persistent-memory-200-series-brief.pdf), the [pmem.io](https://pmem.io/) ndctl/ipmctl guides and the kernel [DAX documentation](https://docs.kernel.org/filesystems/dax.html):
+
+- Per-module bandwidth (256 GB SKU): 8.10 GB/s all-read (256 B), 3.15 GB/s all-write; 64 B accesses are much slower (2.03 / 0.79 GB/s), so 2 MB-aligned, 256 B+ access patterns matter. Endurance 74-497 PBW depending on access size; AFR 0.44 or less, 5-year warranty.
+- Interleave sets multiply bandwidth: one region per DIMM caps at ~8.1 GB/s; a per-socket interleave goal (ipmctl, applied at next boot) roughly doubles it.
+- Keep media temperature at or below 83 C (shutdown at 85 C): throttling cuts bandwidth directly.
+- DAX mounts: prefer `dax=always`, keep everything 2 MB aligned, and remember media errors surface as SIGBUS to applications.
+- ZFS: the modules make ideal SLOG devices (sync-heavy datasets) and a mirrored special vdev for metadata and small blocks on an HDD pool.
+- Applications: PMDK's libpmemobj gives power-fail-safe transactions and libpmem2 gives direct flush control; the upstream pmem/pmdk repo is archived and the actively maintained PMDK is [daos-stack/pmdk](https://github.com/daos-stack/pmdk) (2.1.4, Aug 2026).
+- Monitor with `ndctl monitor` (spares, temperature, health, unclean shutdowns) and `ndctl start-scrub`; secure the modules with `ndctl setup-passphrase` (AES-256 hardware encryption, locked at power loss until unlocked).
+- Lifecycle: Intel ended Optane development in July 2022; the PMem 200 series went EOL June 26, 2024. No new firmware will ship; warranty support runs through 2030, and ndctl remains actively maintained as the long-term management path.
+
+The full research with citations lives beside the measurements in this change's test record: `Projects/x-posts/2026-12-16-modc-optane-pmem/pmem-max-capability-research.md`.
+
 ## Try it
 
 1. Boot a machine with Optane PMem in App Direct mode (a module or an interleaved set with a namespace; `ndctl list` shows it).
