@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
+import {readFileSync} from 'node:fs'
 import {copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
@@ -987,6 +988,75 @@ test('a cached image is downloaded again when the catalog pin no longer matches 
 		assert.equal(fetches, 1)
 		assert.equal(await readFile(image, 'utf8'), 'new-up-image')
 		assert.equal((await readFile(`${image}.sha256`, 'utf8')).trim(), newSha)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a second machine waits when the catalog pin changes during a download', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-repin-share-'))
+	try {
+		const oldBytes = Buffer.from('old-disk')
+		const newBytes = Buffer.from('new-disk-bytes')
+		const oldSha = createHash('sha256').update(oldBytes).digest('hex')
+		const newSha = createHash('sha256').update(newBytes).digest('hex')
+		const dataDir = join(root, 'data')
+		const catalog = join(root, 'catalog.json')
+		const imageRow = (sha) => ({id: 'testos-amd64', name: 'TestOS', version: '1', arch: 'amd64', kind: 'cloud', url: 'https://example.test/test.qcow2', sha256: sha, sizeMb: 1, adminGroup: 'sudo'})
+		await writeFile(catalog, JSON.stringify({version: 1, images: [imageRow(oldSha)]}))
+		const kvmDevice = join(root, 'kvm')
+		await writeFile(kvmDevice, '')
+		const cache = join(dataDir, 'machines', 'images', 'testos-amd64.qcow2')
+		let release
+		const hold = new Promise((r) => (release = r))
+		let fetches = 0
+		const fetchImpl = async () => {
+			fetches += 1
+			const first = fetches === 1
+			if (first) await hold
+			const body = first ? oldBytes : newBytes
+			return new Response(body, {headers: {'content-length': String(body.length)}})
+		}
+		const domains = new Map()
+		const run = async (cmd, args, opts = {}) => {
+			if (cmd === 'openssl') return execFileSync('openssl', args, {input: opts.input}).toString()
+			if (cmd === 'xorriso') {
+				await writeFile(args[args.indexOf('-output') + 1], 'iso')
+				return ''
+			}
+			if (cmd === 'qemu-img' && args[0] === 'convert') {
+				const copied = readFileSync(args.at(-2))
+				await writeFile(args.at(-1), copied)
+				return ''
+			}
+			if (cmd === 'virsh') {
+				const a = args[0] === '-c' ? args.slice(2) : args
+				if (a[0] === 'define') domains.set(/<name>([^<]+)<\/name>/.exec(await readFile(a[1], 'utf8'))[1], 'shut off')
+				if (a[0] === 'start') domains.set(a[1], 'running')
+				if (a[0] === 'list') return ` Id   Name   State\n------------------\n${[...domains].map(([n, s]) => ` -    ${n}   ${s}`).join('\n')}\n`
+			}
+			return ''
+		}
+		const machines = createMachines({dataDir, catalogUrl: `file://${catalog}`, fetchImpl, run, kvmDevice, catalogTtlMs: 0})
+		await machines.ready
+		const spec = {osId: 'testos-amd64', cores: 1, memoryGb: 1, diskSizeGb: 10, username: 'chris', password: 'hunter2', connector: false}
+		const {id: first} = await machines.procedures['machines.create'].run({...spec, name: 'First'})
+		const end = Date.now() + 3000
+		while (fetches < 1) {
+			if (Date.now() > end) throw new Error('the first download did not start')
+			await new Promise((r) => setTimeout(r, 10))
+		}
+		await writeFile(catalog, JSON.stringify({version: 1, images: [imageRow(newSha)]}))
+		const {id: second} = await machines.procedures['machines.create'].run({...spec, name: 'Second'})
+		await new Promise((r) => setTimeout(r, 80))
+		release()
+		await untilMachine(machines, first, 'running')
+		await untilMachine(machines, second, 'running')
+		assert.equal(fetches, 2)
+		assert.equal(await readFile(join(dataDir, 'machines', 'vms', first, 'disk.qcow2'), 'utf8'), 'old-disk')
+		assert.equal(await readFile(join(dataDir, 'machines', 'vms', second, 'disk.qcow2'), 'utf8'), 'new-disk-bytes')
+		assert.equal(await readFile(cache, 'utf8'), 'new-disk-bytes')
+		assert.equal((await readFile(`${cache}.sha256`, 'utf8')).trim(), newSha)
 	} finally {
 		await rm(root, {recursive: true, force: true})
 	}

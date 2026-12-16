@@ -158,7 +158,7 @@ export function minDiskGb(kind, img) {
 	return 4
 }
 
-export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null}) {
+export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = fetch, run = execP, kvmDevice = '/dev/kvm', bundledCatalog = BUNDLED_CATALOG, files = null, arch = hostArch(), statsIntervalMs = 1_000, seriesIntervalMs = 10_000, watchIdleMs = 15_000, catalogTtlMs = CATALOG_TTL, connector, qemuAgent = createQemuAgent, connectorEnrollTimeoutMs = 10 * 60 * 1000, connectorAgentWaitMs = 60 * 60 * 1000, isOwner = () => true, usbReleased = null, taskActor = () => null, forgetGuests = null, pace = null}) {
 	const base = join(dataDir, 'machines')
 	const imagesDir = join(base, 'images')
 	const vmsDir = join(base, 'vms')
@@ -241,7 +241,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 
 	// ---- catalog --------------------------------------------------------------------------------
 	async function images() {
-		if (catalog.images && Date.now() - catalog.at < CATALOG_TTL) return catalog.images
+		if (catalog.images && Date.now() - catalog.at < catalogTtlMs) return catalog.images
 		let list = null
 		try {
 			if (/^file:\/\//.test(catalogUrl) || catalogUrl.startsWith('/')) {
@@ -285,20 +285,24 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	}
 
 	// Download an image once (concurrent callers share it) and verify it against the publisher.
-	// A new pin for the same id downloads again. Callers that share an in-progress download
-	// still follow that one download.
+	// A new pin for the same id downloads again. Callers share an in-progress download only
+	// when they want that same pin. A caller that arrived with a newer pin waits, then checks
+	// the file itself, so it does not copy the disk the earlier pin selected.
 	function ensureImage(img, onProgress = () => {}) {
+		const pinned = img.sha256?.toLowerCase() ?? null
 		const running = downloads.get(img.id)
 		if (running) {
-			// Joining a download that is already going: follow it from where it is.
-			running.listeners.push(onProgress)
-			if (running.progress) onProgress(running.progress)
-			return running.promise
+			if (running.pin === pinned) {
+				// Joining a download that is already going: follow it from where it is.
+				running.listeners.push(onProgress)
+				if (running.progress) onProgress(running.progress)
+				return running.promise
+			}
+			return running.promise.then(() => ensureImage(img, onProgress), () => ensureImage(img, onProgress))
 		}
-		const entry = {progress: 0, listeners: [onProgress], promise: null}
+		const entry = {progress: 0, listeners: [onProgress], promise: null, pin: pinned}
 		entry.promise = (async () => {
 			const target = imagePath(img)
-			const pinned = img.sha256?.toLowerCase() ?? null
 			if (await exists(target)) {
 				if (!pinned || (await cachedPinMatches(target, pinned))) return target
 				await rm(target, {force: true})
