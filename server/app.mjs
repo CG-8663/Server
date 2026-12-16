@@ -480,6 +480,8 @@ export const ALLOWED = {
 	'netboot.renameImage': 'mutation',
 	'netboot.removeImage': 'mutation',
 	'netboot.resetDisk': 'mutation',
+	'netboot.saveDisk': 'mutation',
+	'netboot.clearKept': 'mutation',
 	'branding.icon': 'query',
 	'branding.setIcon': 'mutation',
 	'system.endProcesses': 'mutation',
