@@ -34,6 +34,8 @@ export type NetbootImages = {
 	images: {id: string; name: string; machineId: string | null; os: string; firmware: 'efi' | 'bios'; version: number; publishedAt: number; bytes: number}[]
 	disks: {mac: string; imageId: string; version: number; behind: boolean; at: number; bytes: number}[]
 	job: null | {machineId: string; imageId: string | null; name: string; phase: string; message?: string; done: boolean; error: string | null}
+	saving?: null | {mac: string; imageId: string; name: string; phase: string; done: boolean; error: string | null}
+	kept?: {files: number; bytes: number; downloading: number}
 	serving: boolean
 }
 
@@ -57,7 +59,7 @@ export function useNetboot(enabled = true) {
 }
 
 export function useNetbootImages(enabled = true) {
-	return useQuery({queryKey: IMAGES_KEY, queryFn: () => query<NetbootImages>('netboot.images'), enabled, refetchInterval: (q) => (q.state.data?.job && !q.state.data.job.done ? 2_000 : 15_000)})
+	return useQuery({queryKey: IMAGES_KEY, queryFn: () => query<NetbootImages>('netboot.images'), enabled, refetchInterval: (q) => ((q.state.data?.job && !q.state.data.job.done) || (q.state.data?.saving && !q.state.data.saving.done) ? 2_000 : 15_000)})
 }
 
 /** One line for the row that opens this page. */
@@ -176,6 +178,30 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 		})
 		if (ok) runImages('netboot.resetDisk', {mac: d.mac, imageId: d.imageId}, 'It starts fresh next time')
 	}
+	const [saveAs, setSaveAs] = useState<{d: NetbootImages['disks'][number]; label: string} | null>(null)
+	const [saveName, setSaveName] = useState('')
+	const openSave = (d: NetbootImages['disks'][number], label: string) => {
+		const img = imgs.data?.images.find((i) => i.id === d.imageId)
+		setSaveName(`${label}${img ? ` (${img.name})` : ''}`.slice(0, 64))
+		setSaveAs({d, label})
+	}
+	const saveDisk = async () => {
+		if (!saveAs) return
+		const ok = await confirm({
+			title: `Save ${saveAs.label} as a machine?`,
+			body: `Shut ${saveAs.label} down first: its disk stops being shared while it’s copied, and a copy of a running system can be broken. It’s copied into a new machine on this server, “${saveName.trim()}”. ${saveAs.label} keeps its own disk here too.`,
+			confirm: 'Save',
+			icon: 'machine',
+		})
+		if (!ok) return
+		const r = await runImages('netboot.saveDisk', {mac: saveAs.d.mac, imageId: saveAs.d.imageId, name: saveName.trim()})
+		if (r) setSaveAs(null)
+	}
+	const clearKept = async () => {
+		const ok = await confirm({title: 'Clear kept downloads?', body: 'The live images kept here are deleted. The next start of each downloads it again.', confirm: 'Clear', danger: true})
+		if (ok) runImages('netboot.clearKept', undefined, 'Cleared')
+	}
+	const saving = imgs.data?.saving
 	const ownPick = (pick: string) => {
 		const m = /^(run|install):(.+)$/.exec(pick)
 		const img = m && imgs.data?.images.find((i) => i.id === m[2])
@@ -198,7 +224,7 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 				<h1 className="title">Network boot</h1>
 			</div>
 			<p className="muted" style={{margin: '0 6px 14px'}}>
-				Computers on your network can start from a menu of images on this server instead of a USB stick: install Linux, try one live, or run a disk tool. Your router keeps handing out addresses; this server only answers computers asking to start from the network. Each image downloads from its own project when you pick it, so the computer needs internet access.
+				Computers on your network can start from a menu of images on this server instead of a USB stick: install Linux, try one live, or run a disk tool. Your router keeps handing out addresses; this server only answers computers asking to start from the network. Live images download the first time they’re picked and are kept on this server for the next start. Other images download from their own projects each time, so the computer needs internet access.
 			</p>
 
 			{status.isError && (
@@ -443,6 +469,9 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 												Disk on this server for {imgs.data?.images.find((i) => i.id === d.imageId)?.name ?? 'an image'}: {gb(d.bytes)}
 												{d.behind ? ' · a newer version is published' : ''}
 											</span>
+											<button className="btn small" disabled={imagesAct.isPending || Boolean(saving && !saving.done)} onClick={() => openSave(d, m.name || m.mac)}>
+												Save as a machine
+											</button>
 											<button className="btn small" disabled={imagesAct.isPending} onClick={() => resetDisk(d, m.name || m.mac)}>
 												Start fresh
 											</button>
@@ -450,6 +479,17 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 									))}
 							</div>
 						))}
+						{saving && (
+							<div className={`row static${saving.error ? ' update-error' : ''}`} role={saving.error ? 'alert' : 'status'}>
+								<span className="row-ico" style={{'--c': saving.error ? 'var(--red)' : 'var(--accent)'} as CSSProperties}>
+									{!saving.done ? <span className="spinner" /> : <Icon name={saving.error ? 'alert' : 'check'} size={18} />}
+								</span>
+								<span className="main">
+									<b style={{fontWeight: 550}}>{saving.error ? `${saving.name} wasn’t saved` : saving.done ? `${saving.name} is a machine on this server` : `Saving ${saving.name}`}</b>
+									<span>{saving.error ?? (saving.done ? 'Open it in Machines. Push it to the network again from its Options.' : 'Copying its disk')}</span>
+								</span>
+							</div>
+						)}
 						<div className="row static" style={{gap: 10}}>
 							<Field label="Network card address" labelHidden placeholder="aa:bb:cc:dd:ee:ff" value={mac} onChange={(e) => setMac(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && mac.trim() && addMachine()} wrapperClassName="grow" autoComplete="off" spellCheck={false} />
 							<button className="btn small" disabled={busy || !mac.trim()} onClick={addMachine}>
@@ -477,6 +517,23 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 						</Group>
 					)}
 
+					<Group title="Kept on this server" footer="A live image downloads from the internet the first time a computer starts it, and is kept here: later starts come from this server. The least used are cleared when they pass 64 GB.">
+						<Row
+							icon="download"
+							color="var(--teal)"
+							label="Live images kept here"
+							sub={imgs.data?.kept?.downloading ? 'Downloading now' : undefined}
+							value={imgs.data?.kept ? (imgs.data.kept.files ? gb(imgs.data.kept.bytes) : 'None yet') : ''}
+							trailing={
+								imgs.data?.kept?.files ? (
+									<button className="btn small" disabled={imagesAct.isPending} onClick={clearKept}>
+										Clear
+									</button>
+								) : undefined
+							}
+						/>
+					</Group>
+
 					<Group title="On the computer">
 						<div className="row static" style={{display: 'block', paddingBlock: 12}}>
 							<ul className="muted" style={{margin: 0, paddingLeft: 18, lineHeight: 1.5}}>
@@ -488,6 +545,24 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 					</Group>
 				</>
 			)}
+
+			<Sheet open={saveAs !== null} onClose={() => setSaveAs(null)} label="Save as a machine">
+				<SheetHeader title="Save as a machine" subtitle={saveAs ? `${saveAs.label}’s disk becomes a machine on this server` : undefined} onClose={() => setSaveAs(null)} />
+				<form
+					onSubmit={(e) => {
+						e.preventDefault()
+						saveDisk()
+					}}
+				>
+					<Field id="netboot-save-name" label="Machine name" value={saveName} maxLength={64} onChange={(e) => setSaveName(e.target.value)} />
+					<p className="muted" style={{margin: '4px 4px 14px'}}>
+						Everything that computer changed is kept. Use the machine here, change it, then push it to the network again from its Options.
+					</p>
+					<button className="btn primary block" disabled={imagesAct.isPending || !saveName.trim()}>
+						Save
+					</button>
+				</form>
+			</Sheet>
 
 			<Sheet open={publishing !== null} onClose={() => setPublishing(null)} label="Publish a machine">
 				<SheetHeader title={publishing?.imageId ? 'Update the image' : 'Publish a machine'} subtitle="Computers on your network can run it or install it" onClose={() => setPublishing(null)} />

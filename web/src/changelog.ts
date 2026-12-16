@@ -4,6 +4,27 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.164',
+		date: '2026-12-16',
+		title: 'Network boot after an update, and kernels that won’t start',
+		fixed: [
+			'After an update, your own images are shared again: disk sharing left running from before the restart is ended first.',
+			'A computer running one of your images starts its own kernel the way UEFI computers need. If that kernel still restarts the computer, the next start uses MODC’s kernel instead.',
+			'If the image’s start-up fails, its message stays on screen instead of restarting a minute later.',
+		],
+	},
+	{
+		version: '0.9.163',
+		date: '2026-12-15',
+		title: 'Omarchy starts over the network, and tidier Settings',
+		added: [
+			'Try-it-live images download once: this server keeps them, so the next start comes from here. See what’s kept, or clear it, in Network boot.',
+			'Save as a machine: a computer that ran one of your images from this server can become a machine here, with everything it changed. Use it, then push it to the network again.',
+			'Settings has less to scroll: Software update is under Assistant, signed-in devices open from one row, and place, link speed, checking and machine tab order are under More settings.',
+		],
+		fixed: ['Running an Arch-based image (like Omarchy) from this server no longer gets stuck repeating “Maximum function recursion depth”.'],
+	},
+	{
 		version: '0.9.162',
 		date: '2026-12-15',
 		title: 'Network boot asks you, and lives in System',
