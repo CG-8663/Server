@@ -19,7 +19,7 @@ import express from 'express'
 import WebSocket, {WebSocketServer} from 'ws'
 
 import {connectorScriptName} from '../omarchyd/connector.mjs'
-import {cleanHomeWidgets, forecastUrl, placesUrl, readForecast, readPlaces} from '../omarchyd/homeWidgets.mjs'
+import {MAP_ZOOMS, RADAR_URL, RADAR_ZOOMS, cleanHomeWidgets, forecastUrl, mapTileUrl, placesUrl, radarTileUrl, readForecast, readPlaces, readRadar, tileAt} from '../omarchyd/homeWidgets.mjs'
 import {virtualInterface} from '../omarchyd/system.mjs'
 import {dualProtocolServer, fromLocalProxy, wantsUpgrade} from '../omarchyd/tls.mjs'
 import {linkProxy} from '../omarchyd/proxy-link.mjs'
@@ -30,7 +30,7 @@ import {createRemoteGate} from './remote-gate.mjs'
 import {createQuickTransfer, cleanUploadName, transferPlace, PORTAL_JS, portalHtml} from './quick-transfer.mjs'
 import {allowUploadBody} from '../omarchyd/upload-body.mjs'
 
-export const VERSION = '0.9.159'
+export const VERSION = '0.9.162'
 
 /** Close codes the browser may see. 1011 carries why a console was refused. */
 export function relayCloseCode(code) {
@@ -2040,6 +2040,71 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 		}
 	})
 
+	// Rain radar for the weather widget: which frames there are, then the radar and map pictures,
+	// passed on from RainViewer and CARTO so the browser talks only to this server. Kept a few minutes.
+	let radarList = null
+	const radarFrames = async () => {
+		if (radarList && Date.now() - radarList.at < 4 * 60_000) return radarList.value
+		const r = await fetchImpl(RADAR_URL, {signal: AbortSignal.timeout(8000), headers: {accept: 'application/json'}})
+		if (!r.ok) throw new Error(`radar ${r.status}`)
+		const value = readRadar(await r.json())
+		if (!value) throw new Error('radar answer')
+		radarList = {at: Date.now(), value}
+		return value
+	}
+	const tileCache = new Map()
+	const TILE_MAX = 800
+	const passTile = async (res, key, url, maxAge) => {
+		let hit = tileCache.get(key)
+		if (!hit || Date.now() - hit.at > maxAge) {
+			const r = await fetchImpl(url, {signal: AbortSignal.timeout(10_000), headers: {accept: 'image/png', 'user-agent': 'MyOwnDataCenter (self-hosted home server)'}})
+			if (!r.ok) return res.status(r.status === 404 ? 404 : 502).end()
+			const body = Buffer.from(await r.arrayBuffer())
+			if (body.length > 512 * 1024) return res.status(502).end()
+			hit = {at: Date.now(), body, type: /^image\/(png|webp|jpeg)$/.test(r.headers.get('content-type') ?? '') ? r.headers.get('content-type') : 'image/png'}
+			tileCache.delete(key)
+			tileCache.set(key, hit)
+			while (tileCache.size > TILE_MAX) tileCache.delete(tileCache.keys().next().value)
+		}
+		res.set({'Content-Type': hit.type, 'Cache-Control': `private, max-age=${Math.round(maxAge / 1000)}`, 'X-Content-Type-Options': 'nosniff'}).end(hit.body)
+	}
+	api.get('/weather/radar', async (req, res) => {
+		const session = requireSession(req, res)
+		if (!session) return
+		try {
+			const {frames} = await radarFrames()
+			res.set('Cache-Control', 'no-store').json({frames: frames.map((f) => f.time), zooms: RADAR_ZOOMS, credit: {radar: 'RainViewer', map: '© OpenStreetMap contributors, © CARTO'}})
+		} catch {
+			res.status(502).json({error: {code: 'UPSTREAM', message: 'Couldn’t reach the radar service from this server.'}})
+		}
+	})
+	api.get('/weather/radar/:time/:z/:x/:y.png', async (req, res) => {
+		const session = requireSession(req, res)
+		if (!session) return
+		const at = tileAt(req.params.z, req.params.x, req.params.y, RADAR_ZOOMS)
+		if (!at) return res.status(400).end()
+		try {
+			const {host, frames} = await radarFrames()
+			const frame = frames.find((f) => String(f.time) === req.params.time)
+			if (!frame) return res.status(404).end()
+			await passTile(res, `r:${frame.time}:${at.z}:${at.x}:${at.y}`, radarTileUrl(host, frame.path, at), 30 * 60_000)
+		} catch {
+			if (!res.headersSent) res.status(502).end()
+		}
+	})
+	api.get('/weather/map/:style/:z/:x/:y.png', async (req, res) => {
+		const session = requireSession(req, res)
+		if (!session) return
+		const style = req.params.style === 'light' ? 'light' : req.params.style === 'dark' ? 'dark' : null
+		const at = tileAt(req.params.z, req.params.x, req.params.y, MAP_ZOOMS)
+		if (!style || !at) return res.status(400).end()
+		try {
+			await passTile(res, `m:${style}:${at.z}:${at.x}:${at.y}`, mapTileUrl(style, at), 24 * 60 * 60_000)
+		} catch {
+			if (!res.headersSent) res.status(502).end()
+		}
+	})
+
 	// The desktop's own layout and look (wallpaper, style, dock, icons), per account, so every
 	// browser you sign in on shows the same desktop. The browser checks the contents when it reads them.
 	api.get('/desktop', (req, res) => {
@@ -3173,7 +3238,12 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 							})
 							client.on('close', () => upstream.readyState === WebSocket.OPEN && upstream.close(1000))
 							upstream.on('error', () => client.terminate())
-							client.on('error', () => upstream.terminate())
+							// A frame from the connector that can't be read ends its connection without a close
+							// frame (the connector logs only "Connection closed"): say why here.
+							client.on('error', (e) => {
+								console.error(`[server] connector connection: ${String(e?.message ?? e).slice(0, 160)}`)
+								upstream.terminate()
+							})
 							// Keep it open through idle stretches (pings and pongs pass between omarchyd and the connector).
 							upstream.on('ping', (d) => client.readyState === WebSocket.OPEN && client.ping(d))
 							client.on('pong', (d) => upstream.readyState === WebSocket.OPEN && upstream.pong(d))

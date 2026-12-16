@@ -10,7 +10,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import net from 'node:net'
 
-import {createNetbootImages, createNbdGuard, createShareGrants, hostName, imageScript, joinScript, menuLabel, moveJoinTicket, nbdExportName, parseSums, safeArgs} from '../omarchyd/netboot-images.mjs'
+import {createNetbootImages, createNbdGuard, createShareGrants, hostName, imageScript, joinScript, menuLabel, messageScript, moveJoinTicket, nbdExportName, parseSums, safeArgs} from '../omarchyd/netboot-images.mjs'
 import {bootScript} from '../omarchyd/netboot.mjs'
 import {createHash} from 'node:crypto'
 import {mkdir} from 'node:fs/promises'
@@ -100,6 +100,14 @@ test('the start script boots the loader with where the image is, and the image�
 	assert.match(imageScript({...common, mode: 'install', exportName: 'img-bb', firmware: 'bios', args: []}), /modc\.mode=install modc\.nbd=192\.168\.25\.80:10809:img-bb .*modc\.fw=bios modc\.http=192\.168\.25\.80:8069 BOOTIF/)
 	assert.doesNotMatch(run, /modc\.join=/)
 	assert.match(imageScript({...common, mode: 'run', exportName: 'run-aa', join: 'ab'.repeat(16)}), /modc\.http=192\.168\.25\.80:8069 modc\.join=abababababababababababababababab /)
+	// Not sent and not started are told apart: a refused start on UEFI is Secure Boot, not network boot being off.
+	assert.match(run, /^boot \|\| goto refused$/m)
+	assert.match(run, /:failed\necho This server did not send the loader\. Check that network boot is on\.\ngoto back\n/)
+	assert.match(run, /:refused\necho This computer would not start the loader\. Secure Boot is probably on\.\n[\s\S]*?Turn Secure Boot off[^\n]*\n:back\n/)
+	const bios = imageScript({...common, mode: 'install', exportName: 'img-bb', firmware: 'bios', args: []})
+	assert.match(bios, /:refused\necho This computer would not start the loader\.\n:back\n/)
+	assert.doesNotMatch(bios, /Secure Boot/)
+	for (const line of run.split('\n').filter((l) => l.startsWith('echo '))) assert.doesNotMatch(line, /['"$\\]/, 'nothing iPXE would read as quoting or a setting')
 	// On the menu: run on any 64-bit PC, install only where the firmware matches.
 	const menu = bootScript({images: [{id: '0123456789', name: 'Lab desktop', firmware: 'bios'}]})
 	assert.match(menu, /^iseq \$\{arch\} x86_64 && item modc_run_0123456789 \$\{space\} Lab desktop: run from this server \|\|$/m)
@@ -192,6 +200,72 @@ test('the loader is downloaded once and must match its checksums', async () => {
 		sums = `${sha(files.vmlinuz)}  vmlinuz\n${sha(files['loader.img'])}  loader.img\n`
 		const pinned = createNetbootImages({dataDir, fetchImpl, loader: {...loader, sha256: {vmlinuz: 'f'.repeat(64), 'loader.img': sha(files['loader.img'])}}, ports, log: () => {}})
 		await assert.rejects(pinned.startServing(), /doesn’t match its checksum/)
+	})
+})
+
+test('a new loader release downloads while the one here keeps working, then replaces it; if it can’t download, the old one stays', async () => {
+	await withDir(async (dataDir) => {
+		const rel = {r1: {vmlinuz: Buffer.from('kernel one'), 'loader.img': Buffer.alloc(100, 1)}, r2: {vmlinuz: Buffer.from('kernel two'), 'loader.img': Buffer.alloc(100, 2)}}
+		const fetched = []
+		let down = false
+		let gate = null
+		const fetchImpl = async (url) => {
+			const [r, name] = url.split('/').slice(-2)
+			fetched.push(`${r}/${name}`)
+			if (gate) await gate
+			if (down || !rel[r]) return {ok: false, status: 503, arrayBuffer: async () => Buffer.alloc(0)}
+			const files = rel[r]
+			const body = name === 'SHA256SUMS' ? Buffer.from(`${sha(files.vmlinuz)}  vmlinuz\n${sha(files['loader.img'])}  loader.img\n`) : files[name]
+			return {ok: true, status: 200, arrayBuffer: async () => body}
+		}
+		const ports = {nbd: await freePort(), http: await freePort()}
+		const at = (r) => createNetbootImages({dataDir, fetchImpl, ports, loader: {release: r, files: ['vmlinuz', 'loader.img'], base: `https://example.test/${r}`, sha256: null, maxBytes: 1e6}, spawnImpl: () => ({once() {}, stderr: null, exitCode: 1, kill() {}}), log: () => {}})
+		const dir = join(dataDir, 'netboot', 'loader')
+		// A server from before releases were noted: loader 1's files in the loader folder, no RELEASE.
+		await mkdir(dir, {recursive: true})
+		for (const [f, b] of Object.entries(rel.r1)) await writeFile(join(dir, f), b)
+		await writeFile(join(dir, 'SHA256SUMS'), `${sha(rel.r1.vmlinuz)}  vmlinuz\n${sha(rel.r1['loader.img'])}  loader.img\n`)
+		// Starting doesn't wait for the download: it goes on (to disk sharing, which needs QEMU here).
+		let release
+		gate = new Promise((r) => (release = r))
+		const two = at('r2')
+		await assert.rejects(two.startServing(), /disk sharing/i)
+		assert.deepEqual(await readFile(join(dir, 'vmlinuz')), rel.r1.vmlinuz, 'loader 1 is still here while 2 downloads')
+		release()
+		gate = null
+		await two.loaderSettled()
+		assert.deepEqual(fetched, ['r2/SHA256SUMS', 'r2/vmlinuz', 'r2/loader.img'])
+		assert.deepEqual(await readFile(join(dir, 'r2', 'vmlinuz')), rel.r2.vmlinuz)
+		assert.equal((await readFile(join(dir, 'RELEASE'), 'utf8')).trim(), 'r2')
+		await assert.rejects(readFile(join(dir, 'vmlinuz')), /ENOENT/, 'the old loader is cleared away once 2 is ready')
+		await assert.rejects(at('r2').startServing(), /disk sharing/i)
+		assert.equal(fetched.length, 3, 'the release it holds isn’t downloaded again')
+		// A newer release that can't download: the one it has keeps working.
+		down = true
+		const three = at('r3')
+		await assert.rejects(three.startServing(), /disk sharing/i)
+		await three.loaderSettled()
+		assert.deepEqual(fetched.slice(3), ['r3/SHA256SUMS'])
+		assert.equal((await readFile(join(dir, 'RELEASE'), 'utf8')).trim(), 'r2')
+		assert.deepEqual(await readFile(join(dir, 'r2', 'vmlinuz')), rel.r2.vmlinuz)
+		// With nothing to start computers with, it waits for the download, and says when it fails.
+		await rm(join(dir, 'r2'), {recursive: true})
+		await assert.rejects(at('r3').startServing(), /didn’t download \(503\)/)
+	})
+})
+
+test('a computer asking before sharing is ready is told so, not “Not found”', async () => {
+	await withDir(async (dataDir) => {
+		const images = createNetbootImages({dataDir, ports: {nbd: 1, http: 2}, loader: {files: [], base: null}, log: () => {}})
+		await mkdir(join(dataDir, 'netboot'), {recursive: true})
+		await writeFile(join(dataDir, 'netboot', 'images.json'), JSON.stringify({images: [{id: '0123456789', name: 'Omarchy', machineId: null, os: 'Linux', firmware: 'efi', versions: [{v: 1, at: 1, token: 'a'.repeat(32), args: []}]}], disks: []}))
+		const who = () => ({name: 'laptop'})
+		const text = await images.script('modc/run/0123456789/aabbccddeeff.ipxe', {serverIp: '192.168.25.80', who})
+		assert.match(text, /^#!ipxe\necho Your own images are not being shared by this server right now\.\n/)
+		assert.match(text, /prompt --timeout 30000 Press any key to go back \|\|\nexit 1\n$/)
+		assert.equal(await images.script('modc/run/9999999999/aabbccddeeff.ipxe', {serverIp: '192.168.25.80', who}), null, 'an image that isn’t here')
+		assert.equal(await images.script('modc/run/0123456789/aabbccddeeff.ipxe', {serverIp: '192.168.25.80', who: () => null}), null, 'a computer that isn’t answered')
+		for (const line of messageScript(['It’s ${x} "q"', 'plain']).split('\n').filter((l) => l.startsWith('echo '))) assert.doesNotMatch(line, /[^\x20-\x7e]|['"$\\{}]/)
 	})
 })
 
@@ -331,6 +405,17 @@ test('the loader’s scripts are plain sh, and installing asks for the disk and 
 	assert.ok(stage2.indexOf('/claim/${NBD_EXPORT}') < stage2.indexOf('nbd-client'))
 	const build = await readFile(new URL('../scripts/build-netboot-loader.sh', import.meta.url), 'utf8')
 	execFileSync('sh', ['-n'], {input: build})
+	// Network: drivers kept uncompressed (compressed ones were refused when loaded in a batch at start,
+	// network cards included), looked for again each round, and a report when there's still none.
+	assert.ok(build.indexOf("-name '*.ko.zst' -exec zstd -q -d --rm") > 0 && build.indexOf("-name '*.ko.zst' -exec zstd") < build.indexOf('depmod -b /mnt/modc-o'))
+	assert.match(build, /\/usr\/bin\/zstd; do/)
+	const net = init.slice(init.indexOf('for round in'), init.indexOf('net_report() {'))
+	assert.match(net, /link_up "\$i" \|\| continue/)
+	assert.match(net, /xargs -r modprobe -q -b -a/)
+	assert.match(init, /net_report\n\tdie "Take a photo of this screen for help/)
+	assert.match(init, /A network card with no driver here/)
+	assert.match(init, /Missing firmware: \$fw/)
+	assert.match(init, /\*\.ko\.zst\) zstd -q -d --rm "\/run\/s2\$rel"/, 'the image’s own drivers too, in stage 2')
 })
 
 test('a disk stays with the address using it, and a shared image can be installed by more than one', () => {

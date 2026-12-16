@@ -7,6 +7,7 @@ import {useMutation, useQuery, useQueryClient} from '@tanstack/react-query'
 import {mutate, query} from '../api'
 import {useMachines} from '../data'
 import {Icon} from '../icons'
+export {imageNameFor} from './netbootName'
 import {Field, Group, Row, Segmented, Sheet, SheetHeader, StatusPill, Switch, haptic, useConfirm, useToast, type StatusKind} from '../ui'
 
 export type NetbootMachine = {mac: string; name: string; allowed: boolean; account: string | null; next: {pick: string; once: boolean} | null; lastBoot: {pick: string; at: number} | null; lastAsked: number | null}
@@ -37,7 +38,7 @@ export type NetbootImages = {
 }
 
 const KEY = ['netboot.status']
-const IMAGES_KEY = ['netboot.images']
+export const IMAGES_KEY = ['netboot.images']
 const gb = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`)
 const ARCH: Record<string, string> = {bios: 'Older PC (BIOS)', uefi: 'PC (UEFI)', arm64: 'ARM computer', other: 'Not supported here'}
 const wait = (s: number) => (s === 0 ? 'Wait for a choice' : s < 60 ? `${s} seconds` : `${s / 60} minute${s === 60 ? '' : 's'}`)
@@ -55,6 +56,10 @@ export function useNetboot(enabled = true) {
 	return useQuery({queryKey: KEY, queryFn: () => query<NetbootStatus>('netboot.status'), enabled, refetchInterval: 10_000})
 }
 
+export function useNetbootImages(enabled = true) {
+	return useQuery({queryKey: IMAGES_KEY, queryFn: () => query<NetbootImages>('netboot.images'), enabled, refetchInterval: (q) => (q.state.data?.job && !q.state.data.job.done ? 2_000 : 15_000)})
+}
+
 /** One line for the row that opens this page. */
 export function netbootSummary(s?: NetbootStatus) {
 	if (!s) return ''
@@ -69,7 +74,7 @@ export function NetBootPage({onBack}: {onBack?: () => void}) {
 	const confirm = useConfirm()
 	const status = useNetboot()
 	const s = status.data
-	const imgs = useQuery({queryKey: IMAGES_KEY, queryFn: () => query<NetbootImages>('netboot.images'), refetchInterval: (q) => (q.state.data?.job && !q.state.data.job.done ? 2_000 : 15_000)})
+	const imgs = useNetbootImages()
 	const vms = useMachines()
 	const [publishing, setPublishing] = useState<{imageId?: string} | null>(null)
 	const [pubVm, setPubVm] = useState('')

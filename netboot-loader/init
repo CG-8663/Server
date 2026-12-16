@@ -76,7 +76,8 @@ load_drivers
 modprobe -q nbd max_part=16 nbds_max=4
 modprobe -q -a ext4 btrfs xfs f2fs vfat nls_cp437 nls_iso8859_1 dm_mod dm_crypt overlay 2>/dev/null
 
-# The card it started from (BOOTIF), else every wired card in turn.
+# The card it started from (BOOTIF), else every wired card in turn. Each round looks for drivers
+# again: a USB or Thunderbolt adapter can show up after the first look.
 IFACE=""
 cards() {
 	for n in /sys/class/net/*; do
@@ -87,19 +88,61 @@ cards() {
 		echo "$i"
 	done
 }
-try_dhcp() {
-	ip link set "$1" up
-	udhcpc -i "$1" -n -q -t 8 -T 2 -s /etc/modc-dhcp >/dev/null 2>&1
+# Up, then wait for the cable's link (a card takes a few seconds to agree a speed).
+link_up() {
+	ip link set "$1" up 2>/dev/null
+	t=0
+	while [ $t -lt 16 ]; do
+		[ "$(cat "/sys/class/net/$1/carrier" 2>/dev/null)" = 1 ] && return 0
+		sleep 0.5
+		t=$((t + 1))
+	done
+	return 1
 }
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+try_dhcp() {
+	udhcpc -i "$1" -n -q -t 6 -T 3 -s /etc/modc-dhcp >/dev/null 2>&1
+}
+for round in 1 2 3 4 5 6 7 8 9 10 11 12; do
 	for i in $(cards); do
 		if [ -n "$BOOTIF" ] && [ "$(cat "/sys/class/net/$i/address")" != "$BOOTIF" ]; then continue; fi
+		link_up "$i" || continue
 		if try_dhcp "$i"; then IFACE="$i"; break 2; fi
 	done
-	if [ -n "$BOOTIF" ] && [ "$_" -ge 3 ]; then BOOTIF=""; fi
+	if [ -n "$BOOTIF" ] && [ "$round" -ge 3 ]; then BOOTIF=""; fi
+	find /sys/devices -name modalias -exec cat {} + 2>/dev/null | sort -u | xargs -r modprobe -q -b -a 2>/dev/null
 	sleep 2
 done
-[ -n "$IFACE" ] || die "No network: this computer's network card didn't get an address."
+
+# What it found, so the person at the computer (and whoever they ask) can tell why.
+net_report() {
+	found=""
+	for i in $(cards); do
+		found=1
+		drv="$(basename "$(readlink "/sys/class/net/$i/device/driver" 2>/dev/null)" 2>/dev/null)"
+		mac="$(cat "/sys/class/net/$i/address" 2>/dev/null)"
+		if [ "$(cat "/sys/class/net/$i/carrier" 2>/dev/null)" = 1 ]; then
+			say "  $i ($drv, $mac): cable in, but no address came back from your router."
+		else
+			say "  $i ($drv, $mac): no cable link. Check the cable and the port it's in."
+		fi
+	done
+	# Network controllers (PCI class 02) that no driver took.
+	for d in /sys/bus/pci/devices/*; do
+		case "$(cat "$d/class" 2>/dev/null)" in 0x02*) ;; *) continue ;; esac
+		[ -e "$d/driver" ] && continue
+		found=1
+		say "  A network card with no driver here: $(cat "$d/vendor" | cut -c3-):$(cat "$d/device" | cut -c3-)."
+	done
+	[ -n "$found" ] || say "  No wired network card was found. A USB or Thunderbolt adapter: plug it straight into the computer, not a hub or dock."
+	dmesg 2>/dev/null | sed -n 's/.*Direct firmware load for \([^ ]*\) failed.*/\1/p' | sort -u | while read -r fw; do
+		say "  Missing firmware: $fw"
+	done
+}
+if [ -z "$IFACE" ]; then
+	say "No network: this computer's network card didn't get an address."
+	net_report
+	die "Take a photo of this screen for help. Press Enter for a shell to look further (ip link, dmesg)."
+fi
 MAC="$(cat "/sys/class/net/$IFACE/address")"
 say "Network: $IFACE ($(ip -4 -o addr show "$IFACE" | awk '{print $4}'))"
 
@@ -491,6 +534,11 @@ add_module() {
 		rel="${path#"$MODROOT"}"
 		mkdir -p "/run/s2$(dirname "$rel")"
 		cp "$path" "/run/s2$rel"
+		# Uncompressed, as in this loader: a compressed driver can be refused (invalid module format).
+		case "$rel" in
+			*.ko.zst) zstd -q -d --rm "/run/s2$rel" 2>/dev/null || true ;;
+			*.ko.xz) unxz "/run/s2$rel" 2>/dev/null || true ;;
+		esac
 		for fw in $(modinfo -b "$MODROOT" -k "$KVER" -F firmware "$path" 2>/dev/null); do
 			for base in "$ROOT_MNT/usr/lib/firmware" "$ROOT_MNT/lib/firmware"; do
 				for f in "$base/$fw" "$base/$fw.zst" "$base/$fw.xz"; do

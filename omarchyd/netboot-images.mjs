@@ -40,8 +40,10 @@ const NAME = /^[\p{L}\p{N} ._'()+&-]{1,40}$/u
  * SHA256SUMS from the same release (and against `sha256` here once a release is pinned).
  */
 export const LOADER = {
-	release: 'netboot-loader-1',
-	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-1',
+	// 2: drivers uncompressed (1's network drivers didn't load on most real computers), and it says why
+	// when there's no network.
+	release: 'netboot-loader-2',
+	base: 'https://github.com/MyOwnDataCenter/Server/releases/download/netboot-loader-2',
 	files: ['vmlinuz', 'loader.img'],
 	sha256: null,
 	maxBytes: 400 * 1024 * 1024,
@@ -105,10 +107,21 @@ export function imageScript({serverIp, httpPort, nbdPort, exportName, mode, name
 		`echo Loading ${menuLabel(label)} from ${serverIp}...`,
 		`kernel ${base}/vmlinuz ${words.join(' ')} || goto failed`,
 		`initrd ${base}/loader.img || goto failed`,
-		'boot || goto failed',
+		'boot || goto refused',
 		':failed',
 		'echo This server did not send the loader. Check that network boot is on.',
-		'prompt --timeout 15000 Press any key to go back ||',
+		'goto back',
+		// Downloaded, then the computer wouldn't start it: on UEFI that's Secure Boot (the loader isn't signed).
+		':refused',
+		...(firmware === 'bios'
+			? ['echo This computer would not start the loader.']
+			: [
+					'echo This computer would not start the loader. Secure Boot is probably on.',
+					'echo The menu starts with Secure Boot on, but this image needs it off:',
+					'echo Turn Secure Boot off in the firmware settings of this computer, then start from the network again.',
+				]),
+		':back',
+		'prompt --timeout 30000 Press any key to go back ||',
 		'exit 1',
 		'',
 	].join('\n')
@@ -447,6 +460,12 @@ export function joinScript({username, hash, command = '', input = ''}) {
 	return lines.join('\n')
 }
 
+/** An iPXE script that only says something, then goes back to the menu. Lines are plain ASCII. */
+export function messageScript(lines) {
+	const safe = (l) => String(l).replace(/[^\x20-\x7e]/g, '').replace(/[${}\\'"]/g, '').trim()
+	return ['#!ipxe', ...lines.map((l) => `echo ${safe(l)}`), 'prompt --timeout 30000 Press any key to go back ||', 'exit 1', ''].join('\n')
+}
+
 // ---- QMP: talking to qemu-storage-daemon -----------------------------------------------------
 
 export function createQmp(path) {
@@ -582,6 +601,9 @@ export function createNetbootImages({
 	let qmp = null
 	let httpServer = null
 	let serving = false
+	let ready = false // sharing has started: disks can be shared and the loader is here
+	let liveLoader = null // the folder computers get the loader from
+	let loaderUpgrade = null // a newer loader downloading while the one here keeps working
 	let stopping = false
 	let guard = null
 	let localPort = 0
@@ -716,7 +738,8 @@ export function createNetbootImages({
 					res.writeHead(404, {'content-type': 'text/plain'}).end('Not found\n')
 					return
 				}
-				const file = join(loaderDir, m[1])
+				if (!liveLoader) return void res.writeHead(503).end()
+				const file = join(liveLoader, m[1])
 				const st = await stat(file).catch(() => null)
 				if (!st?.isFile()) return void res.writeHead(404).end()
 				res.writeHead(200, {'content-type': 'application/octet-stream', 'content-length': st.size, 'cache-control': 'no-store'})
@@ -743,6 +766,7 @@ export function createNetbootImages({
 			await startHttp()
 			await startDaemon()
 			await shareAll()
+			ready = true
 		} catch (e) {
 			await stopServing()
 			if (e?.code === 'EADDRINUSE') throw new Error(`Something else on this server already uses port ${e.port ?? ports.http}.`)
@@ -753,6 +777,7 @@ export function createNetbootImages({
 	async function stopServing() {
 		stopping = true
 		serving = false
+		ready = false
 		qmp?.close()
 		qmp = null
 		if (daemon) {
@@ -828,17 +853,30 @@ export function createNetbootImages({
 	async function script(name, {serverIp, who, clientIp, knownIp}) {
 		await load()
 		const m = /^modc\/(run|install)\/([0-9a-f]{10})\/([0-9a-f]{12})\.ipxe$/.exec(name)
-		if (!m || !serving || !serverIp) return null
+		if (!m || !serverIp) return null
 		const [, mode, imageId, machex] = m
 		const mac = machex.match(/../g).join(':')
-		const ip = normalizeIp(clientIp)
-		// The script carries the export name. Only the address this card asked from receives it.
-		if (!ip || ip !== normalizeIp(knownIp)) return null
 		const allowed = who(mac)
 		if (!allowed) return null
 		const img = image(imageId)
 		if (!img) return null
-		const host = hostName(allowed.name, mac)
+		// Asked before sharing is ready (the loader downloading, say) or while it isn't working: say so,
+		// rather than "Not found". These lines carry no export name, so they don't need the learned address.
+		if (!serving) return messageScript(['Your own images are not being shared by this server right now.', 'In MODC, open Network boot to see why.'])
+		if (!ready) return messageScript(['This server is still getting ready to share images.', 'Try again in a minute.'])
+		const ip = normalizeIp(clientIp)
+		// The script carries the export name. Only the address this card asked from receives it.
+		if (!ip || ip !== normalizeIp(knownIp)) return null
+		try {
+			return await scriptFor({mode, img, machex, mac, host: hostName(allowed.name, mac), serverIp, ip, allowed})
+		} catch (e) {
+			log(`[netboot] ${img.name} for ${mac}: ${e?.message ?? e}`)
+			return messageScript([`This server could not share ${menuLabel(img.name)}.`, 'In MODC, open Network boot to see why.'])
+		}
+	}
+
+	async function scriptFor({mode, img, machex, mac, host, serverIp, ip, allowed}) {
+		const imageId = img.id
 		if (mode === 'install') {
 			const v = latest(img)
 			await addExport(baseExport(v), join(versionDir(img.id, v.v), 'disk.qcow2'), false)
@@ -861,17 +899,50 @@ export function createNetbootImages({
 
 	// ---- publishing ----
 
-	// The loader's kernel and start-up: downloaded once, checked, kept.
+	// The loader's kernel and start-up: downloaded once per release, checked, kept. Each release has
+	// its own folder (older servers kept one in the loader folder itself). A server that holds an older
+	// release keeps starting computers with it while the new one downloads, then switches; if the
+	// download fails it keeps the old one. Only a server with no loader at all waits for it.
+	const releaseName = /^[\w.-]{1,64}$/
+	async function validIn(dir) {
+		const sums = parseSums(await readFile(join(dir, 'SHA256SUMS'), 'utf8').catch(() => ''))
+		for (const f of loader.files) {
+			const want = loader.sha256?.[f] ?? sums[f]
+			const buf = want ? await readFile(join(dir, f)).catch(() => null) : null
+			if (!buf || sha256(buf) !== want) return false
+		}
+		return true
+	}
 	async function ensureLoader() {
 		await mkdir(loaderDir, {recursive: true, mode: 0o755})
-		const local = parseSums(await readFile(join(loaderDir, 'SHA256SUMS'), 'utf8').catch(() => ''))
-		let ok = true
-		for (const f of loader.files) {
-			const want = loader.sha256?.[f] ?? local[f]
-			const buf = want ? await readFile(join(loaderDir, f)).catch(() => null) : null
-			if (!buf || sha256(buf) !== want) ok = false
+		const want = loader.release && releaseName.test(loader.release) ? loader.release : null
+		const held = (await readFile(join(loaderDir, 'RELEASE'), 'utf8').catch(() => '')).trim()
+		if (want && held === want && (await validIn(join(loaderDir, want)))) {
+			liveLoader = join(loaderDir, want)
+			return
 		}
-		if (ok) return
+		// What there is to start computers with now.
+		if (held && releaseName.test(held) && (await validIn(join(loaderDir, held)))) liveLoader = join(loaderDir, held)
+		else if (await validIn(loaderDir)) liveLoader = loaderDir
+		else liveLoader = null
+		if (liveLoader && (!want || !loader.base)) return
+		if (!loader.base) throw new Error('The network boot loader isn’t on this server')
+		const target = want ? join(loaderDir, want) : loaderDir
+		const job = download(target).then(async () => {
+			const old = liveLoader
+			liveLoader = target
+			if (want) await writeAtomic(join(loaderDir, 'RELEASE'), `${want}\n`, {mode: 0o644})
+			if (old && old !== target) log(`[netboot] loader ${want ?? ''} is ready`)
+			if (old === loaderDir && target !== loaderDir) for (const f of [...loader.files, 'SHA256SUMS']) await rm(join(loaderDir, f), {force: true})
+			else if (old && old !== target) await rm(old, {recursive: true, force: true})
+		})
+		if (!liveLoader) return job
+		loaderUpgrade = job
+			.catch((e) => log(`[netboot] keeping the loader already here: ${want} didn’t download (${e?.message ?? e})`))
+			.finally(() => (loaderUpgrade = null))
+	}
+	async function download(dir) {
+		await mkdir(dir, {recursive: true, mode: 0o755})
 		if (!loader.base) throw new Error('The network boot loader isn’t on this server')
 		const get = async (name) => {
 			const res = await fetchImpl(`${loader.base}/${name}`, {redirect: 'follow', signal: AbortSignal.timeout(10 * 60_000)})
@@ -882,14 +953,16 @@ export function createNetbootImages({
 		}
 		const sumsText = (await get('SHA256SUMS')).toString('utf8')
 		const sums = parseSums(sumsText)
+		const got = {}
 		for (const f of loader.files) {
 			const want = loader.sha256?.[f] ?? sums[f]
 			if (!want) throw new Error(`The loader release doesn’t list ${f}`)
 			const buf = await get(f)
 			if (sha256(buf) !== want) throw new Error(`The loader’s ${f} doesn’t match its checksum`)
-			await writeAtomic(join(loaderDir, f), buf, {mode: 0o644})
+			got[f] = buf
 		}
-		await writeAtomic(join(loaderDir, 'SHA256SUMS'), sumsText, {mode: 0o644})
+		for (const f of loader.files) await writeAtomic(join(dir, f), got[f], {mode: 0o644})
+		await writeAtomic(join(dir, 'SHA256SUMS'), sumsText, {mode: 0o644})
 	}
 
 	// The machine's own kernel arguments, when its guest agent can say (nice to have, not needed).
@@ -1088,5 +1161,5 @@ export function createNetbootImages({
 		}
 	}
 
-	return {load, status, publish, remove, rename: rename_, resetDisk, startServing, stopServing, script, menuImages, sweep, ports, isServing: () => serving}
+	return {load, status, publish, remove, rename: rename_, resetDisk, startServing, stopServing, script, menuImages, sweep, ports, isServing: () => serving, loaderSettled: () => loaderUpgrade ?? Promise.resolve()}
 }
