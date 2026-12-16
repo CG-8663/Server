@@ -18,8 +18,9 @@ const MAX_KEYMAP = 200 * 1024
 const MODEL = 'pc105'
 const UNAVAILABLE = 'This server could not load that keyboard layout.'
 
-// A layout, or a layout with a variant: `de`, `de(nodeadkeys)`.
-const LAYOUT_ID = /^([a-z0-9_]{1,20})(?:\(([a-z0-9_]{1,30})\))?$/
+// A layout, or a layout with a variant: `de`, `de(nodeadkeys)`, `us(altgr-intl)`, `de(T3)`.
+// The first character is never `-`, so the name cannot be read as an xkbcli flag.
+const LAYOUT_ID = /^([A-Za-z0-9_][A-Za-z0-9_-]{0,19})(?:\(([A-Za-z0-9_][A-Za-z0-9_-]{0,29})\))?$/
 
 const SHIFT = 1
 const ALTGR = 128

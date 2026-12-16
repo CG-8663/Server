@@ -69,6 +69,21 @@ layouts:
   brief: 'en'
   description: English (US)
   iso639: ['eng']
+- layout: 'us'
+  variant: 'altgr-intl'
+  brief: 'en'
+  description: English (US, alt international)
+  iso639: ['eng']
+- layout: 'de'
+  variant: 'T3'
+  brief: 'de'
+  description: German (T3)
+  iso639: ['deu']
+- layout: 'us'
+  variant: '-intl'
+  brief: 'en'
+  description: Not a flag
+  iso639: ['eng']
 options:
 - name: caps:none
   description: Caps Lock is disabled
@@ -91,6 +106,8 @@ test('the layouts come from xkbcli, US first, with variants', () => {
 		{id: 'at', label: 'German (Austria)'},
 		{id: 'de', label: 'German'},
 		{id: 'de(nodeadkeys)', label: 'German (no dead keys)'},
+		{id: 'us(altgr-intl)', label: 'English (US, alt international)'},
+		{id: 'de(T3)', label: 'German (T3)'},
 	])
 	assert.deepEqual(parseLayouts(''), [])
 })
@@ -98,7 +115,9 @@ test('the layouts come from xkbcli, US first, with variants', () => {
 test('only a plain layout name, or a layout with a variant, is accepted', () => {
 	assert.deepEqual(splitLayoutId('de'), {layout: 'de', variant: ''})
 	assert.deepEqual(splitLayoutId('de(nodeadkeys)'), {layout: 'de', variant: 'nodeadkeys'})
-	for (const bad of ['', 'DE', 'de nodeadkeys', '../de', 'de(', 'de;id', null, 7, 'x'.repeat(40)]) assert.equal(splitLayoutId(bad), null, String(bad))
+	assert.deepEqual(splitLayoutId('us(altgr-intl)'), {layout: 'us', variant: 'altgr-intl'})
+	assert.deepEqual(splitLayoutId('de(T3)'), {layout: 'de', variant: 'T3'})
+	for (const bad of ['', 'de nodeadkeys', '../de', 'de(', 'de;id', '-de', 'us(-intl)', 'de(--help)', null, 7, 'x'.repeat(40)]) assert.equal(splitLayoutId(bad), null, String(bad))
 })
 
 test('how-to-type output becomes evdev keys', () => {
