@@ -291,11 +291,13 @@ identity() {
 			fi
 		fi
 		mkdir -p "$R/var/lib/modc-netboot"
+		# A marker in the image this was copied from belongs to that other computer.
+		rm -f "$R/var/lib/modc-netboot/joined"
 		printf '%s\n' "$1" > "$R/var/lib/modc-netboot/identity"
 		sync
 	fi
-	# Already created. A later boot does not create it again.
-	if [ -f "$R/var/lib/modc-netboot/joined" ]; then
+	# Already created for this copy. A later boot does not create it again.
+	if [ "$(cat "$R/var/lib/modc-netboot/joined" 2>/dev/null)" = "$1" ]; then
 		mount -o remount,ro "$R" 2>/dev/null
 		return 0
 	fi

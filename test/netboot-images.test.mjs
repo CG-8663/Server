@@ -408,6 +408,8 @@ test('the loader’s scripts are plain sh, and installing asks for the disk and 
 	assert.ok(init.indexOf('/claim/${NBD_EXPORT}') < init.indexOf('nbd-client'), 'the address is claimed before the disk is opened')
 	const ident = init.slice(init.indexOf('identity() {'), init.indexOf('pick_disk() {'))
 	assert.equal(ident.includes('= "$1" ] && return 0'), false, 'a disk that already has its machine id does not skip the account')
+	assert.ok(ident.indexOf('rm -f "$R/var/lib/modc-netboot/joined"') > 0 && ident.indexOf('rm -f "$R/var/lib/modc-netboot/joined"') < ident.indexOf('> "$R/var/lib/modc-netboot/identity"'), 'a copied disk drops the account marker it inherited')
+	assert.match(ident, /modc-netboot\/joined" 2>\/dev\/null\)" = "\$1"/, 'only this copy’s own marker counts as already created')
 	assert.ok(ident.indexOf('modc-netboot/identity') < ident.indexOf('http://${HTTP}/join/${JOIN}'), 'the machine id is written before the account is fetched')
 	assert.ok(ident.includes('"$joined" != 1') && ident.indexOf('"$joined" != 1') < ident.lastIndexOf('modc-netboot/joined'), 'a failed account is not marked done, so the next start tries again')
 	assert.match(ident, /ConditionPathExists=!\/var\/lib\/modc-netboot\/joined/)
