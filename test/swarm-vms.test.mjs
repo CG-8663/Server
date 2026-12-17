@@ -261,6 +261,18 @@ test('restarting Alpine continues the connector wait and keeps the catalog shell
 	assert.doesNotMatch(userData, /systemctl/)
 })
 
+test('an old Up Linux machine keeps the wheel group and the python package', async () => {
+	const calls = []
+	const old = {...box, name: 'Up', osId: 'up-0.2.0-dev-amd64'}
+	const {machines} = await readyWithBox(calls, {machine: old})
+	await machines.procedures['machines.updateCloudInit'].run({id: 'abcd1234', username: 'chris', hostname: 'box', sshKeys: []}, {auth: {role: 'owner'}})
+	const userData = calls.find((c) => c.name === 'vm-seed')?.args?.files?.['user-data'] ?? ''
+	assert.match(userData, /groups: \[wheel\]/)
+	assert.match(userData, /'python'/)
+	assert.doesNotMatch(userData, /python3/)
+	assert.doesNotMatch(userData, /groups: \[sudo\]/)
+})
+
 test('restarting Debian does not start a connector wait', async () => {
 	const calls = []
 	const {machines} = await readyWithBox(calls)
