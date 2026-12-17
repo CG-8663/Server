@@ -215,6 +215,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	const lock = createKeyedLock()
 	const isBusy = (id) => busy.has(id) && !busy.get(id).settling
 	const downloads = new Map() // imageId -> {progress, listeners, promise, pin}
+	const imageWaiters = new Map() // machine id -> image id, while that create is still inside ensureImage
 	// A create that is copying the cached file, or starting from it, holds the path. A newer pin
 	// waits for that read to finish before replacing the file.
 	const imageReaders = new Map()
@@ -429,6 +430,22 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			(e) => (downloads.delete(img.id), failedImages.set(img.id, e.message)),
 		)
 		return entry.promise
+	}
+
+	// While the catalog file is still arriving, every machine waiting on that file shares its percent.
+	// A missing size stays a word: 0% would look like a stuck install.
+	function transferView(id) {
+		const imageId = imageWaiters.get(id)
+		if (!imageId) return null
+		const dl = downloads.get(imageId)
+		if (dl && dl.progress > 0) return {state: 'downloading', progress: dl.progress}
+		return {state: 'downloading'}
+	}
+	function downloadFor(machineId, img) {
+		imageWaiters.set(machineId, img.id)
+		return ensureImage(img).finally(() => {
+			if (imageWaiters.get(machineId) === img.id) imageWaiters.delete(machineId)
+		})
 	}
 
 	// Files already uploaded through Files. Listing never opens an image with QEMU.
@@ -985,6 +1002,7 @@ function domainXml(m, kvm, uuid = '') {
 		const rows = machines.map((m) => {
 			const host = hostOf(m)
 			const b = busy.get(m.id)
+			const transfer = transferView(m.id)
 			let live
 			if (host === 'server') live = STATE[states.get(domain(m.id))]
 			else if (remoteState.has(host)) {
@@ -992,7 +1010,8 @@ function domainXml(m, kvm, uuid = '') {
 				if (m.hostState !== live) persist = true
 				m.hostState = live
 			} else live = m.hostState ?? 'stopped'
-			const state = b?.state ?? (m.state === 'error' ? 'error' : m.state === 'installing' ? 'installing' : (live ?? 'stopped'))
+			const state = transfer?.state ?? (b?.state ?? (m.state === 'error' ? 'error' : m.state === 'installing' ? 'installing' : (live ?? 'stopped')))
+			const progress = transfer ? transfer.progress : b?.progress
 			return {
 				id: m.id,
 				vmid: m.vmid,
@@ -1010,7 +1029,7 @@ function domainXml(m, kvm, uuid = '') {
 				...(m.options?.onBoot ? {onBoot: true} : {}),
 				networkMode: 'nat',
 				portForwards: forwardsFor(m, state),
-				...(b?.progress !== undefined ? {installProgress: b.progress} : {}),
+				...(progress !== undefined ? {installProgress: progress} : {}),
 				...(state === 'error' && m.errorMessage ? {errorMessage: m.errorMessage} : {}),
 				...(m.nixos ? {nixos: true} : {}),
 			}
@@ -1113,9 +1132,16 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function hostCall(hostId, guestId, name, args) {
 		const timeout = vmTimeout(name)
+		const fetching = name === 'vm-fetch'
 		const apply = () => {
 			if (!guestId) return
 			const p = connector?.progress?.(hostId)
+			if (fetching) {
+				const pct = p && p.step === 'download' && typeof p.percent === 'number' ? Math.round(p.percent * 100) : 0
+				if (pct > 0 && pct < 100) busy.set(guestId, {state: 'downloading', progress: pct})
+				else busy.set(guestId, {state: 'downloading'})
+				return
+			}
 			if (p && typeof p.percent === 'number') busy.set(guestId, {state: 'installing', progress: Math.round((p.percent ?? 0) * 100)})
 		}
 		apply()
@@ -1414,7 +1440,7 @@ function domainXml(m, kvm, uuid = '') {
 					}
 					try {
 						if (kind === 'cloud') {
-							const src = await ensureImage(img, (p) => step(5 + Math.floor(p * 0.75)))
+							const src = await downloadFor(id, img)
 							beginImageRead(src)
 							releaseImage = () => endImageRead(src)
 							step(82)
@@ -1427,7 +1453,7 @@ function domainXml(m, kvm, uuid = '') {
 							// Installer ISOs: a blank disk, booted from the installer until something is on it.
 							// The domain keeps the cache path, so hold it through start. QEMU then has the
 							// file open, and a later pin change does not swap the installer out from under it.
-							const iso = img ? await ensureImage(img, (p) => step(5 + Math.floor(p * 0.8))) : local.real
+							const iso = img ? await downloadFor(id, img) : local.real
 							if (img) {
 								beginImageRead(iso)
 								releaseImage = () => endImageRead(iso)
@@ -1736,7 +1762,7 @@ function domainXml(m, kvm, uuid = '') {
 	async function uninstall(input, ctx) {
 		await ready
 		const m = find(input?.id)
-		if (busy.get(m.id)?.state === 'installing') throw new RpcError('CONFLICT', `${m.name} is still being set up`)
+		if (busy.get(m.id)?.state === 'installing' || busy.get(m.id)?.state === 'downloading') throw new RpcError('CONFLICT', `${m.name} is still being set up`)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		if (m.options?.protection && !input?.force) throw new RpcError('PRECONDITION_FAILED', `${m.name} is protected. Turn off Protection in its options to delete it.`)
 		if (hostOf(m) !== 'server') {
@@ -1882,7 +1908,7 @@ function domainXml(m, kvm, uuid = '') {
 		await save()
 	}
 	const writable = (m) => {
-		if (m.state === 'error' || busy.get(m.id)?.state === 'installing') throw new RpcError('PRECONDITION_FAILED', `${m.name} isn’t set up yet`)
+		if (m.state === 'error' || busy.get(m.id)?.state === 'installing' || busy.get(m.id)?.state === 'downloading') throw new RpcError('PRECONDITION_FAILED', `${m.name} isn’t set up yet`)
 	}
 
 	function connectorAbilities(os, given) {
@@ -2475,7 +2501,9 @@ function domainXml(m, kvm, uuid = '') {
 				}
 			}
 		}
-		const live = busy.get(m.id)?.state ?? (m.state === 'error' ? 'error' : remote ? (STATE[inspect?.state] ?? m.hostState ?? 'stopped') : await liveState(m, pace ? {paced: true} : undefined))
+		const transfer = transferView(m.id)
+		const b = busy.get(m.id)
+		const live = transfer?.state ?? (b?.state ?? (m.state === 'error' ? 'error' : remote ? (STATE[inspect?.state] ?? m.hostState ?? 'stopped') : await liveState(m, pace ? {paced: true} : undefined)))
 		const names = m.layout ? targets(m.layout) : new Map()
 		const disks = []
 		const inspectDisks = Array.isArray(inspect?.disks) ? inspect.disks : []
@@ -2501,6 +2529,7 @@ function domainXml(m, kvm, uuid = '') {
 			name: m.name,
 			osId: m.osId,
 			state: live === 'stopped' && m.hibernated ? 'hibernated' : live,
+			...(transfer ? (transfer.progress !== undefined ? {installProgress: transfer.progress} : {}) : (b?.progress !== undefined ? {installProgress: b.progress} : {})),
 			pending: !!m.pending && live === 'running',
 			createdAt: m.createdAt,
 			errorMessage: m.state === 'error' ? m.errorMessage : undefined,
