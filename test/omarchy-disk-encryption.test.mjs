@@ -23,8 +23,11 @@ test('the catalog file has no password, and only Omarchy 4.6 requires encryption
 	const text = await readFile(new URL('../omarchyd/machine-catalog.json', import.meta.url), 'utf8')
 	assert.equal(/password/i.test(text), false)
 	const catalog = JSON.parse(text)
-	const marked = catalog.images.filter((image) => image.requiresDiskEncryption === true).map((image) => image.id)
+	// Released servers read only images. 4.6.1 stays in encryptedImages so they never list it.
+	const marked = [...catalog.images, ...(catalog.encryptedImages ?? [])].filter((image) => image.requiresDiskEncryption === true).map((image) => image.id)
 	assert.deepEqual(marked, ['omarchy-4.6.1-amd64'])
+	assert.equal(catalog.images.some((image) => image.id === 'omarchy-4.6.1-amd64'), false)
+	assert.deepEqual(catalog.encryptedImages.map((image) => image.id), ['omarchy-4.6.1-amd64'])
 	assert.equal(catalog.images.find((image) => image.id === 'omarchy-4.5.0-amd64').requiresDiskEncryption, undefined)
 	const walk = (value, path) => {
 		if (!value || typeof value !== 'object') return

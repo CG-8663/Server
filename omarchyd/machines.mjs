@@ -11,7 +11,9 @@
 // against the publisher's checksum file, then copied per machine. cloud-init sets up the account
 // on first boot; only a SHA-512 crypt hash of the password is written, never the password.
 // An Omarchy image marked requiresDiskEncryption (4.6) also needs a disk passphrase typed at
-// install time. That passphrase is written only into the cidata seed, not the catalog or the machine.
+// install time. That image is listed in encryptedImages, not images: a released server reads only
+// images and would start the install with no passphrase. The passphrase is written only into the
+// cidata seed, not the catalog or the machine.
 // The seed stays attached so the installer can read it. The first stop or restart detaches it and deletes the file.
 import {writeAtomic} from './atomic.mjs'
 import {accountNotice} from './toasts.mjs'
@@ -130,18 +132,39 @@ export function findChecksum(text, file, algorithm) {
 	return null
 }
 
+function acceptCatalogImage(i) {
+	return (
+		i &&
+		/^[a-z0-9][a-z0-9.-]{1,63}$/.test(i.id) &&
+		typeof i.name === 'string' &&
+		/^https:\/\//.test(i.url) &&
+		((/^https:\/\//.test(i.checksums?.url ?? '') && ['sha256', 'sha512'].includes(i.checksums?.algorithm)) || /^[0-9a-f]{64}$/i.test(i.sha256 ?? '')) &&
+		['amd64', 'arm64'].includes(i.arch) &&
+		(i.kind === 'cloud' || (i.kind === 'iso' && (i.install === 'omarchy' || i.install === 'manual')))
+	)
+}
+
+// Released servers read only `images` and ignore every other key. An image that needs a disk
+// passphrase lives in `encryptedImages`, which those servers skip. Listing it in `images` would
+// start an Omarchy 4.6 install with no passphrase, and 4.6 refuses that. A same-named encrypted
+// image is placed just before the plain one, and its id wins if both lists name it.
 function validCatalog(data) {
 	if (!data || data.version !== 1 || !Array.isArray(data.images)) return null
-	const ok = data.images.filter(
-		(i) =>
-			i &&
-			/^[a-z0-9][a-z0-9.-]{1,63}$/.test(i.id) &&
-			typeof i.name === 'string' &&
-			/^https:\/\//.test(i.url) &&
-			((/^https:\/\//.test(i.checksums?.url ?? '') && ['sha256', 'sha512'].includes(i.checksums?.algorithm)) || /^[0-9a-f]{64}$/i.test(i.sha256 ?? '')) &&
-			['amd64', 'arm64'].includes(i.arch) &&
-			(i.kind === 'cloud' || (i.kind === 'iso' && (i.install === 'omarchy' || i.install === 'manual'))),
-	)
+	const extra = (Array.isArray(data.encryptedImages) ? data.encryptedImages : []).filter(acceptCatalogImage)
+	const seen = new Set()
+	const ok = []
+	const take = (image) => {
+		if (seen.has(image.id)) return
+		seen.add(image.id)
+		ok.push(image)
+	}
+	for (const image of data.images) {
+		if (!acceptCatalogImage(image)) continue
+		for (const encrypted of extra) if (encrypted.name === image.name) take(encrypted)
+		if (extra.some((encrypted) => encrypted.id === image.id)) continue
+		take(image)
+	}
+	for (const encrypted of extra) take(encrypted)
 	return ok.length ? ok : null
 }
 
