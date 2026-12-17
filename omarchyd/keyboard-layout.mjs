@@ -8,7 +8,7 @@
 // A stream gets a private copy of that file, so a later save does not change the keymap it started with.
 import {createHash, randomBytes} from 'node:crypto'
 import {execFile} from 'node:child_process'
-import {copyFile, mkdir, readFile, readdir, rm} from 'node:fs/promises'
+import {mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises'
 import {join} from 'node:path'
 
 import {plainObject, readJsonState, writeAtomic} from './atomic.mjs'
@@ -238,7 +238,8 @@ export function createKeyboardLayout({file, dir, xkbcli = runXkbcli, write = wri
 
 	async function sweepStreamCopies() {
 		const names = await readdir(dir).catch(() => [])
-		await Promise.all(names.filter((name) => /^\.stream-[0-9a-f]+\.xkb$/.test(name)).map((name) => rm(join(dir, name), {force: true})))
+		// A leftover copy that cannot be removed must not stop the server from starting.
+		await Promise.all(names.filter((name) => /^\.stream-[0-9a-f]+\.xkb$/.test(name)).map((name) => rm(join(dir, name), {force: true}).catch(() => {})))
 	}
 
 	async function load() {
@@ -316,9 +317,12 @@ export function createKeyboardLayout({file, dir, xkbcli = runXkbcli, write = wri
 			if (!path) return {path: null, keys: null, release: async () => {}}
 			const copy = join(dir, `.stream-${randomBytes(8).toString('hex')}.xkb`)
 			try {
-				await copyFile(path, copy)
+				// Write a private file. The live keymap is replaced on the next save, so a stream never reads it.
+				await writeFile(copy, await readFile(path), {mode: 0o600})
 			} catch {
-				return {path, keys: table, release: async () => {}}
+				await rm(copy, {force: true}).catch(() => {})
+				// The phone and the engine both get the built-in US keymap, so they still agree.
+				return {path: null, keys: null, release: async () => {}}
 			}
 			let released = false
 			return {

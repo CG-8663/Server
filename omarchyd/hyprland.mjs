@@ -3136,12 +3136,15 @@ export function createHyprland({
 			const pendingControl = []
 			const MAX_PENDING_INPUT = 256
 
+			// The engine reads the keymap after it connects. The copy stays until that process has exited.
+			const dropKeymapFile = () => {
+				const drop = releaseKeymap
+				releaseKeymap = async () => {}
+				void drop()
+			}
 			const cleanup = () => {
 				if (cleaned) return
 				cleaned = true
-				const dropKeymap = releaseKeymap
-				releaseKeymap = async () => {}
-				void dropKeymap()
 				focusing = false
 				pendingMoveLine = null
 				pendingControl.length = 0
@@ -3205,7 +3208,10 @@ export function createHyprland({
 				try {
 					child.stdin?.end()
 				} catch {}
-				if (childExited || child.exitCode != null) return
+				if (childExited || child.exitCode != null) {
+					dropKeymapFile()
+					return
+				}
 				try {
 					child.kill('SIGTERM')
 					// Track actual exit (NOT child.killed, which turns true immediately on SIGTERM!)
@@ -3505,6 +3511,7 @@ export function createHyprland({
 					if (proc !== child) return
 					onChildEnd()
 					if (useNative && !sawVideo && !softwareTried && !cleaned && !revoked && ws.readyState === ws.OPEN && beginSoftware()) return
+					dropKeymapFile()
 					stopAudio()
 					activeStreams.delete(entry)
 					ensureRectSyncTimer()

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {EventEmitter} from 'node:events'
-import {mkdir, mkdtemp, readFile, rm, stat, writeFile} from 'node:fs/promises'
+import {chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {PassThrough} from 'node:stream'
@@ -368,6 +368,20 @@ test('load accepts a keymap and key table only when they are the saved layout', 
 	assert.equal(us.keymapPath(), null)
 })
 
+test('a leftover stream keymap that cannot be removed does not stop startup', async () => {
+	const root = await tempDir('keyboard-layout-sweep-')
+	const file = join(root, 'keyboard-layout.json')
+	const dir = join(root, 'keyboard-layout')
+	const keyboard = createKeyboardLayout({file, dir, xkbcli: fakeXkbcli().run})
+	await keyboard.load()
+	await keyboard.set('de')
+	await mkdir(join(dir, '.stream-abcdef.xkb'))
+	const again = createKeyboardLayout({file, dir, xkbcli: fakeXkbcli().run})
+	await again.load()
+	assert.equal(again.snapshot().inUse, 'de')
+	assert.equal((await stat(join(dir, '.stream-abcdef.xkb'))).isDirectory(), true)
+})
+
 test('an open stream keeps the keymap it started with', async () => {
 	const root = await tempDir('keyboard-layout-stream-copy-')
 	const file = join(root, 'keyboard-layout.json')
@@ -395,6 +409,14 @@ test('an open stream keeps the keymap it started with', async () => {
 	await at.release()
 	await assert.rejects(stat(open.path), {code: 'ENOENT'})
 	await assert.rejects(stat(at.path), {code: 'ENOENT'})
+
+	await keyboard.set('de')
+	await chmod(join(dir, 'keymap.xkb'), 0)
+	const denied = await keyboard.streamKeyboard()
+	assert.equal(denied.path, null)
+	assert.equal(denied.keys, null)
+	assert.deepEqual(await readdir(dir).then((names) => names.filter((name) => name.startsWith('.stream-'))), [])
+	await chmod(join(dir, 'keymap.xkb'), 0o600)
 })
 
 test('when the saved layout cannot be loaded, the Desktop falls back to US and says so', async () => {
@@ -554,12 +576,12 @@ test('a stream gets the chosen keymap, and nothing the server was started with d
 				return {ok: false, stdout: '', stderr: 'unknown'}
 			},
 			spawnImpl(cmd, args, options) {
-				spawned.push({cmd, args, env: options?.env})
 				const child = new EventEmitter()
 				child.stdin = new PassThrough()
 				child.stdout = new PassThrough()
 				child.stderr = new PassThrough()
 				child.kill = () => {}
+				spawned.push({cmd, args, env: options?.env, child})
 				return child
 			},
 		})
@@ -586,6 +608,8 @@ test('a stream gets the chosen keymap, and nothing the server was started with d
 		}}
 		assert.equal((await attach()).OMARCHY_SERVER_XKB_KEYMAP, '/data/keyboard-layout/keymap.xkb')
 		assert.deepEqual(sent.findLast((m) => m.type === 'keyboard'), {type: 'keyboard', keys: {z: [21, 0]}})
+		assert.equal(released, 0, 'the keymap stays while the capture process is still running')
+		spawned.findLast((s) => s.args.includes('--mode')).child.emit('exit', null, 'SIGTERM')
 		assert.equal(released, 1)
 		assert.equal('keyboardLayout' in (await hypr.procedures['hyprland.status'].run()), false)
 	} finally {
