@@ -11,11 +11,12 @@ import {after, test} from 'node:test'
 import {fileURLToPath} from 'node:url'
 
 import {openAccounts} from '../omarchyd/accounts.mjs'
+import {writeAtomic} from '../omarchyd/atomic.mjs'
 import {createHyprland} from '../omarchyd/hyprland.mjs'
 import {createKeyboardLayout, parseHowToType, parseLayouts, runXkbcli, splitLayoutId} from '../omarchyd/keyboard-layout.mjs'
 import {startOmarchyd} from '../omarchyd/server.mjs'
 import {ALLOWED} from '../server/app.mjs'
-import {evdevOfChar} from '../web/src/consoleHelpers.ts'
+import {evdevOfChar, freshStreamKeyboard, noteStreamKeyboard} from '../web/src/consoleHelpers.ts'
 
 const tempDirs = []
 after(async () => {
@@ -213,6 +214,189 @@ test('a layout that is not installed, or does not compile, is refused and the ol
 	assert.equal(noCompile.snapshot().layout, 'us')
 })
 
+test('a failed layout list is not cached, and a successful one is', async () => {
+	const root = await tempDir('keyboard-layout-list-')
+	let listResult = {ok: false, stdout: ''}
+	const lists = []
+	const fake = fakeXkbcli()
+	const keyboard = createKeyboardLayout({
+		file: join(root, 'keyboard-layout.json'),
+		dir: join(root, 'keyboard-layout'),
+		xkbcli: async (args) => {
+			if (args[0] === 'list') {
+				lists.push(args)
+				return listResult
+			}
+			return fake.run(args)
+		},
+	})
+	await keyboard.load()
+	assert.deepEqual(await keyboard.layouts(), [{id: 'us', label: 'English (US)'}])
+	assert.deepEqual(await keyboard.layouts(), [{id: 'us', label: 'English (US)'}])
+	assert.equal(lists.length, 2)
+	await assert.rejects(keyboard.set('de'), /Choose a keyboard layout/)
+	assert.equal(lists.length, 3)
+	listResult = {ok: true, stdout: 'layouts:\n'}
+	assert.deepEqual(await keyboard.layouts(), [{id: 'us', label: 'English (US)'}])
+	assert.equal(lists.length, 4)
+	listResult = {ok: true, stdout: LIST}
+	const listed = await keyboard.layouts()
+	assert.ok(listed.some((l) => l.id === 'de'))
+	await keyboard.layouts()
+	assert.equal(lists.length, 5)
+	await keyboard.set('de')
+	assert.equal(lists.length, 5)
+	assert.equal(keyboard.snapshot().inUse, 'de')
+})
+
+test('a failed save leaves the keymap, the key table, and the layout record together', async () => {
+	const root = await tempDir('keyboard-layout-save-')
+	const file = join(root, 'keyboard-layout.json')
+	const dir = join(root, 'keyboard-layout')
+	const keymapPath = join(dir, 'keymap.xkb')
+	const keysPath = join(dir, 'keys.json')
+	let failPath = ''
+	const write = async (path, content, opts) => {
+		if (failPath && path === failPath) {
+			failPath = ''
+			throw new Error('disk full')
+		}
+		return writeAtomic(path, content, opts)
+	}
+	const keyboard = createKeyboardLayout({file, dir, xkbcli: fakeXkbcli().run, write})
+	await keyboard.load()
+	await keyboard.set('de')
+	const keymap = await readFile(keymapPath)
+	const keys = await readFile(keysPath, 'utf8')
+	const record = await readFile(file, 'utf8')
+	assert.match(record, /"layout":"de"/)
+	assert.match(keys, /"layout":"de"/)
+
+	failPath = file
+	await assert.rejects(keyboard.set('at'), /disk full/)
+	assert.deepEqual(await readFile(keymapPath), keymap)
+	assert.equal(await readFile(keysPath, 'utf8'), keys)
+	assert.equal(await readFile(file, 'utf8'), record)
+	assert.equal(keyboard.snapshot().layout, 'de')
+	assert.equal(keyboard.snapshot().inUse, 'de')
+	assert.deepEqual(keyboard.snapshot().keys.z, [21, 0])
+	assert.equal(keyboard.keymapPath(), keymapPath)
+	assert.match(keymap.toString('utf8'), /\/\/ de/)
+
+	failPath = keysPath
+	await assert.rejects(keyboard.set('at'), /disk full/)
+	assert.deepEqual(await readFile(keymapPath), keymap)
+	assert.equal(await readFile(keysPath, 'utf8'), keys)
+	assert.equal(keyboard.snapshot().inUse, 'de')
+
+	failPath = file
+	await assert.rejects(keyboard.set('us'), /disk full/)
+	assert.deepEqual(await readFile(keymapPath), keymap)
+	assert.equal(keyboard.snapshot().inUse, 'de')
+	assert.equal(keyboard.keymapPath(), keymapPath)
+
+	const again = createKeyboardLayout({file, dir, xkbcli: async () => ({ok: false, stdout: ''})})
+	await again.load()
+	assert.equal(again.snapshot().inUse, 'de')
+	assert.deepEqual(again.snapshot().keys.z, [21, 0])
+
+	const freshFile = join(root, 'fresh.json')
+	const freshDir = join(root, 'fresh')
+	failPath = freshFile
+	const fresh = createKeyboardLayout({file: freshFile, dir: freshDir, xkbcli: fakeXkbcli().run, write})
+	await fresh.load()
+	await assert.rejects(fresh.set('de'), /disk full/)
+	assert.equal(fresh.snapshot().layout, 'us')
+	assert.equal(fresh.snapshot().inUse, 'us')
+	assert.equal(fresh.keymapPath(), null)
+	await assert.rejects(stat(join(freshDir, 'keymap.xkb')), {code: 'ENOENT'})
+	await assert.rejects(stat(join(freshDir, 'keys.json')), {code: 'ENOENT'})
+	await assert.rejects(stat(freshFile), {code: 'ENOENT'})
+})
+
+test('load accepts a keymap and key table only when they are the saved layout', async () => {
+	const root = await tempDir('keyboard-layout-match-')
+	const file = join(root, 'keyboard-layout.json')
+	const dir = join(root, 'keyboard-layout')
+	const keymapPath = join(dir, 'keymap.xkb')
+	const keysPath = join(dir, 'keys.json')
+	const keyboard = createKeyboardLayout({file, dir, xkbcli: fakeXkbcli().run})
+	await keyboard.load()
+	await keyboard.set('de')
+	const keymap = await readFile(keymapPath)
+	const keys = await readFile(keysPath, 'utf8')
+	await writeFile(join(dir, '.stream-abcdef.xkb'), 'xkb_keymap { leftover };\n')
+
+	await writeFile(keymapPath, 'xkb_keymap { other };\n')
+	const wrongKeymap = createKeyboardLayout({file, dir, xkbcli: async () => ({ok: false, stdout: ''})})
+	await wrongKeymap.load()
+	assert.equal(wrongKeymap.snapshot().layout, 'de')
+	assert.equal(wrongKeymap.snapshot().inUse, 'us')
+	assert.equal(wrongKeymap.snapshot().keys, null)
+	assert.equal(wrongKeymap.keymapPath(), null)
+	await assert.rejects(stat(join(dir, '.stream-abcdef.xkb')), {code: 'ENOENT'})
+
+	await writeFile(keymapPath, keymap)
+	const parsed = JSON.parse(keys)
+	parsed.layout = 'at'
+	await writeFile(keysPath, `${JSON.stringify(parsed)}\n`)
+	const wrongKeys = createKeyboardLayout({file, dir})
+	await wrongKeys.load()
+	assert.equal(wrongKeys.snapshot().layout, 'de')
+	assert.equal(wrongKeys.snapshot().inUse, 'us')
+	assert.equal(wrongKeys.keymapPath(), null)
+
+	await writeFile(keysPath, '{"z":[21,0]}\n')
+	const raw = createKeyboardLayout({file, dir})
+	await raw.load()
+	assert.equal(raw.snapshot().inUse, 'us')
+	assert.equal(raw.keymapPath(), null)
+
+	await writeFile(keysPath, keys)
+	const restored = createKeyboardLayout({file, dir})
+	await restored.load()
+	assert.equal(restored.snapshot().inUse, 'de')
+	assert.deepEqual(restored.snapshot().keys.z, [21, 0])
+
+	await keyboard.set('us')
+	assert.equal(keyboard.keymapPath(), null)
+	await writeFile(keymapPath, keymap)
+	await writeFile(keysPath, keys)
+	const us = createKeyboardLayout({file, dir})
+	await us.load()
+	assert.deepEqual(us.snapshot(), {layout: 'us', inUse: 'us', damaged: false, keys: null})
+	assert.equal(us.keymapPath(), null)
+})
+
+test('an open stream keeps the keymap it started with', async () => {
+	const root = await tempDir('keyboard-layout-stream-copy-')
+	const file = join(root, 'keyboard-layout.json')
+	const dir = join(root, 'keyboard-layout')
+	const keyboard = createKeyboardLayout({file, dir, xkbcli: fakeXkbcli().run})
+	await keyboard.load()
+	await keyboard.set('de')
+	const open = await keyboard.streamKeyboard()
+	assert.notEqual(open.path, join(dir, 'keymap.xkb'))
+	assert.match(await readFile(open.path, 'utf8'), /\/\/ de/)
+	assert.deepEqual(open.keys.z, [21, 0])
+	await keyboard.set('at')
+	assert.match(await readFile(open.path, 'utf8'), /\/\/ de/)
+	assert.match(await readFile(join(dir, 'keymap.xkb'), 'utf8'), /\/\/ at/)
+	const at = await keyboard.streamKeyboard()
+	assert.match(await readFile(at.path, 'utf8'), /\/\/ at/)
+	assert.notEqual(at.path, open.path)
+	await keyboard.set('us')
+	assert.equal(keyboard.keymapPath(), null)
+	assert.match(await readFile(open.path, 'utf8'), /\/\/ de/)
+	const us = await keyboard.streamKeyboard()
+	assert.equal(us.path, null)
+	assert.equal(us.keys, null)
+	await open.release()
+	await at.release()
+	await assert.rejects(stat(open.path), {code: 'ENOENT'})
+	await assert.rejects(stat(at.path), {code: 'ENOENT'})
+})
+
 test('when the saved layout cannot be loaded, the Desktop falls back to US and says so', async () => {
 	const root = await tempDir('keyboard-layout-fallback-')
 	const file = join(root, 'keyboard-layout.json')
@@ -233,6 +417,22 @@ test('when the saved layout cannot be loaded, the Desktop falls back to US and s
 	const damaged = createKeyboardLayout({file, dir})
 	await damaged.load()
 	assert.deepEqual(damaged.snapshot(), {layout: 'us', inUse: 'us', damaged: true, keys: null})
+})
+
+test('a stream keeps the key table from when it connected', () => {
+	const fresh = freshStreamKeyboard()
+	assert.deepEqual(fresh, {ready: false, keys: null})
+	assert.deepEqual(noteStreamKeyboard(fresh, {type: 'keyboard', keys: null}), {ready: true, keys: null})
+	const de = noteStreamKeyboard(freshStreamKeyboard(), {type: 'keyboard', keys: {z: [21, 0]}})
+	assert.equal(de.ready, true)
+	assert.deepEqual(de.keys.z, [21, 0])
+	assert.equal(noteStreamKeyboard(de, {type: 'meta', width: 1}), de)
+	assert.equal(noteStreamKeyboard(de, null), de)
+	const next = noteStreamKeyboard(freshStreamKeyboard(), {type: 'keyboard', keys: {y: [44, 0]}})
+	assert.deepEqual(next.keys.y, [44, 0])
+	assert.equal(de.keys.z[0], 21)
+	assert.equal(noteStreamKeyboard(fresh, {type: 'keyboard', keys: 7}).keys, null)
+	assert.equal(noteStreamKeyboard(fresh, {type: 'keyboard', keys: []}).keys, null)
 })
 
 test('a phone types the keys of the chosen layout, and US without one', () => {
@@ -337,6 +537,7 @@ test('a stream gets the chosen keymap, and nothing the server was started with d
 	const monitors = [{id: 0, name: 'eDP-1', x: 0, y: 0, width: 1920, height: 1200, scale: 1, refreshRate: 60, dpmsStatus: true, activeWorkspace: {id: 1}}]
 	const clients = [{address: '0x55a1b2c3d4e0', title: 'Chrome', class: 'chromium', workspace: {id: 1}, at: [10, 10], size: [1200, 800], mapped: true, floating: false, fullscreen: false, pid: 1234}]
 	const spawned = []
+	const sent = []
 	const outside = process.env.OMARCHY_SERVER_XKB_KEYMAP
 	process.env.OMARCHY_SERVER_XKB_KEYMAP = '/outside/keymap.xkb'
 	try {
@@ -367,7 +568,9 @@ test('a stream gets the chosen keymap, and nothing the server was started with d
 			ws.OPEN = 1
 			ws.readyState = 1
 			ws.bufferedAmount = 0
-			ws.send = () => {}
+			ws.send = (data) => {
+				if (typeof data === 'string') sent.push(JSON.parse(data))
+			}
 			ws.close = () => {
 				ws.readyState = 3
 			}
@@ -376,8 +579,14 @@ test('a stream gets the chosen keymap, and nothing the server was started with d
 			return spawned.findLast((s) => s.args.includes('--mode')).env
 		}
 		assert.equal('OMARCHY_SERVER_XKB_KEYMAP' in (await attach()), false)
-		keymap = '/data/keyboard-layout/keymap.xkb'
+		assert.deepEqual(sent.findLast((m) => m.type === 'keyboard'), {type: 'keyboard', keys: null})
+		let released = 0
+		keymap = {path: '/data/keyboard-layout/keymap.xkb', keys: {z: [21, 0]}, release: () => {
+			released++
+		}}
 		assert.equal((await attach()).OMARCHY_SERVER_XKB_KEYMAP, '/data/keyboard-layout/keymap.xkb')
+		assert.deepEqual(sent.findLast((m) => m.type === 'keyboard'), {type: 'keyboard', keys: {z: [21, 0]}})
+		assert.equal(released, 1)
 		assert.equal('keyboardLayout' in (await hypr.procedures['hyprland.status'].run()), false)
 	} finally {
 		if (outside === undefined) delete process.env.OMARCHY_SERVER_XKB_KEYMAP
@@ -439,10 +648,18 @@ test('Settings has the Desktop keyboard choice, for the owner, in More settings'
 	const view = await readFile(new URL('../web/src/DesktopKeyboard.tsx', import.meta.url), 'utf8')
 	assert.match(view, /isOwner\(user\.data\)/)
 	assert.match(view, /system\.setKeyboardLayout/)
+	assert.match(view, /refresh: \['system\.keyboardLayout'\]/)
 	assert.match(view, /label="Desktop keyboard"/)
 	assert.doesNotMatch(view, /[Cc]onsole|VNC/)
+	const save = await readFile(new URL('../web/src/screens/formSheet.tsx', import.meta.url), 'utf8')
+	assert.match(save, /invalidateQueries\(\{queryKey: \[key\]\}\)/)
 	const phone = await readFile(new URL('../web/src/HyprlandView.tsx', import.meta.url), 'utf8')
-	assert.match(phone, /evdevOfChar\(ch, keyboardLayout\.data\?\.keys\)/)
+	assert.match(phone, /streamKeyboardRef\.current = freshStreamKeyboard\(\)/)
+	assert.match(phone, /streamKeyboardRef\.current = noteStreamKeyboard\(streamKeyboardRef\.current, msg\)/)
+	assert.equal(phone.match(/streamKeyboardRef\.current =/g)?.length, 2)
+	assert.match(phone, /evdevOfChar\(ch, table\.keys\)/)
+	assert.match(phone, /if \(!table\.ready\) return/)
+	assert.doesNotMatch(phone, /useKeyboardLayout|keyboardLayout\.data/)
 	assert.match(phone, /IntlBackslash: 86/)
 	assert.match(phone, /getModifierState\('AltGraph'\)/)
 })

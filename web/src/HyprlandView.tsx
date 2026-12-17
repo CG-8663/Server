@@ -15,8 +15,7 @@ import {
 	createRttStats,
 	updateRttStats,
 } from './hyprlandStreamState.mjs'
-import {bindConsoleWheel, clampZoom, createClipEchoFilter, desktopOperationNotice, evdevOfChar, evdevOfKey, nextTwoFingerGesture, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
-import {useKeyboardLayout} from './data'
+import {bindConsoleWheel, clampZoom, createClipEchoFilter, desktopOperationNotice, evdevOfChar, evdevOfKey, freshStreamKeyboard, nextTwoFingerGesture, noteStreamKeyboard, phoneFingerLift, phoneKeyboardInset, phoneKeyboardVisible, phoneSecondFingerTap, reconcilePointerIds, renderBackingSize, shouldSendConsoleInput, stalePointersOnPrimary} from './consoleHelpers'
 import {RADIO_SELECTOR, rovingKeyDown} from './roving'
 import {DesktopLimitBanner} from './DesktopLimitBanner'
 import {QuietMenu} from './QuietMenu'
@@ -881,8 +880,8 @@ export function HyprlandView({
 		if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({type: 'keyframe'}))
 	}
 
-	// The layout of the machine's virtual keyboard, so text from a phone keyboard presses the right keys.
-	const keyboardLayout = useKeyboardLayout()
+	// The key table for this desktop stream. It is the one the capture engine loaded, and it stays until the socket is replaced.
+	const streamKeyboardRef = useRef(freshStreamKeyboard())
 
 	const profilesQ = useQuery({
 		queryKey: ['hyprland.profiles'],
@@ -1211,6 +1210,8 @@ export function HyprlandView({
 	}, [address])
 
 	useEffect(() => {
+		// A new socket loads the keymap again. Drop the previous stream's key table until this one says which it loaded.
+		streamKeyboardRef.current = freshStreamKeyboard()
 		reportedFailure.current = false
 		let gotFirstFrame = false
 		const report = (reason: string) => {
@@ -1717,6 +1718,10 @@ export function HyprlandView({
 			if (typeof ev.data === 'string') {
 				try {
 					const msg = JSON.parse(ev.data)
+					if (msg.type === 'keyboard') {
+						streamKeyboardRef.current = noteStreamKeyboard(streamKeyboardRef.current, msg)
+						return
+					}
 					if (msg.type === 'meta') {
 						currentW = Number(msg.width) || 0
 						currentH = Number(msg.height) || 0
@@ -2507,9 +2512,11 @@ export function HyprlandView({
 		el.focus({preventScroll: true})
 	}
 	const sendPhoneText = (text: string) => {
+		const table = streamKeyboardRef.current
+		if (!table.ready) return
 		const chars = [...text.replace(/\r\n?/g, '\n')]
 		chars.forEach((ch, i) => {
-			const step = evdevOfChar(ch, keyboardLayout.data?.keys)
+			const step = evdevOfChar(ch, table.keys)
 			if (!step) return
 			const mods = step.mods | phoneModRef.current
 			window.setTimeout(() => {

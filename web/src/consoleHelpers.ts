@@ -434,6 +434,23 @@ export function evdevOfKey(name: string): number | null {
 	return EVDEV_NAMED[name] ?? null
 }
 
+// The key table a desktop stream types with. It arrives in the stream's keyboard message, which is
+// the layout the capture engine loaded. A later layout query is not that message, so an open stream
+// keeps its table until the socket is replaced.
+export type StreamKeyboard = {ready: boolean; keys: LayoutKeys}
+
+export function freshStreamKeyboard(): StreamKeyboard {
+	return {ready: false, keys: null}
+}
+
+export function noteStreamKeyboard(state: StreamKeyboard, msg: {type?: unknown; keys?: unknown} | null | undefined): StreamKeyboard {
+	if (!msg || msg.type !== 'keyboard') return state
+	const keys = msg.keys
+	if (keys == null) return {ready: true, keys: null}
+	if (typeof keys !== 'object' || Array.isArray(keys)) return {ready: true, keys: null}
+	return {ready: true, keys: keys as LayoutKeys}
+}
+
 // How much of the layout viewport the phone keyboard covers. The phone's own Hide key
 // often leaves the typing field focused, so the highlight follows this inset, not focus.
 // The address bar moves the viewport by less than the threshold; a keyboard is taller.

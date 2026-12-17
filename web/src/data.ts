@@ -68,7 +68,8 @@ export function useMachineTabs() {
 	})
 }
 
-/** The keyboard layout of this server's Desktop. `keys` is how a phone types each character, null for US. */
+/** The keyboard layout of this server's Desktop. `keys` is how a phone types each character, null for US.
+ *  A desktop stream does not read this. Saving a layout invalidates it so the next read is not stuck for this minute. */
 export function useKeyboardLayout() {
 	return useQuery({
 		queryKey: ['system.keyboardLayout'],

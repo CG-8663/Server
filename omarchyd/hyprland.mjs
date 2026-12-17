@@ -456,13 +456,30 @@ export function createHyprland({
 	}
 
 	// The environment for a capture engine. The keyboard layout is the product's setting, so an
-	// OMARCHY_SERVER_XKB_KEYMAP left in this process's environment does not decide it.
+	// OMARCHY_SERVER_XKB_KEYMAP left in this process's environment does not decide it. The keymap
+	// for this stream is added when the engine starts.
 	async function streamEnv() {
 		const env = await discoverEnv()
 		if (!env) return env
 		const {OMARCHY_SERVER_XKB_KEYMAP: _outside, ...rest} = env
-		const keymap = await Promise.resolve(keymapFile()).catch(() => null)
-		return keymap ? {...rest, OMARCHY_SERVER_XKB_KEYMAP: keymap} : rest
+		return rest
+	}
+
+	// The keymap this stream's engine will read, and the key table that types on it. Taken together
+	// when the engine starts. A path of null is the built-in US keymap.
+	async function streamKeymap() {
+		let chosen
+		try {
+			chosen = await Promise.resolve(keymapFile())
+		} catch {
+			return null
+		}
+		if (!chosen) return {path: null, keys: null, release: async () => {}}
+		if (typeof chosen === 'string') return {path: chosen, keys: null, release: async () => {}}
+		if (typeof chosen !== 'object') return {path: null, keys: null, release: async () => {}}
+		const path = typeof chosen.path === 'string' && chosen.path ? chosen.path : null
+		const release = typeof chosen.release === 'function' ? async () => Promise.resolve(chosen.release()).catch(() => {}) : async () => {}
+		return {path, keys: chosen.keys ?? null, release}
 	}
 
 	async function hyprctl(args) {
@@ -2907,16 +2924,40 @@ export function createHyprland({
 				return args
 			}
 
+			let releaseKeymap = async () => {}
+			const chosen = await streamKeymap()
+			if (!chosen) {
+				try {
+					ws.close(1011, 'Keyboard layout could not be read')
+				} catch {}
+				return
+			}
+			if (closedEarly || revoked || ws.readyState !== ws.OPEN) {
+				await chosen.release()
+				return
+			}
+			releaseKeymap = chosen.release
+			if (chosen.path) env.OMARCHY_SERVER_XKB_KEYMAP = chosen.path
+			else delete env.OMARCHY_SERVER_XKB_KEYMAP
+			try {
+				ws.send(JSON.stringify({type: 'keyboard', keys: chosen.keys ?? null}))
+			} catch {}
 			let child
-			if (useNative) {
-				const args = ['--mode', cleanMode, '--fps', String(cleanFps), '--bitrate', String(curBitrate), '--codec', curCodec, '--vaapi-device', vaapiDevice]
-				if (curQuality) args.push('--quality', String(curQuality))
-				if (cleanComp) args.push('--compression', String(cleanComp))
-				if (cleanAddr) args.push('--address', cleanAddr)
-				if (resolvedOutput) args.push('--output', resolvedOutput)
-				child = spawnImpl(nativePath, args, {env, stdio: ['pipe', 'pipe', 'pipe']})
-			} else {
-				child = spawnImpl('python3', pythonArgs(hardwareEncodeFailed || !deviceThere), {env, stdio: ['pipe', 'pipe', 'pipe']})
+			try {
+				if (useNative) {
+					const args = ['--mode', cleanMode, '--fps', String(cleanFps), '--bitrate', String(curBitrate), '--codec', curCodec, '--vaapi-device', vaapiDevice]
+					if (curQuality) args.push('--quality', String(curQuality))
+					if (cleanComp) args.push('--compression', String(cleanComp))
+					if (cleanAddr) args.push('--address', cleanAddr)
+					if (resolvedOutput) args.push('--output', resolvedOutput)
+					child = spawnImpl(nativePath, args, {env, stdio: ['pipe', 'pipe', 'pipe']})
+				} else {
+					child = spawnImpl('python3', pythonArgs(hardwareEncodeFailed || !deviceThere), {env, stdio: ['pipe', 'pipe', 'pipe']})
+				}
+			} catch (err) {
+				await releaseKeymap()
+				releaseKeymap = async () => {}
+				throw err
 			}
 
 			entry = {child, ws, mode: cleanMode, address: cleanAddr, output: resolvedOutput, native: useNative, codec: curCodec, fps: cleanFps, bitrate: curBitrate, quality: curQuality, compression: cleanComp}
@@ -3098,6 +3139,9 @@ export function createHyprland({
 			const cleanup = () => {
 				if (cleaned) return
 				cleaned = true
+				const dropKeymap = releaseKeymap
+				releaseKeymap = async () => {}
+				void dropKeymap()
 				focusing = false
 				pendingMoveLine = null
 				pendingControl.length = 0

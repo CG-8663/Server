@@ -5,8 +5,10 @@
 //
 // The Desktop engines (hypr-rail-capture.c, hypr-stream.py) read the keymap from the file named by
 // OMARCHY_SERVER_XKB_KEYMAP and use their built-in US keymap when there is none or it cannot be read.
+// A stream gets a private copy of that file, so a later save does not change the keymap it started with.
+import {createHash, randomBytes} from 'node:crypto'
 import {execFile} from 'node:child_process'
-import {mkdir, readFile, rm} from 'node:fs/promises'
+import {copyFile, mkdir, readFile, readdir, rm} from 'node:fs/promises'
 import {join} from 'node:path'
 
 import {plainObject, readJsonState, writeAtomic} from './atomic.mjs'
@@ -135,15 +137,25 @@ function argsFor({layout, variant}) {
 	return ['--rules', 'evdev', '--model', MODEL, '--layout', layout, ...(variant ? ['--variant', variant] : [])]
 }
 
-function validFile(value) {
-	return plainObject(value) && typeof value.layout === 'string' && splitLayoutId(value.layout) !== null
+function digestOf(bytes) {
+	return createHash('sha256').update(bytes).digest('hex')
 }
 
 function validKeys(value) {
 	return plainObject(value) && Object.values(value).every((v) => Array.isArray(v) && v.length >= 2 && v.length <= 3 && v.every((n) => Number.isInteger(n) && n >= 0))
 }
 
-export function createKeyboardLayout({file, dir, xkbcli = runXkbcli} = {}) {
+function validFile(value) {
+	return plainObject(value) && typeof value.layout === 'string' && splitLayoutId(value.layout) !== null
+}
+
+// The key table on disk belongs to one layout and one keymap. Anything else is not that layout.
+function storedKeys(value, layout, digest) {
+	if (!plainObject(value) || value.layout !== layout || value.digest !== digest || !validKeys(value.keys)) return null
+	return value.keys
+}
+
+export function createKeyboardLayout({file, dir, xkbcli = runXkbcli, write = writeAtomic} = {}) {
 	const keymapFile = join(dir, 'keymap.xkb')
 	const keysFile = join(dir, 'keys.json')
 	let layout = DEFAULT_LAYOUT
@@ -152,6 +164,36 @@ export function createKeyboardLayout({file, dir, xkbcli = runXkbcli} = {}) {
 	let damaged = false
 	let writing = Promise.resolve()
 	let layoutList = null
+
+	// One save or stream snapshot at a time, so a stream never reads a half-written layout.
+	function enqueue(task) {
+		const run = writing.then(task)
+		writing = run.then(
+			() => {},
+			() => {},
+		)
+		return run
+	}
+
+	async function readOrAbsent(path) {
+		try {
+			return await readFile(path)
+		} catch (error) {
+			if (error?.code === 'ENOENT') return null
+			throw error
+		}
+	}
+
+	// Put the previous file back. False means it could not be put back.
+	async function putBack(path, prev) {
+		try {
+			if (prev == null) await rm(path, {force: true})
+			else await write(path, prev)
+			return true
+		} catch {
+			return false
+		}
+	}
 
 	function snapshot() {
 		return {layout, inUse: ready ? layout : DEFAULT_LAYOUT, damaged, keys: ready ? keys : null}
@@ -163,11 +205,13 @@ export function createKeyboardLayout({file, dir, xkbcli = runXkbcli} = {}) {
 	}
 
 	async function layouts() {
-		if (!layoutList) {
-			const r = await xkbcli(['list'])
-			const parsed = r.ok ? parseLayouts(r.stdout) : []
-			layoutList = parsed.length ? parsed : [{id: DEFAULT_LAYOUT, label: 'English (US)'}]
-		}
+		// A failed or empty list is not remembered. The next call asks xkbcli again.
+		if (layoutList) return layoutList.map((l) => ({...l}))
+		const r = await xkbcli(['list'])
+		if (layoutList) return layoutList.map((l) => ({...l}))
+		const parsed = r.ok ? parseLayouts(r.stdout) : []
+		if (!parsed.length) return [{id: DEFAULT_LAYOUT, label: 'English (US)'}]
+		layoutList = parsed
 		return layoutList.map((l) => ({...l}))
 	}
 
@@ -192,18 +236,31 @@ export function createKeyboardLayout({file, dir, xkbcli = runXkbcli} = {}) {
 		return {keymap, keys: Object.fromEntries(CODEPOINTS.map((cp) => String.fromCodePoint(cp)).filter((ch) => table[ch]).map((ch) => [ch, table[ch]]))}
 	}
 
+	async function sweepStreamCopies() {
+		const names = await readdir(dir).catch(() => [])
+		await Promise.all(names.filter((name) => /^\.stream-[0-9a-f]+\.xkb$/.test(name)).map((name) => rm(join(dir, name), {force: true})))
+	}
+
 	async function load() {
+		// Copies belong to streams of a process that is no longer running.
+		await sweepStreamCopies()
 		const main = await readJsonState(file, {validate: validFile, label: 'omarchyd', log: () => {}})
 		layout = main.status === 'ok' ? main.value.layout : DEFAULT_LAYOUT
 		damaged = main.status !== 'ok' && main.status !== 'missing'
 		ready = false
 		keys = null
-		if (layout === DEFAULT_LAYOUT) return snapshot()
-		// A layout whose files are gone or unreadable falls back to US, and the setting still says what was chosen.
-		const [keymap, table] = await Promise.all([readFile(keymapFile, 'utf8').catch(() => ''), readFile(keysFile, 'utf8').catch(() => '')])
+		// US does not read a keymap file. No file means the Desktop's built-in US keymap.
+		if (layout === DEFAULT_LAYOUT || main.status !== 'ok') return snapshot()
+		const digest = typeof main.value.digest === 'string' ? main.value.digest : ''
+		// A layout whose files are gone, or are not this layout, falls back to US. The setting still says what was chosen.
+		if (!/^[a-f0-9]{64}$/.test(digest)) return snapshot()
+		const [keymap, table] = await Promise.all([readFile(keymapFile).catch(() => null), readFile(keysFile, 'utf8').catch(() => '')])
+		if (!keymap || keymap.length > MAX_KEYMAP || digestOf(keymap) !== digest) return snapshot()
+		const text = keymap.toString('utf8')
+		if (!text.startsWith('xkb_keymap')) return snapshot()
 		try {
-			const parsed = JSON.parse(table)
-			if (keymap.startsWith('xkb_keymap') && validKeys(parsed)) {
+			const parsed = storedKeys(JSON.parse(table), layout, digest)
+			if (parsed) {
 				keys = parsed
 				ready = true
 			}
@@ -211,28 +268,70 @@ export function createKeyboardLayout({file, dir, xkbcli = runXkbcli} = {}) {
 		return snapshot()
 	}
 
+	async function commit(next, made) {
+		const prevKeymap = await readOrAbsent(keymapFile)
+		const prevKeys = await readOrAbsent(keysFile)
+		try {
+			if (made) {
+				const bytes = Buffer.from(made.keymap)
+				const digest = digestOf(bytes)
+				await mkdir(dir, {recursive: true, mode: 0o700})
+				await write(keymapFile, bytes)
+				await write(keysFile, `${JSON.stringify({layout: next, digest, keys: made.keys})}\n`)
+				await write(file, `${JSON.stringify({layout: next, digest})}\n`)
+			} else {
+				await write(file, `${JSON.stringify({layout: next})}\n`)
+			}
+		} catch (error) {
+			// The record was not replaced. Put the keymap and key table back so the three still agree.
+			const keymapBack = await putBack(keymapFile, prevKeymap)
+			const keysBack = await putBack(keysFile, prevKeys)
+			if (!keymapBack || !keysBack) {
+				ready = false
+				keys = null
+			}
+			throw error
+		}
+		layout = next
+		keys = made ? made.keys : null
+		ready = !!made
+		damaged = false
+		if (!made) await Promise.all([rm(keymapFile, {force: true}), rm(keysFile, {force: true})])
+		return snapshot()
+	}
+
 	async function set(next) {
 		if (typeof next !== 'string' || !splitLayoutId(next)) throw new RpcError('BAD_REQUEST', 'Choose a keyboard layout from the list.')
 		if (next !== DEFAULT_LAYOUT && !(await layouts()).some((l) => l.id === next)) throw new RpcError('BAD_REQUEST', 'Choose a keyboard layout from the list.')
 		const made = next === DEFAULT_LAYOUT ? null : await generate(next)
-		// One save at a time. A failed save leaves the layout that was already in use.
-		const run = writing.then(async () => {
-			if (made) {
-				await mkdir(dir, {recursive: true, mode: 0o700})
-				await writeAtomic(keymapFile, made.keymap)
-				await writeAtomic(keysFile, `${JSON.stringify(made.keys)}\n`)
-			}
-			await writeAtomic(file, `${JSON.stringify({layout: next})}\n`)
-			layout = next
-			keys = made ? made.keys : null
-			ready = !!made
-			damaged = false
-			if (!made) await Promise.all([rm(keymapFile, {force: true}), rm(keysFile, {force: true})])
-			return snapshot()
-		})
-		writing = run.then(() => {}, () => {})
-		return run
+		// One save at a time. The layout in memory changes only after the record is written.
+		return enqueue(() => commit(next, made))
 	}
 
-	return {load, set, snapshot, keymapPath, layouts}
+	/** Keymap and key table for a stream that is starting. `path` null is the built-in US keymap. */
+	function streamKeyboard() {
+		return enqueue(async () => {
+			const path = keymapPath()
+			const table = ready ? keys : null
+			if (!path) return {path: null, keys: null, release: async () => {}}
+			const copy = join(dir, `.stream-${randomBytes(8).toString('hex')}.xkb`)
+			try {
+				await copyFile(path, copy)
+			} catch {
+				return {path, keys: table, release: async () => {}}
+			}
+			let released = false
+			return {
+				path: copy,
+				keys: table,
+				release: async () => {
+					if (released) return
+					released = true
+					await rm(copy, {force: true}).catch(() => {})
+				},
+			}
+		})
+	}
+
+	return {load, set, snapshot, keymapPath, layouts, streamKeyboard}
 }

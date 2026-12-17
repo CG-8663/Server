@@ -1396,7 +1396,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		home,
 		wayvncCtlPath: join(dirname(desktopVncSocket), 'wayvncctl'),
 		onRemoteUnlock: markRemoteSignIn,
-		keymapFile: () => keyboard.keymapPath(),
+		keymapFile: () => keyboard.streamKeyboard(),
 		...hyprlandOptions,
 	})
 	clipboardWrite.run = (text) => hyprland.procedures['hyprland.clipboardWrite'].run({text})
