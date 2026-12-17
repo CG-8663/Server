@@ -10,6 +10,11 @@
 // a bundled copy as fallback). Images are cloud images: downloaded from the publisher, checked
 // against the publisher's checksum file, then copied per machine. cloud-init sets up the account
 // on first boot; only a SHA-512 crypt hash of the password is written, never the password.
+// An Omarchy image marked requiresDiskEncryption (4.6) also needs a disk passphrase typed at
+// install time. That image is listed in encryptedImages, not images: a released server reads only
+// images and would start the install with no passphrase. The passphrase is written only into the
+// cidata seed, not the catalog or the machine.
+// The seed stays attached so the installer can read it. The first stop or restart detaches it and deletes the file.
 import {writeAtomic} from './atomic.mjs'
 import {accountNotice} from './toasts.mjs'
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
@@ -26,7 +31,7 @@ import {fileURLToPath} from 'node:url'
 
 import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fetch-error.mjs'
 import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand, readUntilGateway} from './guest-install.mjs'
-import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchyConfiguration, omarchyCredentials, windowsAnswerFile} from './machine-media.mjs'
+import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchySeedFiles, windowsAnswerFile} from './machine-media.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
 import {RpcError} from './rpc.mjs'
@@ -127,18 +132,39 @@ export function findChecksum(text, file, algorithm) {
 	return null
 }
 
+function acceptCatalogImage(i) {
+	return (
+		i &&
+		/^[a-z0-9][a-z0-9.-]{1,63}$/.test(i.id) &&
+		typeof i.name === 'string' &&
+		/^https:\/\//.test(i.url) &&
+		((/^https:\/\//.test(i.checksums?.url ?? '') && ['sha256', 'sha512'].includes(i.checksums?.algorithm)) || /^[0-9a-f]{64}$/i.test(i.sha256 ?? '')) &&
+		['amd64', 'arm64'].includes(i.arch) &&
+		(i.kind === 'cloud' || (i.kind === 'iso' && (i.install === 'omarchy' || i.install === 'manual')))
+	)
+}
+
+// Released servers read only `images` and ignore every other key. An image that needs a disk
+// passphrase lives in `encryptedImages`, which those servers skip. Listing it in `images` would
+// start an Omarchy 4.6 install with no passphrase, and 4.6 refuses that. A same-named encrypted
+// image is placed just before the plain one, and its id wins if both lists name it.
 function validCatalog(data) {
 	if (!data || data.version !== 1 || !Array.isArray(data.images)) return null
-	const ok = data.images.filter(
-		(i) =>
-			i &&
-			/^[a-z0-9][a-z0-9.-]{1,63}$/.test(i.id) &&
-			typeof i.name === 'string' &&
-			/^https:\/\//.test(i.url) &&
-			((/^https:\/\//.test(i.checksums?.url ?? '') && ['sha256', 'sha512'].includes(i.checksums?.algorithm)) || /^[0-9a-f]{64}$/i.test(i.sha256 ?? '')) &&
-			['amd64', 'arm64'].includes(i.arch) &&
-			(i.kind === 'cloud' || (i.kind === 'iso' && (i.install === 'omarchy' || i.install === 'manual'))),
-	)
+	const extra = (Array.isArray(data.encryptedImages) ? data.encryptedImages : []).filter(acceptCatalogImage)
+	const seen = new Set()
+	const ok = []
+	const take = (image) => {
+		if (seen.has(image.id)) return
+		seen.add(image.id)
+		ok.push(image)
+	}
+	for (const image of data.images) {
+		if (!acceptCatalogImage(image)) continue
+		for (const encrypted of extra) if (encrypted.name === image.name) take(encrypted)
+		if (extra.some((encrypted) => encrypted.id === image.id)) continue
+		take(image)
+	}
+	for (const encrypted of extra) take(encrypted)
 	return ok.length ? ok : null
 }
 
@@ -147,6 +173,20 @@ function catalogInstallKind(img) {
 	if (img?.kind === 'windows') return 'windows'
 	if (img?.kind === 'iso') return img.install === 'omarchy' ? 'omarchy' : 'manual'
 	return 'cloud'
+}
+
+// Only an image explicitly marked requiresDiskEncryption (Omarchy 4.6). A version string, or any
+// other catalog value, is not a passphrase and does not turn encryption on. 4.5 stays unencrypted.
+function diskEncryptionRequired(img, kind) {
+	return kind === 'omarchy' && img?.requiresDiskEncryption === true
+}
+
+// Same limits as the account password, and not trimmed: a LUKS passphrase is exact. The message
+// does not include what was typed.
+function requireDiskEncryptionPassword(input) {
+	const password = String(input?.encryptionPassword ?? '')
+	if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Enter a disk encryption password')
+	return password
 }
 
 // A published disk that already fills its virtual size cannot be shrunk. The catalog sets minDiskGb.
@@ -299,6 +339,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				arch: img.arch,
 				platform: 'linux',
 				requiresCredentials: img.install !== 'manual',
+				...(img.requiresDiskEncryption === true ? {requiresDiskEncryption: true} : {}),
 				...(img.install === 'omarchy' ? {manualSetup: false} : {}),
 				...(img.install === 'manual' ? {manualSetup: true} : {}),
 				state,
@@ -1139,6 +1180,7 @@ function domainXml(m, kvm, uuid = '') {
 				if (!userOk) throw new RpcError('BAD_REQUEST', kind === 'windows' ? 'Use a username of letters, numbers, - and _ (up to 20)' : 'Use a lower-case username: letters, numbers, - and _ (not root)')
 				if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Enter a password for the machine')
 			}
+			const encryptionPassword = diskEncryptionRequired(img, kind) ? requireDiskEncryptionPassword(input) : ''
 			const freeGb = Number(status.freeGb) || 0
 			const needGb = ((Number(img.sizeMb) || 1024) * 3) / 1024 + 2
 			if (freeGb < needGb) throw new RpcError('PRECONDITION_FAILED', `Not enough free space: about ${Math.ceil(needGb)} GB is needed to set it up`)
@@ -1171,6 +1213,8 @@ function domainXml(m, kvm, uuid = '') {
 			})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
+			// Installer media, not a cloud-init seed. The first stop or restart removes seed.iso.
+			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
 			machines.push(m)
 			try {
@@ -1206,10 +1250,7 @@ function domainXml(m, kvm, uuid = '') {
 							guestId: id,
 							name: 'seed',
 							label: 'cidata',
-							files: {
-								'user_configuration.json': JSON.stringify(omarchyConfiguration({host, diskSizeGb})),
-								'user_credentials.json': JSON.stringify(omarchyCredentials({username, hash})),
-							},
+							files: omarchySeedFiles({host, diskSizeGb, username, hash, encryptionPassword}),
 						})
 						step(5)
 						await hostCall(hostId, id, 'vm-fetch', {imageId: img.id, catalogUrl})
@@ -1317,6 +1358,7 @@ function domainXml(m, kvm, uuid = '') {
 				if (!userOk) throw new RpcError('BAD_REQUEST', kind === 'windows' ? 'Use a username of letters, numbers, - and _ (up to 20)' : 'Use a lower-case username: letters, numbers, - and _ (not root)')
 				if (password.length < 1 || password.length > 256 || /[\x00-\x1f\x7f]/.test(password)) throw new RpcError('BAD_REQUEST', 'Enter a password for the machine')
 			}
+			const encryptionPassword = diskEncryptionRequired(img, kind) ? requireDiskEncryptionPassword(input) : ''
 			const fs = await statfs(base)
 			const freeGb = (fs.bavail * fs.bsize) / 1024 ** 3
 			const needGb = img ? ((Number(img.sizeMb) || 1024) * 3) / 1024 + 2 : 4
@@ -1330,6 +1372,8 @@ function domainXml(m, kvm, uuid = '') {
 			const m = normalize({id, name, osId, cores, memoryGb, memoryMb: memoryGb * 1024, diskSizeGb, portForwards: [], createdAt: Date.now(), state: 'installing', options: {agent: true}, layout: layoutFor(kind === 'cloud' ? 'cloud' : kind === 'windows' || local?.platform === 'windows' ? 'windows' : 'iso', dir, img)})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
+			// Installer media, not a cloud-init seed. The first stop or restart removes seed.iso.
+			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
 			machines.push(m)
 			try {
@@ -1346,15 +1390,13 @@ function domainXml(m, kvm, uuid = '') {
 			;(async () => {
 				try {
 					await mkdir(dir, {recursive: true, mode: 0o700})
-					// Account first, so the password isn't held while downloading. Only hashes (or, for
-					// Windows, its own answer-file encoding) are written.
+					// Account first, so the password isn't held while downloading. The account password is
+					// written only as a hash (Windows uses its own answer-file encoding). A disk passphrase,
+					// when this image requires one, is written only into the cidata seed, not the machine record.
 					if (kind === 'cloud') await seed(m, img, {username, password})
 					else if (kind === 'omarchy') {
 						const hash = await hashPassword(password)
-						const seedIso = await mediaIso(m, 'seed', 'cidata', {
-							'user_configuration.json': JSON.stringify(omarchyConfiguration({host, diskSizeGb})),
-							'user_credentials.json': JSON.stringify(omarchyCredentials({username, hash})),
-						})
+						const seedIso = await mediaIso(m, 'seed', 'cidata', omarchySeedFiles({host, diskSizeGb, username, hash, encryptionPassword}))
 						m.layout.disks.push({id: 'seed', role: 'seed', file: seedIso, device: 'cdrom', bus: 'sata', format: 'raw'})
 					} else if (kind === 'windows') {
 						const answer = await mediaIso(m, 'answer', 'OMARCHY_ANSWER', {'autounattend.xml': windowsAnswerFile({computerName: host.toUpperCase(), username, password})})
@@ -1422,12 +1464,45 @@ function domainXml(m, kvm, uuid = '') {
 	}
 
 	// Windows' answer file is only needed while Setup runs (Setup restarts the machine itself, which
-	// keeps it). The first time you stop or restart the machine from here, it's removed.
+	// keeps it). An Omarchy install seed is the same, and it is the only copy of a 4.6 disk passphrase.
+	// The first stop or restart from here detaches that media and deletes the file. Hibernate does not:
+	// the saved domain still names the file, so deleting it would break the next start.
+	async function deleteInstallSeed(m) {
+		if (hostOf(m) !== 'server') {
+			await remoteCall(hostOf(m), 'vm-disk-delete', {guestId: m.id, file: 'seed.iso'})
+			return
+		}
+		await rm(join(vmsDir, m.id, 'seed.iso'), {force: true})
+	}
 	async function dropAnswerFile(m) {
-		if (!m.answerIso) return
-		m.layout.disks = m.layout.disks.filter((d) => d.file !== m.answerIso)
-		await rm(m.answerIso, {force: true})
-		delete m.answerIso
+		const answer = m.answerIso
+		const dropSeed = m.installSeed === true
+		if (!answer && !dropSeed) return
+		// Delete first. A failure leaves the layout and the flag so the next stop can retry, and the
+		// stop itself still succeeds. The layout changes only for a file that is actually gone.
+		let answerGone = !answer
+		let seedGone = !dropSeed
+		try {
+			if (answer) {
+				await rm(answer, {force: true})
+				answerGone = true
+			}
+		} catch {}
+		try {
+			if (dropSeed) {
+				await deleteInstallSeed(m)
+				seedGone = true
+			}
+		} catch {}
+		// Nothing removed: leave the layout and the flag untouched for the next stop.
+		if (!(answer && answerGone) && !(dropSeed && seedGone)) return
+		m.layout.disks = m.layout.disks.filter((d) => {
+			if (answerGone && answer && d.file === answer) return false
+			if (seedGone && (d.role === 'seed' || d.id === 'seed')) return false
+			return true
+		})
+		if (answerGone && answer) delete m.answerIso
+		if (seedGone) delete m.installSeed
 		await save()
 		await define(m).catch(() => {})
 	}
@@ -1503,6 +1578,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			if (pending === 'hibernating') m.hibernated = true
 			if (force) delete m.liveForwards
+			if (pending !== 'starting' && pending !== 'pausing' && pending !== 'resuming' && pending !== 'hibernating') await dropAnswerFile(m)
 			endTask(m, t)
 		} catch (error) {
 			endTask(m, t, error)
@@ -1573,7 +1649,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			if (pending === 'stopping' && verb(domain(m.id))[0] === 'destroy') delete m.liveForwards
 			if (pending === 'hibernating') m.hibernated = true
-			if (pending !== 'starting' && pending !== 'pausing' && pending !== 'resuming') await dropAnswerFile(m)
+			if (pending !== 'starting' && pending !== 'pausing' && pending !== 'resuming' && pending !== 'hibernating') await dropAnswerFile(m)
 			endTask(m, t)
 		} catch (error) {
 			endTask(m, t, error)
@@ -3083,6 +3159,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (d.device === 'disk') disks.push({...d, file: d.id === 'disk0' ? 'disk.qcow2' : `${d.id}.qcow2`, format: 'qcow2'})
 			else if (d.role === 'answer') continue
 			else if (d.role === 'seed') {
+				if (source.installSeed === true) continue
 				if (cloneFrom && guestFile(d.file) === 'seed.iso') disks.push({...d, file: 'seed.iso'})
 			} else if (String(d.file ?? '').startsWith('image:')) disks.push({...d})
 			else if (d.device === 'cdrom') disks.push({...d, file: ''})
@@ -3137,7 +3214,8 @@ function domainXml(m, kvm, uuid = '') {
 					await remoteCall(hostId, 'vm-backup-import', {guestId: id, backupId, disks: diskIds})
 				} else if (cloneFrom) {
 					const diskNames = qcowDisks(cloneFrom).map((d) => guestFile(d.file)).filter((n) => n.endsWith('.qcow2'))
-					const files = (cloneFrom.layout?.disks ?? []).some((d) => d.role === 'seed' && guestFile(d.file) === 'seed.iso') ? ['seed.iso'] : []
+					const copySeed = cloneFrom.installSeed !== true && (cloneFrom.layout?.disks ?? []).some((d) => d.role === 'seed' && guestFile(d.file) === 'seed.iso')
+					const files = copySeed ? ['seed.iso'] : []
 					await remoteCall(hostId, 'vm-guest-copy', {sourceId: cloneFrom.id, destId: id, disks: diskNames, files})
 					if (isNixosGuest(cloneFrom.osId, cloneFrom.nixos)) {
 						const parsed = readJson(await remoteCall(hostId, 'vm-read-nixos-config', {guestId: cloneFrom.id}), {})
@@ -3394,6 +3472,7 @@ function domainXml(m, kvm, uuid = '') {
 						kept.push(copied)
 					} else if (d.role === 'answer') continue
 					else if (d.role === 'seed') {
+						if (m.installSeed === true) continue
 						const src = d.file
 						if (src && (await exists(src))) {
 							const dst = join(dir, 'seed.iso')
