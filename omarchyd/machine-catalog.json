@@ -184,16 +184,16 @@
       "minDiskGb": 40
     },
     {
-      "id": "up-0.3.0-amd64",
+      "id": "up-0.4.0-amd64",
       "familyId": "up",
       "name": "Up Linux",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "arch": "amd64",
       "kind": "cloud",
       "firmware": "efi",
-      "url": "https://github.com/calledtoconstruct/up/releases/download/0.3.0/up-0.3.0-amd64.qcow2",
-      "sha256": "7365b49ec4680aa5e50878d65da468737ab9d60c05efcbe62fdceca242d229cd",
-      "sizeMb": 1967,
+      "url": "https://github.com/calledtoconstruct/up/releases/download/0.4.0/up-0.4.0-amd64.qcow2",
+      "sha256": "88e9da4b6988d3bbc2d71c82cc9b5cc91d0ab6845895ad8b27f3faa0df2d01d2",
+      "sizeMb": 1974,
       "adminGroup": "wheel",
       "minDiskGb": 40
     },
