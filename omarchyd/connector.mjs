@@ -619,7 +619,9 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		if (linkedHost && !linkedContainer) throw new RpcError('BAD_REQUEST', 'That container isn’t valid')
 		const token = randomBytes(24).toString('base64url')
 		for (const [k, p] of pairings) if (p.expires < now()) pairings.delete(k)
-		const ttl = linked || linkedContainer ? GUEST_PAIR_TTL : PAIR_TTL
+		// A network-boot join asks for a longer window: the computer reboots onto the new disk before it enrolls.
+		const requested = Number(input?.ttl)
+		const ttl = Number.isFinite(requested) && requested > 0 ? Math.min(requested, 30 * 60_000) : (linked || linkedContainer ? GUEST_PAIR_TTL : PAIR_TTL)
 		// A name and an icon chosen in Add a computer, for when it joins.
 		const joinName = typeof input?.name === 'string' ? input.name.replace(/\s+/g, ' ').trim().slice(0, 60) : ''
 		let joinLook = null

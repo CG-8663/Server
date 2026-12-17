@@ -31,6 +31,7 @@ import {Icon} from '../icons'
 import {ScreenErrorBoundary} from '../screenBoundary'
 import {haptic, type Prefs} from '../ui'
 import {MachineManager} from '../fleet/MachineManager'
+import {openSettingsPage} from '../desktop/settingsPage'
 import {TransferJobs} from '../transfers/TransferJobs'
 
 
@@ -437,6 +438,7 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 				onAgentDesktop={(agent) => showScreen(agentScreenId(agent.id))}
 				onGuestTerminal={(agent) => showShell({kind: 'agent', id: agent.id, name: agent.name})}
 				onAddComputer={() => setAdding(true)}
+				onNetboot={() => openSettingsPage('netboot')}
 				onCreateVm={() => setCreateHost({id: SERVER_FLEET_ID, name: serverName})}
 				dismissedTutorials={prefs?.dismissedTutorials}
 				onDismissTutorial={(id: TutorialId) => {
