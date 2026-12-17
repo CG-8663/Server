@@ -488,10 +488,18 @@ def do_fetch(args, fetch, data_dir, uname):
         raise HelperError("The catalog isn’t valid")
     if not isinstance(catalog, dict) or catalog.get("version") != 1 or not isinstance(catalog.get("images"), list):
         raise HelperError("The catalog isn’t valid")
+    # An image that needs a disk passphrase is listed beside images, not in it, so a server
+    # that does not ask for the passphrase never offers it. The download still has to find it.
     img = None
-    for item in catalog["images"]:
-        if isinstance(item, dict) and item.get("id") == image_id:
-            img = item
+    for key in ("encryptedImages", "images"):
+        items = catalog.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, dict) and item.get("id") == image_id:
+                img = item
+                break
+        if img is not None:
             break
     if img is None or img.get("arch") != host_arch(uname):
         raise HelperError(ARCH_MESSAGE)
