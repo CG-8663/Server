@@ -137,6 +137,9 @@ const GRANT_MS = 2 * 60 * 60 * 1000
 // A disk grant is only how long a quiet disk stays with one address. Copying the disk and booting
 // it comes after that, so the account ticket stays valid for a day and is then dropped.
 export const TICKET_MS = 24 * 60 * 60 * 1000
+// The connector pairing issued with that account lasts 30 minutes (server.mjs). A stored command
+// older than this is built again, leaving the computer a few minutes to run the new one.
+export const ENROLL_FRESH_MS = 25 * 60 * 1000
 
 function normalizeIp(ip) {
 	const s = String(ip ?? '').replace(/^::ffff:/, '')
@@ -739,7 +742,7 @@ export function createNetbootImages({
 			exportName: t.exportName,
 			at: t.at,
 			used: t.used === true,
-			...(t.built ? {built: true, command: t.command ?? '', input: t.input ?? ''} : {}),
+			...(t.built ? {built: true, command: t.command ?? '', input: t.input ?? '', enrolledAt: t.enrolledAt} : {}),
 		}))
 		ticketsSaved = ticketsSaved
 			.then(async () => {
@@ -763,6 +766,7 @@ export function createNetbootImages({
 				ticket.built = true
 				ticket.command = typeof row.command === 'string' ? row.command : ''
 				ticket.input = typeof row.input === 'string' ? row.input : ''
+				if (Number.isFinite(row.enrolledAt)) ticket.enrolledAt = row.enrolledAt
 			}
 			tickets.set(row.id, ticket)
 		}
@@ -1094,13 +1098,20 @@ export function createNetbootImages({
 		rememberTickets()
 	}
 
+	// The stored connector command is still inside the pairing window. A missing time is not: a ticket
+	// written before that time was kept would otherwise be reused after the pairing had expired.
+	function enrollmentFresh(t) {
+		return t.built === true && Number.isFinite(t.enrolledAt) && now() - t.enrolledAt < ENROLL_FRESH_MS
+	}
+
 	// One account per ticket. A second fetch while the first is still being sent waits for that same
-	// account. It is marked used only after the reply has been fully sent.
+	// account. A stored command older than the pairing window is built again. The ticket is marked
+	// used only after the reply has been fully sent.
 	function accountBody(t) {
-		if (t.script) return Promise.resolve(t.script)
 		if (t.preparing) return t.preparing
-		t.preparing = (async () => {
-			if (!t.built) {
+		if (enrollmentFresh(t) && t.script) return Promise.resolve(t.script)
+		const run = (async () => {
+			if (!enrollmentFresh(t)) {
 				let command = ''
 				let input = ''
 				if (typeof enroll === 'function') {
@@ -1111,15 +1122,23 @@ export function createNetbootImages({
 				t.command = command
 				t.input = input
 				t.built = true
+				t.enrolledAt = now()
+				t.script = null
 				rememberTickets()
 			}
 			t.script = joinScript({username: t.username, hash: t.hash, command: t.command ?? '', input: t.input ?? ''})
 			return t.script
-		})().catch((e) => {
-			t.preparing = null
-			throw e
-		})
-		return t.preparing
+		})()
+		t.preparing = run
+		run.then(
+			() => {
+				if (t.preparing === run) t.preparing = null
+			},
+			() => {
+				if (t.preparing === run) t.preparing = null
+			},
+		)
+		return run
 	}
 
 	async function redeem(id, ip) {

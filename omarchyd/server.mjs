@@ -186,7 +186,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		machineSource: (id) => machines.netbootSource(id),
 		machineSink: (spec) => machines.netbootSink(spec),
 		// First boot of a published image creates the account and enrolls the connector. The pairing
-		// lasts long enough for the computer to reboot onto that disk.
+		// lasts 30 minutes. A ticket can stay open for a day, and a retry after that asks again.
 		enroll: async (info) => {
 			const pairing = await connector.procedures['swarm.pair'].run({
 				terminal: true,

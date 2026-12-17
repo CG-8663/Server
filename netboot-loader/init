@@ -267,31 +267,41 @@ inroot() {
 }
 
 # Its own machine id, SSH host keys and name, once per copy ($1: id).
+# The account is separate: a disk that already has its machine id still creates an account added
+# later. No ticket this boot (none yet, or the list is full) is not success, so the next start tries.
 identity() {
 	R="$ROOT_MNT"
-	[ "$(cat "$R/var/lib/modc-netboot/identity" 2>/dev/null)" = "$1" ] && return 0
-	mount -o remount,rw "$R" 2>/dev/null || return 0
-	new="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-	if [ -f "$R/etc/machine-id" ] && [ ! -L "$R/etc/machine-id" ]; then printf '%s\n' "$new" > "$R/etc/machine-id"; fi
-	if [ -f "$R/var/lib/dbus/machine-id" ] && [ ! -L "$R/var/lib/dbus/machine-id" ]; then printf '%s\n' "$new" > "$R/var/lib/dbus/machine-id"; fi
-	if ls "$R"/etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
-		rm -f "$R"/etc/ssh/ssh_host_*
-		if [ -x "$R/usr/bin/ssh-keygen" ]; then
-			mount --bind /dev "$R/dev" 2>/dev/null
-			chroot "$R" /usr/bin/ssh-keygen -A >/dev/null 2>&1
-			umount "$R/dev" 2>/dev/null
+	if [ "$(cat "$R/var/lib/modc-netboot/identity" 2>/dev/null)" != "$1" ]; then
+		mount -o remount,rw "$R" 2>/dev/null || return 0
+		new="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+		if [ -f "$R/etc/machine-id" ] && [ ! -L "$R/etc/machine-id" ]; then printf '%s\n' "$new" > "$R/etc/machine-id"; fi
+		if [ -f "$R/var/lib/dbus/machine-id" ] && [ ! -L "$R/var/lib/dbus/machine-id" ]; then printf '%s\n' "$new" > "$R/var/lib/dbus/machine-id"; fi
+		if ls "$R"/etc/ssh/ssh_host_*_key >/dev/null 2>&1; then
+			rm -f "$R"/etc/ssh/ssh_host_*
+			if [ -x "$R/usr/bin/ssh-keygen" ]; then
+				mount --bind /dev "$R/dev" 2>/dev/null
+				chroot "$R" /usr/bin/ssh-keygen -A >/dev/null 2>&1
+				umount "$R/dev" 2>/dev/null
+			fi
 		fi
-	fi
-	if [ -n "$NAME" ] && [ ! -e "$R/etc/NIXOS" ] && [ ! -L "$R/etc/hostname" ]; then
-		printf '%s\n' "$NAME" > "$R/etc/hostname"
-		if grep -q '^127\.0\.1\.1[[:space:]]' "$R/etc/hosts" 2>/dev/null; then
-			sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1 $NAME/" "$R/etc/hosts"
+		if [ -n "$NAME" ] && [ ! -e "$R/etc/NIXOS" ] && [ ! -L "$R/etc/hostname" ]; then
+			printf '%s\n' "$NAME" > "$R/etc/hostname"
+			if grep -q '^127\.0\.1\.1[[:space:]]' "$R/etc/hosts" 2>/dev/null; then
+				sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1 $NAME/" "$R/etc/hosts"
+			fi
 		fi
+		mkdir -p "$R/var/lib/modc-netboot"
+		printf '%s\n' "$1" > "$R/var/lib/modc-netboot/identity"
+		sync
 	fi
-	mkdir -p "$R/var/lib/modc-netboot"
-	# The account and the connector come from this server, for this boot only. A bad value is ignored.
-	# A failed fetch is not stamped, so the next start tries again.
+	# Already created. A later boot does not create it again.
+	if [ -f "$R/var/lib/modc-netboot/joined" ]; then
+		mount -o remount,ro "$R" 2>/dev/null
+		return 0
+	fi
+	# A bad value is ignored. A failed fetch is not marked done, so the next start tries again.
 	if echo "$JOIN" | grep -Eq '^[0-9a-f]{16,64}$' && echo "$HTTP" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:[0-9]+$'; then
+		mount -o remount,rw "$R" 2>/dev/null || { mount -o remount,ro "$R" 2>/dev/null; return 0; }
 		say "Creating the account..."
 		joined=0
 		if wget -q -O /tmp/modc-join.sh "http://${HTTP}/join/${JOIN}"; then
@@ -316,7 +326,7 @@ wget -q -O /dev/null "http://${HTTP}/claim/${NBD_EXPORT}/${JOIN}" || true
 wget -q -O /tmp/modc-join.sh "http://${HTTP}/join/${JOIN}" || exit 1
 sh /tmp/modc-join.sh / || { rm -f /tmp/modc-join.sh; exit 1; }
 rm -f /tmp/modc-join.sh
-printf '%s\\n' '${1}' > /var/lib/modc-netboot/identity
+printf '%s\\n' '${1}' > /var/lib/modc-netboot/joined
 rm -f /etc/systemd/system/multi-user.target.wants/modc-retry-join.service
 ENDRETRY
 				chmod 755 "$R/var/lib/modc-netboot/retry-join.sh"
@@ -325,7 +335,7 @@ ENDRETRY
 Description=Finish joining My Own Data Center
 After=network-online.target
 Wants=network-online.target
-ConditionPathExists=!/var/lib/modc-netboot/identity
+ConditionPathExists=!/var/lib/modc-netboot/joined
 
 [Service]
 Type=oneshot
@@ -341,8 +351,9 @@ ENDUNIT
 			mount -o remount,ro "$R" 2>/dev/null
 			return 0
 		fi
+		mkdir -p "$R/var/lib/modc-netboot"
+		printf '%s\n' "$1" > "$R/var/lib/modc-netboot/joined"
 	fi
-	printf '%s\n' "$1" > "$R/var/lib/modc-netboot/identity"
 	sync
 	mount -o remount,ro "$R" 2>/dev/null
 }

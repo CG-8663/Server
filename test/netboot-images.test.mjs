@@ -10,7 +10,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import net from 'node:net'
 
-import {byteReader, createNetbootImages, createNbdGuard, createShareGrants, hostName, imageScript, joinScript, menuLabel, messageScript, moveJoinTicket, nbdExportName, parseSums, reserveJoinTicket, safeArgs, TICKET_MS} from '../omarchyd/netboot-images.mjs'
+import {byteReader, createNetbootImages, createNbdGuard, createShareGrants, ENROLL_FRESH_MS, hostName, imageScript, joinScript, menuLabel, messageScript, moveJoinTicket, nbdExportName, parseSums, reserveJoinTicket, safeArgs, TICKET_MS} from '../omarchyd/netboot-images.mjs'
 import {bootScript} from '../omarchyd/netboot.mjs'
 import {createHash} from 'node:crypto'
 import {mkdir} from 'node:fs/promises'
@@ -407,7 +407,11 @@ test('the loader’s scripts are plain sh, and installing asks for the disk and 
 	assert.ok(retry.indexOf('/claim/${NBD_EXPORT}/${JOIN}') < retry.indexOf('/join/${JOIN}'), 'the installed system claims its new address before it asks for the account')
 	assert.ok(init.indexOf('/claim/${NBD_EXPORT}') < init.indexOf('nbd-client'), 'the address is claimed before the disk is opened')
 	const ident = init.slice(init.indexOf('identity() {'), init.indexOf('pick_disk() {'))
-	assert.ok(ident.includes('"$joined" != 1') && ident.indexOf('"$joined" != 1') < ident.lastIndexOf('modc-netboot/identity'), 'a failed account is not stamped, so the next start tries again')
+	assert.equal(ident.includes('= "$1" ] && return 0'), false, 'a disk that already has its machine id does not skip the account')
+	assert.ok(ident.indexOf('modc-netboot/identity') < ident.indexOf('http://${HTTP}/join/${JOIN}'), 'the machine id is written before the account is fetched')
+	assert.ok(ident.includes('"$joined" != 1') && ident.indexOf('"$joined" != 1') < ident.lastIndexOf('modc-netboot/joined'), 'a failed account is not marked done, so the next start tries again')
+	assert.match(ident, /ConditionPathExists=!\/var\/lib\/modc-netboot\/joined/)
+	assert.equal(ident.includes('ConditionPathExists=!/var/lib/modc-netboot/identity'), false)
 	const stage2 = await readFile(new URL('../netboot-loader/stage2-init', import.meta.url), 'utf8')
 	assert.ok(stage2.indexOf('/claim/${NBD_EXPORT}') < stage2.indexOf('nbd-client'))
 	const build = await readFile(new URL('../scripts/build-netboot-loader.sh', import.meta.url), 'utf8')
@@ -1051,14 +1055,17 @@ test('an install account outlives the disk grant and is still redeemed after a r
 		let now = 1_000_000_000
 		const logs = []
 		let enrolls = 0
+		let hold = null
 		const enroll = async () => {
 			enrolls += 1
+			if (hold) await hold
 			return {command: COMMAND, input: INPUT}
 		}
 		const opts = {now: () => now, enroll, log: (m) => logs.push(String(m))}
 		const who = (mac) => {
 			if (mac === 'aa:bb:cc:00:11:22') return {name: 'Ada', account: {username: 'ada', hash: HASH}}
 			if (mac === 'aa:bb:cc:00:11:33') return {name: 'Bea', account: {username: 'bea', hash: HASH}}
+			if (mac === 'aa:bb:cc:00:11:55') return {name: 'Cam', account: {username: 'cam', hash: HASH}}
 			return null
 		}
 		const ask = (images, hex) => images.script(`modc/run/0123456789/${hex}.ipxe`, {serverIp: '127.0.0.1', who, clientIp: '127.0.0.1', knownIp: '127.0.0.1'})
@@ -1078,6 +1085,26 @@ test('an install account outlives the disk grant and is still redeemed after a r
 			now = issued + TICKET_MS + 1
 			assert.equal((await fetch(`http://127.0.0.1:${first.ports.http}/join/${beaId}`)).status, 404, 'a day later the ticket is no longer accepted')
 			assert.equal(enrolls, 1, 'an expired ticket does not create an account')
+			const cam = await ask(first.images, 'aabbcc001155')
+			const camId = /modc\.join=([0-9a-f]+)/.exec(cam)[1]
+			let releaseHold
+			hold = new Promise((resolve) => {
+				releaseHold = resolve
+			})
+			const ac = new AbortController()
+			const pending = fetch(`http://127.0.0.1:${first.ports.http}/join/${camId}`, {signal: ac.signal})
+			for (let i = 0; enrolls < 2 && i < 100; i++) await new Promise((r) => setTimeout(r, 10))
+			assert.equal(enrolls, 2, 'the cut-off fetch started the pairing')
+			ac.abort()
+			await pending.catch(() => {})
+			releaseHold()
+			hold = null
+			await new Promise((r) => setTimeout(r, 50))
+			now += ENROLL_FRESH_MS + 1
+			const stale = await fetch(`http://127.0.0.1:${first.ports.http}/join/${camId}`)
+			assert.equal(stale.status, 200, 'the ticket is still open after the pairing window')
+			assert.equal(enrolls, 3, 'a stored pairing older than its window is created again')
+			await stale.text()
 		} finally {
 			await first.images.stopServing()
 		}
