@@ -85,6 +85,15 @@ class Lifecycle(unittest.TestCase):
 
             path = handle("fetch", ["debian-12", "https://example.test/catalog.json"], run=run, fetch=fetch_ok, data_dir=d, uid=1000, uname="x86_64")
             self.assertTrue(path.endswith("/vm-images/debian-12"))
+            encrypted = json.dumps({"version": 1, "images": [], "encryptedImages": [{"id": "omarchy-4.6.1-amd64", "arch": "amd64", "kind": "iso", "install": "omarchy", "url": "https://example.test/os.iso", "sha256": digest}]}).encode()
+
+            def fetch_encrypted(url):
+                if url.endswith("catalog.json"):
+                    return encrypted
+                return b"image-bytes"
+
+            enc_path = handle("fetch", ["omarchy-4.6.1-amd64", "https://example.test/catalog.json"], run=run, fetch=fetch_encrypted, data_dir=d, uid=1000, uname="x86_64")
+            self.assertTrue(enc_path.endswith("/vm-images/omarchy-4.6.1-amd64"))
             bad = json.dumps({"version": 1, "images": [{"id": "debian-12", "arch": "amd64", "kind": "cloud", "url": "https://example.test/os.qcow2", "sha256": "00" * 32}]}).encode()
             with self.assertRaises(HelperError) as mismatch:
                 handle("fetch", ["debian-12", "https://example.test/catalog.json"], run=run, fetch=lambda url: bad if url.endswith("catalog.json") else b"image-bytes", data_dir=d, uid=1000)
@@ -407,6 +416,22 @@ class RemoteGuestFiles(unittest.TestCase):
             with self.assertRaises(HelperError):
                 handle("disk-delete", ["abcd1234", "evil.qcow2"], run=run, data_dir=d, uid=1000)
             self.assertEqual(open(outside, encoding="utf-8").read(), "keep")
+            seed = os.path.join(guest, "seed.iso")
+            with open(seed, "w", encoding="utf-8") as fh:
+                fh.write("disk-passphrase")
+            handle("disk-delete", ["abcd1234", "seed.iso"], run=run, data_dir=d, uid=1000)
+            self.assertFalse(os.path.exists(seed))
+            handle("disk-delete", ["abcd1234", "seed.iso"], run=run, data_dir=d, uid=1000)
+            os.symlink(outside, seed)
+            with self.assertRaises(HelperError):
+                handle("disk-delete", ["abcd1234", "seed.iso"], run=run, data_dir=d, uid=1000)
+            with open(outside, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "keep")
+            self.assertTrue(os.path.islink(seed))
+            with self.assertRaises(HelperError):
+                handle("disk-delete", ["abcd1234", "../seed.iso"], run=run, data_dir=d, uid=1000)
+            with open(outside, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "keep")
 
     def test_managedsave_snapshots_monitor_and_usb_do_not_use_a_shell(self):
         log = []

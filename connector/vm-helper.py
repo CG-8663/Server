@@ -488,10 +488,18 @@ def do_fetch(args, fetch, data_dir, uname):
         raise HelperError("The catalog isn’t valid")
     if not isinstance(catalog, dict) or catalog.get("version") != 1 or not isinstance(catalog.get("images"), list):
         raise HelperError("The catalog isn’t valid")
+    # An image that needs a disk passphrase is listed beside images, not in it, so a server
+    # that does not ask for the passphrase never offers it. The download still has to find it.
     img = None
-    for item in catalog["images"]:
-        if isinstance(item, dict) and item.get("id") == image_id:
-            img = item
+    for key in ("encryptedImages", "images"):
+        items = catalog.get(key)
+        if not isinstance(items, list):
+            continue
+        for item in items:
+            if isinstance(item, dict) and item.get("id") == image_id:
+                img = item
+                break
+        if img is not None:
             break
     if img is None or img.get("arch") != host_arch(uname):
         raise HelperError(ARCH_MESSAGE)
@@ -1425,7 +1433,21 @@ def do_disk_resize(args, run, data_dir):
 
 
 def do_disk_delete(args, data_dir):
-    _guest, path = guest_qcow(data_dir, args[0], args[1])
+    guest_id = parse_guest_id(args[0])
+    name = args[1]
+    # The Omarchy installer seed is removed on the first stop or restart. Only this name,
+    # and only inside the guest directory. A missing file is already gone.
+    if name == "seed.iso":
+        guest = guest_root(data_dir, guest_id)
+        path = os.path.join(guest, "seed.iso")
+        refuse_symlink(path)
+        path = require_inside(path, guest)
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return "ok"
+    _guest, path = guest_qcow(data_dir, guest_id, name)
     os.remove(path)
     return "ok"
 

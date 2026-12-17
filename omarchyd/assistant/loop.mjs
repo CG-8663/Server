@@ -69,7 +69,7 @@ function stripSecrets(value) {
 	if (!value || typeof value !== 'object') return value
 	const out = {}
 	for (const [k, v] of Object.entries(value)) {
-		if (k === 'password' || k === 'rootPassword' || k === 'sshKey' || k === 'apiKey' || k === 'credentials' || k === 'defaultPassword' || k === 'accessToken' || k === 'refreshToken' || k === 'idToken') continue
+		if (k === 'password' || k === 'encryptionPassword' || k === 'rootPassword' || k === 'sshKey' || k === 'apiKey' || k === 'credentials' || k === 'defaultPassword' || k === 'accessToken' || k === 'refreshToken' || k === 'idToken') continue
 		out[k] = stripSecrets(v)
 	}
 	return out
@@ -162,6 +162,7 @@ export function publicAction(action) {
 	if (!action || typeof action !== 'object') return action
 	const copy = {...action}
 	delete copy.password
+	delete copy.encryptionPassword
 	delete copy.rootPassword
 	delete copy.sshKey
 	if (action.rpc && typeof action.rpc === 'object') copy.rpc = {path: action.rpc.path, input: plainInput(action.rpc.input)}
@@ -271,6 +272,7 @@ export function namesFromInventory({apps, machines, swarm, usb, os} = {}) {
 		usb: {},
 		usbBound: {},
 		os: os && typeof os === 'object' && !Array.isArray(os) ? os : {},
+		diskEncryption: {},
 	}
 	for (const d of usb?.devices ?? []) {
 		if (d?.id && d?.name) names.usb[d.id] = String(d.name).trim()
@@ -298,7 +300,7 @@ export function cardFor(name, args, names = {}) {
 		if (a.memoryGb != null && a.memoryGb !== '') bits.push(`${a.memoryGb} GB memory`)
 		if (a.diskSizeGb != null && a.diskSizeGb !== '') bits.push(`${a.diskSizeGb} GB disk`)
 		if (a.username) bits.push(`user ${a.username}`)
-		bits.push('You type its password when you approve')
+		bits.push(maps.diskEncryption?.[a.osId] === true ? 'You type its password and its disk password when you approve' : 'You type its password when you approve')
 		return {title: vm ? `Create virtual machine “${vm}”` : 'Create a virtual machine', detail: bits.join(' · ')}
 	}
 	const id = String(a.id ?? '').trim()
@@ -549,7 +551,7 @@ export function cardFor(name, args, names = {}) {
 // Exact names, plurals, and the nested forms (access_token, Authorization). A secret key drops the
 // whole value, including an array of secrets. Array indexes are not keys, so objects inside arrays
 // are walked too.
-const MCP_SECRET = /^(?:password|passphrase|secret|tokens?|api[-_]?keys?|credentials?|authorizations?|(?:access|refresh)[-_]?tokens?)$/i
+const MCP_SECRET = /^(?:password|encryption[-_]?password|passphrase|secret|tokens?|api[-_]?keys?|credentials?|authorizations?|(?:access|refresh)[-_]?tokens?)$/i
 
 function redactArgs(value) {
 	if (Array.isArray(value)) {
@@ -740,6 +742,7 @@ export function createLoop({keys, conversations, runProcedure, fetchImpl, mcpTar
 			const images = await grab('machines.osImages', auth)
 			const img = (Array.isArray(images) ? images : []).find((i) => i?.id === a.osId)
 			if (img?.name) names.os[a.osId] = String(img.name).trim()
+			if (img?.requiresDiskEncryption === true) names.diskEncryption[a.osId] = true
 		}
 		return names
 	}
@@ -858,9 +861,11 @@ export function createLoop({keys, conversations, runProcedure, fetchImpl, mcpTar
 				return {content: 'Theme and wallpaper were already applied for this request. Do not call omarchy_setTheme or omarchy_setBackground again unless they ask for a different look.', state: 'done'}
 			}
 		}
-		const card = cardFor(spec.name, args, await actionNames(auth, spec.name, args))
+		const names = await actionNames(auth, spec.name, args)
+		const card = cardFor(spec.name, args, names)
 		// A valid public key stays on the pending step so Approve can install it. It is not part of rpc.input or the transcript.
 		const sshKey = spec.name === 'containers_create' ? publicSshKey(args.sshKey) : ''
+		const diskEncryption = spec.name === 'machines_create' && names.diskEncryption?.[args.osId] === true
 		const action = await conversations.putAction(auth.userId, conversationId, {
 			kind: 'rpc',
 			toolName: spec.name,
@@ -871,6 +876,7 @@ export function createLoop({keys, conversations, runProcedure, fetchImpl, mcpTar
 			mcp: null,
 			ownerOnly: !!spec.ownerOnly,
 			...(sshKey ? {sshKey} : {}),
+			...(diskEncryption ? {requiresDiskEncryption: true} : {}),
 		})
 		return {action}
 	}
