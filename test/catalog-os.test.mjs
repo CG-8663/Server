@@ -36,7 +36,9 @@ test('the catalog offers the agreed systems and keeps installer ISOs manual', as
 		assert.equal(byId['omarchy-4.5.0-amd64'].requiresCredentials, true)
 		assert.equal(byId['omarchy-4.5.0-amd64'].manualSetup, false)
 		assert.equal(byId['omarchy-4.5.0-amd64'].requiresDiskEncryption, undefined)
-		assert.equal(byId['omarchy-4.6.0-amd64'].requiresDiskEncryption, true)
+		assert.equal(byId['omarchy-4.6.1-amd64'].requiresDiskEncryption, true)
+		assert.equal(byId['omarchy-4.6.0-amd64'], undefined)
+		assert.equal(byId['omarchy-4.5.0-amd64'].version, '4.5.0')
 		for (const id of ['cachyos-desktop-amd64', 'linuxmint-22.3-cinnamon-amd64']) {
 			assert.equal(byId[id].requiresCredentials, false, id)
 			assert.equal(byId[id].manualSetup, true, id)

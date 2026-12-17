@@ -1442,7 +1442,8 @@ function domainXml(m, kvm, uuid = '') {
 
 	// Windows' answer file is only needed while Setup runs (Setup restarts the machine itself, which
 	// keeps it). An Omarchy install seed is the same, and it is the only copy of a 4.6 disk passphrase.
-	// The first stop or restart from here detaches that media and deletes the file.
+	// The first stop or restart from here detaches that media and deletes the file. Hibernate does not:
+	// the saved domain still names the file, so deleting it would break the next start.
 	async function deleteInstallSeed(m) {
 		if (hostOf(m) !== 'server') {
 			await remoteCall(hostOf(m), 'vm-disk-delete', {guestId: m.id, file: 'seed.iso'})
@@ -1454,15 +1455,31 @@ function domainXml(m, kvm, uuid = '') {
 		const answer = m.answerIso
 		const dropSeed = m.installSeed === true
 		if (!answer && !dropSeed) return
+		// Delete first. A failure leaves the layout and the flag so the next stop can retry, and the
+		// stop itself still succeeds. The layout changes only for a file that is actually gone.
+		let answerGone = !answer
+		let seedGone = !dropSeed
+		try {
+			if (answer) {
+				await rm(answer, {force: true})
+				answerGone = true
+			}
+		} catch {}
+		try {
+			if (dropSeed) {
+				await deleteInstallSeed(m)
+				seedGone = true
+			}
+		} catch {}
+		// Nothing removed: leave the layout and the flag untouched for the next stop.
+		if (!(answer && answerGone) && !(dropSeed && seedGone)) return
 		m.layout.disks = m.layout.disks.filter((d) => {
-			if (answer && d.file === answer) return false
-			if (dropSeed && (d.role === 'seed' || d.id === 'seed')) return false
+			if (answerGone && answer && d.file === answer) return false
+			if (seedGone && (d.role === 'seed' || d.id === 'seed')) return false
 			return true
 		})
-		if (answer) await rm(answer, {force: true})
-		if (dropSeed) await deleteInstallSeed(m)
-		if (answer) delete m.answerIso
-		if (dropSeed) delete m.installSeed
+		if (answerGone && answer) delete m.answerIso
+		if (seedGone) delete m.installSeed
 		await save()
 		await define(m).catch(() => {})
 	}
@@ -1538,7 +1555,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			if (pending === 'hibernating') m.hibernated = true
 			if (force) delete m.liveForwards
-			if (pending !== 'starting' && pending !== 'pausing' && pending !== 'resuming') await dropAnswerFile(m)
+			if (pending !== 'starting' && pending !== 'pausing' && pending !== 'resuming' && pending !== 'hibernating') await dropAnswerFile(m)
 			endTask(m, t)
 		} catch (error) {
 			endTask(m, t, error)
@@ -1609,7 +1626,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			if (pending === 'stopping' && verb(domain(m.id))[0] === 'destroy') delete m.liveForwards
 			if (pending === 'hibernating') m.hibernated = true
-			if (pending !== 'starting' && pending !== 'pausing' && pending !== 'resuming') await dropAnswerFile(m)
+			if (pending !== 'starting' && pending !== 'pausing' && pending !== 'resuming' && pending !== 'hibernating') await dropAnswerFile(m)
 			endTask(m, t)
 		} catch (error) {
 			endTask(m, t, error)

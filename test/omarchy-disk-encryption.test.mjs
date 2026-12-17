@@ -1,6 +1,7 @@
 // Omarchy 4.6 refuses an unencrypted autoinstall before it changes the disk. The passphrase is
 // typed at install time and written only into the cidata seed, never the catalog or the machine.
-// That seed stays until the first stop, the same path that drops a Windows answer ISO, then it is deleted.
+// That seed stays until the first stop or restart, the same path that drops a Windows answer ISO, then it is deleted.
+// Hibernate keeps it, because the saved domain still names the file. A delete that fails is retried next time.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
@@ -23,7 +24,7 @@ test('the catalog file has no password, and only Omarchy 4.6 requires encryption
 	assert.equal(/password/i.test(text), false)
 	const catalog = JSON.parse(text)
 	const marked = catalog.images.filter((image) => image.requiresDiskEncryption === true).map((image) => image.id)
-	assert.deepEqual(marked, ['omarchy-4.6.0-amd64'])
+	assert.deepEqual(marked, ['omarchy-4.6.1-amd64'])
 	assert.equal(catalog.images.find((image) => image.id === 'omarchy-4.5.0-amd64').requiresDiskEncryption, undefined)
 	const walk = (value, path) => {
 		if (!value || typeof value !== 'object') return
@@ -212,6 +213,25 @@ test('a 4.6 install carries the typed passphrase, a missing one changes no disk,
 		assert.equal(xmlBefore.includes(DISK), false)
 		assert.match(saved, /seed\.iso/)
 
+		await machines.procedures['machines.hibernate'].run({id: encId})
+		assert.equal((await readFile(seedFile, 'utf8')).includes(DISK), true)
+		assert.match(await readFile(xmlPath, 'utf8'), /seed\.iso/)
+		const hibernated = await readFile(join(dataDir, 'machines/machines.json'), 'utf8')
+		assert.match(hibernated, /"installSeed": true/)
+		assert.match(hibernated, /seed\.iso/)
+
+		await rm(seedFile)
+		await mkdir(seedFile)
+		await machines.procedures['machines.forceStop'].run({id: encId})
+		assert.equal((await stat(seedFile)).isDirectory(), true)
+		const stuck = await readFile(join(dataDir, 'machines/machines.json'), 'utf8')
+		assert.match(stuck, /"installSeed": true/)
+		assert.match(stuck, /seed\.iso/)
+		const xmlStuck = await readFile(xmlPath, 'utf8')
+		assert.match(xmlStuck, /seed\.iso/)
+
+		await rm(seedFile, {recursive: true})
+		await writeFile(seedFile, DISK)
 		await machines.procedures['machines.forceStop'].run({id: encId})
 		await assert.rejects(stat(seedFile))
 		const xmlAfter = await readFile(xmlPath, 'utf8')
