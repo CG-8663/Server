@@ -12,6 +12,7 @@
 // on first boot; only a SHA-512 crypt hash of the password is written, never the password.
 // An Omarchy image marked requiresDiskEncryption (4.6) also needs a disk passphrase typed at
 // install time. That passphrase is written only into the cidata seed, not the catalog or the machine.
+// The seed stays attached so the installer can read it. The first stop or restart detaches it and deletes the file.
 import {writeAtomic} from './atomic.mjs'
 import {accountNotice} from './toasts.mjs'
 import {retryLink, TOAST_LIFE_MS} from './transferRules.mjs'
@@ -1189,6 +1190,8 @@ function domainXml(m, kvm, uuid = '') {
 			})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
+			// Installer media, not a cloud-init seed. The first stop or restart removes seed.iso.
+			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
 			machines.push(m)
 			try {
@@ -1346,6 +1349,8 @@ function domainXml(m, kvm, uuid = '') {
 			const m = normalize({id, name, osId, cores, memoryGb, memoryMb: memoryGb * 1024, diskSizeGb, portForwards: [], createdAt: Date.now(), state: 'installing', options: {agent: true}, layout: layoutFor(kind === 'cloud' ? 'cloud' : kind === 'windows' || local?.platform === 'windows' ? 'windows' : 'iso', dir, img)})
 			if (nixos) m.nixos = true
 			if (kind === 'cloud' || kind === 'omarchy') m.cloudInit = {username, hostname: hostnameFor(name, id), sshKeys: []}
+			// Installer media, not a cloud-init seed. The first stop or restart removes seed.iso.
+			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
 			machines.push(m)
 			try {
@@ -1436,12 +1441,28 @@ function domainXml(m, kvm, uuid = '') {
 	}
 
 	// Windows' answer file is only needed while Setup runs (Setup restarts the machine itself, which
-	// keeps it). The first time you stop or restart the machine from here, it's removed.
+	// keeps it). An Omarchy install seed is the same, and it is the only copy of a 4.6 disk passphrase.
+	// The first stop or restart from here detaches that media and deletes the file.
+	async function deleteInstallSeed(m) {
+		if (hostOf(m) !== 'server') {
+			await remoteCall(hostOf(m), 'vm-disk-delete', {guestId: m.id, file: 'seed.iso'})
+			return
+		}
+		await rm(join(vmsDir, m.id, 'seed.iso'), {force: true})
+	}
 	async function dropAnswerFile(m) {
-		if (!m.answerIso) return
-		m.layout.disks = m.layout.disks.filter((d) => d.file !== m.answerIso)
-		await rm(m.answerIso, {force: true})
-		delete m.answerIso
+		const answer = m.answerIso
+		const dropSeed = m.installSeed === true
+		if (!answer && !dropSeed) return
+		m.layout.disks = m.layout.disks.filter((d) => {
+			if (answer && d.file === answer) return false
+			if (dropSeed && (d.role === 'seed' || d.id === 'seed')) return false
+			return true
+		})
+		if (answer) await rm(answer, {force: true})
+		if (dropSeed) await deleteInstallSeed(m)
+		if (answer) delete m.answerIso
+		if (dropSeed) delete m.installSeed
 		await save()
 		await define(m).catch(() => {})
 	}
@@ -1517,6 +1538,7 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			if (pending === 'hibernating') m.hibernated = true
 			if (force) delete m.liveForwards
+			if (pending !== 'starting' && pending !== 'pausing' && pending !== 'resuming') await dropAnswerFile(m)
 			endTask(m, t)
 		} catch (error) {
 			endTask(m, t, error)
@@ -3097,6 +3119,7 @@ function domainXml(m, kvm, uuid = '') {
 			if (d.device === 'disk') disks.push({...d, file: d.id === 'disk0' ? 'disk.qcow2' : `${d.id}.qcow2`, format: 'qcow2'})
 			else if (d.role === 'answer') continue
 			else if (d.role === 'seed') {
+				if (source.installSeed === true) continue
 				if (cloneFrom && guestFile(d.file) === 'seed.iso') disks.push({...d, file: 'seed.iso'})
 			} else if (String(d.file ?? '').startsWith('image:')) disks.push({...d})
 			else if (d.device === 'cdrom') disks.push({...d, file: ''})
@@ -3151,7 +3174,8 @@ function domainXml(m, kvm, uuid = '') {
 					await remoteCall(hostId, 'vm-backup-import', {guestId: id, backupId, disks: diskIds})
 				} else if (cloneFrom) {
 					const diskNames = qcowDisks(cloneFrom).map((d) => guestFile(d.file)).filter((n) => n.endsWith('.qcow2'))
-					const files = (cloneFrom.layout?.disks ?? []).some((d) => d.role === 'seed' && guestFile(d.file) === 'seed.iso') ? ['seed.iso'] : []
+					const copySeed = cloneFrom.installSeed !== true && (cloneFrom.layout?.disks ?? []).some((d) => d.role === 'seed' && guestFile(d.file) === 'seed.iso')
+					const files = copySeed ? ['seed.iso'] : []
 					await remoteCall(hostId, 'vm-guest-copy', {sourceId: cloneFrom.id, destId: id, disks: diskNames, files})
 					if (isNixosGuest(cloneFrom.osId, cloneFrom.nixos)) {
 						const parsed = readJson(await remoteCall(hostId, 'vm-read-nixos-config', {guestId: cloneFrom.id}), {})
@@ -3408,6 +3432,7 @@ function domainXml(m, kvm, uuid = '') {
 						kept.push(copied)
 					} else if (d.role === 'answer') continue
 					else if (d.role === 'seed') {
+						if (m.installSeed === true) continue
 						const src = d.file
 						if (src && (await exists(src))) {
 							const dst = join(dir, 'seed.iso')

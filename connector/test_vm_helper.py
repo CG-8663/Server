@@ -407,6 +407,22 @@ class RemoteGuestFiles(unittest.TestCase):
             with self.assertRaises(HelperError):
                 handle("disk-delete", ["abcd1234", "evil.qcow2"], run=run, data_dir=d, uid=1000)
             self.assertEqual(open(outside, encoding="utf-8").read(), "keep")
+            seed = os.path.join(guest, "seed.iso")
+            with open(seed, "w", encoding="utf-8") as fh:
+                fh.write("disk-passphrase")
+            handle("disk-delete", ["abcd1234", "seed.iso"], run=run, data_dir=d, uid=1000)
+            self.assertFalse(os.path.exists(seed))
+            handle("disk-delete", ["abcd1234", "seed.iso"], run=run, data_dir=d, uid=1000)
+            os.symlink(outside, seed)
+            with self.assertRaises(HelperError):
+                handle("disk-delete", ["abcd1234", "seed.iso"], run=run, data_dir=d, uid=1000)
+            with open(outside, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "keep")
+            self.assertTrue(os.path.islink(seed))
+            with self.assertRaises(HelperError):
+                handle("disk-delete", ["abcd1234", "../seed.iso"], run=run, data_dir=d, uid=1000)
+            with open(outside, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), "keep")
 
     def test_managedsave_snapshots_monitor_and_usb_do_not_use_a_shell(self):
         log = []

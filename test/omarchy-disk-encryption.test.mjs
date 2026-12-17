@@ -1,9 +1,10 @@
 // Omarchy 4.6 refuses an unencrypted autoinstall before it changes the disk. The passphrase is
 // typed at install time and written only into the cidata seed, never the catalog or the machine.
+// That seed stays until the first stop, the same path that drops a Windows answer ISO, then it is deleted.
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {createHash} from 'node:crypto'
-import {mkdtemp, mkdir, readFile, readdir, rm, writeFile} from 'node:fs/promises'
+import {mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises'
 import os from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
@@ -107,9 +108,14 @@ test('a 4.6 install carries the typed passphrase, a missing one changes no disk,
 			}
 			if (cmd === 'xorriso') {
 				const out = args[args.indexOf('-output') + 1]
-				for (const file of args.slice(args.indexOf('-rock') + 1)) media[file] = await readFile(join(opts.cwd, file), 'utf8')
+				const chunks = []
+				for (const file of args.slice(args.indexOf('-rock') + 1)) {
+					const text = await readFile(join(opts.cwd, file), 'utf8')
+					media[file] = text
+					chunks.push(text)
+				}
 				seedAt = calls.length
-				await writeFile(out, 'iso')
+				await writeFile(out, chunks.join('\n'))
 				return ''
 			}
 			if (cmd === 'virsh') return ''
@@ -176,7 +182,7 @@ test('a 4.6 install carries the typed passphrase, a missing one changes no disk,
 
 		seedAt = -1
 		diskAt = -1
-		await create({...spec, name: 'Encrypted', osId: 'omarchy-enc', encryptionPassword: DISK})
+		const {id: encId} = await create({...spec, name: 'Encrypted', osId: 'omarchy-enc', encryptionPassword: DISK})
 		const saved = await settled('Encrypted')
 		assert.equal(saved.includes('"state": "error"'), false, saved.slice(0, 500))
 		assert.ok(seedAt > 0 && diskAt > seedAt, 'the seed is written before the disk is created')
@@ -195,7 +201,38 @@ test('a 4.6 install carries the typed passphrase, a missing one changes no disk,
 		assert.equal(saved.includes(DISK), false)
 		assert.equal(saved.includes(ACCOUNT), false)
 		assert.equal(saved.includes(LEAK), false)
+		assert.equal(calls.some((line) => line.includes(DISK)), false)
 		assert.ok((await qcow()).length >= 1)
+		const seedFile = join(dataDir, 'machines', 'vms', encId, 'seed.iso')
+		const xmlPath = join(dataDir, 'machines', 'vms', encId, 'domain.xml')
+		assert.equal((await readFile(seedFile, 'utf8')).includes(DISK), true)
+		const xmlBefore = await readFile(xmlPath, 'utf8')
+		assert.match(xmlBefore, /seed\.iso/)
+		assert.match(xmlBefore, /omarchy-enc\.iso/)
+		assert.equal(xmlBefore.includes(DISK), false)
+		assert.match(saved, /seed\.iso/)
+
+		await machines.procedures['machines.forceStop'].run({id: encId})
+		await assert.rejects(stat(seedFile))
+		const xmlAfter = await readFile(xmlPath, 'utf8')
+		assert.equal(xmlAfter.includes('seed.iso'), false)
+		assert.match(xmlAfter, /omarchy-enc\.iso/)
+		assert.match(xmlAfter, /disk\.qcow2/)
+		const afterStop = await readFile(join(dataDir, 'machines/machines.json'), 'utf8')
+		assert.equal(afterStop.includes(DISK), false)
+		assert.equal(afterStop.includes('seed.iso'), false)
+		assert.equal(afterStop.includes('"installSeed"'), false)
+		const leftover = []
+		const scan = async (dir) => {
+			const entries = await readdir(dir, {withFileTypes: true}).catch(() => [])
+			for (const entry of entries) {
+				const path = join(dir, entry.name)
+				if (entry.isDirectory()) await scan(path)
+				else if ((await readFile(path).catch(() => Buffer.alloc(0))).includes(DISK)) leftover.push(path)
+			}
+		}
+		await scan(dataDir)
+		assert.deepEqual(leftover, [])
 
 		for (const key of Object.keys(media)) delete media[key]
 		await create({...spec, name: 'Plain', osId: 'omarchy-plain', encryptionPassword: LEAK})

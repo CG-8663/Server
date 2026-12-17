@@ -1425,7 +1425,21 @@ def do_disk_resize(args, run, data_dir):
 
 
 def do_disk_delete(args, data_dir):
-    _guest, path = guest_qcow(data_dir, args[0], args[1])
+    guest_id = parse_guest_id(args[0])
+    name = args[1]
+    # The Omarchy installer seed is removed on the first stop or restart. Only this name,
+    # and only inside the guest directory. A missing file is already gone.
+    if name == "seed.iso":
+        guest = guest_root(data_dir, guest_id)
+        path = os.path.join(guest, "seed.iso")
+        refuse_symlink(path)
+        path = require_inside(path, guest)
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return "ok"
+    _guest, path = guest_qcow(data_dir, guest_id, name)
     os.remove(path)
     return "ok"
 
