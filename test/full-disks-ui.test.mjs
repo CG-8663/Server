@@ -31,10 +31,18 @@ test('expected-full rows show alerting disks and track the accepted fullness', (
 	assert.equal(DISK_ALERT_PERCENT, 90)
 })
 
-test('the joined-computer Storage tab shows the control to owners, and the proxy allows both RPCs', () => {
+test('the owner accepts a full disk from watch metrics without the Storage ability, and the proxy allows both RPCs', () => {
 	const page = readFileSync(new URL('../web/src/swarm/Swarm.tsx', import.meta.url), 'utf8')
-	assert.match(page, /ExpectedFullDisks/)
-	assert.match(page, /owner && <ExpectedFullDisks machineId=\{a\.id\} disks=\{m\?\.disks\} \/>/)
+	const storage = page.slice(page.indexOf("\tid: 'storage'"), page.indexOf("\tid: 'vms'"))
+	assert.match(storage, /owner && a\.online && <ExpectedFullDisks machineId=\{a\.id\} disks=\{m\?\.disks\} \/>/)
+	const controlAt = storage.indexOf('ExpectedFullDisks')
+	const gateAt = storage.indexOf("may(a, 'storage')")
+	assert.ok(controlAt !== -1 && gateAt > controlAt, 'the control is not behind the Storage ability')
+	const managed = storage.slice(gateAt)
+	assert.match(managed, /<ExtraDisks disks=\{m\?\.disks\} \/>/)
+	assert.match(managed, /<StoragePage target=\{\{agentId: a\.id, name: a\.name\}\} \/>/)
+	assert.equal(managed.includes('ExpectedFullDisks'), false, 'accepting a disk does not open storage management')
+	assert.match(managed, /storageRowSub\(a\.allowed\.storage, a\.on\.storage\)/)
 	const component = readFileSync(new URL('../web/src/swarm/ExpectedFullDisks.tsx', import.meta.url), 'utf8')
 	assert.match(component, /swarm\.expectedFullDisks/)
 	assert.match(component, /swarm\.setExpectedFullDisk/)

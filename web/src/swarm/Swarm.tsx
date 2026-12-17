@@ -657,18 +657,23 @@ export function ComputerMachinePage({
 		{
 			id: 'storage',
 			label: 'Storage',
-			body:
-				a.online && may(a, 'storage') ? (
-					<>
-						{owner && <ExpectedFullDisks machineId={a.id} disks={m?.disks} />}
-						<ExtraDisks disks={m?.disks} />
-						<StoragePage target={{agentId: a.id, name: a.name}} />
-					</>
-				) : (
-					<p className="prose" style={{fontSize: 14.5}}>
-						{offline ? 'Offline.' : storageRowSub(a.allowed.storage, a.on.storage)}
-					</p>
-				),
+			// Disk alerts come from the always-on watch, and joining leaves Storage off. The owner
+			// accepts a full disk from those readings. Drive management stays behind the Storage ability.
+			body: (
+				<>
+					{owner && a.online && <ExpectedFullDisks machineId={a.id} disks={m?.disks} />}
+					{a.online && may(a, 'storage') ? (
+						<>
+							<ExtraDisks disks={m?.disks} />
+							<StoragePage target={{agentId: a.id, name: a.name}} />
+						</>
+					) : (
+						<p className="prose" style={{fontSize: 14.5}}>
+							{offline ? 'Offline.' : storageRowSub(a.allowed.storage, a.on.storage)}
+						</p>
+					)}
+				</>
+			),
 		},
 		...((may(a, 'vms') && a.libvirt) || vms.length
 			? [

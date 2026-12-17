@@ -907,7 +907,16 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		// A disk the owner has said is meant to be full stays quiet until it gets fuller than it
 		// was when they said so. Drop an acceptance only when this sample shows that mount under
 		// the alert line, or the computer is gone. A sample that omits the disk leaves it alone.
-		const acceptedFull = fullDisks ? await fullDisks.list() : {}
+		// A damaged or unreadable file is not an empty list: reading it as empty and then pruning
+		// would replace the owner's file. Alerts continue with nothing accepted, and the file stays.
+		let acceptedFull = {}
+		if (fullDisks) {
+			try {
+				acceptedFull = await fullDisks.list()
+			} catch {
+				acceptedFull = {}
+			}
+		}
 		const dropAccepted = {}
 		const joined = new Set()
 		for (const a of state.agents) {

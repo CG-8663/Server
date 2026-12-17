@@ -2,7 +2,7 @@
 // back when the disk gets fuller than it was when they said so.
 import assert from 'node:assert/strict'
 import {createHash, randomBytes} from 'node:crypto'
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
+import {chmod, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import http from 'node:http'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -136,15 +136,15 @@ test('a damaged store is refused rather than read as empty', async () => {
 
 // The alert itself, through a real connector with a computer connected. A copied or synthetic
 // swarm.json is not enough: an agent only counts as online while it is actually connected.
-async function withConnectedAgent(disks, run) {
+async function withConnectedAgent(disks, run, {metrics: metricExtra = {}, agents: moreAgents = []} = {}) {
 	const dataDir = await mkdtemp(join(tmpdir(), 'full-disks-alert-'))
 	const id = 'aabbccddeeff'
 	const key = randomBytes(32).toString('base64url')
 	const keyHash = createHash('sha256').update(key).digest('hex')
 	const allowed = {terminal: true, desktop: false, manage: false, storage: false, backup: false, files: false}
-	const metrics = {at: 1, cpu: 5, cores: 4, mem: {total: 1000, used: 100}, swap: {total: 0, used: 0}, disks, net: {rx: 0, tx: 0}, uptime: 10}
+	const metrics = {at: 1, cpu: 5, cores: 4, mem: {total: 1000, used: 100}, swap: {total: 0, used: 0}, net: {rx: 0, tx: 0}, uptime: 10, ...metricExtra, disks}
 	await writeFile(join(dataDir, 'swarm.json'), JSON.stringify({
-		agents: [{id, name: 'kept-host', keyHash, allowed, on: {...allowed}, enrolledAt: 1, lastSeen: null, info: {hostname: 'kept-host'}, metrics}],
+		agents: [{id, name: 'kept-host', keyHash, allowed, on: {...allowed}, enrolledAt: 1, lastSeen: null, info: {hostname: 'kept-host'}, metrics}, ...moreAgents],
 	}))
 	const fullDisks = createFullDisks({dataDir})
 	const c = createConnector({dataDir, tlsDir: dataDir, fullDisks})
@@ -167,7 +167,7 @@ async function withConnectedAgent(disks, run) {
 		await new Promise((resolve, reject) => (ws.once('open', resolve), ws.once('error', reject)))
 		const live = await until(async () => (await c.getAlerts(), true))
 		assert.ok(live)
-		await run({c, fullDisks, id, ws, until})
+		await run({c, fullDisks, id, ws, until, dataDir})
 	} finally {
 		ws.terminate()
 		c.close()
@@ -275,4 +275,56 @@ test('accepting stores the live reading, and a newer save survives a drop of the
 		await until(async () => (await c.procedures['swarm.list'].run()).find((a) => a.id === id)?.online === false)
 		await assert.rejects(() => c.setExpectedFull({machineId: id, mount: '/mnt/archive', percent: 91}), /offline/)
 	})
+})
+
+test('a damaged or unreadable acceptance file does not stop alerts, and it is left unchanged', async () => {
+	const allowed = {terminal: true, desktop: false, manage: false, storage: false, backup: false, files: false}
+	// Storage is off, the same as a computer that just joined. One disk is full, one is under the
+	// alert line, and another computer is offline: those alerts have to keep coming.
+	await withConnectedAgent(
+		[
+			{mount: '/mnt/archive', total: 1000, used: 990},
+			{mount: '/', total: 1000, used: 500},
+		],
+		async ({c, fullDisks, dataDir}) => {
+			const file = join(dataDir, 'full-disks.json')
+			const damaged = '{"disks": {"m1": "not a row"}}'
+			const kinds = (alerts) => ['disk', 'offline', 'temp', 'updates'].filter((kind) => alerts.some((a) => a.kind === kind))
+			await writeFile(file, damaged)
+			const alerts = await c.getAlerts()
+			assert.deepEqual(kinds(alerts), ['disk', 'offline', 'temp', 'updates'])
+			assert.equal(alerts.filter((a) => a.kind === 'disk').map((a) => a.message).join('\n'), 'kept-host disk /mnt/archive is 99% full')
+			assert.equal(await readFile(file, 'utf8'), damaged)
+			await c.getAlerts()
+			assert.equal(await readFile(file, 'utf8'), damaged, 'a disk under the alert line is not a reason to prune a file that could not be read')
+			await assert.rejects(() => fullDisks.list(), /damaged/)
+			await assert.rejects(() => fullDisks.set({machineId: 'aabbccddeeff', mount: '/mnt/archive', percent: 99}), /damaged/)
+			assert.equal(await readFile(file, 'utf8'), damaged, 'a damaged file is not saved back as an empty acceptance')
+
+			await chmod(file, 0o000)
+			try {
+				const hidden = await c.getAlerts()
+				assert.deepEqual(kinds(hidden), ['disk', 'offline', 'temp', 'updates'])
+				await assert.rejects(() => fullDisks.list(), /damaged/)
+			} finally {
+				await chmod(file, 0o600)
+			}
+			assert.equal(await readFile(file, 'utf8'), damaged, 'an unreadable file is left unchanged')
+		},
+		{
+			metrics: {temp: 90, updates: 2},
+			agents: [
+				{
+					id: '112233445566',
+					name: 'quiet-host',
+					keyHash: 'unused',
+					allowed,
+					on: {...allowed},
+					enrolledAt: 1,
+					lastSeen: 1,
+					info: {hostname: 'quiet-host'},
+				},
+			],
+		},
+	)
 })
