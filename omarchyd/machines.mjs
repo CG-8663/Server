@@ -1135,9 +1135,11 @@ function domainXml(m, kvm, uuid = '') {
 	async function hostCall(hostId, guestId, name, args) {
 		const timeout = vmTimeout(name)
 		const fetching = name === 'vm-fetch'
+		// One computer can run two downloads. Only this call's reports belong to this machine.
+		let reported = null
 		const apply = () => {
 			if (!guestId) return
-			const p = connector?.progress?.(hostId)
+			const p = reported
 			if (fetching) {
 				const pct = p && p.step === 'download' && typeof p.percent === 'number' ? Math.round(p.percent * 100) : 0
 				if (pct > 0 && pct < 100) busy.set(guestId, {state: 'downloading', progress: pct})
@@ -1150,7 +1152,10 @@ function domainXml(m, kvm, uuid = '') {
 		const timer = setInterval(apply, 200)
 		timer.unref?.()
 		try {
-			return await connector.call(hostId, name, args, timeout)
+			return await connector.call(hostId, name, args, timeout, (p) => {
+				reported = p
+				apply()
+			})
 		} finally {
 			clearInterval(timer)
 			apply()

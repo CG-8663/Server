@@ -31,7 +31,7 @@ async function waitUntil(fn, ms = 2000) {
 	throw new Error('timed out')
 }
 
-async function readyHarness(calls, {fail, holdFetch} = {}) {
+async function readyHarness(calls, {fail, holdFetch, fetchReport} = {}) {
 	const root = await mkdtemp(join(os.tmpdir(), 'swarm-create-'))
 	const arch = os.arch() === 'arm64' ? 'arm64' : 'amd64'
 	const other = arch === 'arm64' ? 'amd64' : 'arm64'
@@ -61,12 +61,15 @@ async function readyHarness(calls, {fail, holdFetch} = {}) {
 			pair: async () => { throw new Error('no pair') },
 			list: async () => [{id: 'abc123abc123', name: 'PC', online: true, allowed: {vms: true}, on: {vms: true}}],
 			progress: () => ({percent: 0.5, step: 'download'}),
-			call: async (id, name, args) => {
+			call: async (id, name, args, _timeout, onProgress) => {
 				if (name === fail) throw new Error('define failed')
 				calls.push({id, name, args})
 				if (name === 'vm-status') return {libvirt: true, kvm: true, arch, threads: 4, memoryMb: 8192, freeGb: 40, videoModels: ['vga', 'virtio', 'none']}
 				if (name === 'vm-fetch') {
-					if (holdFetch) await holdFetch
+					const report = fetchReport ? fetchReport() : {percent: 0.5, step: 'download'}
+					onProgress?.(report)
+					const hold = typeof holdFetch === 'function' ? holdFetch() : holdFetch
+					if (hold) await hold
 					return '/images/debian-12'
 				}
 				return 'ok'
@@ -130,6 +133,36 @@ test('a remote image download says Downloading and the percent', async () => {
 		assert.notEqual(row.state, 'error')
 	} finally {
 		release()
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('two remote downloads on one computer keep their own percents', async () => {
+	const gates = []
+	let n = 0
+	const calls = []
+	const {machines, root} = await readyHarness(calls, {
+		holdFetch: () => new Promise((resolve) => gates.push(resolve)),
+		fetchReport: () => ({percent: n++ === 0 ? 0.2 : 0.81, step: 'download'}),
+	})
+	try {
+		const owner = {auth: {role: 'owner'}}
+		const {id: first} = await machines.procedures['machines.create'].run(
+			{hostId: 'abc123abc123', name: 'One', osId: 'debian-12', cores: 1, memoryGb: 1, diskSizeGb: 8, username: 'chris', password: 'hunter2'},
+			owner,
+		)
+		const {id: second} = await machines.procedures['machines.create'].run(
+			{hostId: 'abc123abc123', name: 'Two', osId: 'debian-12', cores: 1, memoryGb: 1, diskSizeGb: 8, username: 'chris', password: 'hunter2'},
+			owner,
+		)
+		await waitUntil(async () => {
+			const rows = await machines.procedures['machines.list'].run()
+			const a = rows.find((m) => m.id === first)
+			const b = rows.find((m) => m.id === second)
+			return a?.installProgress === 20 && b?.installProgress === 81
+		})
+	} finally {
+		for (const release of gates) release()
 		await rm(root, {recursive: true, force: true})
 	}
 })
