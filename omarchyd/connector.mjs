@@ -1107,13 +1107,13 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		return call(a.id, 'files-write', {path: String(remotePath ?? ''), data: buf.toString('base64')}, 60_000)
 	}
 
-	function call(id, name, args = {}, timeout = 10 * 60_000) {
+	function call(id, name, args = {}, timeout = 10 * 60_000, onProgress) {
 		const l = live.get(id)
 		if (!l) return Promise.reject(new RpcError('PRECONDITION_FAILED', 'That computer is offline right now'))
 		const n = ++l.nextCall
 		return new Promise((resolve, reject) => {
 			const timer = setTimeout(() => (l.calls.delete(n), reject(new RpcError('BAD_GATEWAY', 'That computer didn’t answer in time'))), timeout)
-			l.calls.set(n, {resolve, reject, timer})
+			l.calls.set(n, {resolve, reject, timer, onProgress: typeof onProgress === 'function' ? onProgress : null})
 			l.ws.send(JSON.stringify({op: 'call', id: n, name, args}))
 		})
 	}
@@ -1334,8 +1334,11 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 						// A long call (a backup) saying how far it's got. A report for a call that
 						// already finished must not become the next call's progress.
 						const callId = Number(msg.id)
-						if (!l.calls.has(callId)) return
-						l.progress = {call: callId, percent: Math.max(0, Math.min(1, num(msg.percent) ?? 0)), step: clip(msg.step, 80), at: now()}
+						const pending = l.calls.get(callId)
+						if (!pending) return
+						const report = {call: callId, percent: Math.max(0, Math.min(1, num(msg.percent) ?? 0)), step: clip(msg.step, 80), at: now()}
+						l.progress = report
+						pending.onProgress?.(report)
 					} else if (msg.op === 'result') {
 						const callId = Number(msg.id)
 						const c = l.calls.get(callId)

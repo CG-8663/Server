@@ -70,7 +70,7 @@ import {viewerBackpressure} from './backpressure.mjs'
 import {nixCacheConfText, readNixCache, writeNixCache} from './nix-cache.mjs'
 import {isNixosOs, writeCacheFragment} from './nixos-config.mjs'
 
-export const OMARCHYD_VERSION = '0.9.164'
+export const OMARCHYD_VERSION = '0.9.165'
 // Written by install.sh when the owner turns on unattended boot: the disk then unlocks itself at boot.
 export const UNATTENDED_BOOT_CONF = '/etc/mkinitcpio.conf.d/zz-modc-unattended.conf'
 
@@ -152,7 +152,7 @@ export async function startOmarchyd({port = 2021, host = '127.0.0.1', dataDir, t
 		connector: {
 			pair: (input) => connector.procedures['swarm.pair'].run(input),
 			list: () => connector.procedures['swarm.list'].run(),
-			call: (id, name, args, timeout) => connector.call(id, name, args, timeout),
+			call: (id, name, args, timeout, onProgress) => connector.call(id, name, args, timeout, onProgress),
 			progress: (id) => connector.progress(id),
 			caCertificate: () => connector.caCertificate(),
 			releaseGuests: (id) => connector?.releaseGuests?.(id),

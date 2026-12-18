@@ -30,7 +30,7 @@ import {pipeline} from 'node:stream/promises'
 import {fileURLToPath} from 'node:url'
 
 import {fetchErrorMessage, httpDownloadErrorMessage, isNetworkError} from './fetch-error.mjs'
-import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand, readUntilGateway} from './guest-install.mjs'
+import {connectorAllowList, connectorCloudInit, connectorKind, defaultConnectorAbilities, guestConnectorDialRefresh, guestConnectorExec, guestConnectorPrep, guestConnectorReadyCommand, guestDefaultGateway, guestDialAddress, guestGatewayFromIpRoute, guestOwnAddresses, guestReachableUrl, imageForExisting, isNixosGuest, nixosGuestBootstrap, nixosGuestExec, omarchyGuestAgentSeedCommand, readUntilGateway} from './guest-install.mjs'
 import {PUBLIC_KEY, cloudMetaData, cloudUserData, hostnameFor, isWindowsClientLabel, isWindowsLabel, omarchySeedFiles, windowsAnswerFile} from './machine-media.mjs'
 import {createQemuAgent} from './qemu-agent.mjs'
 import {remoteGuestAgentRun} from './remote-guest-agent.mjs'
@@ -274,6 +274,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 	const lock = createKeyedLock()
 	const isBusy = (id) => busy.has(id) && !busy.get(id).settling
 	const downloads = new Map() // imageId -> {progress, listeners, promise, pin}
+	const imageWaiters = new Map() // machine id -> image id, while that create is still inside ensureImage
 	// A create that is copying the cached file, or starting from it, holds the path. A newer pin
 	// waits for that read to finish before replacing the file.
 	const imageReaders = new Map()
@@ -432,7 +433,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			}
 			return running.promise.then(() => ensureImage(img, onProgress), () => ensureImage(img, onProgress))
 		}
-		const entry = {progress: 0, listeners: [onProgress], promise: null, pin: pinned}
+		const entry = {progress: 0, listeners: [onProgress], promise: null, pin: pinned, fetching: false}
 		entry.promise = (async () => {
 			const target = imagePath(img)
 			if (await exists(target)) {
@@ -458,6 +459,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				expected = findChecksum(await sums.text(), basename(new URL(img.url).pathname), algorithm)
 				if (!expected) throw new Error(`${img.name}’s checksum list doesn’t include this image`)
 			}
+			entry.fetching = true
 			let res
 			try {
 				res = await fetchImpl(img.url)
@@ -496,6 +498,23 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			(e) => (downloads.delete(img.id), failedImages.set(img.id, e.message)),
 		)
 		return entry.promise
+	}
+
+	// While the file is coming from the network, every machine waiting on it shares its percent.
+	// A cache check is not a transfer. A missing size stays a word: 0% would look like a stuck install.
+	function transferView(id) {
+		const imageId = imageWaiters.get(id)
+		if (!imageId) return null
+		const dl = downloads.get(imageId)
+		if (!dl?.fetching) return null
+		if (dl.progress > 0) return {state: 'downloading', progress: dl.progress}
+		return {state: 'downloading'}
+	}
+	function downloadFor(machineId, img) {
+		imageWaiters.set(machineId, img.id)
+		return ensureImage(img).finally(() => {
+			if (imageWaiters.get(machineId) === img.id) imageWaiters.delete(machineId)
+		})
 	}
 
 	// Files already uploaded through Files. Listing never opens an image with QEMU.
@@ -1064,6 +1083,7 @@ function domainXml(m, kvm, uuid = '') {
 		const rows = machines.map((m) => {
 			const host = hostOf(m)
 			const b = busy.get(m.id)
+			const transfer = transferView(m.id)
 			let live
 			if (host === 'server') live = STATE[states.get(domain(m.id))]
 			else if (remoteState.has(host)) {
@@ -1071,7 +1091,8 @@ function domainXml(m, kvm, uuid = '') {
 				if (m.hostState !== live) persist = true
 				m.hostState = live
 			} else live = m.hostState ?? 'stopped'
-			const state = b?.state ?? (m.state === 'error' ? 'error' : m.state === 'installing' ? 'installing' : (live ?? 'stopped'))
+			const state = transfer?.state ?? (b?.state ?? (m.state === 'error' ? 'error' : m.state === 'installing' ? 'installing' : (live ?? 'stopped')))
+			const progress = transfer ? transfer.progress : b?.progress
 			return {
 				id: m.id,
 				vmid: m.vmid,
@@ -1089,7 +1110,7 @@ function domainXml(m, kvm, uuid = '') {
 				...(m.options?.onBoot ? {onBoot: true} : {}),
 				networkMode: 'nat',
 				portForwards: forwardsFor(m, state),
-				...(b?.progress !== undefined ? {installProgress: b.progress} : {}),
+				...(progress !== undefined ? {installProgress: progress} : {}),
 				...(state === 'error' && m.errorMessage ? {errorMessage: m.errorMessage} : {}),
 				...(m.nixos ? {nixos: true} : {}),
 				...(monitorCount(m) > 1 ? {monitors: monitorCount(m)} : {}),
@@ -1194,16 +1215,28 @@ function domainXml(m, kvm, uuid = '') {
 	}
 	async function hostCall(hostId, guestId, name, args) {
 		const timeout = vmTimeout(name)
+		const fetching = name === 'vm-fetch'
+		// One computer can run two downloads. Only this call's reports belong to this machine.
+		let reported = null
 		const apply = () => {
 			if (!guestId) return
-			const p = connector?.progress?.(hostId)
+			const p = reported
+			if (fetching) {
+				const pct = p && p.step === 'download' && typeof p.percent === 'number' ? Math.round(p.percent * 100) : 0
+				if (pct > 0 && pct < 100) busy.set(guestId, {state: 'downloading', progress: pct})
+				else busy.set(guestId, {state: 'downloading'})
+				return
+			}
 			if (p && typeof p.percent === 'number') busy.set(guestId, {state: 'installing', progress: Math.round((p.percent ?? 0) * 100)})
 		}
 		apply()
 		const timer = setInterval(apply, 200)
 		timer.unref?.()
 		try {
-			return await connector.call(hostId, name, args, timeout)
+			return await connector.call(hostId, name, args, timeout, (p) => {
+				reported = p
+				apply()
+			})
 		} finally {
 			clearInterval(timer)
 			apply()
@@ -1498,7 +1531,7 @@ function domainXml(m, kvm, uuid = '') {
 					}
 					try {
 						if (kind === 'cloud') {
-							const src = await ensureImage(img, (p) => step(5 + Math.floor(p * 0.75)))
+							const src = await downloadFor(id, img)
 							beginImageRead(src)
 							releaseImage = () => endImageRead(src)
 							step(82)
@@ -1511,7 +1544,7 @@ function domainXml(m, kvm, uuid = '') {
 							// Installer ISOs: a blank disk, booted from the installer until something is on it.
 							// The domain keeps the cache path, so hold it through start. QEMU then has the
 							// file open, and a later pin change does not swap the installer out from under it.
-							const iso = img ? await ensureImage(img, (p) => step(5 + Math.floor(p * 0.8))) : local.real
+							const iso = img ? await downloadFor(id, img) : local.real
 							if (img) {
 								beginImageRead(iso)
 								releaseImage = () => endImageRead(iso)
@@ -1820,7 +1853,7 @@ function domainXml(m, kvm, uuid = '') {
 	async function uninstall(input, ctx) {
 		await ready
 		const m = find(input?.id)
-		if (busy.get(m.id)?.state === 'installing') throw new RpcError('CONFLICT', `${m.name} is still being set up`)
+		if (busy.get(m.id)?.state === 'installing' || busy.get(m.id)?.state === 'downloading') throw new RpcError('CONFLICT', `${m.name} is still being set up`)
 		if (isBusy(m.id)) throw new RpcError('CONFLICT', `${m.name} is busy`)
 		if (m.options?.protection && !input?.force) throw new RpcError('PRECONDITION_FAILED', `${m.name} is protected. Turn off Protection in its options to delete it.`)
 		if (hostOf(m) !== 'server') {
@@ -1966,7 +1999,7 @@ function domainXml(m, kvm, uuid = '') {
 		await save()
 	}
 	const writable = (m) => {
-		if (m.state === 'error' || busy.get(m.id)?.state === 'installing') throw new RpcError('PRECONDITION_FAILED', `${m.name} isn’t set up yet`)
+		if (m.state === 'error' || busy.get(m.id)?.state === 'installing' || busy.get(m.id)?.state === 'downloading') throw new RpcError('PRECONDITION_FAILED', `${m.name} isn’t set up yet`)
 	}
 
 	function connectorAbilities(os, given) {
@@ -2576,7 +2609,9 @@ function domainXml(m, kvm, uuid = '') {
 				}
 			}
 		}
-		const live = busy.get(m.id)?.state ?? (m.state === 'error' ? 'error' : remote ? (STATE[inspect?.state] ?? m.hostState ?? 'stopped') : await liveState(m, pace ? {paced: true} : undefined))
+		const transfer = transferView(m.id)
+		const b = busy.get(m.id)
+		const live = transfer?.state ?? (b?.state ?? (m.state === 'error' ? 'error' : remote ? (STATE[inspect?.state] ?? m.hostState ?? 'stopped') : await liveState(m, pace ? {paced: true} : undefined)))
 		const names = m.layout ? targets(m.layout) : new Map()
 		const disks = []
 		const inspectDisks = Array.isArray(inspect?.disks) ? inspect.disks : []
@@ -2602,6 +2637,7 @@ function domainXml(m, kvm, uuid = '') {
 			name: m.name,
 			osId: m.osId,
 			state: live === 'stopped' && m.hibernated ? 'hibernated' : live,
+			...(transfer ? (transfer.progress !== undefined ? {installProgress: transfer.progress} : {}) : (b?.progress !== undefined ? {installProgress: b.progress} : {})),
 			pending: !!m.pending && live === 'running',
 			createdAt: m.createdAt,
 			errorMessage: m.state === 'error' ? m.errorMessage : undefined,
@@ -3048,7 +3084,7 @@ function domainXml(m, kvm, uuid = '') {
 		if (bad) throw new RpcError('BAD_REQUEST', /PRIVATE KEY/.test(bad) ? 'That’s a private key. Paste the public key (the .pub file) instead.' : 'Each line must be an SSH public key, like “ssh-ed25519 AAAA… you@laptop”')
 		const password = input.password ? String(input.password) : ''
 		if (password && (password.length > 256 || /[\x00-\x1f\x7f]/.test(password))) throw new RpcError('BAD_REQUEST', 'That password can’t be used')
-		const img = (await images().catch(() => [])).find((i) => i.id === m.osId)
+		const img = imageForExisting(await images().catch(() => []), m.osId)
 		// A later edit changes the account, the hostname, and the keys. The shell and the
 		// account packages stay. A desktop's packages, its restart, and linger already ran
 		// on the first boot.
