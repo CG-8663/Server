@@ -561,9 +561,9 @@ test('remote disks, cd, and media stay on the hosting computer', async () => {
 		off.machines.procedures['machines.setMedia'].run({id: 'abcd1234', diskId: 'cd0', iso: '/etc/hostname'}, auth),
 		(e) => e.code === 'PRECONDITION_FAILED' && /ISO is on this server/.test(e.message),
 	)
-	await off.machines.procedures['machines.setMedia'].run({id: 'abcd1234', diskId: 'cd0', iso: 'linuxmint-22.3-cinnamon-amd64'}, auth)
+	await off.machines.procedures['machines.setMedia'].run({id: 'abcd1234', diskId: 'cd0', iso: 'cachyos-desktop-amd64'}, auth)
 	const media = stopped.filter((c) => c.name === 'vm-define').at(-1)
-	assert.equal(media.args.spec.disks.find((d) => d.id === 'cd0').file, 'image:linuxmint-22.3-cinnamon-amd64')
+	assert.equal(media.args.spec.disks.find((d) => d.id === 'cd0').file, 'image:cachyos-desktop-amd64')
 	await rm(running.root, {recursive: true, force: true})
 	await rm(off.root, {recursive: true, force: true})
 })
