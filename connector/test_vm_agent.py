@@ -76,6 +76,41 @@ class VmAgent(unittest.TestCase):
         self.assertNotIn("PROGRESS", err)
         self.assertEqual(out.strip(), "done")
 
+    def test_a_bad_byte_does_not_stop_progress(self):
+        import sys
+        import tempfile
+
+        d = tempfile.mkdtemp()
+        gate = os.path.join(d, "go")
+        script = os.path.join(d, "helper.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(
+                "import os, sys, time\n"
+                "sys.stderr.buffer.write(b'bad \\xff byte\\n')\n"
+                "sys.stderr.buffer.flush()\n"
+                "sys.stderr.buffer.write(b'PROGRESS 25\\n')\n"
+                "sys.stderr.buffer.flush()\n"
+                "gate = %r\n"
+                "for _ in range(50):\n"
+                "    if os.path.exists(gate):\n"
+                "        break\n"
+                "    time.sleep(0.05)\n"
+                "else:\n"
+                "    sys.exit(2)\n"
+                "sys.stdout.buffer.write(b'done\\n')\n" % gate
+            )
+        seen = []
+
+        def progress(value):
+            seen.append(value)
+            if value >= 0.25:
+                open(gate, "w", encoding="utf-8").close()
+
+        err, out = _vm_spawn([sys.executable, script], progress=progress)
+        self.assertEqual(seen, [0.25])
+        self.assertIn("bad", err)
+        self.assertEqual(out.strip(), "done")
+
     def test_guest_vnc_uses_the_helper_socket_not_the_desktop(self):
         import socket
         import tempfile

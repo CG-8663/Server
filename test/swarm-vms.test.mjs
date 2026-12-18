@@ -131,6 +131,8 @@ test('a remote image download says Downloading and the percent', async () => {
 		const row = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
 		assert.notEqual(row.state, 'downloading')
 		assert.notEqual(row.state, 'error')
+		const server = await readFile(new URL('../omarchyd/server.mjs', import.meta.url), 'utf8')
+		assert.match(server, /call: \(id, name, args, timeout, onProgress\) => connector\.call\(id, name, args, timeout, onProgress\)/)
 	} finally {
 		release()
 		await rm(root, {recursive: true, force: true})
