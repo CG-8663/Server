@@ -32,7 +32,7 @@ export type MachineDetails = {
 	pending: boolean
 	createdAt?: number
 	errorMessage?: string
-	hardware: {sockets: number; cores: number; cpuType: string; memoryMb: number; firmware: 'bios' | 'efi'; machineType: 'q35' | 'pc'; video: string; nic: string; mac: string; linkDown: boolean; disks: Drive[]}
+	hardware: {sockets: number; cores: number; cpuType: string; memoryMb: number; firmware: 'bios' | 'efi'; machineType: 'q35' | 'pc'; video: string; monitors: number; nic: string; mac: string; linkDown: boolean; disks: Drive[]}
 	boot: string[]
 	options: {onBoot: boolean; startupOrder: number | null; startupDelay: number; protection: boolean; tablet: boolean; acpi: boolean; kvm: boolean; agent: boolean; bootMenu: boolean; notes: string}
 	cloudInit: {username: string; hostname: string; sshKeys: string[]} | null
@@ -56,6 +56,7 @@ export type NodeInfo = {
 	libvirtAvailable: boolean
 	performanceWarning?: string
 	videoModels: string[]
+	multiHeadModels?: string[]
 	cpuTypes: string[]
 	nicModels: string[]
 	diskBuses: string[]

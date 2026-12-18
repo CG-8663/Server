@@ -432,6 +432,8 @@ export type Machine = {
 	networkMode?: 'nat' | 'bridged'
 	portForwards?: PortForward[]
 	nixos?: boolean
+	/** Real guest displays. Missing means one. More than one opens a window each on the desktop. */
+	monitors?: number
 }
 
 // This server's own Omarchy desktop, shown in the same viewer as a machine's screen.

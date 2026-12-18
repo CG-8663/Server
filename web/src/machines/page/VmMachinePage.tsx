@@ -82,7 +82,7 @@ export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerm
 	const shell = useDesktop()
 	const openScreen = () => {
 		setGuestTerm(null)
-		openRemoteDesktop(shell, {kind: 'guest', id: m.id, name: m.name}, onConsole)
+		openRemoteDesktop(shell, {kind: 'guest', id: m.id, name: m.name, monitors: m.monitors}, onConsole)
 	}
 	const openTerm = (id: string, name: string, input?: string) =>
 		openMachineTerminal(shell, {kind: 'guest', id, name, input}, () => {

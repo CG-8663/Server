@@ -1564,7 +1564,7 @@ export function createConnector({dataDir, tlsDir, connectorDir = fileURLToPath(n
 		// Only a terminal or a desktop is a browser socket. A file channel is opened by the server
 		// itself (files.pull / files.push). Treating "file" as a desktop would let a browser read it.
 		// A guest console is VNC on that VM (ability vms). VNC without guest is still the desktop.
-		if (kind === 'vnc' && typeof opts.guest === 'string' && !/^[a-f0-9]{8}$/.test(opts.guest)) {
+		if (kind === 'vnc' && typeof opts.guest === 'string' && !/^[a-f0-9]{8}(?:\.[2-4])?$/.test(opts.guest)) {
 			return closeSocket(browserWs, 1011, 'That virtual machine isn’t valid')
 		}
 		const guest = kind === 'vnc' && typeof opts.guest === 'string' ? opts.guest : undefined

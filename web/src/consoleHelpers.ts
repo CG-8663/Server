@@ -139,6 +139,24 @@ export function effectiveConsoleScale(saved: ConsoleScale, canResize: boolean | 
 	return saved
 }
 
+// noVNC fits the desktop into this box. clientWidth is the layout size. getBoundingClientRect includes
+// the CSS zoom on the picture, and fitting into that on-screen slice leaves nothing further to pan.
+export function rfbScreenSize(el: {clientWidth: number; clientHeight: number}): {w: number; h: number} {
+	return {w: Math.max(0, el.clientWidth), h: Math.max(0, el.clientHeight)}
+}
+
+export type ScreenZoom = {z: number; x: number; y: number}
+
+// One console page shows several monitors. Each keeps the zoom it had. A monitor that has not been zoomed starts fitted.
+export function screenZoom(views: ReadonlyMap<string, ScreenZoom>, id: string): ScreenZoom {
+	const saved = views.get(id)
+	return saved ? {z: saved.z, x: saved.x, y: saved.y} : {z: 1, x: 0, y: 0}
+}
+
+export function rememberScreenZoom(views: Map<string, ScreenZoom>, id: string, view: ScreenZoom): void {
+	views.set(id, {z: view.z, x: view.x, y: view.y})
+}
+
 // Phones: when only the height of the screen area changed (the on-screen keyboard or the address bar
 // coming or going) and noVNC rescaled the picture from `before` to `after`, the zoom to multiply by so
 // the picture stays the size it was on screen (no shrinking into black bars). null: refit as usual.

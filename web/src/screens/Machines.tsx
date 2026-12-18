@@ -320,8 +320,8 @@ export function Machines({onOpenApp, onTerminal, windowId, prefs, setPrefs, flat
 	}
 	const openGuestConsole = (id: string) => {
 		haptic(8)
-		const name = list.find((m) => m.id === id)?.name ?? 'Machine'
-		openRemoteDesktop(desk, {kind: 'guest', id, name}, showScreen)
+		const machine = list.find((m) => m.id === id)
+		openRemoteDesktop(desk, {kind: 'guest', id, name: machine?.name ?? 'Machine', monitors: machine?.monitors}, showScreen)
 	}
 	const memberPage = (frame: MemberFrame, where: 'phone' | 'flat') => {
 		const bare = where === 'flat'

@@ -2,6 +2,7 @@ import base64
 import importlib.util
 import json
 import os
+import socket
 import sys
 import tempfile
 import unittest
@@ -40,6 +41,7 @@ class Status(unittest.TestCase):
         self.assertEqual(body["arch"], "amd64")
         self.assertIn("vga", body["videoModels"])
         self.assertIn("bochs", body["videoModels"])
+        self.assertEqual(body["multiHeadModels"], [])
         self.assertTrue(all(c[0] != "sh" for c in log))
 
         with self.assertRaises(HelperError):
@@ -596,6 +598,112 @@ class ArmUsbController(unittest.TestCase):
         x86 = domain_xml(_domain_spec("amd64", usbDevices=[{"vendorId": "1234", "productId": "5678"}]), "/tmp/guest", False, "", {})
         self.assertNotIn("qemu-xhci", x86)
         self.assertIn("<input type='tablet'", x86)
+
+
+class ExtraMonitors(unittest.TestCase):
+    def test_three_monitors_keep_a_display_that_can_show_them(self):
+        for video in ("virtio", "qxl"):
+            xml = domain_xml(_domain_spec("amd64", video=video, monitors=3), "/tmp/guest", False, "", {})
+            self.assertIn("<video><model type='%s' heads='3'/></video>" % video, xml)
+            self.assertIn("vnc-1.sock,head=1", xml)
+            self.assertIn("vnc-2.sock,head=2", xml)
+            self.assertNotIn("vnc-3.sock", xml)
+        for video in ("vga", "bochs", "cirrus"):
+            xml = domain_xml(_domain_spec("amd64", video=video, monitors=3), "/tmp/guest", False, "", {})
+            self.assertIn("<video><model type='%s'/></video>" % video, xml)
+            self.assertNotIn("heads=", xml)
+            self.assertNotIn("qemu:commandline", xml)
+        one = domain_xml(_domain_spec("amd64", video="vga"), "/tmp/guest", False, "", {})
+        self.assertIn("<video><model type='vga'/></video>", one)
+        self.assertNotIn("qemu:commandline", one)
+
+    def test_status_names_the_cards_whose_device_has_max_outputs(self):
+        def run(cmd, args, input=None):
+            if cmd == "virsh" and args == ["--version"]:
+                return "10.0.0\n"
+            if cmd == "qemu-img" and args == ["--version"]:
+                return "qemu-img version 9.0.0\n"
+            if cmd == "qemu-system-x86_64" and args == ["-device", "help"]:
+                return '"bochs-display"\n"virtio-vga"\n"qxl-vga"\n"cirrus-vga"\n'
+            if cmd == "qemu-system-x86_64" and args[1] in ("virtio-vga,help", "qxl-vga,help"):
+                return "max_outputs=<uint32> - (default: 1)\n"
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            out = handle("status", [], run=run, data_dir=d, kvm_path=os.path.join(d, "no-kvm"), uid=1000, uname="x86_64", meminfo="MemTotal: 8000000 kB\n")
+        body = json.loads(out)
+        self.assertEqual(body["multiHeadModels"], ["virtio", "qxl"])
+
+    def test_a_failed_display_probe_is_left_out_of_the_answer(self):
+        def run(cmd, args, input=None):
+            if cmd == "virsh" and args == ["--version"]:
+                return "10.0.0\n"
+            if cmd == "qemu-img" and args == ["--version"]:
+                return "qemu-img version 9.0.0\n"
+            if cmd == "qemu-system-x86_64" and args == ["-device", "help"]:
+                return '"virtio-vga"\n'
+            if cmd == "qemu-system-x86_64":
+                raise HelperError("timed out")
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            out = handle("status", [], run=run, data_dir=d, kvm_path=os.path.join(d, "no-kvm"), uid=1000, uname="x86_64", meminfo="MemTotal: 8000000 kB\n")
+        body = json.loads(out)
+        self.assertIn("virtio", body["videoModels"])
+        self.assertNotIn("multiHeadModels", body)
+
+    def test_a_missing_card_does_not_drop_the_cards_that_answered(self):
+        def run(cmd, args, input=None):
+            if cmd == "virsh" and args == ["--version"]:
+                return "10.0.0\n"
+            if cmd == "qemu-img" and args == ["--version"]:
+                return "qemu-img version 9.0.0\n"
+            if cmd == "qemu-system-x86_64" and args == ["-device", "help"]:
+                return '"qxl-vga"\n'
+            if cmd == "qemu-system-x86_64" and args == ["-device", "qxl-vga,help"]:
+                return "max_outputs=<uint32> - (default: 1)\n"
+            if cmd == "qemu-system-x86_64" and args == ["-device", "virtio-vga,help"]:
+                raise HelperError("No such device")
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            out = handle("status", [], run=run, data_dir=d, kvm_path=os.path.join(d, "no-kvm"), uid=1000, uname="x86_64", meminfo="MemTotal: 8000000 kB\n")
+        body = json.loads(out)
+        self.assertEqual(body["videoModels"], ["vga", "qxl", "none"])
+        self.assertEqual(body["multiHeadModels"], ["qxl"])
+
+    def test_an_arm_computer_reports_virtio_as_the_multi_head_display(self):
+        log = []
+
+        def run(cmd, args, input=None):
+            log.append(cmd)
+            if cmd == "virsh" and args == ["--version"]:
+                return "10.0.0\n"
+            if cmd == "qemu-img" and args == ["--version"]:
+                return "qemu-img version 9.0.0\n"
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            out = handle("status", [], run=run, data_dir=d, kvm_path=os.path.join(d, "no-kvm"), uid=1000, uname="aarch64", meminfo="MemTotal: 8000000 kB\n")
+        body = json.loads(out)
+        self.assertEqual(body["videoModels"], ["virtio", "none"])
+        self.assertEqual(body["multiHeadModels"], ["virtio"])
+        self.assertNotIn("qemu-system-x86_64", log)
+
+    def test_a_later_monitor_uses_its_own_socket_inside_the_guest_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            guest = os.path.join(d, "vms", "abcd1234")
+            os.makedirs(guest)
+            path = os.path.join(guest, "vnc-1.sock")
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(path)
+            try:
+                out = handle("vnc-path", ["abcd1234.2"], run=lambda *args, **kwargs: "", data_dir=d, uid=1000)
+                self.assertEqual(os.path.realpath(out.strip()), os.path.realpath(path))
+                with self.assertRaises(HelperError):
+                    handle("vnc-path", ["abcd1234.9"], run=lambda *args, **kwargs: "", data_dir=d, uid=1000)
+            finally:
+                sock.close()
 
 
 if __name__ == "__main__":
