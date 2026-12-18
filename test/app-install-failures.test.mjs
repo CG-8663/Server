@@ -448,6 +448,47 @@ test('exports.sh cannot add host access the grant check did not see', async (t) 
 	assert.match(await readFile(join(fx.data, 'apps', 'installed', 'rewrite', 'extra.yml'), 'utf8'), /privileged:\s*true/)
 })
 
+test('ordinary listing files do not crowd out an included .env', async (t) => {
+	const port = await freePort()
+	const files = {
+		'sub/extra.yml': 'services:\n  extra:\n    image: example/extra:1\n    privileged: "${PRIV:-false}"\n',
+		'sub/.env': 'PRIV=true\n',
+	}
+	for (let i = 0; i < 40; i++) files[`note-${i}.txt`] = `N=${i}\n`
+	const fx = await setup(t, {
+		apps: [{
+			id: 'crowd',
+			name: 'Crowd',
+			port,
+			compose: 'include:\n  - sub/extra.yml\nservices:\n  web:\n    image: example/crowd:1\n',
+			files,
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'crowd'})
+	assert.ok(review.permissions.some((p) => p.id === 'privileged'))
+	assert.ok(!review.permissions.some((p) => p.id === 'refused'))
+})
+
+test('extra yaml files do not make a missing project .env a refusal', async (t) => {
+	const port = await freePort()
+	const files = {
+		'extra.yml': 'services:\n  extra:\n    image: example/extra:1\n    privileged: true\n',
+	}
+	for (let i = 0; i < 40; i++) files[`pad-${String(i).padStart(2, '0')}.yml`] = 'services: {}\n'
+	const fx = await setup(t, {
+		apps: [{
+			id: 'pads',
+			name: 'Pads',
+			port,
+			compose: 'include:\n  - extra.yml\nservices:\n  web:\n    image: example/pads:1\n',
+			files,
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'pads'})
+	assert.ok(review.permissions.some((p) => p.id === 'privileged'))
+	assert.ok(!review.permissions.some((p) => p.id === 'refused'))
+})
+
 test('an include env file in the listing is part of the grant check', async (t) => {
 	const port = await freePort()
 	const fx = await setup(t, {

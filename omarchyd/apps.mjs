@@ -579,11 +579,10 @@ export function appPermissions(text, where = {}) {
 			const envRel = projectRel ? `${projectRel}/.env` : '.env'
 			const blocked = where.files?.blocked
 			const envText = listedCompose(where, envRel)
-			// A missing project .env is optional. One the walk could not read is not: treating it as
-			// empty would interpolate the defaults and miss what Compose will actually substitute.
+			// A missing project .env is optional. One recorded on files.blocked was not read, so
+			// treating it as empty would miss what Compose will actually substitute.
 			if (blocked && typeof blocked.has === 'function' && blocked.has(envRel)) add('refused', `env_file: ${envRel}`)
 			else if (typeof envText === 'string') Object.assign(local, expandDotEnv(parseDotEnv(envText), {...layeredEnv(), ...(baseEnv ?? {})}))
-			else if (where.files?.incomplete) add('refused', `env_file: ${envRel}`)
 		}
 		if (envExtra && typeof envExtra === 'object') Object.assign(local, envExtra)
 		envLayers.push(local)
@@ -701,49 +700,90 @@ function composeFileMapEmpty() {
 }
 const envFileRel = (rel) => rel === '.env' || rel.endsWith('/.env')
 const BINARY_SIDECAR = /\.(png|jpe?g|gif|webp|ico|zip|gz|tgz|wasm|so|bin|pdf|woff2?|ttf|otf|mp3|mp4|webm|iso|dmg)$/i
-// A small text file an include may name (stack.env, priv.env). Not YAML, and not an obvious binary.
+// A small text file an include may name. Not YAML, and not an obvious binary.
 const textSidecar = (rel) => !!rel && !envFileRel(rel) && !/\.ya?ml$/i.test(rel) && !BINARY_SIDECAR.test(rel)
 const envLikeName = (name) => name === '.env' || name.endsWith('.env')
-// YAML files beside a compose file, each project's .env, and other small text files an include
-// may name. Symlinks that leave the directory are skipped, so an include of one fails closed.
-// An env file that leaves, cannot be read, or was still queued when the walk stopped is recorded
-// on files.blocked. files.incomplete means the walk stopped early, so a project .env that is not
-// in the map is refused instead of treated as empty. A directory symlink is not descended.
+const envLikeRel = (rel) => envFileRel(rel) || envLikeName(rel.split('/').pop() ?? '')
+const preferredCompose = (name) => /^(docker-compose|compose|omarchy-compose|compose\.omarchy)\.ya?ml$/i.test(name)
+// YAML Compose will run, each project's .env, and other small text files an include may name.
+// Notes and scripts have their own budget, so they cannot crowd out a project .env. Symlinks
+// that leave the directory are skipped. An env file that leaves, cannot be read, or sits in a
+// directory the walk did not enter is recorded on files.blocked. A directory symlink is not descended.
 async function composeFileMap(dir) {
 	const files = composeFileMapEmpty()
 	if (typeof dir !== 'string' || !dir) return files
 	const root = await realpath(dir).catch(() => null)
 	if (!root) return files
 	const pending = ['']
+	const seen = new Set()
 	let visits = 0
 	let yaml = 0
 	let envFiles = 0
-	const remember = async (rel, size) => {
-		if (envFiles >= COMPOSE_SCAN_MAX || size > 200_000) {
+	let sidecars = 0
+	const remember = async (rel, size, bucket) => {
+		const full = bucket === 'env' ? envFiles >= COMPOSE_SCAN_MAX : sidecars >= COMPOSE_SCAN_MAX
+		if (full || size > 200_000) {
 			files.blocked.add(rel)
 			return
 		}
 		const text = await readFile(join(dir, rel), 'utf8').catch(() => null)
 		if (typeof text !== 'string' || text.includes('\0') || text.length > 200_000) files.blocked.add(rel)
 		else files.set(rel, text)
-		envFiles++
+		if (bucket === 'env') envFiles++
+		else sidecars++
 	}
-	const rememberYaml = async (rel, size) => {
-		if (!/\.ya?ml$/i.test(rel) || size > 200_000 || yaml >= COMPOSE_SCAN_MAX) return
-		const text = await readFile(join(dir, rel), 'utf8').catch(() => null)
-		if (typeof text === 'string' && !text.includes('\0') && text.length <= 200_000) {
-			files.set(rel, text)
-			yaml++
+	// The compose files already stored name the includes Compose will open. Read those next,
+	// ahead of unrelated YAML, and read an env file they name ahead of other text.
+	const pullCompose = (rel) => {
+		const text = files.get(rel)
+		if (typeof text !== 'string') return
+		let doc
+		try { doc = YAML.parse(text) } catch { return }
+		if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return
+		const base = parentRel(rel)
+		const included = doc.include
+		if (included == null || included === false) return
+		const list = Array.isArray(included) ? included : [included]
+		for (const item of list) {
+			const raw = typeof item === 'string' ? item : item && typeof item === 'object' && !Array.isArray(item) ? item.path : ''
+			const child = composeRel(base, String(raw ?? ''))
+			let host = child ? parentRel(child) : base
+			if (item && typeof item === 'object' && !Array.isArray(item) && item.project_directory != null && String(item.project_directory).trim() !== '') {
+				const project = String(item.project_directory).trim()
+				if (project === '.' || project === './') host = base
+				else {
+					const projectDir = composeRel(base, project)
+					if (projectDir) host = projectDir
+				}
+			}
+			if (child) pending.unshift(child)
+			if (item && typeof item === 'object' && !Array.isArray(item)) {
+				for (const env of envFileSources(item.env_file)) {
+					const envRel = composeRel(host, String(env))
+					if (envRel) pending.unshift(envRel)
+				}
+			}
 		}
 	}
+	const rememberYaml = async (rel, size) => {
+		if (!/\.ya?ml$/i.test(rel) || size > 200_000 || yaml >= COMPOSE_SCAN_MAX || files.has(rel)) return
+		const text = await readFile(join(dir, rel), 'utf8').catch(() => null)
+		if (typeof text !== 'string' || text.includes('\0') || text.length > 200_000) return
+		files.set(rel, text)
+		yaml++
+		pullCompose(rel)
+	}
 	const takeFile = async (rel, size) => {
-		if (envFileRel(rel) || textSidecar(rel)) await remember(rel, size)
+		if (envLikeRel(rel)) await remember(rel, size, 'env')
+		else if (textSidecar(rel)) await remember(rel, size, 'side')
 		else await rememberYaml(rel, size)
 	}
-	const envPending = (item) => envFileRel(item) || textSidecar(item)
-	while (pending.length && visits < 2000 && (yaml < COMPOSE_SCAN_MAX || (envFiles < COMPOSE_SCAN_MAX && pending.some(envPending)))) {
+	const sidecarPending = (item) => textSidecar(item) && !envLikeRel(item)
+	while (pending.length && visits < 2000 && (yaml < COMPOSE_SCAN_MAX || envFiles < COMPOSE_SCAN_MAX || (sidecars < COMPOSE_SCAN_MAX && pending.some(sidecarPending)))) {
 		const rel = pending.shift()
 		visits++
+		if (seen.has(rel)) continue
+		seen.add(rel)
 		const abs = rel ? join(dir, rel) : dir
 		const st = await lstat(abs).catch(() => null)
 		if (!st) continue
@@ -753,7 +793,7 @@ async function composeFileMap(dir) {
 		}
 		if (st.isSymbolicLink()) {
 			if (await outside()) {
-				if (envPending(rel)) files.blocked.add(rel)
+				if (envLikeRel(rel) || textSidecar(rel)) files.blocked.add(rel)
 				continue
 			}
 			const followed = await stat(abs).catch(() => null)
@@ -781,7 +821,7 @@ async function composeFileMap(dir) {
 				}
 				if (name.startsWith('.') && name !== '.env') continue
 				const next = rel ? `${rel}/${name}` : name
-				if (envLikeName(name)) pending.unshift(next)
+				if (envLikeName(name) || preferredCompose(name)) pending.unshift(next)
 				else pending.push(next)
 			}
 			continue
@@ -789,9 +829,23 @@ async function composeFileMap(dir) {
 		if (!st.isFile() || !rel) continue
 		await takeFile(rel, st.size)
 	}
-	if (pending.length) {
-		files.incomplete = true
-		for (const item of pending) if (envPending(item)) files.blocked.add(item)
+	for (const item of pending) {
+		if (!item || seen.has(item)) continue
+		const abs = join(dir, item)
+		const st = await lstat(abs).catch(() => null)
+		if (!st) continue
+		let followed = st
+		if (st.isSymbolicLink()) {
+			const target = await realpath(abs).catch(() => null)
+			if (!target || (target !== root && !target.startsWith(root + sep))) {
+				if (envLikeRel(item) || textSidecar(item)) files.blocked.add(item)
+				continue
+			}
+			followed = await stat(abs).catch(() => null)
+			if (!followed) continue
+		}
+		if (followed.isDirectory()) files.blocked.add(`${item}/.env`)
+		else if (envLikeRel(item) || textSidecar(item)) files.blocked.add(item)
 	}
 	return files
 }

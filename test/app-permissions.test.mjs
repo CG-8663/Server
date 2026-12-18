@@ -435,6 +435,15 @@ test('an included file expands from its .env and from the include env_file', () 
 	assert.ok(!relative.some((p) => p.id === 'refused'))
 })
 
+test('a project without a .env is not refused just because other files were left unread', () => {
+	const extra = 'services:\n  extra:\n    image: y\n    privileged: true\n'
+	const files = {'extra.yml': extra}
+	files.incomplete = true
+	const perms = appPermissions('include:\n  - extra.yml\nservices:\n  web:\n    image: x\n', fileWhere(files))
+	assert.ok(perms.some((p) => p.id === 'privileged'))
+	assert.ok(!perms.some((p) => p.id === 'refused'))
+})
+
 test('a forwarded compose cannot include a file this server was not given', () => {
 	const text = 'include:\n  - extra.yml\nservices:\n  web:\n    image: x\n'
 	assert.throws(
