@@ -767,14 +767,22 @@ async function composeFileMap(dir) {
 			}
 		}
 	}
+	// A project .env already settled (loaded, absent, or refused) must stay that way if its
+	// directory is still queued when the walk stops.
+	const blockUnreadEnv = (envRel) => {
+		if (!envRel || seen.has(envRel) || files.has(envRel)) return
+		files.blocked.add(envRel)
+	}
 	// The included file can be opened before its directory is. Compose still reads the .env in
 	// that file's project directory, so load it now; a later stop must not treat it as absent.
 	const readProjectEnv = async (dirRel) => {
 		const envRel = dirRel ? `${dirRel}/.env` : '.env'
+		if (seen.has(envRel)) return
+		seen.add(envRel)
 		if (files.has(envRel) || files.blocked.has(envRel)) return
 		const envAbs = join(dir, envRel)
 		const envStat = await lstat(envAbs).catch(() => null)
-		if (!envStat) return
+		if (!envStat || (!envStat.isFile() && !envStat.isSymbolicLink())) return
 		if (envStat.isSymbolicLink()) {
 			const target = await realpath(envAbs).catch(() => null)
 			if (!target || (target !== root && !target.startsWith(root + sep))) {
@@ -786,7 +794,6 @@ async function composeFileMap(dir) {
 			await remember(envRel, followed.size, 'env')
 			return
 		}
-		if (!envStat.isFile()) return
 		await remember(envRel, envStat.size, 'env')
 	}
 	const rememberYaml = async (rel, size) => {
@@ -824,7 +831,7 @@ async function composeFileMap(dir) {
 			const followed = await stat(abs).catch(() => null)
 			if (!followed || !rel) continue
 			if (followed.isDirectory()) {
-				files.blocked.add(`${rel}/.env`)
+				blockUnreadEnv(`${rel}/.env`)
 				continue
 			}
 			if (!followed.isFile()) continue
@@ -834,7 +841,7 @@ async function composeFileMap(dir) {
 		if (st.isDirectory()) {
 			if (rel && envFileRel(rel)) continue
 			if (rel.split('/').filter(Boolean).length >= COMPOSE_DEPTH_MAX) {
-				files.blocked.add(`${rel}/.env`)
+				blockUnreadEnv(`${rel}/.env`)
 				continue
 			}
 			const names = await readdir(abs).catch(() => [])
@@ -884,8 +891,8 @@ async function composeFileMap(dir) {
 			followed = await stat(abs).catch(() => null)
 			if (!followed) continue
 		}
-		if (followed.isDirectory()) files.blocked.add(`${item}/.env`)
-		else if (envLikeRel(item) || textSidecar(item)) files.blocked.add(item)
+		if (followed.isDirectory()) blockUnreadEnv(`${item}/.env`)
+		else if (!files.has(item) && (envLikeRel(item) || textSidecar(item))) files.blocked.add(item)
 	}
 	return files
 }
