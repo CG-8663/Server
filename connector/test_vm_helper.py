@@ -624,7 +624,7 @@ class ExtraMonitors(unittest.TestCase):
             if cmd == "qemu-img" and args == ["--version"]:
                 return "qemu-img version 9.0.0\n"
             if cmd == "qemu-system-x86_64" and args == ["-device", "help"]:
-                return '"bochs-display"\n"qxl-vga"\n"cirrus-vga"\n'
+                return '"bochs-display"\n"virtio-vga"\n"qxl-vga"\n"cirrus-vga"\n'
             if cmd == "qemu-system-x86_64" and args[1] in ("virtio-vga,help", "qxl-vga,help"):
                 return "max_outputs=<uint32> - (default: 1)\n"
             return ""
@@ -651,6 +651,26 @@ class ExtraMonitors(unittest.TestCase):
         body = json.loads(out)
         self.assertIn("virtio", body["videoModels"])
         self.assertNotIn("multiHeadModels", body)
+
+    def test_a_missing_card_does_not_drop_the_cards_that_answered(self):
+        def run(cmd, args, input=None):
+            if cmd == "virsh" and args == ["--version"]:
+                return "10.0.0\n"
+            if cmd == "qemu-img" and args == ["--version"]:
+                return "qemu-img version 9.0.0\n"
+            if cmd == "qemu-system-x86_64" and args == ["-device", "help"]:
+                return '"qxl-vga"\n'
+            if cmd == "qemu-system-x86_64" and args == ["-device", "qxl-vga,help"]:
+                return "max_outputs=<uint32> - (default: 1)\n"
+            if cmd == "qemu-system-x86_64" and args == ["-device", "virtio-vga,help"]:
+                raise HelperError("No such device")
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            out = handle("status", [], run=run, data_dir=d, kvm_path=os.path.join(d, "no-kvm"), uid=1000, uname="x86_64", meminfo="MemTotal: 8000000 kB\n")
+        body = json.loads(out)
+        self.assertEqual(body["videoModels"], ["vga", "qxl", "none"])
+        self.assertEqual(body["multiHeadModels"], ["qxl"])
 
     def test_an_arm_computer_reports_virtio_as_the_multi_head_display(self):
         log = []

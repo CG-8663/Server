@@ -222,15 +222,19 @@ def video_models(run, arch):
     # ARM has no PC display adapters.
     if arch == "arm64":
         return ["virtio", "none"]
+    # virtio stays off the list until virtio-vga is actually installed. Probing a missing
+    # card fails, and that used to hide every other display's answer.
     text = probe(run, "qemu-system-x86_64", ["-device", "help"]) or ""
     extra = []
     if '"bochs-display"' in text:
         extra.append("bochs")
+    if '"virtio-vga"' in text:
+        extra.append("virtio")
     if '"qxl-vga"' in text:
         extra.append("qxl")
     if '"cirrus-vga"' in text:
         extra.append("cirrus")
-    return ["vga", "virtio", *extra, "none"]
+    return ["vga", *extra, "none"]
 
 
 def multi_head_models(run, arch, models):
