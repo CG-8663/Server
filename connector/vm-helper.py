@@ -99,7 +99,7 @@ DEFINE_FIELDS = {
     "id", "name", "memoryMb", "sockets", "cores", "cpuType", "mac", "firmware",
     "arch", "machineType", "nic", "video", "kvm", "tablet", "acpi", "agent",
     "bootMenu", "notes", "linkDown", "boot", "disks", "portForwards", "filesystems",
-    "usbDevices",
+    "usbDevices", "monitors",
 }
 USB_FIELDS = {"vendorId", "productId", "serial"}
 HEX4 = re.compile(r"^[0-9a-f]{4}$")
@@ -754,6 +754,10 @@ def validate_spec(spec, guest_id, arch):
         raise HelperError("Invalid nic")
     if spec.get("video") not in VIDEOS:
         raise HelperError("Invalid video")
+    if "monitors" in spec:
+        monitors = spec["monitors"]
+        if type(monitors) is not int or monitors < 1 or monitors > 4:
+            raise HelperError("Invalid monitors")
     for key in ("kvm", "tablet", "acpi", "agent", "bootMenu"):
         require_bool(spec, key)
     if "linkDown" in spec:
@@ -909,6 +913,22 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
     else:
         cpu = "<cpu>%s</cpu>" % topology
     video = "virtio" if arm and spec["video"] != "none" else spec["video"]
+    # Extra outputs exist only on virtio, and only as separate VNC servers started with the guest.
+    monitors = spec.get("monitors", 1)
+    if type(monitors) is not int or monitors < 1 or monitors > 4:
+        monitors = 1
+    if monitors > 1 and video != "none":
+        video = "virtio"
+    heads = " heads='%d'" % monitors if monitors > 1 and video == "virtio" else ""
+    extra_displays = ""
+    if monitors > 1 and video == "virtio":
+        lines = ["  <qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>"]
+        for monitor in range(2, monitors + 1):
+            sock = xml_escape(os.path.join(guest_dir, "vnc-%d.sock" % (monitor - 1)))
+            lines.append("    <qemu:arg value='-display'/>")
+            lines.append("    <qemu:arg value='vnc=unix:%s,head=%d'/>" % (sock, monitor - 1))
+        lines.append("  </qemu:commandline>")
+        extra_displays = "\n" + "\n".join(lines)
     nic = (
         "<interface type='user'><backend type='passt'/><mac address='%s'/><model type='%s'/>%s%s%s</interface>"
         % (
@@ -970,9 +990,9 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
         "    %s\n"
         "    <serial type='pty'/><console type='pty'/>\n"
         "    <graphics type='vnc' socket='%s'/>\n"
-        "    <video><model type='%s'/></video>%s%s\n"
+        "    <video><model type='%s'%s/></video>%s%s\n"
         "    <rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>%s\n"
-        "  </devices>\n"
+        "  </devices>%s\n"
         "</domain>\n"
         % (
             "kvm" if use_kvm else "qemu",
@@ -990,9 +1010,11 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
             nic,
             vnc,
             video,
+            heads,
             tablet,
             agent,
             filesystems,
+            extra_displays,
         )
     )
 
@@ -1143,10 +1165,27 @@ def do_power(verb, args, run):
     return "ok"
 
 
+SCREEN_ID = re.compile(r"^([a-f0-9]{8})(?:\.([2-4]))?$")
+
+
+def parse_screen(value):
+    if not isinstance(value, str):
+        raise HelperError("Unknown action")
+    hit = SCREEN_ID.fullmatch(value)
+    if hit is None:
+        raise HelperError("Not a virtual machine: %s" % value[:200])
+    return hit.group(1), int(hit.group(2) or "1")
+
+
+def screen_sock_name(monitor):
+    return "vnc.sock" if monitor <= 1 else "vnc-%d.sock" % (monitor - 1)
+
+
 def do_vnc_path(args, data_dir):
-    guest_id = parse_guest_id(args[0])
+    guest_id, monitor = parse_screen(args[0])
     guest = guest_root(data_dir, guest_id)
-    path = os.path.join(guest, "vnc.sock")
+    name = screen_sock_name(monitor)
+    path = os.path.join(guest, name)
     try:
         st = os.stat(path)
     except OSError:
@@ -1154,7 +1193,7 @@ def do_vnc_path(args, data_dir):
     if not stat.S_ISSOCK(st.st_mode):
         raise HelperError(NOT_RUNNING)
     real = os.path.realpath(path)
-    expected = os.path.join(os.path.realpath(guest), "vnc.sock")
+    expected = os.path.join(os.path.realpath(guest), name)
     if real != expected:
         raise HelperError(NOT_RUNNING)
     return real

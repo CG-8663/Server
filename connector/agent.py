@@ -3954,12 +3954,17 @@ class GuestVnc(Channel):
 
 
 _GUEST_ID = re.compile(r"^[a-f0-9]{8}$")
+_GUEST_SCREEN = re.compile(r"^([a-f0-9]{8})(?:\.([2-4]))?$")
 
 
 def open_guest_vnc(conn, ch, guest, data_dir, run):
-    # Guest id is 8 hex. The path comes from the helper, never from the server.
-    if not isinstance(guest, str) or not _GUEST_ID.match(guest):
+    # Guest id is 8 hex, plus an optional monitor ".2" through ".4". The path comes from the helper.
+    hit = _GUEST_SCREEN.fullmatch(guest) if isinstance(guest, str) else None
+    if not hit:
         raise RuntimeError("That virtual machine isn’t valid")
+    guest_id = hit.group(1)
+    monitor = int(hit.group(2) or "1")
+    sock_name = "vnc.sock" if monitor == 1 else "vnc-%d.sock" % (monitor - 1)
     try:
         err, out = run([sys.executable, VM_HELPER, "vnc-path", guest])
     except (OSError, subprocess.SubprocessError, ValueError, TypeError) as e:
@@ -3968,7 +3973,7 @@ def open_guest_vnc(conn, ch, guest, data_dir, run):
     if err_rest:
         raise RuntimeError(err_rest.split("\n")[-1][:300])
     printed = (out or "").strip()
-    expected = os.path.join(data_dir, "vms", guest, "vnc.sock")
+    expected = os.path.join(data_dir, "vms", guest_id, sock_name)
     real = os.path.realpath(printed) if printed else ""
     if real != os.path.realpath(expected):
         raise RuntimeError("That virtual machine isn’t valid")
@@ -8960,7 +8965,7 @@ class Connection:
                 if not self.allowed.get("vms"):
                     return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "This computer doesn’t allow virtual machines"})
                 guest = msg.get("guest")
-                if not isinstance(guest, str) or not _GUEST_ID.match(guest):
+                if not isinstance(guest, str) or not _GUEST_SCREEN.match(guest):
                     return self.send({"op": "closed", "ch": ch, "code": 1011, "reason": "That virtual machine isn’t valid"})
                 self._open_guest_vnc(ch, guest)
                 return

@@ -3280,7 +3280,8 @@ export function createApp({store, staticDir, connectorDir = staticDir ? join(sta
 				let params
 				if (route === 'machines') {
 					const machineId = url.searchParams.get('machineId') ?? ''
-					if (!/^[A-Za-z0-9_-]{1,64}$/.test(machineId)) return refuse('400 Bad Request')
+					// Monitor 1 is the machine id. Monitors 2–4 are that same id plus .2, .3, or .4.
+					if (!/^[A-Za-z0-9_-]{1,64}(?:\.[2-4])?$/.test(machineId)) return refuse('400 Bad Request')
 					target.pathname = '/machines/console'
 					params = {machineId, sessionId: randomUUID()}
 				} else if (route === 'hyprland') {

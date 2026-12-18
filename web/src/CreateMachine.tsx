@@ -265,6 +265,7 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 
 	const [name, setName] = useState(suggestion)
 	const [cores, setCores] = useState(defaultCores(profile, threads))
+	const [monitors, setMonitors] = useState(1)
 	const [memoryGb, setMemoryGb] = useState(maxFromHost != null ? Math.min(Math.max(profile.memoryGb, profile.minMemoryGb), maxMemoryGb) : defaultMemoryGb(profile, memory))
 	const [diskSizeGb, setDisk] = useState(Math.min(disk.max, Math.max(disk.min, profile.diskSizeGb)))
 	const [username, setUsername] = useState((user.data?.name ?? '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 20))
@@ -305,6 +306,7 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					cores,
 					memoryGb,
 					diskSizeGb,
+					monitors,
 					arch: os.arch,
 					...(host.id !== 'server' ? {hostId: host.id} : {}),
 					...(needsAccount ? {username: username.trim(), ...(needsPassword ? {password} : {})} : {}),
@@ -360,6 +362,7 @@ function ConfigureForm({os, hostArch, host, onBack, onDone, threads, memory, max
 					<MachineStepper label="CPU cores" value={cores} unit={cores === 1 ? 'core' : 'cores'} min={Math.min(profile.minCores, threads)} max={threads} onChange={setCores} />
 					<MachineStepper label="Memory" value={memoryGb} unit="GB" min={Math.min(profile.minMemoryGb, maxMemoryGb)} max={Math.max(maxMemoryGb, 1)} onChange={setMemoryGb} />
 					<MachineStepper label="Disk" value={diskSizeGb} unit="GB" min={disk.min} max={disk.max} next={(v, d) => nextDiskGb(v, d, disk)} onChange={setDisk} />
+					<MachineStepper label="Monitors" value={monitors} unit={monitors === 1 ? 'monitor' : 'monitors'} min={1} max={4} onChange={setMonitors} />
 				</div>
 				{(os.requiresCredentials || wantsConnector) && (
 					<>

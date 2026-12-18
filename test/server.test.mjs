@@ -265,6 +265,23 @@ describe('Omarchy Server server against an omarchyd stand-in', () => {
 		assert.equal(bad, 400)
 	})
 
+	test('VM console: a second monitor opens its own screen', async () => {
+		const headers = {cookie: touch.getCookie(), origin: touch.base}
+		const open = (machineId) =>
+			new Promise((resolve) => {
+				const ws = new WebSocket(`${touch.base.replace('http', 'ws')}/api/console?machineId=${encodeURIComponent(machineId)}`, {headers})
+				ws.once('message', (data) => {
+					resolve({ok: true, first: data.toString()})
+					ws.close()
+				})
+				ws.once('unexpected-response', (_q, res) => resolve({ok: false, status: res.statusCode}))
+				ws.once('error', () => resolve({ok: false}))
+			})
+		assert.deepEqual(await open('abcd1234.2'), {ok: true, first: 'RFB 003.008\n'})
+		assert.equal((await open('abcd1234.9')).status, 400)
+		assert.equal((await open('abcd1234.2.2')).status, 400)
+	})
+
 	test('creates a machine through omarchyd', async () => {
 		const r = await touch.req('POST', '/api/rpc/machines.create', {input: {name: 'Dev box', osId: 'debian-server-amd64', cores: 2, memoryGb: 2, diskSizeGb: 15, arch: 'amd64', username: 'chris', password: 'pw'}})
 		assert.equal(r.status, 200)

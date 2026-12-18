@@ -2,6 +2,7 @@ import base64
 import importlib.util
 import json
 import os
+import socket
 import sys
 import tempfile
 import unittest
@@ -596,6 +597,36 @@ class ArmUsbController(unittest.TestCase):
         x86 = domain_xml(_domain_spec("amd64", usbDevices=[{"vendorId": "1234", "productId": "5678"}]), "/tmp/guest", False, "", {})
         self.assertNotIn("qemu-xhci", x86)
         self.assertIn("<input type='tablet'", x86)
+
+
+class ExtraMonitors(unittest.TestCase):
+    def test_three_monitors_are_virtio_heads_with_their_own_sockets(self):
+        spec = _domain_spec("amd64")
+        spec["video"] = "vga"
+        spec["monitors"] = 3
+        xml = domain_xml(spec, "/tmp/guest", False, "", {})
+        self.assertIn("<video><model type='virtio' heads='3'/></video>", xml)
+        self.assertIn("vnc-1.sock,head=1", xml)
+        self.assertIn("vnc-2.sock,head=2", xml)
+        self.assertNotIn("vnc-3.sock", xml)
+        one = domain_xml(_domain_spec("amd64", video="vga"), "/tmp/guest", False, "", {})
+        self.assertIn("<video><model type='vga'/></video>", one)
+        self.assertNotIn("qemu:commandline", one)
+
+    def test_a_later_monitor_uses_its_own_socket_inside_the_guest_folder(self):
+        with tempfile.TemporaryDirectory() as d:
+            guest = os.path.join(d, "vms", "abcd1234")
+            os.makedirs(guest)
+            path = os.path.join(guest, "vnc-1.sock")
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.bind(path)
+            try:
+                out = handle("vnc-path", ["abcd1234.2"], run=lambda *args, **kwargs: "", data_dir=d, uid=1000)
+                self.assertEqual(os.path.realpath(out.strip()), os.path.realpath(path))
+                with self.assertRaises(HelperError):
+                    handle("vnc-path", ["abcd1234.9"], run=lambda *args, **kwargs: "", data_dir=d, uid=1000)
+            finally:
+                sock.close()
 
 
 if __name__ == "__main__":

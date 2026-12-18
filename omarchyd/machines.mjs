@@ -54,6 +54,42 @@ export const PORT_MIN = 40_000
 export const PORT_MAX = 49_999
 const LIBVIRT = 'qemu:///session'
 const ID = /^[a-f0-9]{8}$/
+const SCREEN_ID = /^([a-f0-9]{8})(?:\.([2-4]))?$/
+export const MONITOR_MAX = 4
+
+// A missing count is one monitor, which is every machine saved before this existed.
+export function monitorCount(m) {
+	const n = m?.monitors
+	return Number.isInteger(n) && n >= 1 && n <= MONITOR_MAX ? n : 1
+}
+
+// Monitor 1 keeps the machine id. Later monitors are "<id>.2" through "<id>.4".
+export function parseScreen(raw) {
+	const hit = SCREEN_ID.exec(String(raw ?? ''))
+	if (!hit) return null
+	return {id: hit[1], monitor: hit[2] ? Number(hit[2]) : 1}
+}
+
+export function vncSockName(monitor) {
+	return monitor <= 1 ? 'vnc.sock' : `vnc-${monitor - 1}.sock`
+}
+
+function takeMonitors(input) {
+	if (input?.monitors == null || input.monitors === '') return 1
+	const n = input.monitors
+	if (!Number.isInteger(n) || n < 1 || n > MONITOR_MAX) throw new RpcError('BAD_REQUEST', 'Monitors must be between 1 and 4')
+	return n
+}
+
+function applyMonitors(m, count, videos) {
+	if (count <= 1) {
+		delete m.monitors
+		return
+	}
+	if (!videos.includes('virtio')) throw new RpcError('BAD_REQUEST', 'Extra monitors need VirtIO graphics, and this server’s QEMU doesn’t have it')
+	m.layout.video = 'virtio'
+	m.monitors = count
+}
 
 // A pinned image stays cached only while it is still the disk the catalog names. The stamp is
 // written after a download checks out. An image saved before stamps existed is hashed once.
@@ -268,7 +304,13 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			// Machines from before 0.6.1 asked for a virtio display, which QEMU on Arch only has with an
 			// extra package: use the built-in standard VGA instead. Only while this server's QEMU lacks it:
 			// where it has virtio-vga, a machine set to VirtIO in the Hardware sheet keeps it.
-			if (!(await availableVideo()).includes('virtio')) for (const m of machines) if (m.layout?.video === 'virtio') m.layout.video = 'vga'
+			if (!(await availableVideo()).includes('virtio')) {
+				for (const m of machines) {
+					if (m.layout?.video === 'virtio') m.layout.video = 'vga'
+					// Extra heads need that card. Without it the machine is one VGA screen again.
+					delete m.monitors
+				}
+			}
 			for (const m of machines) {
 				const files = (m.layout?.disks ?? []).map((d) => d.file)
 				normalize(m)
@@ -809,6 +851,18 @@ function domainXml(m, kvm, uuid = '') {
 							: `<cpu>${topology}</cpu>`
 		const memoryMb = m.memoryMb ?? (m.memoryGb ?? 1) * 1024
 		const nic = `<interface type='user'><backend type='passt'/><mac address='${m.mac}'/><model type='${layout.nic}'/>${m.linkDown ? "<link state='down'/>" : ''}${forwards}${order('net')}</interface>`
+		// Libvirt allows one VNC graphics device, which is head 0. Further heads are separate
+		// QEMU VNC servers. virtio-vga is the only card here that has more than one output,
+		// and max_outputs is fixed when the guest starts, so the count changes only while it is off.
+		const videoModel = arm && layout.video !== 'none' ? 'virtio' : layout.video
+		const heads = monitorCount(m) > 1 && videoModel === 'virtio' ? monitorCount(m) : 1
+		const headsAttr = heads > 1 ? ` heads='${heads}'` : ''
+		const extraDisplays = heads > 1
+			? `\n  <qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>\n${Array.from({length: heads - 1}, (_, i) => {
+					const monitor = i + 2
+					return `    <qemu:arg value='-display'/>\n    <qemu:arg value='vnc=unix:${xml(join(dir, vncSockName(monitor)))},head=${monitor - 1}'/>`
+				}).join('\n')}\n  </qemu:commandline>`
+			: ''
 		return `<domain type='${useKvm ? 'kvm' : 'qemu'}'>
   <name>${domain(m.id)}</name>${uuid ? `\n  <uuid>${uuid}</uuid>` : ''}
   <title>${xml(m.name)}</title>${o.notes ? `\n  <description>${xml(o.notes)}</description>` : ''}
@@ -823,10 +877,10 @@ function domainXml(m, kvm, uuid = '') {
     ${nic}
     <serial type='pty'/><console type='pty'/>
     <graphics type='vnc' socket='${xml(join(dir, 'vnc.sock'))}'/>
-    <video><model type='${arm && layout.video !== 'none' ? 'virtio' : layout.video}'/></video>${arm && (o.tablet !== false || m.usbDevices?.length) ? "\n    <controller type='usb' model='qemu-xhci'/>" : ''}${o.tablet === false ? '' : "\n    <input type='tablet' bus='usb'/>"}${o.agent ? "\n    <channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel>" : ''}
+    <video><model type='${videoModel}'${headsAttr}/></video>${arm && (o.tablet !== false || m.usbDevices?.length) ? "\n    <controller type='usb' model='qemu-xhci'/>" : ''}${o.tablet === false ? '' : "\n    <input type='tablet' bus='usb'/>"}${o.agent ? "\n    <channel type='unix'><target type='virtio' name='org.qemu.guest_agent.0'/></channel>" : ''}
     <rng model='virtio'><backend model='random'>/dev/urandom</backend></rng>
     ${(m.usbDevices ?? []).map((d) => hostdevXml(d)).join('\n    ')}${m.nixos ? `\n    ${nixosConfigFilesystemXml(configDir(dataDir, m.id))}` : ''}
-  </devices>
+  </devices>${extraDisplays}
 </domain>
 `
 	}
@@ -1013,6 +1067,7 @@ function domainXml(m, kvm, uuid = '') {
 				...(b?.progress !== undefined ? {installProgress: b.progress} : {}),
 				...(state === 'error' && m.errorMessage ? {errorMessage: m.errorMessage} : {}),
 				...(m.nixos ? {nixos: true} : {}),
+				...(monitorCount(m) > 1 ? {monitors: monitorCount(m)} : {}),
 			}
 		})
 		if (persist) await save().catch(() => {})
@@ -1067,6 +1122,7 @@ function domainXml(m, kvm, uuid = '') {
 			machineType: layout.machineType === 'pc' ? 'pc' : 'q35',
 			nic: layout.nic,
 			video: layout.video,
+			...(monitorCount(m) > 1 ? {monitors: monitorCount(m)} : {}),
 			kvm: status.kvm === true && o.kvm !== false,
 			tablet: o.tablet !== false,
 			acpi: o.acpi !== false,
@@ -1216,6 +1272,7 @@ function domainXml(m, kvm, uuid = '') {
 			// Installer media, not a cloud-init seed. The first stop or restart removes seed.iso.
 			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
+			applyMonitors(m, takeMonitors(input), Array.isArray(status.videoModels) ? status.videoModels : [])
 			machines.push(m)
 			try {
 				await save()
@@ -1375,6 +1432,7 @@ function domainXml(m, kvm, uuid = '') {
 			// Installer media, not a cloud-init seed. The first stop or restart removes seed.iso.
 			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
+			applyMonitors(m, takeMonitors(input), await availableVideo())
 			machines.push(m)
 			try {
 				await save()
@@ -2512,6 +2570,7 @@ function domainXml(m, kvm, uuid = '') {
 				firmware: m.layout?.firmware ?? 'bios',
 				machineType: m.layout?.machineType ?? 'q35',
 				video: m.layout?.video ?? 'vga',
+				monitors: monitorCount(m),
 				nic: m.layout?.nic ?? 'virtio',
 				mac: m.mac,
 				linkDown: !!m.linkDown,
@@ -2615,8 +2674,20 @@ function domainXml(m, kvm, uuid = '') {
 		if (machineType !== 'pc' && machineType !== m.layout.machineType && m.layout.disks.some((d) => d.bus === 'ide')) throw new RpcError('BAD_REQUEST', 'Move the IDE drives to another bus before switching to q35: it has no IDE controller')
 		const firmware = input.firmware ?? m.layout.firmware
 		if (!['bios', 'efi'].includes(firmware)) throw new RpcError('BAD_REQUEST', 'Firmware must be SeaBIOS (bios) or OVMF (efi)')
-		const video = input.video ?? m.layout.video
-		if (!(videos ?? await availableVideo()).includes(video)) throw new RpcError('BAD_REQUEST', 'That display isn’t available on this server')
+		let nextMonitors = monitorCount(m)
+		if (input.monitors !== undefined && input.monitors !== null) {
+			if (!Number.isInteger(input.monitors) || input.monitors < 1 || input.monitors > MONITOR_MAX) throw new RpcError('BAD_REQUEST', 'Monitors must be between 1 and 4')
+			if (input.monitors !== monitorCount(m)) await requireStopped(m, 'change its monitors')
+			nextMonitors = input.monitors
+		}
+		let video = input.video ?? m.layout.video
+		const models = videos ?? (await availableVideo())
+		if (nextMonitors > 1) {
+			if (video === 'none') throw new RpcError('BAD_REQUEST', 'A machine with no display can’t have extra monitors')
+			if (!models.includes('virtio')) throw new RpcError('BAD_REQUEST', 'Extra monitors need VirtIO graphics, and this server’s QEMU doesn’t have it')
+			video = 'virtio'
+		}
+		if (!models.includes(video)) throw new RpcError('BAD_REQUEST', 'That display isn’t available on this server')
 		const nic = input.nic ?? m.layout.nic
 		if (!NICS.includes(nic)) throw new RpcError('BAD_REQUEST', 'Unknown network model')
 		if (input.linkDown !== undefined && input.linkDown !== null && typeof input.linkDown !== 'boolean') throw new RpcError('BAD_REQUEST', 'Disconnect must be true or false')
@@ -2626,9 +2697,12 @@ function domainXml(m, kvm, uuid = '') {
 		const changes = []
 		if (sockets !== m.sockets || cores !== m.cores) changes.push(`CPU ${sockets}×${cores}`)
 		if (memoryMb !== m.memoryMb) changes.push(`memory ${memoryMb} MiB`)
+		if (nextMonitors !== monitorCount(m)) changes.push(nextMonitors === 1 ? '1 monitor' : `${nextMonitors} monitors`)
 		return task(m, 'hardware', changes.join(', ') || 'settings', async () => {
 			Object.assign(m, {sockets, cores, memoryMb, memoryGb: Math.max(1, Math.round(memoryMb / 1024)), cpuType, mac, linkDown: input.linkDown ?? !!m.linkDown})
 			Object.assign(m.layout, {machineType, firmware, video, nic})
+			if (nextMonitors > 1) m.monitors = nextMonitors
+			else delete m.monitors
 			await markChanged(m)
 			return true
 		})
@@ -3000,7 +3074,7 @@ function domainXml(m, kvm, uuid = '') {
 					throw error
 				}
 			}
-			const config = {sockets: m.sockets, cores: m.cores, memoryMb: m.memoryMb, cpuType: m.cpuType, layout: {firmware: m.layout.firmware, machineType: m.layout.machineType, video: m.layout.video, nic: m.layout.nic}, disks: qcowDisks(m).map((d) => d.id), files}
+			const config = {sockets: m.sockets, cores: m.cores, memoryMb: m.memoryMb, cpuType: m.cpuType, monitors: monitorCount(m), layout: {firmware: m.layout.firmware, machineType: m.layout.machineType, video: m.layout.video, nic: m.layout.nic}, disks: qcowDisks(m).map((d) => d.id), files}
 			m.snapshots = [...(m.snapshots ?? []), {name, description, createdAt: Date.now(), config}]
 			await save()
 			return true
@@ -3046,6 +3120,8 @@ function domainXml(m, kvm, uuid = '') {
 			}
 			const c = snap.config
 			Object.assign(m, {sockets: c.sockets, cores: c.cores, memoryMb: c.memoryMb, memoryGb: Math.max(1, Math.round(c.memoryMb / 1024)), cpuType: c.cpuType})
+			if (Number.isInteger(c.monitors) && c.monitors > 1 && c.monitors <= MONITOR_MAX) m.monitors = c.monitors
+			else delete m.monitors
 			Object.assign(m.layout, c.layout)
 			// The rollback also restores each image's virtual size, so re-read it instead of keeping a size from before.
 			const inspected = remote ? readJson(await remoteCall(hostOf(m), 'vm-inspect', {guestId: m.id}).catch(() => null), {}) : null
@@ -3630,17 +3706,21 @@ function domainXml(m, kvm, uuid = '') {
 	// For the console bridge: a local unix path, or the host agent for a remote guest.
 	async function vncSocket(id) {
 		await ready
-		const m = find(id)
+		const screen = parseScreen(id)
+		if (!screen) throw new RpcError('NOT_FOUND', 'That machine doesn’t exist')
+		const m = find(screen.id)
+		if (screen.monitor > monitorCount(m)) throw new RpcError('PRECONDITION_FAILED', `${m.name} isn’t running`)
 		const hostId = hostOf(m)
+		const guest = screen.monitor === 1 ? m.id : `${m.id}.${screen.monitor}`
 		if (hostId !== 'server') {
 			const listed = await connector.list()
 			const agent = (Array.isArray(listed) ? listed : []).find((a) => a.id === hostId)
 			const name = agent?.name || 'that computer'
 			if (!agent || agent.online !== true) throw new RpcError('PRECONDITION_FAILED', `${name} is offline right now`)
 			if (!agent.allowed?.vms || !agent.on?.vms) throw new RpcError('FORBIDDEN', `Pair ${name} again with Virtual machines switched on.`)
-			return {agentId: hostId, guest: id}
+			return {agentId: hostId, guest}
 		}
-		const sock = join(vmsDir, m.id, 'vnc.sock')
+		const sock = join(vmsDir, m.id, vncSockName(screen.monitor))
 		const s = await stat(sock).catch(() => null)
 		if (!s?.isSocket()) throw new RpcError('PRECONDITION_FAILED', `${m.name} isn’t running`)
 		return sock
