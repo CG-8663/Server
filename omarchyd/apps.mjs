@@ -721,6 +721,7 @@ async function composeFileMap(dir) {
 	let envFiles = 0
 	let sidecars = 0
 	const remember = async (rel, size, bucket) => {
+		if (files.has(rel) || files.blocked.has(rel)) return
 		const full = bucket === 'env' ? envFiles >= COMPOSE_SCAN_MAX : sidecars >= COMPOSE_SCAN_MAX
 		if (full || size > 200_000) {
 			files.blocked.add(rel)
@@ -734,7 +735,7 @@ async function composeFileMap(dir) {
 	}
 	// The compose files already stored name the includes Compose will open. Read those next,
 	// ahead of unrelated YAML, and read an env file they name ahead of other text.
-	const pullCompose = (rel) => {
+	const pullCompose = async (rel) => {
 		const text = files.get(rel)
 		if (typeof text !== 'string') return
 		let doc
@@ -756,6 +757,7 @@ async function composeFileMap(dir) {
 					if (projectDir) host = projectDir
 				}
 			}
+			await readProjectEnv(host)
 			if (child) pending.unshift(child)
 			if (item && typeof item === 'object' && !Array.isArray(item)) {
 				for (const env of envFileSources(item.env_file)) {
@@ -765,13 +767,36 @@ async function composeFileMap(dir) {
 			}
 		}
 	}
+	// The included file can be opened before its directory is. Compose still reads the .env in
+	// that file's project directory, so load it now; a later stop must not treat it as absent.
+	const readProjectEnv = async (dirRel) => {
+		const envRel = dirRel ? `${dirRel}/.env` : '.env'
+		if (files.has(envRel) || files.blocked.has(envRel)) return
+		const envAbs = join(dir, envRel)
+		const envStat = await lstat(envAbs).catch(() => null)
+		if (!envStat) return
+		if (envStat.isSymbolicLink()) {
+			const target = await realpath(envAbs).catch(() => null)
+			if (!target || (target !== root && !target.startsWith(root + sep))) {
+				files.blocked.add(envRel)
+				return
+			}
+			const followed = await stat(envAbs).catch(() => null)
+			if (!followed?.isFile()) return
+			await remember(envRel, followed.size, 'env')
+			return
+		}
+		if (!envStat.isFile()) return
+		await remember(envRel, envStat.size, 'env')
+	}
 	const rememberYaml = async (rel, size) => {
 		if (!/\.ya?ml$/i.test(rel) || size > 200_000 || yaml >= COMPOSE_SCAN_MAX || files.has(rel)) return
 		const text = await readFile(join(dir, rel), 'utf8').catch(() => null)
 		if (typeof text !== 'string' || text.includes('\0') || text.length > 200_000) return
 		files.set(rel, text)
 		yaml++
-		pullCompose(rel)
+		await readProjectEnv(parentRel(rel))
+		await pullCompose(rel)
 	}
 	const takeFile = async (rel, size) => {
 		if (envLikeRel(rel)) await remember(rel, size, 'env')
@@ -813,6 +838,10 @@ async function composeFileMap(dir) {
 				continue
 			}
 			const names = await readdir(abs).catch(() => [])
+			const envs = []
+			const composes = []
+			const filesQ = []
+			const dirs = []
 			for (const name of names) {
 				if (!name) continue
 				if (name === 'node_modules') {
@@ -821,9 +850,20 @@ async function composeFileMap(dir) {
 				}
 				if (name.startsWith('.') && name !== '.env') continue
 				const next = rel ? `${rel}/${name}` : name
-				if (envLikeName(name) || preferredCompose(name)) pending.unshift(next)
-				else pending.push(next)
+				if (preferredCompose(name)) composes.push(next)
+				else if (envLikeName(name)) envs.push(next)
+				else {
+					const child = await lstat(join(abs, name)).catch(() => null)
+					if (child?.isDirectory()) dirs.push(next)
+					else filesQ.push(next)
+				}
 			}
+			// Compose first, then env files, then other files, then directories. A directory left
+			// queued when the budgets fill must not hide a project .env the include already opened.
+			for (const next of envs) pending.unshift(next)
+			for (const next of composes) pending.unshift(next)
+			for (const next of filesQ) pending.push(next)
+			for (const next of dirs) pending.push(next)
 			continue
 		}
 		if (!st.isFile() || !rel) continue

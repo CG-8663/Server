@@ -448,6 +448,32 @@ test('exports.sh cannot add host access the grant check did not see', async (t) 
 	assert.match(await readFile(join(fx.data, 'apps', 'installed', 'rewrite', 'extra.yml'), 'utf8'), /privileged:\s*true/)
 })
 
+test('a nested include keeps the .env beside it when the walk stops early', async (t) => {
+	const port = await freePort()
+	const files = {
+		'a/b/extra.yml': 'services:\n  extra:\n    image: example/extra:1\n    privileged: "${PRIV:-false}"\n',
+		'a/b/.env': 'PRIV=true\n',
+	}
+	for (let i = 0; i < 32; i++) {
+		const n = String(i).padStart(2, '0')
+		files[`pad-${n}.yml`] = 'services: {}\n'
+		files[`e-${n}.env`] = `E=${i}\n`
+		files[`note-${n}.txt`] = `N=${i}\n`
+	}
+	const fx = await setup(t, {
+		apps: [{
+			id: 'nestedenv',
+			name: 'Nestedenv',
+			port,
+			compose: 'include:\n  - a/b/extra.yml\nservices:\n  web:\n    image: example/nestedenv:1\n',
+			files,
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'nestedenv'})
+	assert.ok(review.permissions.some((p) => p.id === 'privileged'))
+	assert.ok(!review.permissions.some((p) => p.id === 'refused'))
+})
+
 test('ordinary listing files do not crowd out an included .env', async (t) => {
 	const port = await freePort()
 	const files = {
