@@ -261,6 +261,18 @@ test('restarting Alpine continues the connector wait and keeps the catalog shell
 	assert.doesNotMatch(userData, /systemctl/)
 })
 
+test('an old Up Linux machine keeps the wheel group and the python package', async () => {
+	const calls = []
+	const old = {...box, name: 'Up', osId: 'up-0.2.0-dev-amd64'}
+	const {machines} = await readyWithBox(calls, {machine: old})
+	await machines.procedures['machines.updateCloudInit'].run({id: 'abcd1234', username: 'chris', hostname: 'box', sshKeys: []}, {auth: {role: 'owner'}})
+	const userData = calls.find((c) => c.name === 'vm-seed')?.args?.files?.['user-data'] ?? ''
+	assert.match(userData, /groups: \[wheel\]/)
+	assert.match(userData, /'python'/)
+	assert.doesNotMatch(userData, /python3/)
+	assert.doesNotMatch(userData, /groups: \[sudo\]/)
+})
+
 test('restarting Debian does not start a connector wait', async () => {
 	const calls = []
 	const {machines} = await readyWithBox(calls)
@@ -549,9 +561,9 @@ test('remote disks, cd, and media stay on the hosting computer', async () => {
 		off.machines.procedures['machines.setMedia'].run({id: 'abcd1234', diskId: 'cd0', iso: '/etc/hostname'}, auth),
 		(e) => e.code === 'PRECONDITION_FAILED' && /ISO is on this server/.test(e.message),
 	)
-	await off.machines.procedures['machines.setMedia'].run({id: 'abcd1234', diskId: 'cd0', iso: 'linuxmint-22.3-cinnamon-amd64'}, auth)
+	await off.machines.procedures['machines.setMedia'].run({id: 'abcd1234', diskId: 'cd0', iso: 'cachyos-desktop-amd64'}, auth)
 	const media = stopped.filter((c) => c.name === 'vm-define').at(-1)
-	assert.equal(media.args.spec.disks.find((d) => d.id === 'cd0').file, 'image:linuxmint-22.3-cinnamon-amd64')
+	assert.equal(media.args.spec.disks.find((d) => d.id === 'cd0').file, 'image:cachyos-desktop-amd64')
 	await rm(running.root, {recursive: true, force: true})
 	await rm(off.root, {recursive: true, force: true})
 })
