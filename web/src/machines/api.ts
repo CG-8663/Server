@@ -55,6 +55,7 @@ export type NodeInfo = {
 	libvirtAvailable: boolean
 	performanceWarning?: string
 	videoModels: string[]
+	multiHeadModels?: string[]
 	cpuTypes: string[]
 	nicModels: string[]
 	diskBuses: string[]

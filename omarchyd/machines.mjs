@@ -57,6 +57,20 @@ const ID = /^[a-f0-9]{8}$/
 const SCREEN_ID = /^([a-f0-9]{8})(?:\.([2-4]))?$/
 export const MONITOR_MAX = 4
 
+// QEMU device for each display the hardware sheet offers. Libvirt turns the heads
+// attribute into that device's max_outputs property. VGA, Bochs, and Cirrus do not
+// have it. virtio-vga and qxl-vga do, when this QEMU was built with them.
+const VIDEO_DEVICE = {vga: 'VGA', bochs: 'bochs-display', virtio: 'virtio-vga', qxl: 'qxl-vga', cirrus: 'cirrus-vga'}
+// A computer that has not reported the probe yet. This libvirt only wires heads for these two.
+const HEADS_FALLBACK = ['virtio', 'qxl']
+
+function reportedHeads(status, videos) {
+	const list = Array.isArray(videos) ? videos : []
+	const known = (name) => list.includes(name) && VIDEO_DEVICE[name]
+	if (Array.isArray(status?.multiHeadModels)) return status.multiHeadModels.filter(known)
+	return HEADS_FALLBACK.filter(known)
+}
+
 // A missing count is one monitor, which is every machine saved before this existed.
 export function monitorCount(m) {
 	const n = m?.monitors
@@ -81,13 +95,22 @@ function takeMonitors(input) {
 	return n
 }
 
-function applyMonitors(m, count, videos) {
+function applyMonitors(m, count, videos, multiHead) {
 	if (count <= 1) {
 		delete m.monitors
 		return
 	}
-	if (!videos.includes('virtio')) throw new RpcError('BAD_REQUEST', 'Extra monitors need VirtIO graphics, and this server’s QEMU doesn’t have it')
-	m.layout.video = 'virtio'
+	const capable = (Array.isArray(multiHead) ? multiHead : []).filter((v) => videos.includes(v) && VIDEO_DEVICE[v])
+	const current = m.layout?.video
+	if (current && capable.includes(current)) {
+		m.monitors = count
+		return
+	}
+	// The new-machine form asks how many monitors, not which display. Its default card
+	// has one output, so use the first card on this computer that can show the rest.
+	const pick = capable[0]
+	if (!pick) throw new RpcError('BAD_REQUEST', 'Extra monitors need a display that can show more than one, and this computer doesn’t have one')
+	m.layout.video = pick
 	m.monitors = count
 }
 
@@ -304,12 +327,14 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			// Machines from before 0.6.1 asked for a virtio display, which QEMU on Arch only has with an
 			// extra package: use the built-in standard VGA instead. Only while this server's QEMU lacks it:
 			// where it has virtio-vga, a machine set to VirtIO in the Hardware sheet keeps it.
-			if (!(await availableVideo()).includes('virtio')) {
-				for (const m of machines) {
-					if (m.layout?.video === 'virtio') m.layout.video = 'vga'
-					// Extra heads need that card. Without it the machine is one VGA screen again.
-					delete m.monitors
-				}
+			const videos = await availableVideo()
+			const multi = headModels ?? []
+			for (const m of machines) {
+				// Another computer has its own QEMU. A restart here must not drop monitors that host can show.
+				if (hostOf(m) !== 'server') continue
+				if (m.layout?.video === 'virtio' && !videos.includes('virtio')) m.layout.video = 'vga'
+				// Extra monitors stay only on a display whose device can do more than one output.
+				if (monitorCount(m) > 1 && !multi.includes(m.layout?.video)) delete m.monitors
 			}
 			for (const m of machines) {
 				const files = (m.layout?.disks ?? []).map((d) => d.file)
@@ -852,10 +877,10 @@ function domainXml(m, kvm, uuid = '') {
 		const memoryMb = m.memoryMb ?? (m.memoryGb ?? 1) * 1024
 		const nic = `<interface type='user'><backend type='passt'/><mac address='${m.mac}'/><model type='${layout.nic}'/>${m.linkDown ? "<link state='down'/>" : ''}${forwards}${order('net')}</interface>`
 		// Libvirt allows one VNC graphics device, which is head 0. Further heads are separate
-		// QEMU VNC servers. virtio-vga is the only card here that has more than one output,
-		// and max_outputs is fixed when the guest starts, so the count changes only while it is off.
+		// QEMU VNC servers. heads is max_outputs, so only a display whose device has that
+		// property gets more than one. The count is fixed when the guest starts.
 		const videoModel = arm && layout.video !== 'none' ? 'virtio' : layout.video
-		const heads = monitorCount(m) > 1 && videoModel === 'virtio' ? monitorCount(m) : 1
+		const heads = monitorCount(m) > 1 && (headModels ?? HEADS_FALLBACK).includes(videoModel) ? monitorCount(m) : 1
 		const headsAttr = heads > 1 ? ` heads='${heads}'` : ''
 		const extraDisplays = heads > 1
 			? `\n  <qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>\n${Array.from({length: heads - 1}, (_, i) => {
@@ -1272,7 +1297,8 @@ function domainXml(m, kvm, uuid = '') {
 			// Installer media, not a cloud-init seed. The first stop or restart removes seed.iso.
 			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
-			applyMonitors(m, takeMonitors(input), Array.isArray(status.videoModels) ? status.videoModels : [])
+			const videos = Array.isArray(status.videoModels) ? status.videoModels.filter((v) => typeof v === 'string') : []
+			applyMonitors(m, takeMonitors(input), videos, reportedHeads(status, videos))
 			machines.push(m)
 			try {
 				await save()
@@ -1432,7 +1458,7 @@ function domainXml(m, kvm, uuid = '') {
 			// Installer media, not a cloud-init seed. The first stop or restart removes seed.iso.
 			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
-			applyMonitors(m, takeMonitors(input), await availableVideo())
+			applyMonitors(m, takeMonitors(input), await availableVideo(), headModels ?? [])
 			machines.push(m)
 			try {
 				await save()
@@ -2405,14 +2431,28 @@ function domainXml(m, kvm, uuid = '') {
 	}
 
 	// Display adapters this server's QEMU has (Arch splits some into their own packages).
+	// headModels is the subset whose device help lists max_outputs, which is what extra monitors need.
 	let videoModels = null
+	let headModels = null
 	async function availableVideo() {
 		if (videoModels) return videoModels
 		// An ARM machine has no PC display adapters: it always gets virtio graphics.
-		if (arch === 'arm64') return (videoModels = ['virtio', 'none'])
+		// That card is virtio-gpu, and this libvirt passes heads through as virtio-gpu.max_outputs.
+		if (arch === 'arm64') {
+			headModels = ['virtio']
+			return (videoModels = ['virtio', 'none'])
+		}
 		const out = await run('qemu-system-x86_64', ['-device', 'help'], {timeout: 15_000}).catch(() => '')
 		const has = (n) => out.includes(`"${n}"`)
 		videoModels = ['vga', ...(has('bochs-display') ? ['bochs'] : []), ...(has('virtio-vga') ? ['virtio'] : []), ...(has('qxl-vga') ? ['qxl'] : []), ...(has('cirrus-vga') ? ['cirrus'] : []), 'none']
+		const capable = []
+		for (const model of videoModels) {
+			const device = VIDEO_DEVICE[model]
+			if (!device) continue
+			const help = await run('qemu-system-x86_64', ['-device', `${device},help`], {timeout: 15_000}).catch(() => '')
+			if (String(help).includes('max_outputs=')) capable.push(model)
+		}
+		headModels = capable
 		return videoModels
 	}
 
@@ -2428,6 +2468,7 @@ function domainXml(m, kvm, uuid = '') {
 				const libvirtAvailable = status.libvirt === true
 				const kvmAvailable = status.kvm === true
 				const models = Array.isArray(status.videoModels) ? status.videoModels.filter((v) => v === 'vga' || v === 'virtio' || v === 'bochs' || v === 'qxl' || v === 'cirrus' || v === 'none') : []
+				const videoModels = models.length ? models : status.arch === 'arm64' ? ['virtio', 'none'] : ['vga', 'none']
 				const hostMachines = machines.filter((x) => hostOf(x) === hostId)
 				return {
 					hostname: hostName,
@@ -2444,7 +2485,8 @@ function domainXml(m, kvm, uuid = '') {
 					libvirtAvailable,
 					kvmAvailable,
 					...(libvirtAvailable && !kvmAvailable ? {performanceWarning: kvmWarning} : {}),
-					videoModels: models.length ? models : status.arch === 'arm64' ? ['virtio', 'none'] : ['vga', 'none'],
+					videoModels,
+					multiHeadModels: reportedHeads(status, videoModels),
 					cpuTypes: CPU_TYPES,
 					nicModels: NICS,
 					diskBuses: BUSES,
@@ -2471,6 +2513,7 @@ function domainXml(m, kvm, uuid = '') {
 			qemuVersion: /Running hypervisor:\s*QEMU\s+([\d.]+)/i.exec(versions)?.[1] ?? null,
 			...caps,
 			videoModels: await availableVideo(),
+			multiHeadModels: headModels ?? [],
 			cpuTypes: CPU_TYPES,
 			nicModels: NICS,
 			diskBuses: BUSES,
@@ -2655,11 +2698,13 @@ function domainXml(m, kvm, uuid = '') {
 		let threads = os.cpus().length || 1
 		let totalMb = Math.floor(os.totalmem() / 1024 ** 2)
 		let videos = null
+		let multi = null
 		if (hostOf(m) !== 'server') {
 			const status = readVmStatus(await remoteCall(hostOf(m), 'vm-status', {}))
 			threads = Number(status.threads) || 1
 			totalMb = Number(status.memoryMb) || totalMb
 			videos = Array.isArray(status.videoModels) ? status.videoModels.filter((v) => typeof v === 'string') : []
+			multi = reportedHeads(status, videos)
 		}
 		const sockets = input.sockets ?? m.sockets ?? 1
 		const cores = input.cores ?? m.cores
@@ -2682,12 +2727,12 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		let video = input.video ?? m.layout.video
 		const models = videos ?? (await availableVideo())
+		const capable = multi ?? headModels ?? []
+		if (!models.includes(video)) throw new RpcError('BAD_REQUEST', 'That display isn’t available on this server')
 		if (nextMonitors > 1) {
 			if (video === 'none') throw new RpcError('BAD_REQUEST', 'A machine with no display can’t have extra monitors')
-			if (!models.includes('virtio')) throw new RpcError('BAD_REQUEST', 'Extra monitors need VirtIO graphics, and this server’s QEMU doesn’t have it')
-			video = 'virtio'
+			if (!capable.includes(video)) throw new RpcError('BAD_REQUEST', 'That display can’t show more than one monitor')
 		}
-		if (!models.includes(video)) throw new RpcError('BAD_REQUEST', 'That display isn’t available on this server')
 		const nic = input.nic ?? m.layout.nic
 		if (!NICS.includes(nic)) throw new RpcError('BAD_REQUEST', 'Unknown network model')
 		if (input.linkDown !== undefined && input.linkDown !== null && typeof input.linkDown !== 'boolean') throw new RpcError('BAD_REQUEST', 'Disconnect must be true or false')
@@ -3709,7 +3754,7 @@ function domainXml(m, kvm, uuid = '') {
 		const screen = parseScreen(id)
 		if (!screen) throw new RpcError('NOT_FOUND', 'That machine doesn’t exist')
 		const m = find(screen.id)
-		if (screen.monitor > monitorCount(m)) throw new RpcError('PRECONDITION_FAILED', `${m.name} isn’t running`)
+		if (screen.monitor > monitorCount(m)) throw new RpcError('PRECONDITION_FAILED', `${m.name} doesn’t have that monitor`)
 		const hostId = hostOf(m)
 		const guest = screen.monitor === 1 ? m.id : `${m.id}.${screen.monitor}`
 		if (hostId !== 'server') {

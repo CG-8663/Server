@@ -206,6 +206,18 @@ def host_arch(uname):
     return "arm64" if machine in ("aarch64", "arm64") else "amd64"
 
 
+# Device behind each display name. heads in the domain XML is this property.
+VIDEO_DEVICES = {
+    "vga": "VGA",
+    "bochs": "bochs-display",
+    "virtio": "virtio-vga",
+    "qxl": "qxl-vga",
+    "cirrus": "cirrus-vga",
+}
+# Libvirt copies heads to max_outputs for these cards and no others.
+MULTI_HEAD = ("virtio", "qxl")
+
+
 def video_models(run, arch):
     # ARM has no PC display adapters.
     if arch == "arm64":
@@ -221,6 +233,21 @@ def video_models(run, arch):
     return ["vga", "virtio", *extra, "none"]
 
 
+def multi_head_models(run, arch, models):
+    # virtio-gpu is the only ARM display, and libvirt passes heads as its max_outputs.
+    if arch == "arm64":
+        return ["virtio"] if "virtio" in models else []
+    found = []
+    for model in models:
+        device = VIDEO_DEVICES.get(model)
+        if not device:
+            continue
+        text = probe(run, "qemu-system-x86_64", ["-device", "%s,help" % device]) or ""
+        if "max_outputs=" in text:
+            found.append(model)
+    return found
+
+
 def status_report(run, data_dir, kvm_path, uname, meminfo):
     if data_dir is None:
         data_dir = default_data_dir()
@@ -231,6 +258,7 @@ def status_report(run, data_dir, kvm_path, uname, meminfo):
     virsh_ver = probe(run, "virsh", ["--version"])
     qemu = probe(run, "qemu-img", ["--version"])
     arch = host_arch(uname)
+    models = video_models(run, arch)
     body = {
         "libvirt": virsh_ver is not None and qemu is not None,
         "kvm": os.access(kvm_path, os.R_OK | os.W_OK),
@@ -240,7 +268,8 @@ def status_report(run, data_dir, kvm_path, uname, meminfo):
         "freeGb": free_gb(data_dir),
         "passt": bool(shutil.which("passt")),
         "xorriso": bool(shutil.which("xorriso")),
-        "videoModels": video_models(run, arch),
+        "videoModels": models,
+        "multiHeadModels": multi_head_models(run, arch, models),
         "qemu": version_of(qemu),
         "libvirtVersion": version_of(virsh_ver),
     }
@@ -913,15 +942,15 @@ def domain_xml(spec, guest_dir, kvm_usable, uuid, files):
     else:
         cpu = "<cpu>%s</cpu>" % topology
     video = "virtio" if arm and spec["video"] != "none" else spec["video"]
-    # Extra outputs exist only on virtio, and only as separate VNC servers started with the guest.
+    # Extra outputs are separate VNC servers. Only a card with max_outputs can show them.
     monitors = spec.get("monitors", 1)
     if type(monitors) is not int or monitors < 1 or monitors > 4:
         monitors = 1
-    if monitors > 1 and video != "none":
-        video = "virtio"
-    heads = " heads='%d'" % monitors if monitors > 1 and video == "virtio" else ""
+    if monitors > 1 and video not in MULTI_HEAD:
+        monitors = 1
+    heads = " heads='%d'" % monitors if monitors > 1 else ""
     extra_displays = ""
-    if monitors > 1 and video == "virtio":
+    if monitors > 1:
         lines = ["  <qemu:commandline xmlns:qemu='http://libvirt.org/schemas/domain/qemu/1.0'>"]
         for monitor in range(2, monitors + 1):
             sock = xml_escape(os.path.join(guest_dir, "vnc-%d.sock" % (monitor - 1)))

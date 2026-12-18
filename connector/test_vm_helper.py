@@ -41,6 +41,7 @@ class Status(unittest.TestCase):
         self.assertEqual(body["arch"], "amd64")
         self.assertIn("vga", body["videoModels"])
         self.assertIn("bochs", body["videoModels"])
+        self.assertEqual(body["multiHeadModels"], [])
         self.assertTrue(all(c[0] != "sh" for c in log))
 
         with self.assertRaises(HelperError):
@@ -600,18 +601,56 @@ class ArmUsbController(unittest.TestCase):
 
 
 class ExtraMonitors(unittest.TestCase):
-    def test_three_monitors_are_virtio_heads_with_their_own_sockets(self):
-        spec = _domain_spec("amd64")
-        spec["video"] = "vga"
-        spec["monitors"] = 3
-        xml = domain_xml(spec, "/tmp/guest", False, "", {})
-        self.assertIn("<video><model type='virtio' heads='3'/></video>", xml)
-        self.assertIn("vnc-1.sock,head=1", xml)
-        self.assertIn("vnc-2.sock,head=2", xml)
-        self.assertNotIn("vnc-3.sock", xml)
+    def test_three_monitors_keep_a_display_that_can_show_them(self):
+        for video in ("virtio", "qxl"):
+            xml = domain_xml(_domain_spec("amd64", video=video, monitors=3), "/tmp/guest", False, "", {})
+            self.assertIn("<video><model type='%s' heads='3'/></video>" % video, xml)
+            self.assertIn("vnc-1.sock,head=1", xml)
+            self.assertIn("vnc-2.sock,head=2", xml)
+            self.assertNotIn("vnc-3.sock", xml)
+        for video in ("vga", "bochs", "cirrus"):
+            xml = domain_xml(_domain_spec("amd64", video=video, monitors=3), "/tmp/guest", False, "", {})
+            self.assertIn("<video><model type='%s'/></video>" % video, xml)
+            self.assertNotIn("heads=", xml)
+            self.assertNotIn("qemu:commandline", xml)
         one = domain_xml(_domain_spec("amd64", video="vga"), "/tmp/guest", False, "", {})
         self.assertIn("<video><model type='vga'/></video>", one)
         self.assertNotIn("qemu:commandline", one)
+
+    def test_status_names_the_cards_whose_device_has_max_outputs(self):
+        def run(cmd, args, input=None):
+            if cmd == "virsh" and args == ["--version"]:
+                return "10.0.0\n"
+            if cmd == "qemu-img" and args == ["--version"]:
+                return "qemu-img version 9.0.0\n"
+            if cmd == "qemu-system-x86_64" and args == ["-device", "help"]:
+                return '"bochs-display"\n"qxl-vga"\n"cirrus-vga"\n'
+            if cmd == "qemu-system-x86_64" and args[1] in ("virtio-vga,help", "qxl-vga,help"):
+                return "max_outputs=<uint32> - (default: 1)\n"
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            out = handle("status", [], run=run, data_dir=d, kvm_path=os.path.join(d, "no-kvm"), uid=1000, uname="x86_64", meminfo="MemTotal: 8000000 kB\n")
+        body = json.loads(out)
+        self.assertEqual(body["multiHeadModels"], ["virtio", "qxl"])
+
+    def test_an_arm_computer_reports_virtio_as_the_multi_head_display(self):
+        log = []
+
+        def run(cmd, args, input=None):
+            log.append(cmd)
+            if cmd == "virsh" and args == ["--version"]:
+                return "10.0.0\n"
+            if cmd == "qemu-img" and args == ["--version"]:
+                return "qemu-img version 9.0.0\n"
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            out = handle("status", [], run=run, data_dir=d, kvm_path=os.path.join(d, "no-kvm"), uid=1000, uname="aarch64", meminfo="MemTotal: 8000000 kB\n")
+        body = json.loads(out)
+        self.assertEqual(body["videoModels"], ["virtio", "none"])
+        self.assertEqual(body["multiHeadModels"], ["virtio"])
+        self.assertNotIn("qemu-system-x86_64", log)
 
     def test_a_later_monitor_uses_its_own_socket_inside_the_guest_folder(self):
         with tempfile.TemporaryDirectory() as d:

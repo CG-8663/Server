@@ -3707,7 +3707,7 @@ function MachineConsoleWindow({machineId, windowId, onClose}: {machineId: string
 	const machines = useMachines()
 	const base = machines.data?.find((x) => x.id === guestBaseId(machineId))
 	const monitor = guestMonitorOf(machineId)
-	const m = base && monitor > 1 ? {...base, id: machineId, name: guestScreenTitle(base.name, monitor, base.monitors ?? monitor), monitors: 1} : base
+	const m = base ? {...base, ...(monitor > 1 ? {id: machineId, name: guestScreenTitle(base.name, monitor, base.monitors ?? monitor)} : {}), monitors: 1} : base
 	if (machines.isLoading)
 		return (
 			<div className="win-empty">

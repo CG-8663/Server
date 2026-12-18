@@ -103,8 +103,8 @@ export function Console({machine, onClose, embedded, windowId, overSheet = false
 	// In a desktop window with a mouse, noVNC gets the real mouse and keyboard directly
 	// (like any desktop VNC client) and the console gets a desktop toolbar instead of touch controls.
 	const deskUi = !!embedded && typeof matchMedia !== 'undefined' && matchMedia('(pointer: fine)').matches
-	// A phone has one page. Tabs under the bar switch the guest's monitors. A desktop window is already one monitor.
-	const phoneMonitors = deskUi ? 1 : guestMonitorCount(machine.monitors)
+	// A phone has one page. Tabs under the bar switch the guest's monitors. A desktop window is already one monitor, including a touch screen.
+	const phoneMonitors = embedded ? 1 : guestMonitorCount(machine.monitors)
 	const [monitor, setMonitor] = useState(1)
 	const shownMonitor = Math.min(monitor, phoneMonitors)
 	const screenId = phoneMonitors > 1 ? guestScreenId(machine.id, shownMonitor) : machine.id
