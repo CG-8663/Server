@@ -776,7 +776,8 @@ export function createLoop({keys, conversations, runProcedure, fetchImpl, mcpTar
 		return lines.join('\n')
 	}
 
-	// Built-in writes live in WRITE_TOOLS. An MCP tool is a write unless readOnlyHint is true.
+	// Built-in writes live in WRITE_TOOLS. Every catalogued app tool waits for Approve.
+	// readOnlyHint is the app's own claim, so it does not skip that card.
 	// URLs this loop last saw running. A URL that leaves mcpTargets drops its cached tool list; the 60s TTL still covers apps that stay up.
 	const mcpLive = new Set()
 	async function mcpCatalog(signal) {
@@ -1042,10 +1043,7 @@ export function createLoop({keys, conversations, runProcedure, fetchImpl, mcpTar
 			}
 			if (signal?.aborted) return finish(row.id)
 			const mcpByName = new Map(catalog.map((t) => [t.name, t]))
-			const mcpWrite = (name) => {
-				const spec = mcpByName.get(name)
-				return !!spec && spec.readOnly !== true
-			}
+			const mcpWrite = (name) => mcpByName.has(name)
 			const tools = hermes ? [] : [
 				...openAiTools(role),
 				...catalog.map((t) => ({
