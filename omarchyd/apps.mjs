@@ -522,7 +522,8 @@ export function appPermissions(text, where = {}) {
 	const layeredEnv = () => Object.assign({}, ...envLayers)
 	const layerActive = () => envLayers.some((layer) => layer && Object.keys(layer).length)
 	// Variable substitution only. where.expand also rewrites a leading `.` into the app directory,
-	// which is right for a bind and wrong for a project_directory of `.` (the including file's directory).
+	// which is right for a bind and wrong for a path Compose resolves itself: project_directory `.`,
+	// an include of `./extra.yml`, and an include env_file of `./priv.env`.
 	const substitute = (value) => expandVars(value == null ? '' : String(value), {...layeredEnv(), ...(baseEnv ?? {})}).trim()
 	const expand = (value) => {
 		const raw = value == null ? '' : String(value)
@@ -532,7 +533,7 @@ export function appPermissions(text, where = {}) {
 	}
 	const at = (dir) => (dir && where.cwd ? {...where, cwd: join(where.cwd, dir)} : where)
 	const queueCompose = (raw, dir, kind, depth, pathDir, envExtra) => {
-		const rel = composeRel(dir, expand(raw))
+		const rel = composeRel(dir, substitute(raw))
 		const label = `${kind}: ${String(raw ?? '').trim().slice(0, 80) || rel || 'file'}`
 		if (!rel) {
 			add('refused', label)
@@ -577,11 +578,12 @@ export function appPermissions(text, where = {}) {
 			const projectRel = pathDir || ''
 			const envRel = projectRel ? `${projectRel}/.env` : '.env'
 			const blocked = where.files?.blocked
+			const envText = listedCompose(where, envRel)
+			// A missing project .env is optional. One the walk could not read is not: treating it as
+			// empty would interpolate the defaults and miss what Compose will actually substitute.
 			if (blocked && typeof blocked.has === 'function' && blocked.has(envRel)) add('refused', `env_file: ${envRel}`)
-			else {
-				const envText = listedCompose(where, envRel)
-				if (typeof envText === 'string') Object.assign(local, parseDotEnv(envText))
-			}
+			else if (typeof envText === 'string') Object.assign(local, expandDotEnv(parseDotEnv(envText), {...layeredEnv(), ...(baseEnv ?? {})}))
+			else if (where.files?.incomplete) add('refused', `env_file: ${envRel}`)
 		}
 		if (envExtra && typeof envExtra === 'object') Object.assign(local, envExtra)
 		envLayers.push(local)
@@ -619,17 +621,20 @@ export function appPermissions(text, where = {}) {
 						continue
 					}
 				}
-				const includedRel = composeRel(fileDir, expand(item.path))
+				const includedRel = composeRel(fileDir, substitute(item.path))
 				const hostDir = projectDir === null ? (includedRel ? parentRel(includedRel) : fileDir) : projectDir
 				const includeEnv = {}
+				const blocked = where.files?.blocked
 				for (const env of envFileSources(item.env_file)) {
-					const expanded = expand(env)
-					noteHostPath(expanded, at(hostDir), add, 'include')
-					const envRel = composeRel(hostDir, expanded)
-					if (!envRel) continue
+					noteHostPath(expand(env), at(hostDir), add, 'include')
+					const envRel = composeRel(hostDir, substitute(env))
+					if (!envRel) {
+						add('refused', `env_file: ${String(env).trim().slice(0, 80) || 'file'}`)
+						continue
+					}
 					const envBody = listedCompose(where, envRel)
-					if (envBody === undefined) add('refused', `env_file: ${envRel}`)
-					else Object.assign(includeEnv, parseDotEnv(envBody))
+					if ((blocked && typeof blocked.has === 'function' && blocked.has(envRel)) || typeof envBody !== 'string') add('refused', `env_file: ${envRel}`)
+					else Object.assign(includeEnv, expandDotEnv(parseDotEnv(envBody), {...layeredEnv(), ...(baseEnv ?? {})}))
 				}
 				queueCompose(item.path, fileDir, 'include', depth, projectDir === null ? undefined : projectDir, includeEnv)
 			}
@@ -695,10 +700,15 @@ function composeFileMapEmpty() {
 	return files
 }
 const envFileRel = (rel) => rel === '.env' || rel.endsWith('/.env')
-// YAML files beside a compose file, plus each project's .env (Compose interpolates from it).
-// Symlinks that leave the directory are skipped, so an include of one fails closed instead of
-// being classified from a file Compose will not run. An .env that leaves, or cannot be read, is
-// recorded on files.blocked so the grant check refuses that project instead of assuming it is empty.
+const BINARY_SIDECAR = /\.(png|jpe?g|gif|webp|ico|zip|gz|tgz|wasm|so|bin|pdf|woff2?|ttf|otf|mp3|mp4|webm|iso|dmg)$/i
+// A small text file an include may name (stack.env, priv.env). Not YAML, and not an obvious binary.
+const textSidecar = (rel) => !!rel && !envFileRel(rel) && !/\.ya?ml$/i.test(rel) && !BINARY_SIDECAR.test(rel)
+const envLikeName = (name) => name === '.env' || name.endsWith('.env')
+// YAML files beside a compose file, each project's .env, and other small text files an include
+// may name. Symlinks that leave the directory are skipped, so an include of one fails closed.
+// An env file that leaves, cannot be read, or was still queued when the walk stopped is recorded
+// on files.blocked. files.incomplete means the walk stopped early, so a project .env that is not
+// in the map is refused instead of treated as empty. A directory symlink is not descended.
 async function composeFileMap(dir) {
 	const files = composeFileMapEmpty()
 	if (typeof dir !== 'string' || !dir) return files
@@ -708,7 +718,30 @@ async function composeFileMap(dir) {
 	let visits = 0
 	let yaml = 0
 	let envFiles = 0
-	while (pending.length && visits < 2000 && (yaml < COMPOSE_SCAN_MAX || pending.some((item) => envFileRel(item)))) {
+	const remember = async (rel, size) => {
+		if (envFiles >= COMPOSE_SCAN_MAX || size > 200_000) {
+			files.blocked.add(rel)
+			return
+		}
+		const text = await readFile(join(dir, rel), 'utf8').catch(() => null)
+		if (typeof text !== 'string' || text.includes('\0') || text.length > 200_000) files.blocked.add(rel)
+		else files.set(rel, text)
+		envFiles++
+	}
+	const rememberYaml = async (rel, size) => {
+		if (!/\.ya?ml$/i.test(rel) || size > 200_000 || yaml >= COMPOSE_SCAN_MAX) return
+		const text = await readFile(join(dir, rel), 'utf8').catch(() => null)
+		if (typeof text === 'string' && !text.includes('\0') && text.length <= 200_000) {
+			files.set(rel, text)
+			yaml++
+		}
+	}
+	const takeFile = async (rel, size) => {
+		if (envFileRel(rel) || textSidecar(rel)) await remember(rel, size)
+		else await rememberYaml(rel, size)
+	}
+	const envPending = (item) => envFileRel(item) || textSidecar(item)
+	while (pending.length && visits < 2000 && (yaml < COMPOSE_SCAN_MAX || (envFiles < COMPOSE_SCAN_MAX && pending.some(envPending)))) {
 		const rel = pending.shift()
 		visits++
 		const abs = rel ? join(dir, rel) : dir
@@ -720,59 +753,45 @@ async function composeFileMap(dir) {
 		}
 		if (st.isSymbolicLink()) {
 			if (await outside()) {
-				if (envFileRel(rel)) files.blocked.add(rel)
+				if (envPending(rel)) files.blocked.add(rel)
 				continue
 			}
 			const followed = await stat(abs).catch(() => null)
-			if (!followed?.isFile() || !rel) continue
-			if (envFileRel(rel)) {
-				if (envFiles >= COMPOSE_SCAN_MAX || followed.size > 200_000) files.blocked.add(rel)
-				else {
-					const text = await readFile(abs, 'utf8').catch(() => null)
-					if (typeof text !== 'string' || text.includes('\0') || text.length > 200_000) files.blocked.add(rel)
-					else files.set(rel, text)
-					envFiles++
-				}
+			if (!followed || !rel) continue
+			if (followed.isDirectory()) {
+				files.blocked.add(`${rel}/.env`)
 				continue
 			}
-			if (!/\.ya?ml$/i.test(rel) || followed.size > 200_000 || yaml >= COMPOSE_SCAN_MAX) continue
-			const text = await readFile(abs, 'utf8').catch(() => null)
-			if (typeof text === 'string' && !text.includes('\0') && text.length <= 200_000) {
-				files.set(rel, text)
-				yaml++
-			}
+			if (!followed.isFile()) continue
+			await takeFile(rel, followed.size)
 			continue
 		}
 		if (st.isDirectory()) {
 			if (rel && envFileRel(rel)) continue
-			if (rel.split('/').filter(Boolean).length >= COMPOSE_DEPTH_MAX) continue
+			if (rel.split('/').filter(Boolean).length >= COMPOSE_DEPTH_MAX) {
+				files.blocked.add(`${rel}/.env`)
+				continue
+			}
 			const names = await readdir(abs).catch(() => [])
 			for (const name of names) {
-				if (!name || name === 'node_modules') continue
+				if (!name) continue
+				if (name === 'node_modules') {
+					files.blocked.add(rel ? `${rel}/node_modules/.env` : 'node_modules/.env')
+					continue
+				}
 				if (name.startsWith('.') && name !== '.env') continue
 				const next = rel ? `${rel}/${name}` : name
-				if (name === '.env') pending.unshift(next)
+				if (envLikeName(name)) pending.unshift(next)
 				else pending.push(next)
 			}
 			continue
 		}
 		if (!st.isFile() || !rel) continue
-		if (envFileRel(rel)) {
-			if (envFiles >= COMPOSE_SCAN_MAX || st.size > 200_000) files.blocked.add(rel)
-			else {
-				const text = await readFile(abs, 'utf8').catch(() => null)
-				if (typeof text !== 'string' || text.includes('\0') || text.length > 200_000) files.blocked.add(rel)
-				else files.set(rel, text)
-				envFiles++
-			}
-			continue
-		}
-		if (!/\.ya?ml$/i.test(rel) || st.size > 200_000 || yaml >= COMPOSE_SCAN_MAX) continue
-		const text = await readFile(abs, 'utf8').catch(() => null)
-		if (typeof text === 'string' && !text.includes('\0') && text.length <= 200_000) {
-			files.set(rel, text)
-			yaml++
-		}
+		await takeFile(rel, st.size)
+	}
+	if (pending.length) {
+		files.incomplete = true
+		for (const item of pending) if (envPending(item)) files.blocked.add(item)
 	}
 	return files
 }
@@ -3438,7 +3457,9 @@ export function createApps({dataDir, home = os.homedir(), webPort = 7780, run = 
 		scanned = appPermissions(finalText, {...where, files})
 		const refusedHit = scanned.find((p) => p.id === 'refused')
 		if (refusedHit) throw new RpcError('FORBIDDEN', `${app.name} asks for folders this server never gives an app: ${refusedHit.what.join(', ')}.`)
-		const extra = [...new Set(scanned.map((p) => p.id))].filter((id) => id !== 'low-ports' && PERMISSIONS[id] && !granted.has(id))
+		// A low port in the main file was removed above when it was not granted. One that an included
+		// file still publishes was not rewritten, so it still needs the grant.
+		const extra = [...new Set(scanned.map((p) => p.id))].filter((id) => PERMISSIONS[id] && !granted.has(id))
 		if (extra.length) throw new RpcError('FORBIDDEN', `${app.name} asks for more access than was granted (${extra.map((id) => PERMISSIONS[id].label.toLowerCase()).join(', ')}).`)
 		const low = scanned.find((p) => p.id === 'low-ports')
 		if (low && allowLow && firewall?.lowPorts) await firewall.lowPorts(Math.min(...low.what.map(Number)))

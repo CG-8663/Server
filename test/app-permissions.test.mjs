@@ -425,6 +425,14 @@ test('an included file expands from its .env and from the include env_file', () 
 	const safe = 'services:\n  app:\n    image: z\n'
 	const extended = appPermissions(top, fileWhere({'sub/extra.yml': mid, 'sub/.env': 'BASE=base.yml\n', 'sub/base.yml': base, 'sub/safe.yml': safe}))
 	assert.ok(extended.some((p) => p.id === 'privileged'))
+	const dotted = 'include:\n  - path: extra.yml\n    env_file: ./priv.env\nservices:\n  web:\n    image: x\n'
+	const fromDotEnv = appPermissions(dotted, fileWhere({'extra.yml': bound, 'priv.env': 'HOST=/srv/media\n'}))
+	assert.deepEqual(fromDotEnv.find((p) => p.id === 'host-files')?.what, ['/srv/media'])
+	const linked = appPermissions(top, {...where, env, files: {'sub/extra.yml': extra, 'sub/.env': 'FLAG=true\nPRIV=${FLAG}\n'}})
+	assert.ok(linked.some((p) => p.id === 'privileged'))
+	const relative = appPermissions('include:\n  - ./extra.yml\nservices:\n  web:\n    image: x\n', fileWhere({'extra.yml': 'services:\n  extra:\n    image: y\n    privileged: true\n'}))
+	assert.ok(relative.some((p) => p.id === 'privileged'))
+	assert.ok(!relative.some((p) => p.id === 'refused'))
 })
 
 test('a forwarded compose cannot include a file this server was not given', () => {

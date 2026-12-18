@@ -448,6 +448,45 @@ test('exports.sh cannot add host access the grant check did not see', async (t) 
 	assert.match(await readFile(join(fx.data, 'apps', 'installed', 'rewrite', 'extra.yml'), 'utf8'), /privileged:\s*true/)
 })
 
+test('an include env file in the listing is part of the grant check', async (t) => {
+	const port = await freePort()
+	const fx = await setup(t, {
+		apps: [{
+			id: 'stackenv',
+			name: 'Stackenv',
+			port,
+			compose: 'include:\n  - path: extra.yml\n    env_file: ./stack.env\nservices:\n  web:\n    image: example/stackenv:1\n',
+			files: {
+				'extra.yml': 'services:\n  extra:\n    image: example/extra:1\n    privileged: "${PRIV:-false}"\n',
+				'stack.env': 'PRIV=true\n',
+			},
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'stackenv'})
+	assert.ok(review.permissions.some((p) => p.id === 'privileged'))
+	assert.ok(!review.permissions.some((p) => p.id === 'refused'))
+	await assert.rejects(fx.call('apps.install', {appId: 'stackenv', grant: []}), /permission/)
+})
+
+test('a low port published by an included file needs the low-ports grant', async (t) => {
+	const port = await freePort()
+	const fx = await setup(t, {
+		apps: [{
+			id: 'lowinc',
+			name: 'Lowinc',
+			port,
+			compose: 'services:\n  web:\n    image: example/lowinc:1\n',
+			exports: "cat > extra.yml <<'EOF'\nservices:\n  extra:\n    image: example/extra:1\n    ports:\n      - \"80:80\"\nEOF\nprintf '%s\\n' 'include:' '  - extra.yml' 'services:' '  web:' '    image: example/lowinc:1' > docker-compose.yml\n",
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'lowinc'})
+	assert.ok(review.permissions.some((p) => p.id === 'low-ports'))
+	await assert.rejects(fx.call('apps.install', {appId: 'lowinc', grant: []}), /permission/)
+	await fx.call('apps.install', {appId: 'lowinc', grant: ['low-ports']})
+	await fx.installed('lowinc')
+	assert.match(await readFile(join(fx.data, 'apps', 'installed', 'lowinc', 'extra.yml'), 'utf8'), /80:80/)
+})
+
 test('an include reads the .env beside it when deciding grants', async (t) => {
 	const port = await freePort()
 	const fx = await setup(t, {
