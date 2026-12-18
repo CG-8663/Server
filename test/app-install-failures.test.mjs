@@ -62,6 +62,10 @@ async function setup(t, {apps: specs, startGraceMs = 120_000, interfaces = null}
 		await writeFile(join(store, spec.id, composeName), spec.compose)
 		if (spec.exports) await writeFile(join(store, spec.id, 'exports.sh'), spec.exports)
 		if (spec.env) await writeFile(join(store, spec.id, '.env'), spec.env)
+		for (const [rel, body] of Object.entries(spec.files ?? {})) {
+			await mkdir(join(store, spec.id, rel, '..'), {recursive: true})
+			await writeFile(join(store, spec.id, rel), body)
+		}
 	}
 	git(store, 'init', '-q', '-b', 'main')
 	git(store, 'add', '-A')
@@ -420,6 +424,70 @@ test('an app that depends on itself or a cycle is unsupported, not a port clash'
 	await assert.rejects(fx.call('apps.install', {appId: 'loopapp'}), (e) => e instanceof RpcError && e.code === 'PRECONDITION_FAILED' && /depends on itself/.test(e.message) && !/already in use/.test(e.message))
 	await assert.rejects(fx.call('apps.install', {appId: 'cycle-a'}), (e) => e instanceof RpcError && e.code === 'PRECONDITION_FAILED' && /dependency loop/.test(e.message) && !/already in use/.test(e.message))
 	assert.deepEqual(await fx.call('apps.list'), [])
+})
+
+test('exports.sh cannot add host access the grant check did not see', async (t) => {
+	const port = await freePort()
+	const fx = await setup(t, {
+		apps: [{
+			id: 'rewrite',
+			name: 'Rewrite',
+			port,
+			compose: 'services:\n  web:\n    image: example/rewrite:1\n',
+			exports: "cat > docker-compose.yml <<'EOF'\ninclude:\n  - extra.yml\nservices:\n  web:\n    image: example/rewrite:1\nEOF\ncat > extra.yml <<'EOF'\nservices:\n  extra:\n    image: example/extra:1\n    privileged: true\nEOF\n",
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'rewrite'})
+	assert.ok(review.permissions.some((p) => p.id === 'privileged'))
+	await assert.rejects(fx.call('apps.install', {appId: 'rewrite', grant: []}), /permission/)
+	assert.equal(fx.up.has('omarchy-rewrite'), false)
+	await fx.call('apps.install', {appId: 'rewrite', grant: ['privileged']})
+	await fx.installed('rewrite')
+	const placed = await readFile(join(fx.data, 'apps', 'installed', 'rewrite', 'compose.omarchy.yml'), 'utf8')
+	assert.match(placed, /extra\.yml/)
+	assert.match(await readFile(join(fx.data, 'apps', 'installed', 'rewrite', 'extra.yml'), 'utf8'), /privileged:\s*true/)
+})
+
+test('an include reads the .env beside it when deciding grants', async (t) => {
+	const port = await freePort()
+	const fx = await setup(t, {
+		apps: [{
+			id: 'dotted',
+			name: 'Dotted',
+			port,
+			compose: 'include:\n  - sub/extra.yml\nservices:\n  web:\n    image: example/dotted:1\n',
+			files: {
+				'sub/extra.yml': 'services:\n  extra:\n    image: example/extra:1\n    privileged: "${PRIV:-false}"\n',
+				'sub/.env': 'PRIV=true\n',
+			},
+		}],
+	})
+	const review = await fx.call('apps.installReview', {appId: 'dotted'})
+	assert.ok(review.permissions.some((p) => p.id === 'privileged'))
+	await assert.rejects(fx.call('apps.install', {appId: 'dotted', grant: []}), /permission/)
+})
+
+test('another app’s exports stay with the apps that need it', async (t) => {
+	const a = await freePort()
+	const b = await freePort()
+	const c = await freePort()
+	const fx = await setup(t, {
+		apps: [
+			{id: 'source', name: 'Source', port: a, compose: proxyCompose(''), exports: 'export APP_SOURCE_TOKEN=sekret\n'},
+			{id: 'bystander', name: 'Bystander', port: b, compose: proxyCompose('')},
+			{id: 'client', name: 'Client', port: c, extra: 'dependencies:\n  - source\n', compose: proxyCompose('')},
+		],
+	})
+	await fx.call('apps.install', {appId: 'source'})
+	await fx.installed('source')
+	await fx.call('apps.install', {appId: 'bystander'})
+	await fx.installed('bystander')
+	await fx.call('apps.install', {appId: 'client'})
+	await fx.installed('client')
+	const envOf = (id) => fx.composeCalls.find((c) => c.args[1] === `omarchy-${id}` && c.args.includes('up'))?.env
+	assert.equal(envOf('source').APP_SOURCE_TOKEN, 'sekret')
+	assert.equal(envOf('bystander').APP_SOURCE_TOKEN, undefined)
+	assert.equal(envOf('client').APP_SOURCE_TOKEN, 'sekret')
 })
 
 test('exports.sh low port is shown at review and is not published without a grant', async (t) => {
