@@ -4,6 +4,15 @@ export type Release = {version: string; date: string; title: string; added?: str
 
 export const CHANGELOG: Release[] = [
 	{
+		version: '0.9.166',
+		date: '2026-12-18',
+		title: 'Each virtual machine monitor has its own screen',
+		added: [
+			'Give a virtual machine up to four monitors. Each one opens as its own screen.',
+			'Extra monitors work on every display that can show more than one. VirtIO and QXL can, when this computer’s display lists that. VGA, Bochs, and Cirrus stay on one screen.',
+		],
+	},
+	{
 		version: '0.9.165',
 		date: '2026-12-17',
 		title: 'Up Linux 0.4.0 and Omarchy 4.6.1',
