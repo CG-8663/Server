@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {createHash, randomBytes} from 'node:crypto'
-import {readFileSync} from 'node:fs'
+import {closeSync, constants, openSync, readFileSync, writeSync} from 'node:fs'
 import {copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile} from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
@@ -1709,20 +1709,123 @@ test('a second machine made from an image that is already downloading follows it
 		const {id: a} = await make('a')
 		await new Promise((r) => setTimeout(r, 120))
 		const {id: b} = await make('b')
-		let seenB = []
+		let shared = false
+		let sawDownload = false
 		for (;;) {
 			const list = await machines.procedures['machines.list'].run()
+			const ma = list.find((m) => m.id === a)
 			const mb = list.find((m) => m.id === b)
-			if (mb.state === 'installing' && mb.installProgress !== undefined) seenB.push(mb.installProgress)
-			if (list.every((m) => m.state === 'running' || m.state === 'stopped') && mb.state !== 'installing') break
-			if (list.some((m) => m.state === 'error')) throw new Error(`a machine failed: ${list.map((m) => m.errorMessage)}`)
+			if (ma.state === 'downloading' && mb.state === 'downloading') {
+				sawDownload = true
+				shared = ma.installProgress > 0 && ma.installProgress === mb.installProgress
+				const detail = await machines.procedures['machines.details'].run({id: b})
+				assert.equal(detail.state, 'downloading')
+				assert.equal(detail.installProgress, mb.installProgress)
+			}
+			if (list.every((m) => m.state === 'running' || m.state === 'stopped')) break
+			if (list.some((m) => m.state === 'error')) throw new Error(`a machine failed: ${list.map((m) => `${m.name} ${m.state} ${m.errorMessage}`).join('; ')}`)
 			await new Promise((r) => setTimeout(r, 15))
 		}
-		assert.ok(
-			seenB.some((p) => p > 5 && p < 82),
-			`b should move while the shared download runs, saw ${seenB.join(',')}`,
-		)
+		assert.equal(sawDownload, true)
+		assert.equal(shared, true)
 		assert.ok(a)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a download with no known size says Downloading and leaves the percent off', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-unknown-'))
+	try {
+		const bytes = Buffer.alloc(50_000, 3)
+		const catalog = join(root, 'catalog.json')
+		await writeFile(catalog, JSON.stringify({version: 1, images: [{id: 'testos-amd64', name: 'TestOS', version: '1', arch: 'amd64', kind: 'cloud', url: 'https://example.test/test.qcow2', sha256: createHash('sha256').update(bytes).digest('hex'), sizeMb: 0, adminGroup: 'sudo'}]}))
+		const kvmDevice = join(root, 'kvm')
+		await writeFile(kvmDevice, '')
+		const run = async (cmd, args, opts = {}) => {
+			if (cmd === 'openssl') return execFileSync('openssl', args, {input: opts.input}).toString()
+			if (cmd === 'xorriso') await writeFile(args[args.indexOf('-output') + 1], 'iso')
+			if (cmd === 'qemu-img' && args[0] === 'convert') await writeFile(args.at(-1), 'disk')
+			return ''
+		}
+		const fetchImpl = async () => {
+			let sent = 0
+			const body = new ReadableStream({
+				async pull(controller) {
+					if (sent >= bytes.length) return controller.close()
+					await new Promise((r) => setTimeout(r, 30))
+					controller.enqueue(bytes.subarray(sent, (sent += 10_000)))
+				},
+			})
+			return new Response(body)
+		}
+		const machines = createMachines({dataDir: join(root, 'data'), catalogUrl: `file://${catalog}`, fetchImpl, run, kvmDevice})
+		await machines.ready
+		const {id} = await machines.procedures['machines.create'].run({name: 'Plain', osId: 'testos-amd64', cores: 1, memoryGb: 1, diskSizeGb: 10, username: 'chris', password: 'hunter2'})
+		let saw = false
+		for (;;) {
+			const row = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
+			if (row.state === 'downloading') {
+				saw = true
+				assert.equal(row.installProgress, undefined)
+			}
+			if (row.state === 'running' || row.state === 'stopped') break
+			if (row.state === 'error') throw new Error(row.errorMessage)
+			await new Promise((r) => setTimeout(r, 15))
+		}
+		assert.equal(saw, true)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
+test('a cached image is not shown as downloading while its checksum is checked', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-cached-'))
+	try {
+		const bytes = Buffer.alloc(64, 9)
+		const catalog = join(root, 'catalog.json')
+		await writeFile(catalog, JSON.stringify({version: 1, images: [{id: 'testos-amd64', name: 'TestOS', version: '1', arch: 'amd64', kind: 'cloud', url: 'https://example.test/test.qcow2', sha256: createHash('sha256').update(bytes).digest('hex'), sizeMb: 1, adminGroup: 'sudo'}]}))
+		const kvmDevice = join(root, 'kvm')
+		await writeFile(kvmDevice, '')
+		const image = join(root, 'data', 'machines', 'images', 'testos-amd64.qcow2')
+		await mkdir(join(root, 'data', 'machines', 'images'), {recursive: true})
+		execFileSync('mkfifo', [image])
+		let fetched = false
+		const fetchImpl = async () => {
+			fetched = true
+			throw new Error('the cached image should not be downloaded')
+		}
+		const run = async (cmd, args, opts = {}) => {
+			if (cmd === 'openssl') return execFileSync('openssl', args, {input: opts.input}).toString()
+			if (cmd === 'xorriso') await writeFile(args[args.indexOf('-output') + 1], 'iso')
+			if (cmd === 'qemu-img' && args[0] === 'convert') await writeFile(args.at(-1), 'disk')
+			return ''
+		}
+		const machines = createMachines({dataDir: join(root, 'data'), catalogUrl: `file://${catalog}`, fetchImpl, run, kvmDevice})
+		await machines.ready
+		const pending = machines.procedures['machines.create'].run({name: 'Cached', osId: 'testos-amd64', cores: 1, memoryGb: 1, diskSizeGb: 10, username: 'chris', password: 'hunter2'})
+		let fd = null
+		const deadline = Date.now() + 3000
+		while (Date.now() < deadline) {
+			try {
+				fd = openSync(image, constants.O_WRONLY | constants.O_NONBLOCK)
+				break
+			} catch (error) {
+				if (error.code !== 'ENXIO') throw error
+				await new Promise((r) => setTimeout(r, 10))
+			}
+		}
+		assert.ok(fd, 'the checksum check should be reading the cached image')
+		const row = (await machines.procedures['machines.list'].run()).find((m) => m.name === 'Cached')
+		assert.ok(row)
+		assert.notEqual(row.state, 'downloading')
+		writeSync(fd, bytes)
+		closeSync(fd)
+		const {id} = await pending
+		assert.equal(fetched, false)
+		const done = (await machines.procedures['machines.list'].run()).find((m) => m.id === id)
+		assert.notEqual(done.state, 'downloading')
+		assert.notEqual(done.state, 'error')
 	} finally {
 		await rm(root, {recursive: true, force: true})
 	}

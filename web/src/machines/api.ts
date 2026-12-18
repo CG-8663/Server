@@ -28,6 +28,7 @@ export type MachineDetails = {
 	name: string
 	osId?: string
 	state: string
+	installProgress?: number
 	pending: boolean
 	createdAt?: number
 	errorMessage?: string
@@ -74,6 +75,7 @@ export const useMachineDetails = (id: string | null) => {
 		enabled: !!id,
 		refetchInterval: (q) => {
 			const state = q.state.data?.state
+			if (state === 'downloading') return 2_000
 			if (state && !DETAIL_STEADY.includes(state)) return 5_000
 			return steady
 		},

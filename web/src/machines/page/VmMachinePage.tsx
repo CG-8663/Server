@@ -52,7 +52,7 @@ function vmPowerState(state: string): MachinePowerState {
 }
 
 export function VmMachinePage({machine: m, onClose, onDeleted, onConsole, onTerminal, onBack, onOpenApp}: {machine: Machine; onClose: () => void; onDeleted?: () => void; onConsole: () => void; onTerminal?: (agent: {id: string; name: string}, input?: string) => void; onBack?: () => void; onOpenApp?: (app: UserApp) => void; bare?: boolean}) {
-	const status = machineStatus(m.state)
+	const status = machineStatus(m.state, m.installProgress)
 	const details = useMachineDetails(m.id)
 	const d = details.data
 	const power = usePowerActions({id: m.id, name: m.name, state: m.state, protected: m.protected})!
