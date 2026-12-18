@@ -634,6 +634,24 @@ class ExtraMonitors(unittest.TestCase):
         body = json.loads(out)
         self.assertEqual(body["multiHeadModels"], ["virtio", "qxl"])
 
+    def test_a_failed_display_probe_is_left_out_of_the_answer(self):
+        def run(cmd, args, input=None):
+            if cmd == "virsh" and args == ["--version"]:
+                return "10.0.0\n"
+            if cmd == "qemu-img" and args == ["--version"]:
+                return "qemu-img version 9.0.0\n"
+            if cmd == "qemu-system-x86_64" and args == ["-device", "help"]:
+                return '"virtio-vga"\n'
+            if cmd == "qemu-system-x86_64":
+                raise HelperError("timed out")
+            return ""
+
+        with tempfile.TemporaryDirectory() as d:
+            out = handle("status", [], run=run, data_dir=d, kvm_path=os.path.join(d, "no-kvm"), uid=1000, uname="x86_64", meminfo="MemTotal: 8000000 kB\n")
+        body = json.loads(out)
+        self.assertIn("virtio", body["videoModels"])
+        self.assertNotIn("multiHeadModels", body)
+
     def test_an_arm_computer_reports_virtio_as_the_multi_head_display(self):
         log = []
 

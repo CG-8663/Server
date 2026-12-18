@@ -329,13 +329,15 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			// extra package: use the built-in standard VGA instead. Only while this server's QEMU lacks it:
 			// where it has virtio-vga, a machine set to VirtIO in the Hardware sheet keeps it.
 			const videos = await availableVideo()
-			const multi = headModels ?? []
-			for (const m of machines) {
-				// Another computer has its own QEMU. A restart here must not drop monitors that host can show.
-				if (hostOf(m) !== 'server') continue
-				if (m.layout?.video === 'virtio' && !videos.includes('virtio')) m.layout.video = 'vga'
-				// Extra monitors stay only on a display whose device can do more than one output.
-				if (monitorCount(m) > 1 && !multi.includes(m.layout?.video)) delete m.monitors
+			// A probe that timed out is not an answer. Leave saved monitors until QEMU actually replies.
+			if (videos && headModels) {
+				for (const m of machines) {
+					// Another computer has its own QEMU. A restart here must not drop monitors that host can show.
+					if (hostOf(m) !== 'server') continue
+					if (m.layout?.video === 'virtio' && !videos.includes('virtio')) m.layout.video = 'vga'
+					// Extra monitors stay only on a display whose device can do more than one output.
+					if (monitorCount(m) > 1 && !headModels.includes(m.layout?.video)) delete m.monitors
+				}
 			}
 			for (const m of machines) {
 				const files = (m.layout?.disks ?? []).map((d) => d.file)
@@ -1491,7 +1493,10 @@ function domainXml(m, kvm, uuid = '') {
 			// Installer media, not a cloud-init seed. The first stop or restart removes seed.iso.
 			if (kind === 'omarchy') m.installSeed = true
 			if (input.connector === false) m.skipConnector = true
-			applyMonitors(m, takeMonitors(input), await availableVideo(), headModels ?? [])
+			const count = takeMonitors(input)
+			const videos = await availableVideo()
+			if (count > 1 && !videos) throw new RpcError('BAD_REQUEST', 'Couldn’t check this computer’s displays. Try again.')
+			applyMonitors(m, count, videos ?? [], headModels ?? [])
 			machines.push(m)
 			try {
 				await save()
@@ -2475,17 +2480,31 @@ function domainXml(m, kvm, uuid = '') {
 			headModels = ['virtio']
 			return (videoModels = ['virtio', 'none'])
 		}
-		const out = await run('qemu-system-x86_64', ['-device', 'help'], {timeout: 15_000}).catch(() => '')
-		const has = (n) => out.includes(`"${n}"`)
-		videoModels = ['vga', ...(has('bochs-display') ? ['bochs'] : []), ...(has('virtio-vga') ? ['virtio'] : []), ...(has('qxl-vga') ? ['qxl'] : []), ...(has('cirrus-vga') ? ['cirrus'] : []), 'none']
+		// A timeout or a missing binary is not "this card has one output". Leave the cache empty
+		// so the next try can ask again, and so startup does not save that guess over the machine.
+		let out
+		try {
+			out = await run('qemu-system-x86_64', ['-device', 'help'], {timeout: 15_000})
+		} catch {
+			return null
+		}
+		const text = String(out ?? '')
+		const has = (n) => text.includes(`"${n}"`)
+		const models = ['vga', ...(has('bochs-display') ? ['bochs'] : []), ...(has('virtio-vga') ? ['virtio'] : []), ...(has('qxl-vga') ? ['qxl'] : []), ...(has('cirrus-vga') ? ['cirrus'] : []), 'none']
 		const capable = []
-		for (const model of videoModels) {
+		for (const model of models) {
 			const device = VIDEO_DEVICE[model]
 			if (!device) continue
-			const help = await run('qemu-system-x86_64', ['-device', `${device},help`], {timeout: 15_000}).catch(() => '')
-			if (String(help).includes('max_outputs=')) capable.push(model)
+			let help
+			try {
+				help = await run('qemu-system-x86_64', ['-device', `${device},help`], {timeout: 15_000})
+			} catch {
+				return null
+			}
+			if (String(help ?? '').includes('max_outputs=')) capable.push(model)
 		}
 		headModels = capable
+		videoModels = models
 		return videoModels
 	}
 
@@ -2545,8 +2564,9 @@ function domainXml(m, kvm, uuid = '') {
 			libvirtVersion: /libvirt[^\d]*([\d.]+)/i.exec(versions)?.[1] ?? null,
 			qemuVersion: /Running hypervisor:\s*QEMU\s+([\d.]+)/i.exec(versions)?.[1] ?? null,
 			...caps,
-			videoModels: await availableVideo(),
-			multiHeadModels: headModels ?? [],
+			videoModels: (await availableVideo()) ?? ['vga', 'none'],
+			// Omit the list when the probe failed. An empty list would mean no card can do it.
+			...(headModels ? {multiHeadModels: headModels} : {}),
 			cpuTypes: CPU_TYPES,
 			nicModels: NICS,
 			diskBuses: BUSES,
@@ -2762,7 +2782,11 @@ function domainXml(m, kvm, uuid = '') {
 			nextMonitors = input.monitors
 		}
 		let video = input.video ?? m.layout.video
-		const models = videos ?? (await availableVideo())
+		let models = videos
+		if (!models) {
+			models = await availableVideo()
+			if (!models) throw new RpcError('BAD_REQUEST', 'Couldn’t check this computer’s displays. Try again.')
+		}
 		const capable = multi ?? headModels ?? []
 		if (!models.includes(video)) throw new RpcError('BAD_REQUEST', 'That display isn’t available on this server')
 		if (nextMonitors > 1) {

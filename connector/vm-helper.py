@@ -242,7 +242,10 @@ def multi_head_models(run, arch, models):
         device = VIDEO_DEVICES.get(model)
         if not device:
             continue
-        text = probe(run, "qemu-system-x86_64", ["-device", "%s,help" % device]) or ""
+        # None means the probe failed. An empty answer means the device has no max_outputs.
+        text = probe(run, "qemu-system-x86_64", ["-device", "%s,help" % device])
+        if text is None:
+            return None
         if "max_outputs=" in text:
             found.append(model)
     return found
@@ -259,6 +262,7 @@ def status_report(run, data_dir, kvm_path, uname, meminfo):
     qemu = probe(run, "qemu-img", ["--version"])
     arch = host_arch(uname)
     models = video_models(run, arch)
+    heads = multi_head_models(run, arch, models)
     body = {
         "libvirt": virsh_ver is not None and qemu is not None,
         "kvm": os.access(kvm_path, os.R_OK | os.W_OK),
@@ -269,7 +273,7 @@ def status_report(run, data_dir, kvm_path, uname, meminfo):
         "passt": bool(shutil.which("passt")),
         "xorriso": bool(shutil.which("xorriso")),
         "videoModels": models,
-        "multiHeadModels": multi_head_models(run, arch, models),
+        **({"multiHeadModels": heads} if heads is not None else {}),
         "qemu": version_of(qemu),
         "libvirtVersion": version_of(virsh_ver),
     }

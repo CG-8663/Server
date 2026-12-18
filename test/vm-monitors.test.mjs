@@ -170,6 +170,46 @@ test('a restart keeps extra monitors on a capable display, including one hosted 
 	}
 })
 
+test('a display probe that fails leaves saved monitors in place', async () => {
+	const root = await mkdtemp(join(os.tmpdir(), 'omarchyd-monitors-probe-'))
+	try {
+		const dataDir = join(root, 'data')
+		const vm = join(dataDir, 'machines', 'vms', id)
+		await mkdir(vm, {recursive: true})
+		await writeFile(join(dataDir, 'machines', 'machines.json'), JSON.stringify({machines: [machine({layout: {firmware: 'bios', machineType: 'q35', nic: 'virtio', video: 'virtio', disks: []}, monitors: 3})]}))
+		let fail = true
+		let xml = ''
+		const run = async (cmd, args = []) => {
+			if (cmd === 'qemu-system-x86_64') {
+				const spec = args.join(' ')
+				if (fail && spec.includes(',help')) throw new Error('qemu timed out')
+				if (spec.includes('virtio-vga,help')) return 'max_outputs=<uint32> - (default: 1)\n'
+				if (spec.includes(',help')) return ''
+				return 'name "virtio-vga", bus PCI\n'
+			}
+			if (cmd !== 'virsh') return ''
+			const a = args[0] === '-c' ? args.slice(2) : args
+			if (a[0] === 'define') xml = await readFile(a[1], 'utf8')
+			if (a[0] === 'domuuid') throw new Error('no domain')
+			return ''
+		}
+		const machines = createMachines({dataDir, run, kvmDevice: join(root, 'no-kvm')})
+		await machines.ready
+		const read = async () => JSON.parse(await readFile(join(dataDir, 'machines', 'machines.json'), 'utf8')).machines[0]
+		assert.equal((await read()).layout.video, 'virtio')
+		assert.equal((await read()).monitors, 3)
+		await assert.rejects(machines.procedures['machines.updateHardware'].run({id, monitors: 3}), /Try again/)
+		assert.equal((await read()).monitors, 3)
+		fail = false
+		await machines.procedures['machines.updateHardware'].run({id, video: 'virtio', monitors: 3})
+		assert.match(xml, /<video><model type='virtio' heads='3'\/><\/video>/)
+		assert.equal((await read()).layout.video, 'virtio')
+		assert.equal((await read()).monitors, 3)
+	} finally {
+		await rm(root, {recursive: true, force: true})
+	}
+})
+
 test('a desktop window is one monitor, including a touch screen', async () => {
 	const consoleSrc = await readFile(new URL('../web/src/Console.tsx', import.meta.url), 'utf8')
 	const deskSrc = await readFile(new URL('../web/src/desktop/Desktop.tsx', import.meta.url), 'utf8')
