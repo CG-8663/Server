@@ -366,7 +366,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 			}
 			return running.promise.then(() => ensureImage(img, onProgress), () => ensureImage(img, onProgress))
 		}
-		const entry = {progress: 0, listeners: [onProgress], promise: null, pin: pinned}
+		const entry = {progress: 0, listeners: [onProgress], promise: null, pin: pinned, fetching: false}
 		entry.promise = (async () => {
 			const target = imagePath(img)
 			if (await exists(target)) {
@@ -392,6 +392,7 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 				expected = findChecksum(await sums.text(), basename(new URL(img.url).pathname), algorithm)
 				if (!expected) throw new Error(`${img.name}’s checksum list doesn’t include this image`)
 			}
+			entry.fetching = true
 			let res
 			try {
 				res = await fetchImpl(img.url)
@@ -432,13 +433,14 @@ export function createMachines({dataDir, catalogUrl = CATALOG_URL, fetchImpl = f
 		return entry.promise
 	}
 
-	// While the catalog file is still arriving, every machine waiting on that file shares its percent.
-	// A missing size stays a word: 0% would look like a stuck install.
+	// While the file is coming from the network, every machine waiting on it shares its percent.
+	// A cache check is not a transfer. A missing size stays a word: 0% would look like a stuck install.
 	function transferView(id) {
 		const imageId = imageWaiters.get(id)
 		if (!imageId) return null
 		const dl = downloads.get(imageId)
-		if (dl && dl.progress > 0) return {state: 'downloading', progress: dl.progress}
+		if (!dl?.fetching) return null
+		if (dl.progress > 0) return {state: 'downloading', progress: dl.progress}
 		return {state: 'downloading'}
 	}
 	function downloadFor(machineId, img) {
