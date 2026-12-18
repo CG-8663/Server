@@ -2783,13 +2783,15 @@ function domainXml(m, kvm, uuid = '') {
 		}
 		let video = input.video ?? m.layout.video
 		let models = videos
-		if (!models) {
-			models = await availableVideo()
-			if (!models) throw new RpcError('BAD_REQUEST', 'Couldn’t check this computer’s displays. Try again.')
-		}
+		if (!models) models = await availableVideo()
+		// A missed probe must not be stored as “one screen”. Leave the current display alone.
+		// Changing it, or the monitor count, waits until QEMU answers.
+		const probeFailed = !videos && !models
+		if (probeFailed && (video !== m.layout.video || nextMonitors !== monitorCount(m))) throw new RpcError('BAD_REQUEST', 'Couldn’t check this computer’s displays. Try again.')
+		if (!models) models = [video]
 		const capable = multi ?? headModels ?? []
 		if (!models.includes(video)) throw new RpcError('BAD_REQUEST', 'That display isn’t available on this server')
-		if (nextMonitors > 1) {
+		if (nextMonitors > 1 && !probeFailed) {
 			if (video === 'none') throw new RpcError('BAD_REQUEST', 'A machine with no display can’t have extra monitors')
 			if (!capable.includes(video)) throw new RpcError('BAD_REQUEST', 'That display can’t show more than one monitor')
 		}

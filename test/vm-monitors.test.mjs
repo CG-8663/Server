@@ -198,7 +198,10 @@ test('a display probe that fails leaves saved monitors in place', async () => {
 		const read = async () => JSON.parse(await readFile(join(dataDir, 'machines', 'machines.json'), 'utf8')).machines[0]
 		assert.equal((await read()).layout.video, 'virtio')
 		assert.equal((await read()).monitors, 3)
-		await assert.rejects(machines.procedures['machines.updateHardware'].run({id, monitors: 3}), /Try again/)
+		await machines.procedures['machines.updateHardware'].run({id, memoryMb: 1536})
+		assert.equal((await read()).memoryMb, 1536)
+		assert.equal((await read()).monitors, 3)
+		await assert.rejects(machines.procedures['machines.updateHardware'].run({id, monitors: 2}), /Try again/)
 		assert.equal((await read()).monitors, 3)
 		fail = false
 		await machines.procedures['machines.updateHardware'].run({id, video: 'virtio', monitors: 3})
