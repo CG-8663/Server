@@ -7535,8 +7535,8 @@ def _vm_spawn(argv, stdin=None, progress=None):
         if r.returncode and not err.strip():
             err = (out.strip() or "VM helper failed")
         return err, out
-    # errors=replace so a byte the locale cannot decode does not kill the reader and stall the helper.
-    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+    # Keep the computer's own encoding. Replace a byte it cannot decode so the reader keeps going.
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
     err_lines, out_lines = [], []
     err_reader = threading.Thread(target=_read_progress, args=(proc.stderr, err_lines, progress), daemon=True)
     out_reader = threading.Thread(target=_read_progress, args=(proc.stdout, out_lines, progress), daemon=True)

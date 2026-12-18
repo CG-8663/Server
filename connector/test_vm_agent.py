@@ -111,6 +111,13 @@ class VmAgent(unittest.TestCase):
         self.assertIn("bad", err)
         self.assertEqual(out.strip(), "done")
 
+    def test_stream_reader_keeps_the_locale_encoding(self):
+        import inspect
+
+        src = inspect.getsource(_vm_spawn)
+        self.assertNotIn('encoding="utf-8"', src)
+        self.assertIn('errors="replace"', src)
+
     def test_guest_vnc_uses_the_helper_socket_not_the_desktop(self):
         import socket
         import tempfile
