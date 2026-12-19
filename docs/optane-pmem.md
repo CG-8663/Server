@@ -1,6 +1,6 @@
 # Intel Optane persistent memory support
 
-My Own Data Center now recognises Intel Optane persistent memory (PMem) and Intel Optane SSDs automatically. A PMem module appears in Settings - Storage as a normal drive with its real name, serial and health, ready to format, mount or pool like any other disk.
+My Own Data Center now recognises Intel Optane persistent memory (PMem) and Intel Optane SSDs automatically. A PMem module appears on that machine’s Storage tab as a normal drive with its real name, serial and health, ready to format, mount or pool like any other disk.
 
 ## What you see
 
@@ -111,10 +111,8 @@ Based on Intel's support article, the [PMem 200 series product brief](https://co
 - Monitor with `ndctl monitor` (spares, temperature, health, unclean shutdowns) and `ndctl start-scrub`; secure the modules with `ndctl setup-passphrase` (AES-256 hardware encryption, locked at power loss until unlocked).
 - Lifecycle: Intel ended Optane development in July 2022; the PMem 200 series went EOL June 26, 2024. No new firmware will ship; warranty support runs through 2030, and ndctl remains actively maintained as the long-term management path.
 
-The full research with citations lives beside the measurements in this change's test record: `Projects/x-posts/2026-12-16-modc-optane-pmem/pmem-max-capability-research.md`.
-
 ## Try it
 
 1. Boot a machine with Optane PMem in App Direct mode (a module or an interleaved set with a namespace; `ndctl list` shows it).
 2. Run the MODC installer once more (it adds `ndctl`).
-3. Open Settings - Storage: the module is there as `Optane PMem` with its model, serial, size and health.
+3. Open that machine, then Storage: the module is there as `Optane PMem` with its model, serial, size and health.

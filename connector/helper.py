@@ -1056,7 +1056,7 @@ def handle(verb, args, run=None, user=None, realpath=None, fstab_text=None, file
                 "model": (d.get("model") or "").strip() or None,
                 "serial": d.get("serial"),
                 "size": int(d.get("size") or 0),
-                "kind": "nvme" if nvme else "hdd" if rota else "ssd",
+                "kind": "pmem" if name.startswith("pmem") else "nvme" if nvme else "hdd" if rota else "ssd",
                 "transport": d.get("tran"),
                 "removable": d.get("rm") in (True, 1, "1") or d.get("hotplug") in (True, 1, "1"),
                 "role": role,

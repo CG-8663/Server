@@ -274,6 +274,8 @@ class Helper(unittest.TestCase):
 
         kw = dict(run=run, user=self.kw["user"], files=fake.files)
         self.assertIn("8089-a2-2214-00005529", self.handle("pmem-info", [], **kw))
+        disks = {d["name"]: d for d in json.loads(self.handle("disks", [], **kw))}
+        self.assertEqual(disks["pmem0"]["kind"], "pmem")
         # A pmem drive is a drive: ext4 on it mounts with dax, and its health comes from the
         # Intel NVDIMM health log.
         self.assertEqual(self.handle("mount", ["/dev/pmem0"], **kw), "ok")
